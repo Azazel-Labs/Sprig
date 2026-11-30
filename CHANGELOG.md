@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2 — Shaping and inline text reuse their memory
+
+- **Dropped shaping-cache entries and replaced leaf contents are filled again** instead of freed: their text, run
+  and glyph buffers, and their paragraphs once the last layout that shared them lets go (by the next pass).
+- On the benchmark, 1,000 live numbers allocate 2.2k times a frame instead of 11k.
+
 ## 0.5.1 — Aligned text without a copy
 
 - **Centered and right-aligned text is aligned as it's painted**, not by copying its paragraph out of the shaping

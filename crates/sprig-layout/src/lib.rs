@@ -12,6 +12,7 @@
 //! Inline elements do not get boxes of their own: their text joins the surrounding leaf as styled runs, and
 //! their extent is kept as an [`InlineSpan`] so backgrounds and borders can be painted line by line.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -133,7 +134,7 @@ impl TextLayout {
 }
 
 /// The text of a run of inline content and how it's styled.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct InlineText {
     pub text: String,
     pub runs: Vec<TextRun>,
@@ -206,6 +207,9 @@ struct Leaf {
 }
 
 /// A text leaf's settings, before it has a taffy node.
+/// How many replaced leaf contents a layout keeps to fill again.
+const SPARE_TEXTS: usize = 4096;
+
 struct LeafContent {
     content: Arc<InlineText>,
     wrap: bool,
@@ -224,8 +228,12 @@ impl Leaf {
     }
 
     /// Takes new content, dropping what was measured of the old.
-    fn set(&mut self, c: LeafContent) {
-        self.content = c.content;
+    /// Takes new content, keeping the old in `spare` to fill again.
+    fn set(&mut self, c: LeafContent, spare: &mut VecDeque<Arc<InlineText>>) {
+        let old = std::mem::replace(&mut self.content, c.content);
+        if spare.len() < SPARE_TEXTS {
+            spare.push_back(old);
+        }
         self.wrap = c.wrap;
         self.align = c.align;
         self.line_height = c.line_height;
@@ -308,6 +316,9 @@ struct Built {
     taffy: TaffyTree<Kind>,
     doc: taffy::NodeId,
     leaves: Vec<Leaf>,
+    /// Leaf contents that were replaced, oldest first, to fill again once the layouts that shared them are gone
+    /// (by the next pass).
+    spare: VecDeque<Arc<InlineText>>,
     /// By DOM node index.
     info: Vec<NodeInfo>,
     viewport: Viewport,
@@ -377,6 +388,7 @@ impl Built {
             taffy,
             doc,
             leaves: Vec::new(),
+            spare: VecDeque::new(),
             info: vec![NodeInfo::default(); tree.capacity()],
             viewport,
             root_font_size: styles.root_font_size,
@@ -472,7 +484,7 @@ impl Built {
             let leaf = &mut b.built.leaves[l as usize];
             // A leaf that's now only collapsible whitespace goes away: that's a new tree.
             let Some(content) = content else { return false };
-            leaf.set(content);
+            leaf.set(content, &mut b.built.spare);
             b.built.taffy.mark_dirty(node).expect("taffy node");
         }
         true
@@ -790,17 +802,30 @@ impl Builder<'_> {
                 self.inline(n, owner, &mut b);
             }
         }
-        let runs = b.finish();
+        // Copied into a spare content when there's one nothing else holds: the builder keeps its buffers for the
+        // next leaf.
+        let mut content = match self.built.spare.pop_front() {
+            Some(c) if Arc::strong_count(&c) == 1 && Arc::weak_count(&c) == 0 => c,
+            Some(c) => {
+                self.built.spare.push_front(c);
+                Arc::default()
+            }
+            None => Arc::default(),
+        };
+        let c = Arc::get_mut(&mut content).expect("not shared");
+        b.finish_into(&mut c.runs);
         let blank = b.text.trim_matches(' ').is_empty();
-        // Copies sized to fit: the builder keeps its buffers for the next leaf.
-        let content = (!blank).then(|| InlineText {
-            text: b.text.clone(),
-            runs,
-            run_styles: b.styles.clone(),
-            spans: b.spans.clone(),
-        });
+        c.text.clear();
+        c.text.push_str(&b.text);
+        c.run_styles.clear();
+        c.run_styles.extend_from_slice(&b.styles);
+        c.spans.clear();
+        c.spans.extend_from_slice(&b.spans);
         self.scratch = b;
-        let content = content?;
+        if blank {
+            self.built.spare.push_front(content);
+            return None;
+        }
         let choice = self.engine.choose(
             &style.font_family,
             style.font_weight,
@@ -808,7 +833,7 @@ impl Builder<'_> {
         );
         let font_line_height = self.engine.metrics(choice.font).2;
         Some(LeafContent {
-            content: Arc::new(content),
+            content,
             wrap: matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreWrap),
             align: match style.text_align {
                 TextAlign::Start | TextAlign::Left => sprig_text::TextAlign::Start,
@@ -956,12 +981,13 @@ impl InlineBuilder {
     }
 
     /// Ends the text (trailing spaces collapse away) and returns its runs.
-    fn finish(&mut self) -> Vec<TextRun> {
+    /// Ends the text and writes its runs into `runs`.
+    fn finish_into(&mut self, runs: &mut Vec<TextRun>) {
         while self.text.ends_with(' ') {
             self.text.pop();
         }
         let len = self.text.len();
-        let mut runs: Vec<TextRun> = Vec::with_capacity(self.starts.len());
+        runs.clear();
         for (k, &(start, style, size)) in self.starts.iter().enumerate() {
             let start = start.min(len);
             let end = self.starts.get(k + 1).map_or(len, |n| n.0.min(len));
@@ -977,7 +1003,6 @@ impl InlineBuilder {
         for s in &mut self.spans {
             s.range = s.range.start.min(len)..s.range.end.min(len);
         }
-        runs
     }
 }
 

@@ -8,7 +8,7 @@
 //! again at any width it fits in, aligned any way, reuses it without shaping. Only text that changed, or that
 //! actually wraps, is shaped again. [`TextEngine::trim`] forgets paragraphs that are no longer laid out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
@@ -186,6 +186,9 @@ pub struct TextEngine {
     builtin: usize,
     /// Shaped paragraphs, by a hash of their text, runs and line height.
     shaped: HashMap<u64, Shaped>,
+    /// Entries [`TextEngine::trim`] dropped, oldest first, kept to fill again: their buffers, and their
+    /// paragraphs once nothing else holds them (by the next pass, when the last layout is gone).
+    spare: VecDeque<Shaped>,
     /// Laying out's working memory: the distinct fonts of the runs, their spans, and the layout.
     ids: Vec<FontId>,
     spans: Vec<Span>,
@@ -196,9 +199,10 @@ pub struct TextEngine {
 const STACK_FONTS: usize = 8;
 
 /// A paragraph shaped once, kept for laying it out again.
+#[derive(Default)]
 struct Shaped {
-    text: Box<str>,
-    runs: Box<[TextRun]>,
+    text: String,
+    runs: Vec<TextRun>,
     line_height: Option<u32>,
     /// Laid out unwrapped and start-aligned. `None` if it has right-to-left lines, whose glyphs move with the
     /// box's width even when start-aligned: those are always laid out afresh.
@@ -231,6 +235,8 @@ fn shaped_key(text: &str, runs: &[TextRun], line_height: Option<u32>) -> u64 {
 
 /// How many wrapped layouts a paragraph keeps: layout measures at one width and places at another.
 const WRAPPED_KEPT: usize = 2;
+/// How many dropped entries the cache keeps to fill again.
+const SPARE_KEPT: usize = 4096;
 
 /// How far past a line's width the box may be and still hold it: rounding in the line breaker's sums.
 fn fit_slack(width: f32) -> f32 {
@@ -254,6 +260,7 @@ impl TextEngine {
             outlines: HashMap::new(),
             builtin: 0,
             shaped: HashMap::new(),
+            spare: VecDeque::new(),
             ids: Vec::new(),
             spans: Vec::new(),
             laid: Paragraphs::default(),
@@ -449,19 +456,26 @@ impl TextEngine {
                 align: TextAlign::Start,
                 line_height,
             };
-            let (p, rtl) = self.layout_uncached(text, runs, &params);
-            self.shaped.insert(
-                key,
-                Shaped {
-                    text: text.into(),
-                    runs: runs.into(),
-                    line_height: bits,
-                    unwrapped: (!rtl).then(|| Arc::new(p)),
-                    min_content: None,
-                    wrapped: Vec::new(),
-                    used: true,
-                },
-            );
+            let mut s = self.spare.pop_front().unwrap_or_default();
+            let mut p = match s.unwrapped.take() {
+                Some(p) if Arc::strong_count(&p) == 1 && Arc::weak_count(&p) == 0 => p,
+                _ => Arc::default(),
+            };
+            let rtl = self.layout_uncached_into(text, runs, &params, Arc::get_mut(&mut p).expect("not shared"));
+            s.text.clear();
+            s.text.push_str(text);
+            s.runs.clear();
+            s.runs.extend_from_slice(runs);
+            s.line_height = bits;
+            s.unwrapped = (!rtl).then_some(p);
+            s.min_content = None;
+            s.wrapped.clear();
+            s.used = true;
+            if let Some(old) = self.shaped.insert(key, s)
+                && self.spare.len() < SPARE_KEPT
+            {
+                self.spare.push_back(old);
+            }
         }
         let entry = self.shaped.get_mut(&key).expect("just made");
         entry.used = true;
@@ -471,11 +485,31 @@ impl TextEngine {
     /// Forgets the paragraphs not laid out (or measured) since the last call. A host that lays out every
     /// paragraph each pass calls this after one, so the cache holds what's on the page.
     pub fn trim(&mut self) {
-        self.shaped.retain(|_, s| std::mem::take(&mut s.used));
+        let spare = &mut self.spare;
+        self.shaped.retain(|_, s| {
+            let used = std::mem::take(&mut s.used);
+            if !used && spare.len() < SPARE_KEPT {
+                spare.push_back(std::mem::take(s));
+            }
+            used
+        });
     }
 
     /// Lays out with no cache, and says whether any line is right to left.
     fn layout_uncached(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> (Paragraph, bool) {
+        let mut p = Paragraph::default();
+        let rtl = self.layout_uncached_into(text, runs, params, &mut p);
+        (p, rtl)
+    }
+
+    /// [`TextEngine::layout_uncached`] into `out`, reusing its buffers.
+    fn layout_uncached_into(
+        &mut self,
+        text: &str,
+        runs: &[TextRun],
+        params: &ParagraphParams,
+        out: &mut Paragraph,
+    ) -> bool {
         // One font list per distinct font: the font, then the built-in as a fallback for characters it lacks.
         let (mut ids, mut spans) = (std::mem::take(&mut self.ids), std::mem::take(&mut self.spans));
         ids.clear();
@@ -540,43 +574,32 @@ impl TextEngine {
             paragraph::layout_into(&mut self.shaper, text, &spans, &lists, &style, has, &mut self.laid);
         }
         let laid = &self.laid;
-        let glyphs = laid
-            .glyphs
-            .iter()
-            .map(|g| Glyph {
-                font: if g.font == 0 { ids[g.fonts] } else { fallback },
-                glyph: g.glyph,
-                x: g.x,
-                y: g.y,
-                advance: g.advance,
-                size: g.size,
-                style: g.style,
-                cluster: g.cluster,
-            })
-            .collect();
-        let lines: Vec<Line> = laid
-            .lines
-            .iter()
-            .map(|l| Line {
-                range: l.range.clone(),
-                glyphs: l.glyphs.clone(),
-                x: l.x,
-                width: l.width,
-                top: l.top,
-                baseline: l.baseline,
-                height: l.height,
-            })
-            .collect();
-        let content_width = lines.iter().map(|l| l.width).fold(0.0, f32::max);
+        out.glyphs.clear();
+        out.glyphs.extend(laid.glyphs.iter().map(|g| Glyph {
+            font: if g.font == 0 { ids[g.fonts] } else { fallback },
+            glyph: g.glyph,
+            x: g.x,
+            y: g.y,
+            advance: g.advance,
+            size: g.size,
+            style: g.style,
+            cluster: g.cluster,
+        }));
+        out.lines.clear();
+        out.lines.extend(laid.lines.iter().map(|l| Line {
+            range: l.range.clone(),
+            glyphs: l.glyphs.clone(),
+            x: l.x,
+            width: l.width,
+            top: l.top,
+            baseline: l.baseline,
+            height: l.height,
+        }));
+        out.content_width = out.lines.iter().map(|l| l.width).fold(0.0, f32::max);
+        out.height = laid.height;
         let rtl = laid.lines.iter().any(|l| l.rtl);
         (self.ids, self.spans) = (ids, spans);
-        let p = Paragraph {
-            glyphs,
-            lines,
-            height: laid.height,
-            content_width,
-        };
-        (p, rtl)
+        rtl
     }
 
     /// The narrowest the text can be set without breaking inside a word: its widest word.
@@ -762,6 +785,34 @@ mod tests {
             1,
             "only the paragraph laid out since the last trim"
         );
+    }
+
+    #[test]
+    fn refilled_entries_match_fresh_ones() {
+        // Live numbers: each pass lays out new text and trims the last pass's, whose entries are filled again,
+        // with their paragraphs once nothing holds them.
+        let mut e = TextEngine::new();
+        let mut held = Vec::new();
+        for pass in 0..6 {
+            let mut now = Vec::new();
+            for k in 0..4 {
+                let text = format!("{}.{:02}", pass * 37 + k * 1000, (pass * 13 + k) % 100);
+                let runs = run(&mut e, &text, 13.0);
+                let (p, align) = e.layout_unaligned(&text, &runs, &unwrapped());
+                assert_eq!(align, TextAlign::Start);
+                assert_eq!(
+                    *p,
+                    TextEngine::new().layout_uncached(&text, &runs, &unwrapped()).0,
+                    "{text}"
+                );
+                now.push(p);
+            }
+            e.trim();
+            // The last pass's paragraphs are let go only now, as a layout is replaced after the next one.
+            held = now;
+        }
+        assert_eq!(held.len(), 4);
+        assert!(e.spare.len() <= SPARE_KEPT);
     }
 
     #[test]
