@@ -1,0 +1,19 @@
+[package]
+name = "sprig-bench"
+description = "Sprig against the UI libraries it means to beat, scene by scene"
+version = "0.0.0"
+edition = "2024"
+license = "MIT-0"
+publish = false
+
+# A workspace of its own, so the libraries compared against never become dependencies of Sprig's crates.
+[workspace]
+
+[dependencies]
+sprig-ui = { path = "../crates/sprig-ui" }
+sprig-wgpu = { path = "../crates/sprig-wgpu" }
+dear-imgui-rs = "0.23"
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+
+[profile.release]
+debug = "line-tables-only"

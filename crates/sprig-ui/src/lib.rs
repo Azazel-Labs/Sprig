@@ -330,6 +330,12 @@ impl Document {
         self.current.as_ref().map(|c| &c.0)
     }
 
+    /// The live frame with the text engine, for a renderer to draw the frame's display list (rasterizing new
+    /// glyphs with the engine) without copying it.
+    pub fn current_with_engine(&mut self) -> Option<(&Frame, &mut TextEngine)> {
+        Some((&self.current.as_ref()?.0, &mut self.engine))
+    }
+
     /// The first element with `id`.
     pub fn element_by_id(&self, id: &str) -> Option<NodeId> {
         let id = self.atoms.get(id)?;

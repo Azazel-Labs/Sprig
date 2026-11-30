@@ -353,6 +353,8 @@ pub struct Renderer {
     records: Vec<CmdRecord>,
     /// How many gradient stops the last full upload had: patches append, so they're bounded by it.
     prepared_stops: usize,
+    /// Bytes written to GPU buffers by the last prepare or patch.
+    uploaded: u64,
     /// The root target's size and the page pixel at its top-left corner, when set with
     /// [`Renderer::set_view`]; otherwise the target is the page's size, at the origin.
     view: Option<((u32, u32), (f32, f32))>,
@@ -499,6 +501,7 @@ impl Renderer {
             cpu_stops: Vec::new(),
             records: Vec::new(),
             prepared_stops: 0,
+            uploaded: 0,
             view: None,
         }
     }
@@ -554,6 +557,10 @@ impl Renderer {
         if rebind || self.bind0.is_none() {
             self.bind(device);
         }
+        self.uploaded = (size_of_val(instances.as_slice())
+            + size_of_val(clips.as_slice())
+            + size_of_val(stops.as_slice())
+            + globals.len()) as u64;
         self.passes = passes;
         self.canvas = list.canvas;
         self.prepared_stops = stops.len();
@@ -664,6 +671,7 @@ impl Renderer {
             }
         }
         let size = size_of::<Instance>() as u64;
+        self.uploaded = 0;
         for r in merged {
             let data = &self.cpu_instances[r.start as usize..r.end as usize];
             queue.write_buffer(
@@ -671,6 +679,10 @@ impl Renderer {
                 r.start as u64 * size,
                 bytemuck::cast_slice(data),
             );
+            self.uploaded += size_of_val(data) as u64;
+        }
+        if self.cpu_stops.len() > self.prepared_stops {
+            self.uploaded += size_of_val(self.cpu_stops.as_slice()) as u64;
         }
         if self.cpu_stops.len() > self.prepared_stops
             && self.stops.write(device, queue, bytemuck::cast_slice(&self.cpu_stops))
@@ -679,6 +691,12 @@ impl Renderer {
         }
         self.canvas = list.canvas;
         true
+    }
+
+    /// Bytes the last [`Renderer::prepare`] or [`Renderer::patch`] wrote to GPU buffers (not counting glyphs
+    /// added to the atlas).
+    pub fn uploaded(&self) -> u64 {
+        self.uploaded
     }
 
     /// Makes the bind group of the paint buffers and the atlas again, after a buffer was replaced.

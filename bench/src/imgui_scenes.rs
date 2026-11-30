@@ -1,0 +1,149 @@
+//! The scenes in Dear ImGui: the whole UI submitted every frame, as immediate mode does, and the frame's draw
+//! data generated (what its renderer would upload).
+
+use dear_imgui_rs::render::{DrawIdx, DrawVert};
+use dear_imgui_rs::{BackendFlags, Condition, Context, Ui, WindowFlags};
+
+use crate::scenes::{
+    BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, NARROW, NUMBER_COLUMNS, NUMBERS,
+    NUMBERS_HEIGHT, Scene, WIDTH, button_label, label, live_number, value,
+};
+use crate::{Frames, Stats, measure};
+
+fn context(size: [f32; 2]) -> Context {
+    let mut ctx = Context::create();
+    let _ = ctx.set_ini_filename(None::<String>);
+    let mut flags = ctx.io().backend_flags();
+    // More than 65,536 vertices in one list need draw commands with vertex offsets.
+    flags.insert(BackendFlags::RENDERER_HAS_VTX_OFFSET);
+    ctx.io_mut().set_backend_flags(flags);
+    ctx.io_mut().set_display_size(size);
+    ctx.io_mut().set_delta_time(1.0 / 60.0);
+    ctx.font_atlas()
+        .try_claim_legacy_renderer()
+        .expect("a backend-free context uses the legacy font atlas")
+        .build();
+    ctx
+}
+
+/// One frame: `content` in a window covering the display. Returns the bytes of vertices and indices.
+fn frame(ctx: &mut Context, size: [f32; 2], content: impl FnOnce(&Ui)) -> u64 {
+    ctx.io_mut().set_display_size(size);
+    let ui = ctx.frame();
+    ui.window("main")
+        .position([0.0, 0.0], Condition::Always)
+        .size(size, Condition::Always)
+        .flags(WindowFlags::NO_DECORATION | WindowFlags::NO_SAVED_SETTINGS)
+        .build(|| content(ui));
+    let rendered = ctx.render_legacy();
+    let data = rendered.draw_data();
+    (data.total_vtx_count() * size_of::<DrawVert>() + data.total_idx_count() * size_of::<DrawIdx>()) as u64
+}
+
+struct Dashboard {
+    labels: Vec<String>,
+    values: Vec<String>,
+}
+
+impl Dashboard {
+    fn new() -> Dashboard {
+        Dashboard {
+            labels: (0..CARDS).map(label).collect(),
+            values: (0..CARDS).map(value).collect(),
+        }
+    }
+
+    fn draw(&self, ui: &Ui) {
+        if let Some(_table) = ui.begin_table("cards", CARD_COLUMNS) {
+            for i in 0..CARDS {
+                ui.table_next_column();
+                let _id = ui.push_id(i);
+                ui.text(&self.labels[i]);
+                ui.text(&self.values[i]);
+                ui.button("Open");
+            }
+        }
+    }
+}
+
+pub fn run(scene: Scene, frames: Frames) -> Stats {
+    let dash = [WIDTH, DASHBOARD_HEIGHT];
+    match scene {
+        Scene::ColdStart => {
+            let d = Dashboard::new();
+            measure(frames, |_| {
+                let mut ctx = context(dash);
+                frame(&mut ctx, dash, |ui| d.draw(ui))
+            })
+        }
+        Scene::Idle => {
+            let d = Dashboard::new();
+            let mut ctx = context(dash);
+            measure(frames, |_| frame(&mut ctx, dash, |ui| d.draw(ui)))
+        }
+        Scene::Restyle => {
+            let d = Dashboard::new();
+            let mut ctx = context(dash);
+            measure(frames, |i| {
+                frame(&mut ctx, dash, |ui| {
+                    if i % 2 == 0 {
+                        ui.style_colors_dark();
+                    } else {
+                        ui.style_colors_light();
+                    }
+                    d.draw(ui);
+                })
+            })
+        }
+        Scene::Resize => {
+            let d = Dashboard::new();
+            let mut ctx = context(dash);
+            measure(frames, |i| {
+                let width = if i % 2 == 0 { NARROW } else { WIDTH };
+                frame(&mut ctx, [width, DASHBOARD_HEIGHT], |ui| d.draw(ui))
+            })
+        }
+        Scene::Hover => {
+            let size = [WIDTH, BUTTONS_HEIGHT];
+            let labels: Vec<String> = (0..BUTTONS).map(button_label).collect();
+            let mut ctx = context(size);
+            let mut centers = Vec::with_capacity(BUTTONS);
+            let buttons = |ui: &Ui, centers: Option<&mut Vec<[f32; 2]>>| {
+                let mut centers = centers;
+                if let Some(_table) = ui.begin_table("buttons", BUTTON_COLUMNS) {
+                    for l in &labels {
+                        ui.table_next_column();
+                        ui.button_with_size(l, [-f32::MIN_POSITIVE, 0.0]);
+                        if let Some(c) = centers.as_deref_mut() {
+                            let (a, b) = (ui.item_rect_min(), ui.item_rect_max());
+                            c.push([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+                        }
+                    }
+                }
+            };
+            // A frame to learn where the buttons are, and one for the layout to settle.
+            frame(&mut ctx, size, |ui| buttons(ui, None));
+            frame(&mut ctx, size, |ui| buttons(ui, Some(&mut centers)));
+            measure(frames, |i| {
+                ctx.io_mut().add_mouse_pos_event(centers[i % centers.len()]);
+                frame(&mut ctx, size, |ui| buttons(ui, None))
+            })
+        }
+        Scene::LiveNumbers => {
+            let size = [WIDTH, NUMBERS_HEIGHT];
+            let mut ctx = context(size);
+            let mut buf = String::new();
+            measure(frames, |i| {
+                frame(&mut ctx, size, |ui| {
+                    if let Some(_table) = ui.begin_table("numbers", NUMBER_COLUMNS) {
+                        for k in 0..NUMBERS {
+                            ui.table_next_column();
+                            live_number(k, i + 1, &mut buf);
+                            ui.text(&buf);
+                        }
+                    }
+                })
+            })
+        }
+    }
+}

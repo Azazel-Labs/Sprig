@@ -1,0 +1,36 @@
+# sprig-bench
+
+Sprig against the UI libraries it means to beat, scene by scene. The same UI is built in each, and each frame
+is timed on the CPU the way an app would run it:
+
+- **Sprig:** change the document, `Document::update`, then upload what changed with the GPU renderer
+  (`Renderer::patch` or `Renderer::prepare`). Without a GPU adapter the upload is left out, and the run says so.
+- **Dear ImGui** (through `dear-imgui-rs`): submit the whole UI and generate the frame's draw data.
+- **egui:** run the whole UI and tessellate its shapes into meshes.
+
+This is a workspace of its own, so these libraries never become dependencies of Sprig's crates.
+
+| Scene | What changes each frame |
+|---|---|
+| Idle | Nothing, on a dashboard of 1,500 cards (about 10,500 Sprig nodes). |
+| Hover | The pointer moves to the next of 1,000 buttons with hover styles. |
+| Live numbers | All 1,000 numbers of a table. |
+| Restyle | The dashboard switches between light and dark themes. |
+| Resize | The dashboard's window switches between 1,600 and 1,400 pixels wide. |
+| Cold start | Everything: from nothing to the dashboard's first frame. |
+
+For each, the table reports the median and 99th percentile CPU time per frame, heap allocations per frame, and
+the bytes the frame hands the GPU (vertices and indices, texture updates, or Sprig's instance records).
+
+## Running it
+
+Timings come from the [Bench workflow](../.github/workflows/bench.yml) on GitHub's runners. A developer
+machine's numbers say more about the machine than the code, so locally run it only to check that it works:
+
+```sh
+cargo run -- --smoke                 # a few frames of each scene: allocations and bytes, no timings
+cargo run --release -- --scene hover # one scene
+```
+
+GPU time per frame, and the animating and scrolling scenes from the design, come with the milestones that
+build them.

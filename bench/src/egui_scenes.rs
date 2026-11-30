@@ -1,0 +1,146 @@
+//! The scenes in egui: the whole UI run every frame, as immediate mode does, and its shapes tessellated into
+//! meshes (what its renderer would upload).
+
+use egui::epaint::Primitive;
+use egui::{Context, Event, Pos2, RawInput, Rect, Ui, Visuals, vec2};
+
+use crate::scenes::{
+    BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, NARROW, NUMBER_COLUMNS, NUMBERS,
+    NUMBERS_HEIGHT, Scene, WIDTH, button_label, label, live_number, value,
+};
+use crate::{Frames, Stats, measure};
+
+/// One frame of `content` on a screen of `size`, with `events`. Returns the bytes of vertices and indices.
+fn frame(ctx: &Context, size: (f32, f32), events: Vec<Event>, content: impl FnMut(&mut Ui)) -> u64 {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(size.0, size.1))),
+        events,
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, content);
+    // Texture changes (the font atlas as glyphs are added) would be uploaded too.
+    let textures: usize = out
+        .textures_delta
+        .set
+        .values()
+        .flatten()
+        .map(|d| d.image.size()[0] * d.image.size()[1] * d.image.bytes_per_pixel())
+        .sum();
+    out.textures_delta.clear();
+    let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
+    let meshes: usize = primitives
+        .iter()
+        .map(|p| match &p.primitive {
+            Primitive::Mesh(m) => size_of_val(m.vertices.as_slice()) + size_of_val(m.indices.as_slice()),
+            Primitive::Callback(_) => 0,
+        })
+        .sum();
+    (textures + meshes) as u64
+}
+
+struct Dashboard {
+    labels: Vec<String>,
+    values: Vec<String>,
+}
+
+impl Dashboard {
+    fn new() -> Dashboard {
+        Dashboard {
+            labels: (0..CARDS).map(label).collect(),
+            values: (0..CARDS).map(value).collect(),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        egui::Grid::new("cards").num_columns(CARD_COLUMNS).show(ui, |ui| {
+            for i in 0..CARDS {
+                ui.vertical(|ui| {
+                    ui.label(self.labels[i].as_str());
+                    ui.label(self.values[i].as_str());
+                    ui.push_id(i, |ui| ui.button("Open"));
+                });
+                if (i + 1) % CARD_COLUMNS == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+    }
+}
+
+pub fn run(scene: Scene, frames: Frames) -> Stats {
+    let dash = (WIDTH, DASHBOARD_HEIGHT);
+    match scene {
+        Scene::ColdStart => {
+            let d = Dashboard::new();
+            measure(frames, |_| {
+                let ctx = Context::default();
+                frame(&ctx, dash, Vec::new(), |ui| d.draw(ui))
+            })
+        }
+        Scene::Idle => {
+            let d = Dashboard::new();
+            let ctx = Context::default();
+            measure(frames, |_| frame(&ctx, dash, Vec::new(), |ui| d.draw(ui)))
+        }
+        Scene::Restyle => {
+            let d = Dashboard::new();
+            let ctx = Context::default();
+            measure(frames, |i| {
+                ctx.set_visuals(if i % 2 == 0 { Visuals::dark() } else { Visuals::light() });
+                frame(&ctx, dash, Vec::new(), |ui| d.draw(ui))
+            })
+        }
+        Scene::Resize => {
+            let d = Dashboard::new();
+            let ctx = Context::default();
+            measure(frames, |i| {
+                let width = if i % 2 == 0 { NARROW } else { WIDTH };
+                frame(&ctx, (width, DASHBOARD_HEIGHT), Vec::new(), |ui| d.draw(ui))
+            })
+        }
+        Scene::Hover => {
+            let size = (WIDTH, BUTTONS_HEIGHT);
+            let labels: Vec<String> = (0..BUTTONS).map(button_label).collect();
+            let ctx = Context::default();
+            let mut centers: Vec<Pos2> = Vec::with_capacity(BUTTONS);
+            let buttons = |ui: &mut Ui, mut centers: Option<&mut Vec<Pos2>>| {
+                egui::Grid::new("buttons").num_columns(BUTTON_COLUMNS).show(ui, |ui| {
+                    for (i, l) in labels.iter().enumerate() {
+                        let r = ui.button(l.as_str());
+                        if let Some(c) = centers.as_deref_mut() {
+                            c.push(r.rect.center());
+                        }
+                        if (i + 1) % BUTTON_COLUMNS == 0 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            };
+            // A frame for the grid to size itself, and one to learn where the buttons are.
+            frame(&ctx, size, Vec::new(), |ui| buttons(ui, None));
+            frame(&ctx, size, Vec::new(), |ui| buttons(ui, Some(&mut centers)));
+            measure(frames, |i| {
+                let at = centers[i % centers.len()];
+                frame(&ctx, size, vec![Event::PointerMoved(at)], |ui| buttons(ui, None))
+            })
+        }
+        Scene::LiveNumbers => {
+            let size = (WIDTH, NUMBERS_HEIGHT);
+            let ctx = Context::default();
+            let mut buf = String::new();
+            measure(frames, |i| {
+                frame(&ctx, size, Vec::new(), |ui| {
+                    egui::Grid::new("numbers").num_columns(NUMBER_COLUMNS).show(ui, |ui| {
+                        for k in 0..NUMBERS {
+                            live_number(k, i + 1, &mut buf);
+                            ui.label(buf.as_str());
+                            if (k + 1) % NUMBER_COLUMNS == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                })
+            })
+        }
+    }
+}

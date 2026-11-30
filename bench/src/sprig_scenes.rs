@@ -1,0 +1,165 @@
+//! The scenes in Sprig, the way a host runs them: change the document, update, upload what changed.
+
+use sprig_ui::{Damage, Document, NodeId, Viewport};
+use sprig_wgpu::{Renderer, wgpu};
+
+use crate::scenes::{
+    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, NARROW, NUMBERS_HEIGHT, Scene, WIDTH, buttons_html, dashboard_html, live_number,
+    numbers_html,
+};
+use crate::{Frames, Stats, measure};
+
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+}
+
+impl Gpu {
+    fn renderer(&self) -> Renderer {
+        Renderer::new(&self.device, wgpu::TextureFormat::Rgba8Unorm)
+    }
+}
+
+pub struct Sprig {
+    gpu: Option<Gpu>,
+}
+
+fn viewport(width: f32, height: f32) -> Viewport {
+    Viewport {
+        width,
+        height,
+        auto_height: true,
+    }
+}
+
+/// Uploads what an update changed, if there's a GPU, and returns the bytes written.
+fn upload(gpu: &mut Option<Gpu>, doc: &mut Document, damage: Damage) -> u64 {
+    let Some(g) = gpu else { return 0 };
+    let Some((frame, engine)) = doc.current_with_engine() else {
+        return 0;
+    };
+    match damage {
+        Damage::None => return 0,
+        Damage::Paint(ranges) => {
+            g.renderer
+                .patch(&g.device, &g.queue, &frame.display_list, &ranges, engine);
+        }
+        Damage::Full => g.renderer.prepare(&g.device, &g.queue, &frame.display_list, engine),
+    }
+    g.renderer.uploaded()
+}
+
+/// The elements of a document whose selector starts with `tag`.
+fn elements(doc: &Document, tag: &str) -> Vec<NodeId> {
+    doc.tree()
+        .descendants(doc.tree().root())
+        .filter(|&n| doc.tree().element(n).is_some() && doc.selector(n).split(['.', '#']).next() == Some(tag))
+        .collect()
+}
+
+impl Sprig {
+    pub fn new(gpu: Option<(wgpu::Device, wgpu::Queue)>) -> Sprig {
+        Sprig {
+            gpu: gpu.map(|(device, queue)| {
+                let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+                Gpu {
+                    device,
+                    queue,
+                    renderer,
+                }
+            }),
+        }
+    }
+
+    pub fn run(&mut self, scene: Scene, frames: Frames) -> Stats {
+        let gpu = &mut self.gpu;
+        match scene {
+            Scene::ColdStart => {
+                // A new renderer for every start, so glyphs are rasterized again, made beforehand: compiling
+                // shaders is the GPU backend's cost, which the other libraries' numbers don't include either.
+                let html = dashboard_html();
+                let mut fresh: Vec<Renderer> = gpu
+                    .as_ref()
+                    .map(|g| (0..frames.warmup + frames.timed).map(|_| g.renderer()).collect())
+                    .unwrap_or_default();
+                measure(frames, |_| {
+                    let mut doc = Document::from_html("dashboard.html", &html);
+                    let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                    if let (Some(g), Some(r)) = (gpu.as_mut(), fresh.pop()) {
+                        g.renderer = r;
+                    }
+                    upload(gpu, &mut doc, damage)
+                })
+            }
+            Scene::Idle => {
+                let mut doc = Document::from_html("dashboard.html", &dashboard_html());
+                let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                upload(gpu, &mut doc, damage);
+                measure(frames, |_| {
+                    let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                    upload(gpu, &mut doc, damage)
+                })
+            }
+            Scene::Hover => {
+                let mut doc = Document::from_html("buttons.html", &buttons_html());
+                let damage = doc.update(viewport(WIDTH, BUTTONS_HEIGHT));
+                upload(gpu, &mut doc, damage);
+                let frame = doc.current().expect("a frame");
+                let centers: Vec<(f32, f32)> = elements(&doc, "button")
+                    .into_iter()
+                    .filter_map(|n| frame.layout.box_of(n))
+                    .map(|b| (b.rect.x + b.rect.w / 2.0, b.rect.y + b.rect.h / 2.0))
+                    .collect();
+                let mut hovered = None;
+                measure(frames, |i| {
+                    let (x, y) = centers[i % centers.len()];
+                    let target = doc.hit_test(x, y);
+                    doc.set_hovered(hovered, target);
+                    hovered = target;
+                    let damage = doc.update(viewport(WIDTH, BUTTONS_HEIGHT));
+                    upload(gpu, &mut doc, damage)
+                })
+            }
+            Scene::LiveNumbers => {
+                let mut doc = Document::from_html("numbers.html", &numbers_html());
+                let damage = doc.update(viewport(WIDTH, NUMBERS_HEIGHT));
+                upload(gpu, &mut doc, damage);
+                let texts: Vec<NodeId> = elements(&doc, "span")
+                    .into_iter()
+                    .filter_map(|n| doc.tree().children(n).next())
+                    .collect();
+                let mut buf = String::new();
+                measure(frames, |i| {
+                    for (k, &t) in texts.iter().enumerate() {
+                        live_number(k, i + 1, &mut buf);
+                        doc.set_text(t, &buf);
+                    }
+                    let damage = doc.update(viewport(WIDTH, NUMBERS_HEIGHT));
+                    upload(gpu, &mut doc, damage)
+                })
+            }
+            Scene::Restyle => {
+                let mut doc = Document::from_html("dashboard.html", &dashboard_html());
+                let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                upload(gpu, &mut doc, damage);
+                let html = elements(&doc, "html")[0];
+                measure(frames, |i| {
+                    doc.set_class(html, "dark", i % 2 == 0);
+                    let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                    upload(gpu, &mut doc, damage)
+                })
+            }
+            Scene::Resize => {
+                let mut doc = Document::from_html("dashboard.html", &dashboard_html());
+                let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                upload(gpu, &mut doc, damage);
+                measure(frames, |i| {
+                    let width = if i % 2 == 0 { NARROW } else { WIDTH };
+                    let damage = doc.update(viewport(width, DASHBOARD_HEIGHT));
+                    upload(gpu, &mut doc, damage)
+                })
+            }
+        }
+    }
+}

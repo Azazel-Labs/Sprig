@@ -1,0 +1,56 @@
+name: Bench
+
+# Sprig against Dear ImGui and egui, scene by scene (bench/). Timings come from these runners only: never from a
+# developer machine. The table goes in the run's summary, and the JSON is kept as an artifact.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bench
+      # No GPU on the runner: lavapipe stands in, so Sprig's frames include its upload.
+      - name: Install lavapipe
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: Check the bench code
+        working-directory: bench
+        run: |
+          cargo fmt --check
+          cargo clippy --locked -- -D warnings
+      - name: Run every scene
+        working-directory: bench
+        run: |
+          cargo run --release --locked -- --json "$RUNNER_TEMP/bench.json" | tee "$RUNNER_TEMP/bench.md"
+          {
+            echo "## Sprig against Dear ImGui and egui"
+            echo
+            echo "CPU time per frame on a GitHub runner; bytes are what the frame hands the GPU."
+            echo
+            cat "$RUNNER_TEMP/bench.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench
+          path: ${{ runner.temp }}/bench.json

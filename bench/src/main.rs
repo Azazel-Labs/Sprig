@@ -1,0 +1,194 @@
+//! Sprig against Dear ImGui and egui, scene by scene: the same UI built in each, timed frame by frame on the CPU.
+//!
+//! ```text
+//! cargo run --release                  # every scene, a markdown table on stdout
+//! cargo run --release -- --json out.json
+//! cargo run --release -- --scene hover # one scene
+//! cargo run --release -- --smoke       # a few frames of each, to check they run; no timings
+//! ```
+//!
+//! Timings belong to CI runners: a developer machine's numbers say more about the machine than the code.
+
+mod egui_scenes;
+mod imgui_scenes;
+mod scenes;
+mod sprig_scenes;
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use scenes::{Library, SCENES, Scene};
+
+/// Counts heap allocations, to report them per frame.
+struct Counting;
+
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+// SAFETY: forwards to the system allocator unchanged.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Counting = Counting;
+
+/// How many frames to run.
+#[derive(Clone, Copy, Debug)]
+pub struct Frames {
+    pub warmup: usize,
+    pub timed: usize,
+}
+
+/// One library's result in one scene.
+#[derive(Clone, Copy, Debug)]
+pub struct Stats {
+    pub median_us: f64,
+    pub p99_us: f64,
+    pub allocations: f64,
+    /// Bytes of geometry the frame produced for the GPU: vertices and indices, or what Sprig uploaded.
+    pub bytes: f64,
+}
+
+/// Runs `frame` for `frames` and summarizes it. `frame` gets the frame number and returns the bytes it produced.
+pub fn measure(frames: Frames, mut frame: impl FnMut(usize) -> u64) -> Stats {
+    for i in 0..frames.warmup {
+        frame(i);
+    }
+    let mut times = Vec::with_capacity(frames.timed);
+    let mut bytes = 0u64;
+    let allocations = ALLOCATIONS.load(Ordering::Relaxed);
+    for i in 0..frames.timed {
+        let start = Instant::now();
+        bytes += frame(frames.warmup + i);
+        times.push(start.elapsed().as_secs_f64() * 1e6);
+    }
+    let allocations = ALLOCATIONS.load(Ordering::Relaxed) - allocations;
+    times.sort_by(f64::total_cmp);
+    let n = times.len().max(1);
+    Stats {
+        median_us: times.get(n / 2).copied().unwrap_or(0.0),
+        p99_us: times.get((n * 99 / 100).min(n - 1)).copied().unwrap_or(0.0),
+        allocations: allocations as f64 / n as f64,
+        bytes: bytes as f64 / n as f64,
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let smoke = args.iter().any(|a| a == "--smoke");
+    let json = args
+        .iter()
+        .position(|a| a == "--json")
+        .and_then(|i| args.get(i + 1).cloned());
+    let only = args
+        .iter()
+        .position(|a| a == "--scene")
+        .and_then(|i| args.get(i + 1).cloned());
+
+    let gpu = sprig_wgpu::headless_device();
+    eprintln!(
+        "Sprig's frames {} its GPU upload",
+        if gpu.is_some() {
+            "include"
+        } else {
+            "don't include (no GPU adapter)"
+        }
+    );
+    let mut sprig = sprig_scenes::Sprig::new(gpu);
+
+    let mut results: Vec<(Scene, Library, Stats)> = Vec::new();
+    for &scene in SCENES {
+        if only.as_deref().is_some_and(|o| o != scene.key()) {
+            continue;
+        }
+        let frames = if smoke {
+            Frames { warmup: 1, timed: 3 }
+        } else {
+            scene.frames()
+        };
+        for library in Library::ALL {
+            let stats = match library {
+                Library::Sprig => sprig.run(scene, frames),
+                Library::DearImGui => imgui_scenes::run(scene, frames),
+                Library::Egui => egui_scenes::run(scene, frames),
+            };
+            eprintln!("{} / {}: done", scene.title(), library.title());
+            results.push((scene, library, stats));
+        }
+    }
+
+    if smoke {
+        // Allocations and bytes depend on the code, not the machine, so they're worth a look here.
+        println!("| Scene | Library | Allocations | Bytes |\n|---|---|--:|--:|");
+        for (scene, library, s) in &results {
+            println!(
+                "| {} | {} | {:.0} | {:.0} |",
+                scene.title(),
+                library.title(),
+                s.allocations,
+                s.bytes
+            );
+        }
+        return;
+    }
+    print!("{}", table(&results));
+    if let Some(path) = json {
+        std::fs::write(&path, to_json(&results)).expect("the JSON file is written");
+    }
+}
+
+/// Results as a markdown table: one row per scene and library.
+fn table(results: &[(Scene, Library, Stats)]) -> String {
+    let mut out =
+        String::from("| Scene | Library | Median µs | p99 µs | Allocations | Bytes |\n|---|---|--:|--:|--:|--:|\n");
+    for (scene, library, s) in results {
+        let _ = writeln!(
+            out,
+            "| {} | {} | {:.1} | {:.1} | {:.0} | {:.0} |",
+            scene.title(),
+            library.title(),
+            s.median_us,
+            s.p99_us,
+            s.allocations,
+            s.bytes
+        );
+    }
+    out
+}
+
+fn to_json(results: &[(Scene, Library, Stats)]) -> String {
+    let rows: Vec<String> = results
+        .iter()
+        .map(|(scene, library, s)| {
+            format!(
+                "{{\"scene\":\"{}\",\"library\":\"{}\",\"median_us\":{:.3},\"p99_us\":{:.3},\"allocations\":{:.1},\"bytes\":{:.0}}}",
+                scene.key(),
+                library.key(),
+                s.median_us,
+                s.p99_us,
+                s.allocations,
+                s.bytes
+            )
+        })
+        .collect();
+    format!("[\n  {}\n]\n", rows.join(",\n  "))
+}
