@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sprig_ui::{Document, Image, Viewport};
+use sprig_ui::{Damage, Document, Image, Viewport};
 use sprig_wgpu::{Renderer, headless_device, wgpu};
 
 /// Channel differences up to this are rounding: the GPU blends in 8 bits per draw, the CPU in `f32`.
@@ -46,6 +46,10 @@ fn compare(name: &str, doc: &mut Document, gpu: &mut Gpu, viewport: Viewport, sc
     let gpu_image = gpu
         .renderer
         .render_image(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    check(name, &cpu, &gpu_image, scale);
+}
+
+fn check(name: &str, cpu: &Image, gpu_image: &Image, scale: f32) {
     assert_eq!(
         (cpu.width, cpu.height),
         (gpu_image.width, gpu_image.height),
@@ -171,6 +175,66 @@ body { margin: 0; padding: 16px; background: #f4f1ea; font-family: inter; displa
 <div class="tile tiny">Tiny text at nine pixels, which is hard to keep crisp.</div>
 <div class="tile">Plain</div>
 </body></html>"#;
+
+/// Patching instances after a paint-only update draws what drawing the whole list again would.
+#[test]
+fn patched_frames_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let html = r#"<html><head><style>
+        body { margin: 0; font-size: 14px; background: white }
+        .card { margin: 8px; padding: 12px; background: #eee; border: 2px solid #ccc; border-radius: 6px;
+                box-shadow: 0 2px 6px rgba(0,0,0,0.25) }
+        .card:hover { background: linear-gradient(90deg, #ddf, #fdd); border-color: #88f;
+                      box-shadow: 0 4px 12px rgba(0,0,40,0.35) }
+        .fade { opacity: 0.8 }
+        .fade:hover { opacity: 0.4; box-shadow: 0 2px 6px rgba(0,0,0,0.25) }
+        .dark .title { color: #a0a }
+    </style></head><body>
+        <div class="card" id="a"><p class="title">Hover me</p></div>
+        <div class="card fade" id="b"><p>Faded <b>card</b></p></div>
+    </body></html>"#;
+    let mut doc = Document::from_html("patch.html", html);
+    let viewport = Viewport {
+        width: 320.0,
+        height: 240.0,
+        auto_height: false,
+    };
+    let scale = 1.5;
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let mut list = doc.current().unwrap().display_list.scaled(scale);
+    gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    let a = doc.element_by_id("a").unwrap();
+    let b = doc.element_by_id("b").unwrap();
+    let steps: [(&str, Box<dyn Fn(&mut Document)>); 4] = [
+        ("hover-a", Box::new(move |d| d.set_hovered(None, Some(a)))),
+        ("hover-b", Box::new(move |d| d.set_hovered(Some(a), Some(b)))),
+        ("dark", Box::new(move |d| _ = d.set_class(a, "dark", true))),
+        ("leave", Box::new(move |d| d.set_hovered(Some(b), None))),
+    ];
+    for (name, change) in steps {
+        change(&mut doc);
+        let Damage::Paint(ranges) = doc.update(viewport) else {
+            panic!("{name}: expected a paint-only update")
+        };
+        let frame = doc.current().unwrap();
+        for r in &ranges {
+            for i in r.clone() {
+                list.cmds[i] = frame.display_list.cmds[i].scaled(scale);
+            }
+        }
+        list.canvas = frame.display_list.canvas;
+        assert!(
+            gpu.renderer
+                .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),
+            "{name}: patched"
+        );
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, scale);
+        check(&format!("patch-{name}"), &cpu, &gpu_image, scale);
+    }
+}
 
 #[test]
 fn every_item_kind_matches_the_cpu_reference() {

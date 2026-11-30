@@ -7,7 +7,8 @@
 //! content and composite back.
 //!
 //! Upload happens in [`Renderer::prepare`], which a host calls only when the display list changed; drawing an
-//! unchanged frame again is [`Renderer::render`] alone.
+//! unchanged frame again is [`Renderer::render`] alone. When only some commands changed in place (a hover, a
+//! color), [`Renderer::patch`] rewrites just their instances.
 //!
 //! The target must be a non-sRGB format (`Rgba8Unorm`, `Bgra8Unorm`): Sprig blends in sRGB, as browsers do, and
 //! an sRGB target would convert its colors.
@@ -95,6 +96,18 @@ fn rect4(r: &RRect) -> [f32; 4] {
 
 /// x0, y0, x1, y1.
 type Bounds = [f32; 4];
+
+/// Where one display-list command's instances went, so [`Renderer::patch`] can rewrite them.
+#[derive(Clone, Copy, Debug, Default)]
+struct CmdRecord {
+    /// Its first instance, and how many (a `PushLayer`'s is its layer's composite, if it drew).
+    first: u32,
+    count: u32,
+    /// The clip it was drawn in.
+    clip: u32,
+    /// The pass it was drawn in.
+    pass: u32,
+}
 
 const EVERYWHERE: Bounds = [-1e9, -1e9, 1e9, 1e9];
 
@@ -333,6 +346,13 @@ pub struct Renderer {
     pool: Vec<PoolTexture>,
     passes: Vec<Pass>,
     canvas: Color,
+    /// What was uploaded last, kept to patch.
+    cpu_instances: Vec<Instance>,
+    cpu_clips: Vec<ClipRecord>,
+    cpu_stops: Vec<StopRecord>,
+    records: Vec<CmdRecord>,
+    /// How many gradient stops the last full upload had: patches append, so they're bounded by it.
+    prepared_stops: usize,
     /// The root target's size and the page pixel at its top-left corner, when set with
     /// [`Renderer::set_view`]; otherwise the target is the page's size, at the origin.
     view: Option<((u32, u32), (f32, f32))>,
@@ -474,6 +494,11 @@ impl Renderer {
             pool: Vec::new(),
             passes: Vec::new(),
             canvas: Color::WHITE,
+            cpu_instances: Vec::new(),
+            cpu_clips: Vec::new(),
+            cpu_stops: Vec::new(),
+            records: Vec::new(),
+            prepared_stops: 0,
             view: None,
         }
     }
@@ -493,6 +518,7 @@ impl Renderer {
             clips,
             stops,
             mut passes,
+            records,
             ..
         } = built;
 
@@ -526,6 +552,138 @@ impl Renderer {
         rebind |= self.stops.write(device, queue, bytemuck::cast_slice(&stops));
         rebind |= self.globals.write(device, queue, &globals);
         if rebind || self.bind0.is_none() {
+            self.bind(device);
+        }
+        self.passes = passes;
+        self.canvas = list.canvas;
+        self.prepared_stops = stops.len();
+        self.cpu_instances = instances;
+        self.cpu_clips = clips;
+        self.cpu_stops = stops;
+        self.records = records;
+    }
+
+    /// Updates the commands in `ranges` (indices into `list.cmds`) after they changed in place, with the list's
+    /// length and every other command the same: the display list [`Renderer::prepare`] last uploaded, patched.
+    /// Only their instances are rewritten. A change that can't be patched (one that adds or removes instances,
+    /// or draws outside its layer's texture) falls back to [`Renderer::prepare`]; returns whether it patched.
+    pub fn patch(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &DisplayList,
+        ranges: &[Range<usize>],
+        engine: &mut TextEngine,
+    ) -> bool {
+        let patched = self.try_patch(device, queue, list, ranges, engine);
+        if !patched {
+            self.prepare(device, queue, list, engine);
+        }
+        patched
+    }
+
+    fn try_patch(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &DisplayList,
+        ranges: &[Range<usize>],
+        engine: &mut TextEngine,
+    ) -> bool {
+        if self.bind0.is_none() || self.records.len() != list.cmds.len() {
+            return false;
+        }
+        let mut b = Build {
+            instances: Vec::new(),
+            clips: std::mem::take(&mut self.cpu_clips),
+            stops: std::mem::take(&mut self.cpu_stops),
+            passes: Vec::new(),
+            open: Vec::new(),
+            clip: 0,
+            full: false,
+            records: Vec::new(),
+            scratch: Some(Vec::new()),
+        };
+        let mut writes: Vec<Range<u32>> = Vec::new();
+        let mut ok = true;
+        'cmds: for i in ranges.iter().flat_map(|r| r.clone()) {
+            let (Some(cmd), Some(&rec)) = (list.cmds.get(i), self.records.get(i)) else {
+                ok = false;
+                break;
+            };
+            match cmd {
+                Cmd::PushLayer { opacity } => {
+                    if rec.count == 1 {
+                        self.cpu_instances[rec.first as usize].param = *opacity;
+                        writes.push(rec.first..rec.first + 1);
+                    }
+                    continue;
+                }
+                Cmd::PushClip(_) | Cmd::PopClip | Cmd::PopLayer => {
+                    ok = false;
+                    break;
+                }
+                _ => {}
+            }
+            b.clip = rec.clip;
+            b.cmd(cmd, &mut self.atlas, queue, engine);
+            let scratch = b.scratch.as_mut().expect("patching");
+            if b.full || scratch.len() != rec.count as usize {
+                ok = false;
+                break;
+            }
+            if rec.pass > 0 {
+                let [x0, y0, x1, y1] = self.passes[rec.pass as usize].bounds.map(|v| v as f32);
+                for (_, v) in scratch.iter() {
+                    if v[0] < x0 || v[1] < y0 || v[2] > x1 || v[3] > y1 {
+                        ok = false;
+                        break 'cmds;
+                    }
+                }
+            }
+            let at = rec.first as usize;
+            for (k, (inst, _)) in scratch.drain(..).enumerate() {
+                self.cpu_instances[at + k] = inst;
+            }
+            if rec.count > 0 {
+                writes.push(rec.first..rec.first + rec.count);
+            }
+        }
+        self.cpu_clips = b.clips;
+        self.cpu_stops = b.stops;
+        // Each patched gradient appends its stops; past a bound, a full upload compacts them.
+        if !ok || self.cpu_stops.len() > 2 * self.prepared_stops + 256 {
+            return false;
+        }
+        writes.sort_unstable_by_key(|r| r.start);
+        let mut merged: Vec<Range<u32>> = Vec::new();
+        for w in writes {
+            match merged.last_mut() {
+                Some(m) if m.end >= w.start => m.end = m.end.max(w.end),
+                _ => merged.push(w),
+            }
+        }
+        let size = size_of::<Instance>() as u64;
+        for r in merged {
+            let data = &self.cpu_instances[r.start as usize..r.end as usize];
+            queue.write_buffer(
+                &self.instances.buffer,
+                r.start as u64 * size,
+                bytemuck::cast_slice(data),
+            );
+        }
+        if self.cpu_stops.len() > self.prepared_stops
+            && self.stops.write(device, queue, bytemuck::cast_slice(&self.cpu_stops))
+        {
+            self.bind(device);
+        }
+        self.canvas = list.canvas;
+        true
+    }
+
+    /// Makes the bind group of the paint buffers and the atlas again, after a buffer was replaced.
+    fn bind(&mut self, device: &wgpu::Device) {
+        {
             self.bind0 = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("sprig paint"),
                 layout: &self.layout0,
@@ -553,8 +711,6 @@ impl Renderer {
                 ],
             }));
         }
-        self.passes = passes;
-        self.canvas = list.canvas;
     }
 
     /// Sets the size of the target [`Renderer::render`] draws into and the page pixel at its top-left corner.
@@ -688,8 +844,17 @@ impl Renderer {
         list: &DisplayList,
         engine: &mut TextEngine,
     ) -> Image {
-        let w = list.size.0.ceil().max(1.0) as u32;
-        let h = list.size.1.ceil().max(1.0) as u32;
+        let saved = self.view.take();
+        self.prepare(device, queue, list, engine);
+        self.view = saved;
+        let size = (list.size.0.ceil().max(1.0) as u32, list.size.1.ceil().max(1.0) as u32);
+        self.capture(device, queue, size)
+    }
+
+    /// Renders what was last prepared or patched into a new RGBA8 image of `size`, from the page's top left
+    /// unless [`Renderer::set_view`] moved it. The renderer must have been made for `Rgba8Unorm`.
+    pub fn capture(&self, device: &wgpu::Device, queue: &wgpu::Queue, size: (u32, u32)) -> Image {
+        let (w, h) = (size.0.max(1), size.1.max(1));
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sprig image"),
             size: wgpu::Extent3d {
@@ -705,9 +870,6 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let saved = self.view.take();
-        self.prepare(device, queue, list, engine);
-        self.view = saved;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.render(&mut encoder, &view);
         let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -774,10 +936,15 @@ struct Build {
     clips: Vec<ClipRecord>,
     stops: Vec<StopRecord>,
     passes: Vec<Pass>,
-    /// The open passes, innermost last, with each one's opacity and the union of what it drew.
-    open: Vec<(usize, f32, Bounds)>,
+    /// The open passes, innermost last, with each one's opacity, the union of what it drew, and the command
+    /// that opened it.
+    open: Vec<(usize, f32, Bounds, usize)>,
     clip: u32,
     full: bool,
+    /// Parallel to the display list's commands.
+    records: Vec<CmdRecord>,
+    /// When patching: where instances go instead, with their visible bounds, and nothing else is recorded.
+    scratch: Option<Vec<(Instance, Bounds)>>,
 }
 
 impl Build {
@@ -800,12 +967,28 @@ impl Build {
                 texture: None,
                 composited: true,
             }],
-            open: vec![(0, 1.0, [0.0; 4])],
+            open: vec![(0, 1.0, [0.0; 4], 0)],
             clip: 0,
             full: false,
+            records: Vec::with_capacity(list.cmds.len()),
+            scratch: None,
         };
         for cmd in &list.cmds {
+            let first = b.instances.len() as u32;
+            let clip = b.clip;
+            let pass = b.open.last().expect("the root pass is open").0 as u32;
             b.cmd(cmd, atlas, queue, engine);
+            // A `PopLayer`'s composite belongs to its `PushLayer` (see `pop_layer`).
+            let count = match cmd {
+                Cmd::PopLayer | Cmd::PushLayer { .. } => 0,
+                _ => b.instances.len() as u32 - first,
+            };
+            b.records.push(CmdRecord {
+                first,
+                count,
+                clip,
+                pass,
+            });
         }
         while b.open.len() > 1 {
             b.pop_layer();
@@ -824,9 +1007,13 @@ impl Build {
             return;
         }
         inst.clip = self.clip;
+        if let Some(scratch) = &mut self.scratch {
+            scratch.push((inst, visible));
+            return;
+        }
         let index = self.instances.len() as u32;
         self.instances.push(inst);
-        let (pass, _, drawn) = self.open.last_mut().expect("the root pass is open");
+        let (pass, _, drawn, _) = self.open.last_mut().expect("the root pass is open");
         *drawn = if is_empty(*drawn) {
             visible
         } else {
@@ -1004,7 +1191,7 @@ impl Build {
                     texture: None,
                     composited: false,
                 });
-                self.open.push((index, *opacity, [0.0; 4]));
+                self.open.push((index, *opacity, [0.0; 4], self.records.len()));
             }
             Cmd::PopLayer => {
                 if self.open.len() > 1 {
@@ -1016,7 +1203,7 @@ impl Build {
 
     /// Closes the innermost layer and composites it into its parent.
     fn pop_layer(&mut self) {
-        let (index, opacity, drawn) = self.open.pop().expect("a layer is open");
+        let (index, opacity, drawn, cmd) = self.open.pop().expect("a layer is open");
         if is_empty(drawn) {
             return;
         }
@@ -1060,6 +1247,10 @@ impl Build {
             _ => return,
         }
         items.push(PassItem::Layer(index, instance));
+        if let Some(r) = self.records.get_mut(cmd) {
+            r.first = instance;
+            r.count = 1;
+        }
     }
 }
 
