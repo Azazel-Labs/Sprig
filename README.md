@@ -64,6 +64,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   `position: relative | absolute`, `overflow`.
 - **Paint:** colors (hex, `rgb()`, `hsl()`, named), `linear-gradient()` and `radial-gradient()`, borders per side
   (solid, dashed), radii per corner, outer and inset `box-shadow`, `opacity`, `visibility`.
+- **Transforms:** `transform` with `translate`, `scale`, `rotate`, `skew` (and their X and Y forms) and `matrix()`,
+  and `transform-origin`. Edges stay antialiased at any angle, hit testing follows them, and changing one moves
+  everything inside by rewriting one GPU record.
 - **Vector drawing:** inline `<svg>` with `path` (all of SVG's path data, arcs included), `rect`, `circle`,
   `ellipse`, `line`, `polyline`, `polygon` and `g`; `viewBox` and `preserveAspectRatio`; fills (nonzero and
   even-odd), strokes with every join and cap, `transform`, opacities and `currentColor`; `fill`, `stroke` and the

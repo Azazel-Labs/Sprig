@@ -32,6 +32,32 @@ pub fn concat(outer: &Transform, inner: &Transform) -> Transform {
     ]
 }
 
+/// The transform that undoes `t`, if it has one.
+pub fn invert(t: &Transform) -> Option<Transform> {
+    let [a, b, c, d, e, f] = *t;
+    let det = a * d - b * c;
+    if det.abs() < 1e-12 || !det.is_finite() {
+        return None;
+    }
+    let (a2, b2, c2, d2) = (d / det, -b / det, -c / det, a / det);
+    Some([a2, b2, c2, d2, -(a2 * e + c2 * f), -(b2 * e + d2 * f)])
+}
+
+/// Whether `t` only moves things.
+pub fn is_translation(t: &Transform) -> bool {
+    t[0] == 1.0 && t[1] == 0.0 && t[2] == 0.0 && t[3] == 1.0
+}
+
+/// The bounds of the rectangle `x0, y0, x1, y1` through `t`.
+pub fn bounds(t: &Transform, r: [f32; 4]) -> [f32; 4] {
+    let ps = [[r[0], r[1]], [r[2], r[1]], [r[0], r[3]], [r[2], r[3]]].map(|p| apply(t, p));
+    let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    for p in ps {
+        b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+    }
+    b
+}
+
 /// How much `t` scales lengths at most (its largest singular value).
 pub fn max_scale(t: &Transform) -> f32 {
     let [a, b, c, d, ..] = *t;

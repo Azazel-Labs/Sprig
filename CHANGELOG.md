@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0 — Transforms
+
+- **`transform`** with `translate`, `scale`, `rotate`, `skew`, their X and Y forms and `matrix()`, and
+  **`transform-origin`** (keywords, lengths and percentages). Everything a box paints, its children included,
+  turns with it.
+- **Both renderers draw in each item's own coordinates**: backgrounds, gradients, borders and dashes, shadows,
+  clips and rounded corners stay exact and antialiased at any angle. A transform that only moves keeps exact
+  coverage, and glyph and path masks are filtered through the transform. The CPU and GPU agree to within three
+  levels per channel.
+- **Changing a transform patches in place:** on the GPU it rewrites one 64-byte record (and those nested in it),
+  however much is inside. Gaining or losing a transform rebuilds the list.
+- **Hit testing follows transforms**, so a turned button is hit where it's drawn.
+- `Cmd::PushTransform` and `Cmd::PopTransform` are new; `sprig_paint::box_transform` gives a box's matrix and
+  `sprig_paint::vector` gained `invert`, `is_translation` and `bounds`.
+
 ## 0.6.1 — Svg paint is CSS
 
 - **`fill`, `fill-rule`, `fill-opacity`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`,

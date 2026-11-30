@@ -19,7 +19,7 @@ use sprig_dom::{Atom, Atoms, Tree};
 use sprig_layout::{BoxLayout, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{BorderStyle, ComputedStyle, Overflow, Visibility};
-use sprig_style::values::{Color, Gradient, GradientKind, Length, LengthCtx, RadialSize};
+use sprig_style::values::{Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn};
 use sprig_text::{FontId, TextEngine};
 
 /// A rectangle with circular corner radii, `[top-left, top-right, bottom-right, bottom-left]`.
@@ -145,6 +145,11 @@ pub enum Cmd {
         opacity: f32,
     },
     PopLayer,
+    /// What comes until the matching [`Cmd::PopTransform`] is drawn through this transform, from its own
+    /// coordinates to those of the enclosing transform (the page's, outside any). Clips pushed inside are in its
+    /// coordinates too; layers stay in the page's.
+    PushTransform(vector::Transform),
+    PopTransform,
     /// A vector path, filled or stroked in one color, drawn through `transform` (from the path's units to the
     /// page's).
     Path {
@@ -258,6 +263,8 @@ impl Cmd {
                     .collect(),
             },
             Cmd::PushClip(q) => Cmd::PushClip(rr(*q)),
+            // Device pixels are page pixels times `s` on both sides, so only the offset scales.
+            Cmd::PushTransform(t) => Cmd::PushTransform([t[0], t[1], t[2], t[3], t[4] * s, t[5] * s]),
             Cmd::Path {
                 path,
                 transform,
@@ -344,6 +351,8 @@ pub struct PaintIndex {
 struct BoxCmds {
     /// Whether the box was painted at all (it isn't at `opacity: 0`).
     painted: bool,
+    /// Its `PushTransform`, when it has a transform.
+    transform: Option<usize>,
     /// Its `PushLayer`, when its opacity made one.
     layer: Option<usize>,
     /// Its shadows, background and border.
@@ -501,6 +510,16 @@ pub fn patch(
         if !painted {
             continue;
         }
+        let ctx = b.ctx(style);
+        let transform = box_transform(style, layout.boxes[i].rect, &ctx);
+        if transform.is_some() != bc.transform.is_some() {
+            index.svg = b.svg;
+            return None;
+        }
+        if let (Some(at), Some(t)) = (bc.transform, transform) {
+            edits.push((at..at + 1, b.cmds.len()));
+            b.cmds.push(Cmd::PushTransform(t));
+        }
         if let Some(l) = bc.layer {
             edits.push((l..l + 1, b.cmds.len()));
             b.cmds.push(Cmd::PushLayer { opacity: style.opacity });
@@ -563,6 +582,32 @@ pub fn patch(
     Some(merged)
 }
 
+/// The matrix a box's `transform` and `transform-origin` make, from the box's coordinates to its parent's (both
+/// in page pixels, as the box is laid out); `None` for `transform: none`. Percentages are of the border box.
+pub fn box_transform(style: &ComputedStyle, rect: Rect, ctx: &LengthCtx) -> Option<vector::Transform> {
+    if style.transform.is_empty() {
+        return None;
+    }
+    let (ox, oy) = style.transform_origin;
+    let origin = [rect.x + ox.resolve(rect.w, ctx), rect.y + oy.resolve(rect.h, ctx)];
+    let mut m = [1.0, 0.0, 0.0, 1.0, origin[0], origin[1]];
+    for f in style.transform.iter() {
+        let f = match *f {
+            TransformFn::Translate(x, y) => [1.0, 0.0, 0.0, 1.0, x.resolve(rect.w, ctx), y.resolve(rect.h, ctx)],
+            TransformFn::Scale(x, y) => [x, 0.0, 0.0, y, 0.0, 0.0],
+            TransformFn::Rotate(deg) => {
+                let (s, c) = deg.to_radians().sin_cos();
+                [c, s, -s, c, 0.0, 0.0]
+            }
+            TransformFn::Skew(x, y) => [1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0],
+            TransformFn::Matrix(m) => m,
+        };
+        m = vector::concat(&m, &f);
+    }
+    let m = vector::concat(&m, &[1.0, 0.0, 0.0, 1.0, -origin[0], -origin[1]]);
+    m.iter().all(|v| v.is_finite()).then_some(m)
+}
+
 /// CSS propagates the root's background to the canvas, or the body's when the root has none.
 fn canvas_background(tree: &Tree, atoms: &Atoms, styles: &Styles) -> (Color, Option<NodeId>) {
     let tag = |n: NodeId, name: &str| tree.element(n).is_some_and(|e| Some(e.tag) == atoms.get(name));
@@ -610,6 +655,11 @@ impl Builder<'_> {
         if style.opacity <= 0.0 {
             return;
         }
+        let transform = box_transform(style, b.rect, &self.ctx(style));
+        let transform_at = self.cmds.len();
+        if let Some(t) = transform {
+            self.cmds.push(Cmd::PushTransform(t));
+        }
         let layer = style.opacity < 1.0;
         if layer {
             self.cmds.push(Cmd::PushLayer { opacity: style.opacity });
@@ -620,6 +670,7 @@ impl Builder<'_> {
         if let Some(index) = &mut self.index {
             index.boxes[i] = BoxCmds {
                 painted: true,
+                transform: transform.map(|_| transform_at),
                 layer: layer.then(|| start - 1),
                 decor: start..end,
                 clip: None,
@@ -648,6 +699,9 @@ impl Builder<'_> {
         }
         if layer {
             self.cmds.push(Cmd::PopLayer);
+        }
+        if transform.is_some() {
+            self.cmds.push(Cmd::PopTransform);
         }
     }
 

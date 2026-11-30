@@ -163,6 +163,16 @@ pub const PROPERTIES: &[PropSpec] = &[
         "none | [inset? <x> <y> <blur>? <spread>? <color>?]#",
     ),
     p("opacity", "paint", "<number> | <percentage>"),
+    p(
+        "transform",
+        "paint",
+        "none | [translate() | translateX() | translateY() | scale() | scaleX() | scaleY() | rotate() | skew() | skewX() | skewY() | matrix()]+",
+    ),
+    p(
+        "transform-origin",
+        "paint",
+        "[left | center | right | <length>] [top | center | bottom | <length>]?",
+    ),
     // Text.
     inh("color", "text", "<color>"),
     inh(
@@ -221,12 +231,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     ),
     later("outline", "paint", "<length> || <outline-style> || <color>", "M2"),
     later("z-index", "box", "auto | <integer>", "M3"),
-    later(
-        "transform",
-        "motion",
-        "none | [translate() | scale() | rotate()]+",
-        "M3",
-    ),
     later(
         "transition",
         "motion",
@@ -362,6 +366,8 @@ pub enum Decl {
     BorderRadius(usize, Length),
     BoxShadow(Arc<[Shadow]>),
     Opacity(f32),
+    Transform(Arc<[TransformFn]>),
+    TransformOrigin(Length, Length),
     Color(ColorValue),
     FontFamily(Arc<[Arc<str>]>),
     FontSize(FontSizeValue),
@@ -414,7 +420,7 @@ pub fn lookup(name: &str) -> Result<&'static PropSpec, DeclError> {
             reason: "vendor-prefixed properties aren't needed; use the unprefixed name",
         });
     }
-    if name.starts_with("animation") || name.starts_with("transition") || name.starts_with("transform") {
+    if name.starts_with("animation") || name.starts_with("transition") || name.starts_with("transform-") {
         return Err(DeclError::Planned { milestone: "M3" });
     }
     if name.starts_with("background-") {
@@ -799,6 +805,37 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             push(out, Decl::Opacity(v.clamp(0.0, 1.0)));
         }
         "color" => push(out, Decl::Color(i.color().ok_or(None)?)),
+        "transform" => push(out, Decl::Transform(transform_list(i).ok_or(None)?.into())),
+        "transform-origin" => {
+            let axis = |i: &mut Input<'_, '_>| -> Option<(Length, Option<bool>)> {
+                // The keyword's axis: `Some(true)` for x only, `Some(false)` for y only.
+                let kw = |v: f32, x: Option<bool>| Some((Length::Percent(v), x));
+                if let Some(l) = i.length() {
+                    return Some((l, None));
+                }
+                match i.ident()?.to_ascii_lowercase().as_str() {
+                    "left" => kw(0.0, Some(true)),
+                    "right" => kw(100.0, Some(true)),
+                    "top" => kw(0.0, Some(false)),
+                    "bottom" => kw(100.0, Some(false)),
+                    "center" => kw(50.0, None),
+                    _ => None,
+                }
+            };
+            let (a, ax) = axis(i).ok_or(None)?;
+            let (b, bx) = if i.at_end() {
+                (Length::Percent(50.0), None)
+            } else {
+                axis(i).ok_or(None)?
+            };
+            // `top left` names y first.
+            let (x, y) = if ax == Some(false) || bx == Some(true) {
+                (b, a)
+            } else {
+                (a, b)
+            };
+            push(out, Decl::TransformOrigin(x, y));
+        }
         "fill" | "stroke" => {
             let paint = if i.eat_ident("none") {
                 None
@@ -1123,6 +1160,8 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_
         Decl::BorderRadius(i, v) => s.border_radius[*i] = *v,
         Decl::BoxShadow(v) => s.box_shadow = v.clone(),
         Decl::Opacity(v) => s.opacity = *v,
+        Decl::Transform(v) => s.transform = v.clone(),
+        Decl::TransformOrigin(x, y) => s.transform_origin = (*x, *y),
         Decl::Color(v) => s.color = v.resolve(parent.color),
         Decl::FontFamily(v) => s.font_family = v.clone(),
         Decl::FontSize(v) => {
@@ -1233,6 +1272,8 @@ mod tests {
             ("fill-rule", "evenodd"),
             ("stroke-linecap", "round"),
             ("stroke-linejoin", "bevel"),
+            ("transform", "rotate(45deg)"),
+            ("transform-origin", "left top"),
         ];
         for p in PROPERTIES.iter().filter(|p| p.status == Status::Supported) {
             let value = samples.iter().find(|(n, _)| *n == p.name).map(|(_, v)| *v);
@@ -1283,6 +1324,66 @@ mod tests {
     }
 
     #[test]
+    fn transforms_parse_in_order() {
+        use TransformFn::*;
+        let d = parse_str(
+            "transform",
+            "translate(10px, 50%) rotate(0.25turn) scale(2) skewX(10deg)",
+        )
+        .unwrap();
+        let Decl::Transform(t) = &d[0] else { panic!() };
+        assert_eq!(
+            t[..],
+            [
+                Translate(Length::Px(10.0), Length::Percent(50.0)),
+                Rotate(90.0),
+                Scale(2.0, 2.0),
+                Skew(10.0, 0.0)
+            ]
+        );
+        let d = parse_str("transform", "matrix(1, 0, 0, 1, 5, 6) translateY(3px) scaleX(50%)").unwrap();
+        let Decl::Transform(t) = &d[0] else { panic!() };
+        assert_eq!(
+            t[..],
+            [
+                Matrix([1.0, 0.0, 0.0, 1.0, 5.0, 6.0]),
+                Translate(Length::ZERO, Length::Px(3.0)),
+                Scale(0.5, 1.0)
+            ]
+        );
+        assert_eq!(
+            parse_str("transform", "none").unwrap(),
+            [Decl::Transform(Arc::from([]))]
+        );
+        for bad in [
+            "rotate(10px)",
+            "translate(1px, 2px, 3px)",
+            "scale()",
+            "rotate(10deg) red",
+            "perspective(10px)",
+        ] {
+            assert!(parse_str("transform", bad).is_err(), "{bad}");
+        }
+        let origin = |v| parse_str("transform-origin", v).unwrap();
+        assert_eq!(
+            origin("top left"),
+            [Decl::TransformOrigin(Length::Percent(0.0), Length::Percent(0.0))]
+        );
+        assert_eq!(
+            origin("right"),
+            [Decl::TransformOrigin(Length::Percent(100.0), Length::Percent(50.0))]
+        );
+        assert_eq!(
+            origin("center bottom"),
+            [Decl::TransformOrigin(Length::Percent(50.0), Length::Percent(100.0))]
+        );
+        assert_eq!(
+            origin("4px 25%"),
+            [Decl::TransformOrigin(Length::Px(4.0), Length::Percent(25.0))]
+        );
+    }
+
+    #[test]
     fn background_takes_one_image_layer_and_a_color() {
         let red = Decl::BackgroundColor(ColorValue::Color(Color::from_hex(0xff0000)));
         for v in ["linear-gradient(red, blue), red", "linear-gradient(red, blue) red"] {
@@ -1308,7 +1409,7 @@ mod tests {
         );
         assert!(matches!(parse_str("float", "left"), Err(DeclError::Unsupported { .. })));
         assert_eq!(
-            parse_str("transform", "none"),
+            parse_str("transition", "none"),
             Err(DeclError::Planned { milestone: "M3" })
         );
         assert!(matches!(

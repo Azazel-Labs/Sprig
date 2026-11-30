@@ -193,7 +193,10 @@ fn patched_frames_match_the_cpu_reference() {
         .row { display: flex; gap: 4px; font-size: 10px }
         .icon { width: 30px; color: #262 }
         .icon:hover { color: #c22 }
+        .tilt { margin: 8px; padding: 6px; background: #cdf; border-radius: 4px; transform: rotate(3deg) }
+        .tilt:hover { transform: rotate(-8deg) scale(1.2); background: #fdc }
     </style></head><body>
+        <div class="tilt" id="t">Tilted <b>text</b></div>
         <svg class="icon" id="i" viewBox="0 0 24 24"><path id="ip" d="M4 4L20 12L4 20Z" fill="currentColor"/>
             <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         <div class="row"><span>one</span><span>two</span><span>three</span><span>four</span></div>
@@ -216,8 +219,12 @@ fn patched_frames_match_the_cpu_reference() {
     let b = doc.element_by_id("b").unwrap();
     let text = doc.tree().children(doc.element_by_id("p").unwrap()).next().unwrap();
     let (icon, icon_path) = (doc.element_by_id("i").unwrap(), doc.element_by_id("ip").unwrap());
+    let tilt = doc.element_by_id("t").unwrap();
     type Step = (&'static str, Box<dyn Fn(&mut Document)>);
-    let steps: [Step; 9] = [
+    let steps: [Step; 11] = [
+        // A transform that changes moves everything in it by rewriting one record.
+        ("tilt-hover", Box::new(move |d| d.set_hovered(None, Some(tilt)))),
+        ("tilt-leave", Box::new(move |d| d.set_hovered(Some(tilt), None))),
         // An svg's `currentColor` shapes recolor, and its geometry changes, in place.
         ("svg-hover", Box::new(move |d| d.set_hovered(None, Some(icon)))),
         (
@@ -324,6 +331,55 @@ fn vector_drawings_match_the_cpu_reference() {
     compare("vectors", &mut doc, &mut gpu, viewport, 1.0);
     compare("vectors", &mut doc, &mut gpu, viewport, 1.5);
     compare("vectors", &mut doc, &mut gpu, viewport, 2.0);
+}
+
+const TRANSFORMS: &str = r##"<html><head><style>
+body { margin: 0; padding: 16px; background: #f4f1ea; font-family: inter; font-size: 14px }
+.card { width: 150px; margin: 14px; padding: 10px; background: #fff; border: 2px solid #345;
+        border-radius: 8px; box-shadow: 0 3px 8px rgba(0, 0, 0, 0.3) }
+.turn { transform: rotate(12deg) }
+.big { transform: scale(1.4, 0.8); transform-origin: left top }
+.lean { transform: skewX(-15deg) translate(6.5px, 0.25px); background: linear-gradient(90deg, #fd8, #8df) }
+.moved { transform: translate(30px, 3.5px) }
+.dash { border: 3px dashed #a33 }
+.inset { box-shadow: inset 0 0 6px rgba(0, 0, 80, 0.6) }
+.clip { overflow: hidden; height: 30px; border-radius: 10px }
+.ring { width: 60px; height: 60px; border-radius: 50%; background: radial-gradient(#fa0, #a20) }
+.fade { opacity: 0.6 }
+svg { width: 40px; color: #283 }
+</style></head><body>
+<div class="card turn">Turned <b>card</b> with text
+  <div class="card moved" style="width: 60px; transform: rotate(-30deg) translateX(4px)">nested</div>
+</div>
+<div class="card big dash">Scaled from the corner</div>
+<div class="card lean inset">Leaning gradient</div>
+<div class="card moved">Moved by fractions</div>
+<div class="card turn clip"><div style="height: 80px; background: #39c">clipped inside</div></div>
+<div class="ring" style="transform: rotate(45deg) scale(0.75)"></div>
+<div class="card fade" style="transform: rotate(-6deg)">A layer, turned
+  <svg viewBox="0 0 24 24"><path d="M4 4L20 12L4 20Z" fill="currentColor"/></svg></div>
+<div class="card" style="transform: matrix(1, 0.2, -0.1, 1, 10, 0)">matrix()</div>
+<div class="card" style="transform: scale(0)">gone</div>
+</body></html>"##;
+
+#[test]
+fn transforms_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut doc = Document::from_html("transforms.html", TRANSFORMS);
+    let errors: Vec<_> = doc
+        .diagnostics()
+        .into_iter()
+        .filter(|d| d.severity == sprig_ui::Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{}", doc.render_diagnostics(&errors));
+    let viewport = Viewport {
+        width: 400.0,
+        height: 300.0,
+        auto_height: true,
+    };
+    compare("transforms", &mut doc, &mut gpu, viewport, 1.0);
+    compare("transforms", &mut doc, &mut gpu, viewport, 1.5);
+    compare("transforms", &mut doc, &mut gpu, viewport, 2.0);
 }
 
 const CANVASES: &str = r#"<html><head><style>

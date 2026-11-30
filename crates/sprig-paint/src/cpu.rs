@@ -68,6 +68,7 @@ pub fn render_with(
             opacity: 1.0,
         }],
         clips: Vec::new(),
+        xfs: vec![Xf::IDENTITY],
         glyphs: HashMap::new(),
         paths: HashMap::new(),
     };
@@ -127,11 +128,74 @@ pub fn snap_glyph(x: f32, y: f32) -> (f32, f32, u8) {
     (ox, y.round(), sub)
 }
 
+/// A transform as the rasterizers apply it: from local coordinates to device pixels and back, and how much it
+/// scales distances (the square root of its determinant's size; 0 when it flattens everything).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Xf {
+    pub fwd: Transform,
+    pub inv: Transform,
+    pub scale: f32,
+}
+
+impl Xf {
+    pub const IDENTITY: Xf = Xf {
+        fwd: vector::IDENTITY,
+        inv: vector::IDENTITY,
+        scale: 1.0,
+    };
+
+    pub fn new(fwd: Transform) -> Xf {
+        match vector::invert(&fwd) {
+            Some(inv) => Xf {
+                fwd,
+                inv,
+                scale: (fwd[0] * fwd[3] - fwd[1] * fwd[2]).abs().sqrt(),
+            },
+            None => Xf {
+                fwd,
+                inv: [0.0; 6],
+                scale: 0.0,
+            },
+        }
+    }
+
+    /// Whether it only moves things: coverage is then exact, as without one.
+    pub fn moves_only(&self) -> bool {
+        vector::is_translation(&self.fwd)
+    }
+
+    /// Whether it moves by whole pixels only: masks then land on pixels exactly.
+    pub fn whole_pixels(&self) -> bool {
+        self.moves_only() && self.fwd[4].fract() == 0.0 && self.fwd[5].fract() == 0.0
+    }
+
+    /// The device pixels the local rectangle `x0, y0, x1, y1` may touch: x0, y0, x1, y1. A transform that turns or
+    /// stretches grows them by a pixel, for the edges' antialiasing and masks' filtering.
+    pub fn device_bounds(&self, r: [f32; 4]) -> [f32; 4] {
+        if self.moves_only() {
+            let [_, _, _, _, e, f] = self.fwd;
+            return [r[0] + e, r[1] + f, r[2] + e, r[3] + f];
+        }
+        let b = vector::bounds(&self.fwd, r);
+        [b[0] - 1.0, b[1] - 1.0, b[2] + 1.0, b[3] + 1.0]
+    }
+}
+
+/// A clip as pushed: its shape in its transform's coordinates, and the device bounds of it and the clips around it.
+#[derive(Clone, Copy, Debug)]
+struct Clip {
+    shape: RRect,
+    xf: Xf,
+    bounds: [f32; 4],
+}
+
 struct Raster {
     w: usize,
     h: usize,
     layers: Vec<Layer>,
-    clips: Vec<RRect>,
+    clips: Vec<Clip>,
+    /// The transforms open, outermost first; the page's identity is always at the bottom.
+    xfs: Vec<Xf>,
     glyphs: HashMap<(FontId, u32, u32, u8, u32), GlyphMask>,
     paths: HashMap<vector::MaskKey, GlyphMask>,
 }
@@ -146,7 +210,18 @@ struct Region {
 }
 
 impl Raster {
+    fn xf(&self) -> Xf {
+        *self.xfs.last().expect("page transform")
+    }
+
     fn cmd(&mut self, cmd: &Cmd, engine: &mut TextEngine) {
+        if self.xf().scale <= 0.0 && !matches!(cmd, Cmd::PopTransform | Cmd::PushTransform(_)) {
+            // A transform that flattens everything: nothing inside shows (clips and layers still pair up).
+            match cmd {
+                Cmd::PushClip(_) | Cmd::PopClip | Cmd::PushLayer { .. } | Cmd::PopLayer => {}
+                _ => return,
+            }
+        }
         match cmd {
             Cmd::Fill { shape, paint } => self.fill(shape, paint),
             Cmd::Border {
@@ -180,7 +255,21 @@ impl Raster {
                 style,
                 color,
             } => self.path(path, transform, style, *color),
-            Cmd::PushClip(c) => self.clips.push(*c),
+            Cmd::PushClip(c) => {
+                let xf = self.xf();
+                let r = c.rect;
+                let mut bounds = xf.device_bounds([r.x, r.y, r.right(), r.bottom()]);
+                if let Some(outer) = self.clips.last() {
+                    let o = outer.bounds;
+                    bounds = [
+                        bounds[0].max(o[0]),
+                        bounds[1].max(o[1]),
+                        bounds[2].min(o[2]),
+                        bounds[3].min(o[3]),
+                    ];
+                }
+                self.clips.push(Clip { shape: *c, xf, bounds });
+            }
             Cmd::PopClip => {
                 self.clips.pop();
             }
@@ -193,28 +282,39 @@ impl Raster {
                     self.pop_layer();
                 }
             }
+            Cmd::PushTransform(t) => {
+                let outer = self.xf();
+                self.xfs.push(Xf::new(vector::concat(&outer.fwd, t)));
+            }
+            Cmd::PopTransform => {
+                if self.xfs.len() > 1 {
+                    self.xfs.pop();
+                }
+            }
             // `render_with` draws canvases.
             Cmd::Host { .. } => {}
         }
     }
 
-    /// A canvas: the host's image over its region.
+    /// A canvas: the host's image over its region. Through a transform that turns or stretches it, a canvas fills
+    /// its box's bounds.
     fn host(&mut self, node: NodeId, shape: &RRect, host: &mut dyn FnMut(&HostSlot) -> Option<Image>) {
+        let shape = host_shape(&self.xf(), shape);
         let r = shape.rect;
-        let Some(reg) = self.region(r.x, r.y, r.right(), r.bottom()) else {
+        let Some(reg) = self.region([r.x, r.y, r.right(), r.bottom()]) else {
             return;
         };
         let (w, h) = (reg.x1 - reg.x0, reg.y1 - reg.y0);
         let slot = HostSlot {
             node,
-            shape: *shape,
+            shape,
             region: (reg.x0 as u32, reg.y0 as u32, w as u32, h as u32),
         };
         let Some(image) = host(&slot) else { return };
         if image.width as usize != w || image.height as usize != h {
             return;
         }
-        let masked = !shape.is_rect() || self.clips.iter().any(|c| !c.is_rect());
+        let masked = !shape.is_rect() || self.clips.iter().any(|c| !c.shape.is_rect() || !c.xf.moves_only());
         for y in reg.y0..reg.y1 {
             for x in reg.x0..reg.x1 {
                 let p = image.pixel((x - reg.x0) as u32, (y - reg.y0) as u32);
@@ -222,7 +322,7 @@ impl Raster {
                 let c = [0, 1, 2].map(|i| f32::from(p[i]) / 255.0 * a);
                 let color = [c[0], c[1], c[2], a];
                 if masked {
-                    self.put(x, y, color, coverage(shape, x, y));
+                    self.put(x, y, color, coverage(&shape, &Xf::IDENTITY, x, y));
                 } else {
                     let w = self.w;
                     blend(&mut self.layers.last_mut().expect("layer").px[y * w + x], color, 1.0);
@@ -241,14 +341,14 @@ impl Raster {
         }
     }
 
-    /// The pixels a shape's bounds (grown by `pad`) cover, inside the canvas and the clips.
-    fn region(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Region> {
-        let (mut x0, mut y0, mut x1, mut y1) = (x0, y0, x1, y1);
-        for c in &self.clips {
-            x0 = x0.max(c.rect.x);
-            y0 = y0.max(c.rect.y);
-            x1 = x1.min(c.rect.right());
-            y1 = y1.min(c.rect.bottom());
+    /// The pixels a shape whose local bounds are `r` (x0, y0, x1, y1) may touch, inside the canvas and the clips.
+    fn region(&self, r: [f32; 4]) -> Option<Region> {
+        let [mut x0, mut y0, mut x1, mut y1] = self.xf().device_bounds(r);
+        if let Some(c) = self.clips.last() {
+            x0 = x0.max(c.bounds[0]);
+            y0 = y0.max(c.bounds[1]);
+            x1 = x1.min(c.bounds[2]);
+            y1 = y1.min(c.bounds[3]);
         }
         let r = Region {
             x0: x0.floor().max(0.0) as usize,
@@ -262,7 +362,7 @@ impl Raster {
     fn clip_coverage(&self, x: usize, y: usize) -> f32 {
         let mut c = 1.0;
         for clip in &self.clips {
-            c *= coverage(clip, x, y);
+            c *= coverage(&clip.shape, &clip.xf, x, y);
             if c <= 0.0 {
                 break;
             }
@@ -281,20 +381,24 @@ impl Raster {
 
     fn fill(&mut self, shape: &RRect, paint: &Paint) {
         let r = shape.rect;
-        let Some(reg) = self.region(r.x, r.y, r.right(), r.bottom()) else {
+        let Some(reg) = self.region([r.x, r.y, r.right(), r.bottom()]) else {
             return;
         };
+        let xf = self.xf();
         let solid = match paint {
             Paint::Solid(c) => Some(premul(*c)),
             _ => None,
         };
         for y in reg.y0..reg.y1 {
             for x in reg.x0..reg.x1 {
-                let cov = coverage(shape, x, y);
+                let cov = coverage(shape, &xf, x, y);
                 if cov <= 0.0 {
                     continue;
                 }
-                let color = solid.unwrap_or_else(|| paint_at(paint, x as f32 + 0.5, y as f32 + 0.5));
+                let color = solid.unwrap_or_else(|| {
+                    let [lx, ly] = local(&xf, x, y);
+                    paint_at(paint, lx, ly)
+                });
                 self.put(x, y, color, cov);
             }
         }
@@ -303,17 +407,18 @@ impl Raster {
     fn border(&mut self, outer: &RRect, widths: [f32; 4], colors: [Color; 4], dashed: [bool; 4]) {
         let inner = outer.inset(widths);
         let r = outer.rect;
-        let Some(reg) = self.region(r.x, r.y, r.right(), r.bottom()) else {
+        let Some(reg) = self.region([r.x, r.y, r.right(), r.bottom()]) else {
             return;
         };
+        let xf = self.xf();
         let colors = colors.map(premul);
         for y in reg.y0..reg.y1 {
             for x in reg.x0..reg.x1 {
-                let cov = coverage(outer, x, y) - coverage(&inner, x, y);
+                let cov = coverage(outer, &xf, x, y) - coverage(&inner, &xf, x, y);
                 if cov <= 0.0 {
                     continue;
                 }
-                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let [px, py] = local(&xf, x, y);
                 // The side whose edge is nearest, measured in that side's widths: the corners split on the
                 // diagonal from the outer to the inner corner.
                 let d = [
@@ -345,22 +450,18 @@ impl Raster {
     fn shadow(&mut self, shape: &RRect, color: Color, sigma: f32, clip_out: &RRect) {
         let pad = 3.0 * sigma + 1.0;
         let r = shape.rect;
-        let Some(reg) = self.region(r.x - pad, r.y - pad, r.right() + pad, r.bottom() + pad) else {
+        let Some(reg) = self.region([r.x - pad, r.y - pad, r.right() + pad, r.bottom() + pad]) else {
             return;
         };
+        let xf = self.xf();
         let c = premul(color);
-        let corner = shape
-            .radii
-            .iter()
-            .fold(0.0f32, |a, &b| a.max(b))
-            .min(r.w.min(r.h) / 2.0);
         for y in reg.y0..reg.y1 {
             for x in reg.x0..reg.x1 {
-                let outside = 1.0 - coverage(clip_out, x, y);
+                let outside = 1.0 - coverage(clip_out, &xf, x, y);
                 if outside <= 0.0 {
                     continue;
                 }
-                let v = shadow_value(shape, corner, sigma, x, y);
+                let v = shadow_value(shape, sigma, &xf, x, y);
                 if v > 0.0 {
                     self.put(x, y, c, v * outside);
                 }
@@ -370,23 +471,18 @@ impl Raster {
 
     fn inset_shadow(&mut self, shape: &RRect, hole: &RRect, color: Color, sigma: f32) {
         let r = shape.rect;
-        let Some(reg) = self.region(r.x, r.y, r.right(), r.bottom()) else {
+        let Some(reg) = self.region([r.x, r.y, r.right(), r.bottom()]) else {
             return;
         };
+        let xf = self.xf();
         let c = premul(color);
-        let hr = hole.rect;
-        let corner = hole
-            .radii
-            .iter()
-            .fold(0.0f32, |a, &b| a.max(b))
-            .min(hr.w.min(hr.h) / 2.0);
         for y in reg.y0..reg.y1 {
             for x in reg.x0..reg.x1 {
-                let inside = coverage(shape, x, y);
+                let inside = coverage(shape, &xf, x, y);
                 if inside <= 0.0 {
                     continue;
                 }
-                let v = 1.0 - shadow_value(hole, corner, sigma, x, y);
+                let v = 1.0 - shadow_value(hole, sigma, &xf, x, y);
                 if v > 0.0 {
                     self.put(x, y, c, v * inside);
                 }
@@ -412,24 +508,7 @@ impl Raster {
                 Some(m) => m,
                 None => glyph_mask(engine, font, g.glyph, size, skew, sub),
             };
-            let (mx, my) = (ox as i32 + mask.x, oy as i32 + mask.y);
-            let region = self.region(
-                mx as f32,
-                my as f32,
-                (mx + mask.w as i32) as f32,
-                (my + mask.h as i32) as f32,
-            );
-            if let Some(reg) = region {
-                for y in reg.y0..reg.y1 {
-                    let row = (y as i32 - my) as usize;
-                    for x in reg.x0..reg.x1 {
-                        let a = mask.cov[row * mask.w + (x as i32 - mx) as usize];
-                        if a > 0.0 {
-                            self.put(x, y, c, a);
-                        }
-                    }
-                }
-            }
+            self.mask(&mask, ox as i32 + mask.x, oy as i32 + mask.y, c);
             self.glyphs.insert(key, mask);
         }
     }
@@ -445,15 +524,16 @@ impl Raster {
         self.paths.insert(key, mask);
     }
 
-    /// Blends `color` through `mask`, with its top-left pixel at (`mx`, `my`).
+    /// Blends `color` through `mask`, with its top-left pixel at (`mx`, `my`) in local coordinates. Through a
+    /// transform that doesn't land it on whole pixels, the mask is filtered bilinearly.
     fn mask(&mut self, mask: &GlyphMask, mx: i32, my: i32, c: [f32; 4]) {
-        let region = self.region(
-            mx as f32,
-            my as f32,
-            (mx + mask.w as i32) as f32,
-            (my + mask.h as i32) as f32,
-        );
-        if let Some(reg) = region {
+        let (mw, mh) = (mask.w as i32, mask.h as i32);
+        let Some(reg) = self.region([mx as f32, my as f32, (mx + mw) as f32, (my + mh) as f32]) else {
+            return;
+        };
+        let xf = self.xf();
+        if xf.whole_pixels() {
+            let (mx, my) = (mx + xf.fwd[4] as i32, my + xf.fwd[5] as i32);
             for y in reg.y0..reg.y1 {
                 let row = (y as i32 - my) as usize;
                 for x in reg.x0..reg.x1 {
@@ -463,8 +543,50 @@ impl Raster {
                     }
                 }
             }
+            return;
+        }
+        for y in reg.y0..reg.y1 {
+            for x in reg.x0..reg.x1 {
+                let [lx, ly] = local(&xf, x, y);
+                let a = bilinear(mask, lx - mx as f32 - 0.5, ly - my as f32 - 0.5);
+                if a > 0.0 {
+                    self.put(x, y, c, a);
+                }
+            }
         }
     }
+}
+
+/// A mask's coverage at texel coordinates (`u`, `v`), where texel (i, j)'s center is at (i, j): bilinear, and 0
+/// outside the mask.
+pub fn bilinear(mask: &GlyphMask, u: f32, v: f32) -> f32 {
+    let (i, j) = (u.floor(), v.floor());
+    let (fu, fv) = (u - i, v - j);
+    let (i, j) = (i as i64, j as i64);
+    let at = |x: i64, y: i64| {
+        if x < 0 || y < 0 || x >= mask.w as i64 || y >= mask.h as i64 {
+            0.0
+        } else {
+            mask.cov[y as usize * mask.w + x as usize]
+        }
+    };
+    let top = at(i, j) * (1.0 - fu) + at(i + 1, j) * fu;
+    let bottom = at(i, j + 1) * (1.0 - fu) + at(i + 1, j + 1) * fu;
+    top * (1.0 - fv) + bottom * fv
+}
+
+/// Where a canvas goes in device pixels: its shape moved, or the bounds of its shape through a transform that
+/// turns or stretches it (corners scaled by how much it scales).
+pub fn host_shape(xf: &Xf, shape: &RRect) -> RRect {
+    let r = shape.rect;
+    if xf.moves_only() {
+        return shape.translate(xf.fwd[4], xf.fwd[5]);
+    }
+    let b = vector::bounds(&xf.fwd, [r.x, r.y, r.right(), r.bottom()]);
+    RRect::new(
+        crate::Rect::new(b[0], b[1], b[2] - b[0], b[3] - b[1]),
+        shape.radii.map(|v| v * xf.scale),
+    )
 }
 
 fn blend(dst: &mut [f32; 4], src: [f32; 4], cov: f32) {
@@ -474,16 +596,31 @@ fn blend(dst: &mut [f32; 4], src: [f32; 4], cov: f32) {
     }
 }
 
-/// How much of pixel (x, y) a rounded rectangle covers.
-fn coverage(s: &RRect, x: usize, y: usize) -> f32 {
-    let r = s.rect;
-    let (fx, fy) = (x as f32, y as f32);
-    if s.is_rect() {
-        let w = ((fx + 1.0).min(r.right()) - fx.max(r.x)).clamp(0.0, 1.0);
-        let h = ((fy + 1.0).min(r.bottom()) - fy.max(r.y)).clamp(0.0, 1.0);
-        return w * h;
+/// The center of device pixel (x, y) in `xf`'s local coordinates.
+fn local(xf: &Xf, x: usize, y: usize) -> [f32; 2] {
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    if xf.moves_only() {
+        return [px - xf.fwd[4], py - xf.fwd[5]];
     }
-    (0.5 - signed_distance(s, fx + 0.5, fy + 0.5)).clamp(0.0, 1.0)
+    vector::apply(&xf.inv, [px, py])
+}
+
+/// How much of device pixel (x, y) a rounded rectangle in `xf`'s coordinates covers. Through a transform that
+/// only moves it, exactly (by area, for a plain rectangle); otherwise from the signed distance at the pixel's
+/// center, scaled to device pixels.
+fn coverage(s: &RRect, xf: &Xf, x: usize, y: usize) -> f32 {
+    if xf.moves_only() {
+        let (fx, fy) = (x as f32 - xf.fwd[4], y as f32 - xf.fwd[5]);
+        let r = s.rect;
+        if s.is_rect() {
+            let w = ((fx + 1.0).min(r.right()) - fx.max(r.x)).clamp(0.0, 1.0);
+            let h = ((fy + 1.0).min(r.bottom()) - fy.max(r.y)).clamp(0.0, 1.0);
+            return w * h;
+        }
+        return (0.5 - signed_distance(s, fx + 0.5, fy + 0.5)).clamp(0.0, 1.0);
+    }
+    let [lx, ly] = local(xf, x, y);
+    (0.5 - signed_distance(s, lx, ly) * xf.scale).clamp(0.0, 1.0)
 }
 
 /// Distance from (x, y) to a rounded rectangle's edge: negative inside.
@@ -503,19 +640,18 @@ fn signed_distance(s: &RRect, x: f32, y: f32) -> f32 {
     qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
 }
 
-/// The blurred coverage of a rounded box at pixel (x, y).
-fn shadow_value(shape: &RRect, corner: f32, sigma: f32, x: usize, y: usize) -> f32 {
+/// The blurred coverage of a rounded box at device pixel (x, y), blurred in the box's own coordinates.
+fn shadow_value(shape: &RRect, sigma: f32, xf: &Xf, x: usize, y: usize) -> f32 {
     if sigma < 0.05 {
-        return coverage(shape, x, y);
+        return coverage(shape, xf, x, y);
     }
     let r = shape.rect;
-    rounded_box_shadow(
-        [r.x, r.y],
-        [r.right(), r.bottom()],
-        [x as f32 + 0.5, y as f32 + 0.5],
-        sigma,
-        corner,
-    )
+    let corner = shape
+        .radii
+        .iter()
+        .fold(0.0f32, |a, &b| a.max(b))
+        .min(r.w.min(r.h) / 2.0);
+    rounded_box_shadow([r.x, r.y], [r.right(), r.bottom()], local(xf, x, y), sigma, corner)
 }
 
 // Evan Wallace, "Fast Rounded Rectangle Shadows" (2015): exact along x through erf, four samples along y.

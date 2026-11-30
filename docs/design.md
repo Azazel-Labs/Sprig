@@ -103,7 +103,7 @@ nodes.
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
 | Paint | `background` / `background-color`, `linear-gradient()`, `radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `opacity`, `color` |
 | Text | `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis` |
-| Motion | `transform` (2D: `translate`, `scale`, `rotate`), `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
+| Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
 
 Values: `px`, `%`, `em`, `rem`, `vw`/`vh`, `fr` (grid), `auto`, numbers; colors as `#rgb`, `#rrggbb(aa)`, `rgb()`,
@@ -197,6 +197,18 @@ as one instance, so a path costs what a glyph does and the CPU and GPU agree to 
 reuses its masks; scaling or rotating it rasterizes new ones. `currentColor` is the shape's CSS `color`, so a
 hover rule recolors an icon with a paint-only patch, and so does one that sets `fill` or `stroke`. Each element's parsed attributes are kept, keyed by a hash
 of the attributes, so a repaint doesn't parse again. This is the base Lottie animation builds on.
+
+**Transforms.** A box with a `transform` wraps its commands (shadows to children) in `PushTransform` and
+`PopTransform`. The matrix maps the box's coordinates to its parent's, about `transform-origin`, and renderers
+compose the ones that nest. Both renderers evaluate every item in its own coordinates: each device pixel's center
+is mapped back through the inverse, so gradients, dashes, shadows and corner radii are exact at any angle. Edge
+coverage comes from the signed distance scaled by the transform's area scale (the square root of its
+determinant), and a transform that only moves keeps exact area coverage. Glyph and path masks are filtered
+bilinearly through the transform, as a browser's compositor does while it animates one. A clip records the
+transform it was pushed under; an opacity layer stays in page pixels. On the GPU each transform is a 64-byte
+record (forward, inverse, scale) that instances and clips refer to by index, so changing a transform rewrites that
+record and the ones nested in it, not the instances inside, unless a clip, layer or canvas inside it had bounds
+worked out through it. Hit testing maps the pointer through each transform on the way down.
 
 **Hit testing stays on the CPU,** from the laid-out boxes and a spatial index. When the pointer is over something
 that's animating, the CPU evaluates that element's tracks at the event's time (see Animation). There's no GPU
@@ -313,6 +325,9 @@ from a browser today:
   atlas, so the two agree; Glyphux MSDF glyphs, for large and transformed text, aren't in yet.
 - **A canvas is a block, 300 by 150 pixels unless styled,** not an inline replaced element, and has no `width`
   and `height` attributes: size it with CSS.
+- **A canvas under a transform that turns or stretches it fills its box's bounds** there, unrotated; the host
+  draws into a rectangle. A transformed glyph is filtered from its upright mask, so large scales look soft.
+  Changing a transform with a clip, layer or canvas inside it uploads everything again.
 - **An svg is a block too,** not inline. A group's `opacity` multiplies into each shape's color instead of
   compositing the group, which differs where its shapes overlap. Not yet: gradients and patterns, `text`, `use`
   and `defs`, `clipPath` and masks, markers, dashes, nested viewports (a nested `svg` is a `g`), and a mask

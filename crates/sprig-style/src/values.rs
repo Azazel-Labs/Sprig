@@ -109,6 +109,74 @@ impl Color {
     }
 }
 
+/// One function of a `transform` list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TransformFn {
+    /// Percentages are of the element's border box.
+    Translate(Length, Length),
+    Scale(f32, f32),
+    /// Degrees, clockwise.
+    Rotate(f32),
+    /// Degrees.
+    Skew(f32, f32),
+    /// `[a, b, c, d, e, f]`: x' = a x + c y + e, y' = b x + d y + f.
+    Matrix([f32; 6]),
+}
+
+/// A `transform` value: `none`, or functions applied left to right as written (the first is outermost).
+pub fn transform_list<'t, 'a>(i: &mut Input<'t, 'a>) -> Option<Vec<TransformFn>> {
+    if i.eat_ident("none") {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    while let Some(Tok::Function(name)) = i.peek() {
+        i.next_tok();
+        let mut a = i.args()?;
+        let mut args = Vec::new();
+        while !a.at_end() {
+            args.push(a.until_comma());
+        }
+        // Each argument is one whole value.
+        fn whole<'t, 'a, T>(mut i: Input<'t, 'a>, f: impl FnOnce(&mut Input<'t, 'a>) -> Option<T>) -> Option<T> {
+            let v = f(&mut i)?;
+            i.at_end().then_some(v)
+        }
+        let num = |i: &Input<'t, 'a>| whole(i.clone(), Input::number);
+        let len = |i: &Input<'t, 'a>| whole(i.clone(), Input::length);
+        let angle = |i: &Input<'t, 'a>| whole(i.clone(), Input::angle);
+        let scale = |i: &Input<'t, 'a>| {
+            whole(i.clone(), |i| match i.peek()? {
+                Tok::Percentage(p) => {
+                    i.next_tok();
+                    Some(p / 100.0)
+                }
+                _ => i.number(),
+            })
+        };
+        let f = match (name.to_ascii_lowercase().as_str(), args.as_slice()) {
+            ("translate", [x]) => TransformFn::Translate(len(x)?, Length::ZERO),
+            ("translate", [x, y]) => TransformFn::Translate(len(x)?, len(y)?),
+            ("translatex", [x]) => TransformFn::Translate(len(x)?, Length::ZERO),
+            ("translatey", [y]) => TransformFn::Translate(Length::ZERO, len(y)?),
+            ("scale", [s]) => TransformFn::Scale(scale(s)?, scale(s)?),
+            ("scale", [x, y]) => TransformFn::Scale(scale(x)?, scale(y)?),
+            ("scalex", [x]) => TransformFn::Scale(scale(x)?, 1.0),
+            ("scaley", [y]) => TransformFn::Scale(1.0, scale(y)?),
+            ("rotate", [a]) => TransformFn::Rotate(angle(a)?),
+            ("skew", [x]) => TransformFn::Skew(angle(x)?, 0.0),
+            ("skew", [x, y]) => TransformFn::Skew(angle(x)?, angle(y)?),
+            ("skewx", [x]) => TransformFn::Skew(angle(x)?, 0.0),
+            ("skewy", [y]) => TransformFn::Skew(0.0, angle(y)?),
+            ("matrix", [a, b, c, d, e, f]) => {
+                TransformFn::Matrix([num(a)?, num(b)?, num(c)?, num(d)?, num(e)?, num(f)?])
+            }
+            _ => return None,
+        };
+        out.push(f);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// A color as written: `currentColor` resolves to the element's `color` when used.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ColorValue {
@@ -225,6 +293,7 @@ impl<'a> Iterator for Input<'_, 'a> {
 }
 
 /// The token stream of one value, whitespace skipped.
+#[derive(Clone)]
 pub struct Input<'t, 'a> {
     toks: &'t [Token<'a>],
     pos: usize,
@@ -244,6 +313,13 @@ impl<'t, 'a> Input<'t, 'a> {
     pub fn peek(&mut self) -> Option<Tok<'a>> {
         self.skip_ws();
         self.toks.get(self.pos).map(|t| t.tok)
+    }
+
+    /// Consumes the next token.
+    pub fn next_tok(&mut self) -> Option<Tok<'a>> {
+        let t = self.peek()?;
+        self.pos += 1;
+        Some(t)
     }
 
     pub fn at_end(&mut self) -> bool {

@@ -500,17 +500,32 @@ impl Document {
     }
 
     /// The topmost element at a point of the live frame, in page pixels; `None` outside every box, or when
-    /// there's no frame yet. Elements with `pointer-events: none` or that aren't visible are passed over.
+    /// there's no frame yet. Elements with `pointer-events: none` or that aren't visible are passed over. A
+    /// transformed element is hit where it's drawn.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId> {
         let (frame, _) = self.current.as_ref()?;
         fn search(frame: &Frame, items: &[Item], x: f32, y: f32) -> Option<NodeId> {
+            let viewport = (frame.viewport.width, frame.viewport.height);
             for &item in items.iter().rev() {
                 let Item::Box(i) = item else { continue };
                 let b = &frame.layout.boxes[i];
+                let style = frame.styles.get(b.node);
+                // The point in the box's own coordinates.
+                let (mut x, mut y) = (x, y);
+                if let Some(t) = style.and_then(|s| {
+                    let ctx = s.length_ctx(frame.styles.root_font_size, viewport);
+                    sprig_paint::box_transform(s, b.rect, &ctx)
+                }) {
+                    // A transform that flattens it leaves nothing to hit.
+                    let Some(inv) = sprig_paint::vector::invert(&t) else {
+                        continue;
+                    };
+                    [x, y] = sprig_paint::vector::apply(&inv, [x, y]);
+                }
                 if let Some(n) = search(frame, frame.layout.children(b), x, y) {
                     return Some(n);
                 }
-                let Some(style) = frame.styles.get(b.node) else {
+                let Some(style) = style else {
                     continue;
                 };
                 if b.rect.contains(x, y)
@@ -1110,6 +1125,36 @@ mod tests {
     }
 
     #[test]
+    fn transform_updates_match_a_fresh_frame() {
+        let html = r#"<html><head><style>
+            body { margin: 0 }
+            .card { margin: 10px; padding: 8px; background: #eee; transform: rotate(2deg) }
+            .card:hover { transform: rotate(-4deg) scale(1.1) translate(5%, 2px) }
+            .flat { transform: none }
+            .wide { transform-origin: left top }
+            .up .inner { transform: translateY(-3px) }
+        </style></head><body>
+            <div class="card" id="a"><p>Card <b>text</b></p><div class="inner" id="i">inner</div></div>
+        </body></html>"#;
+        let mut doc = Document::from_html("t.html", html);
+        doc.update(viewport());
+        let a = doc.element_by_id("a").unwrap();
+        // A transform that changes repaints one command: everything inside moves with it.
+        let d = step(&mut doc, |d| d.set_hovered(None, Some(a)));
+        assert!(
+            matches!(d, Damage::Paint(ref r) if r.len() == 1 && r[0].len() == 1),
+            "{d:?}"
+        );
+        let d = step(&mut doc, |d| _ = d.set_class(a, "wide", true));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        step(&mut doc, |d| d.set_hovered(Some(a), None));
+        // Gaining or losing a transform changes the list's shape.
+        step(&mut doc, |d| _ = d.set_class(a, "up", true));
+        step(&mut doc, |d| _ = d.set_class(a, "flat", true));
+        step(&mut doc, |d| _ = d.set_class(a, "flat", false));
+    }
+
+    #[test]
     fn svg_paint_is_css() {
         let html = r##"<html><head><style>
             body { margin: 0; color: #0000ff }
@@ -1294,6 +1339,25 @@ mod tests {
         let a = doc.element_by_id("a").unwrap();
         let ra = doc.current().unwrap().layout.box_of(a).unwrap().rect;
         assert_eq!(doc.hit_test(ra.x + 1.0, ra.y + 1.0), Some(a));
+    }
+
+    #[test]
+    fn hit_testing_follows_transforms() {
+        let mut doc = Document::from_html(
+            "t.html",
+            r#"<body style="margin: 0"><div id="bar" style="margin: 100px; width: 100px; height: 10px;
+                transform: rotate(90deg)"><div id="in" style="width: 10px; height: 10px"></div></div></body>"#,
+        );
+        doc.update(viewport());
+        let bar = doc.element_by_id("bar").unwrap();
+        // Laid out across 100..200 at y 100..110, drawn turned about its center (150, 105): down 55..155 at x
+        // 145..155.
+        assert_ne!(doc.hit_test(190.0, 105.0), Some(bar));
+        assert_eq!(doc.hit_test(150.0, 80.0), Some(bar));
+        assert_eq!(doc.hit_test(150.0, 150.0), Some(bar));
+        // Its child is at its left end, which turned to the top.
+        let child = doc.element_by_id("in").unwrap();
+        assert_eq!(doc.hit_test(150.0, 60.0), Some(child));
     }
 
     #[test]

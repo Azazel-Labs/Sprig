@@ -2,7 +2,9 @@
 
 use std::sync::{Arc, LazyLock};
 
-use crate::values::{Color, ColorValue, Gradient, GridLine, Length, LengthAuto, LengthCtx, Shadow, Size, Track};
+use crate::values::{
+    Color, ColorValue, Gradient, GridLine, Length, LengthAuto, LengthCtx, Shadow, Size, Track, TransformFn,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
@@ -239,6 +241,9 @@ pub struct ComputedStyle {
     pub border_radius: Corners<Length>,
     pub box_shadow: Arc<[Shadow]>,
     pub opacity: f32,
+    /// Empty for `none`.
+    pub transform: Arc<[TransformFn]>,
+    pub transform_origin: (Length, Length),
     // Text (inherited).
     pub color: Color,
     pub font_family: Arc<[Arc<str>]>,
@@ -317,6 +322,8 @@ impl ComputedStyle {
             border_radius: [zero; 4],
             box_shadow: Arc::from([]),
             opacity: 1.0,
+            transform: Arc::from([]),
+            transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),
             color: Color::BLACK,
             font_family: Arc::from([Arc::from("sans-serif")]),
             font_size: 16.0,

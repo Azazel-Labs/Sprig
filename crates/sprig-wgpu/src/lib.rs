@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use sprig_paint::cpu::{GlyphMask, Image, glyph_mask, path_mask, snap_glyph, snap_path};
+use sprig_paint::cpu::{GlyphMask, Image, Xf, glyph_mask, host_shape, path_mask, snap_glyph, snap_path};
 use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{Cmd, DisplayList, NodeId, Paint, RRect, Stop};
 use sprig_style::values::Color;
@@ -72,7 +72,46 @@ struct ClipRecord {
     radii: [f32; 4],
     bounds: [f32; 4],
     parent: u32,
-    _pad: [u32; 3],
+    /// The transform its rect is in.
+    xform: u32,
+    _pad: [u32; 2],
+}
+
+/// A transform as the shader reads it (`Xform` in `paint.wgsl`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct XformRecord {
+    m: [f32; 4],
+    t: [f32; 4],
+    im: [f32; 4],
+    it: [f32; 4],
+}
+
+impl XformRecord {
+    fn of(xf: &Xf) -> XformRecord {
+        let [a, b, c, d, e, f] = xf.fwd;
+        let [ia, ib, ic, id, ie, iff] = xf.inv;
+        XformRecord {
+            m: [a, b, c, d],
+            t: [e, f, xf.scale, if xf.moves_only() { 0.0 } else { 1.0 }],
+            im: [ia, ib, ic, id],
+            it: [ie, iff, 0.0, 0.0],
+        }
+    }
+}
+
+/// What a transform record came from, to compose it again when a patch changes it or one around it.
+#[derive(Clone, Copy, Debug)]
+struct XfInfo {
+    /// The transform it's inside (0, the identity, for none).
+    parent: u32,
+    /// Its own matrix, from the display list.
+    local: vector::Transform,
+    /// It composed with those around it.
+    xf: Xf,
+    /// Whether a patch can change it by rewriting its record alone: nothing inside it opened a clip, a layer or a
+    /// canvas, whose bounds were worked out through it.
+    simple: bool,
 }
 
 #[repr(C)]
@@ -112,6 +151,8 @@ struct CmdRecord {
     clip: u32,
     /// The pass it was drawn in.
     pass: u32,
+    /// The transform it was drawn through. (A `PushTransform`'s own record is in `first`.)
+    xform: u32,
 }
 
 const EVERYWHERE: Bounds = [-1e9, -1e9, 1e9, 1e9];
@@ -412,6 +453,7 @@ pub struct Renderer {
     instances: GpuBuffer,
     clips: GpuBuffer,
     stops: GpuBuffer,
+    xforms: GpuBuffer,
     globals: GpuBuffer,
     bind0: Option<wgpu::BindGroup>,
     /// Bound at group 1 when nothing samples a layer.
@@ -427,6 +469,8 @@ pub struct Renderer {
     cpu_instances: Vec<Instance>,
     cpu_clips: Vec<ClipRecord>,
     cpu_stops: Vec<StopRecord>,
+    cpu_xforms: Vec<XformRecord>,
+    xf_info: Vec<XfInfo>,
     records: Vec<CmdRecord>,
     /// How many gradient stops the last full upload had: patches append, so they're bounded by it.
     prepared_stops: usize,
@@ -484,6 +528,7 @@ impl Renderer {
                 storage(1),
                 storage(2),
                 texture(3),
+                storage(4),
             ],
         });
         let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -563,6 +608,7 @@ impl Renderer {
             instances: GpuBuffer::new(device, "sprig instances", wgpu::BufferUsages::VERTEX, 64 * 1024),
             clips: GpuBuffer::new(device, "sprig clips", wgpu::BufferUsages::STORAGE, 4 * 1024),
             stops: GpuBuffer::new(device, "sprig stops", wgpu::BufferUsages::STORAGE, 1024),
+            xforms: GpuBuffer::new(device, "sprig transforms", wgpu::BufferUsages::STORAGE, 1024),
             globals: GpuBuffer::new(device, "sprig globals", wgpu::BufferUsages::UNIFORM, 4 * GLOBALS_STRIDE),
             layout0,
             layout1,
@@ -577,6 +623,8 @@ impl Renderer {
             cpu_instances: Vec::new(),
             cpu_clips: Vec::new(),
             cpu_stops: Vec::new(),
+            cpu_xforms: Vec::new(),
+            xf_info: Vec::new(),
             records: Vec::new(),
             prepared_stops: 0,
             uploaded: 0,
@@ -598,6 +646,8 @@ impl Renderer {
             instances,
             clips,
             stops,
+            xforms,
+            xf_info,
             mut passes,
             records,
             hosts,
@@ -632,6 +682,7 @@ impl Renderer {
         let mut rebind = self.instances.write(device, queue, bytemuck::cast_slice(&instances));
         rebind |= self.clips.write(device, queue, bytemuck::cast_slice(&clips));
         rebind |= self.stops.write(device, queue, bytemuck::cast_slice(&stops));
+        rebind |= self.xforms.write(device, queue, bytemuck::cast_slice(&xforms));
         rebind |= self.globals.write(device, queue, &globals);
         if rebind || self.bind0.is_none() {
             self.bind(device);
@@ -639,6 +690,7 @@ impl Renderer {
         self.uploaded = (size_of_val(instances.as_slice())
             + size_of_val(clips.as_slice())
             + size_of_val(stops.as_slice())
+            + size_of_val(xforms.as_slice())
             + globals.len()) as u64;
         self.passes = passes;
         self.hosts = hosts;
@@ -648,6 +700,8 @@ impl Renderer {
         self.cpu_instances = instances;
         self.cpu_clips = clips;
         self.cpu_stops = stops;
+        self.cpu_xforms = xforms;
+        self.xf_info = xf_info;
         self.records = records;
     }
 
@@ -687,15 +741,20 @@ impl Renderer {
             instances: Vec::new(),
             clips: std::mem::take(&mut self.cpu_clips),
             stops: std::mem::take(&mut self.cpu_stops),
+            xforms: std::mem::take(&mut self.cpu_xforms),
+            xf_info: std::mem::take(&mut self.xf_info),
             passes: Vec::new(),
             hosts: Vec::new(),
             open: Vec::new(),
             clip: 0,
+            xform: 0,
             full: false,
             records: Vec::new(),
             scratch: Some(Vec::new()),
         };
         let mut writes: Vec<Range<u32>> = Vec::new();
+        // The first transform record a changed transform altered: it and every one after it are composed again.
+        let mut xforms_from = usize::MAX;
         let mut ok = true;
         'cmds: for i in ranges.iter().flat_map(|r| r.clone()) {
             let (Some(cmd), Some(&rec)) = (list.cmds.get(i), self.records.get(i)) else {
@@ -710,13 +769,30 @@ impl Renderer {
                     }
                     continue;
                 }
-                Cmd::PushClip(_) | Cmd::PopClip | Cmd::PopLayer => {
+                Cmd::PushTransform(t) => {
+                    // Everything inside refers to its record: rewriting that moves it all.
+                    match b.xf_info.get_mut(rec.first as usize) {
+                        Some(info) if info.simple && rec.first > 0 => {
+                            if info.local != *t {
+                                info.local = *t;
+                                xforms_from = xforms_from.min(rec.first as usize);
+                            }
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Cmd::PushClip(_) | Cmd::PopClip | Cmd::PopLayer | Cmd::PopTransform => {
                     ok = false;
                     break;
                 }
                 Cmd::Host { node, shape } => {
                     // A canvas drawn straight into its pass moves with no upload. One with a texture of its
                     // own, or one coming into or out of view, needs a new texture or pass.
+                    let shape = &host_shape(&b.xf_info[rec.xform as usize].xf, shape);
                     let page = self.passes[rec.pass as usize].bounds;
                     let bounds = host_bounds(shape, b.clips[rec.clip as usize].bounds, page);
                     let Some(h) = self.hosts.iter_mut().find(|h| h.cmd == i) else {
@@ -741,6 +817,7 @@ impl Renderer {
                 _ => {}
             }
             b.clip = rec.clip;
+            b.xform = rec.xform;
             b.cmd(cmd, &mut self.atlas, queue, engine);
             let scratch = b.scratch.as_mut().expect("patching");
             // Fewer instances than it has room for is fine (the rest draw nothing); more isn't.
@@ -751,7 +828,7 @@ impl Renderer {
             if rec.pass > 0 {
                 let [x0, y0, x1, y1] = self.passes[rec.pass as usize].bounds.map(|v| v as f32);
                 for (_, v) in scratch.iter() {
-                    if v[0] < x0 || v[1] < y0 || v[2] > x1 || v[3] > y1 {
+                    if !is_empty(*v) && (v[0] < x0 || v[1] < y0 || v[2] > x1 || v[3] > y1) {
                         ok = false;
                         break 'cmds;
                     }
@@ -768,6 +845,18 @@ impl Renderer {
         }
         self.cpu_clips = b.clips;
         self.cpu_stops = b.stops;
+        self.cpu_xforms = b.xforms;
+        self.xf_info = b.xf_info;
+        let xforms_changed = ok && xforms_from < self.xf_info.len();
+        if xforms_changed {
+            for k in xforms_from..self.xf_info.len() {
+                let info = self.xf_info[k];
+                let outer = self.xf_info[info.parent as usize].xf;
+                let xf = Xf::new(vector::concat(&outer.fwd, &info.local));
+                self.xf_info[k].xf = xf;
+                self.cpu_xforms[k] = XformRecord::of(&xf);
+            }
+        }
         // Each patched gradient appends its stops; past a bound, a full upload compacts them.
         if !ok || self.cpu_stops.len() > 2 * self.prepared_stops + 256 {
             return false;
@@ -793,6 +882,15 @@ impl Renderer {
         }
         if self.cpu_stops.len() > self.prepared_stops {
             self.uploaded += size_of_val(self.cpu_stops.as_slice()) as u64;
+        }
+        if xforms_changed {
+            let data = &self.cpu_xforms[xforms_from..];
+            queue.write_buffer(
+                &self.xforms.buffer,
+                (xforms_from * size_of::<XformRecord>()) as u64,
+                bytemuck::cast_slice(data),
+            );
+            self.uploaded += size_of_val(data) as u64;
         }
         if self.cpu_stops.len() > self.prepared_stops
             && self.stops.write(device, queue, bytemuck::cast_slice(&self.cpu_stops))
@@ -850,6 +948,10 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(&self.atlas.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.xforms.buffer.as_entire_binding(),
                     },
                 ],
             }));
@@ -1164,12 +1266,17 @@ struct Build {
     instances: Vec<Instance>,
     clips: Vec<ClipRecord>,
     stops: Vec<StopRecord>,
+    /// Transform records, the identity first, and what each came from.
+    xforms: Vec<XformRecord>,
+    xf_info: Vec<XfInfo>,
     passes: Vec<Pass>,
     hosts: Vec<HostSlot>,
     /// The open passes, innermost last, with each one's opacity, the union of what it drew, and the command
     /// that opened it.
     open: Vec<(usize, f32, Bounds, usize)>,
     clip: u32,
+    /// The transform open.
+    xform: u32,
     full: bool,
     /// Parallel to the display list's commands.
     records: Vec<CmdRecord>,
@@ -1188,9 +1295,17 @@ impl Build {
                 radii: [0.0; 4],
                 bounds: EVERYWHERE,
                 parent: 0,
-                _pad: [0; 3],
+                xform: 0,
+                _pad: [0; 2],
             }],
             stops: Vec::new(),
+            xforms: vec![XformRecord::of(&Xf::IDENTITY)],
+            xf_info: vec![XfInfo {
+                parent: 0,
+                local: vector::IDENTITY,
+                xf: Xf::IDENTITY,
+                simple: false,
+            }],
             passes: vec![Pass {
                 bounds: page,
                 items: Vec::new(),
@@ -1200,25 +1315,28 @@ impl Build {
             hosts: Vec::new(),
             open: vec![(0, 1.0, [0.0; 4], 0)],
             clip: 0,
+            xform: 0,
             full: false,
             records: Vec::with_capacity(list.cmds.len()),
             scratch: None,
         };
         for cmd in &list.cmds {
             let first = b.instances.len() as u32;
-            let clip = b.clip;
+            let (clip, xform) = (b.clip, b.xform);
             let pass = b.open.last().expect("the root pass is open").0 as u32;
             b.cmd(cmd, atlas, queue, engine);
             // A `PopLayer`'s composite belongs to its `PushLayer` (see `pop_layer`).
-            let count = match cmd {
-                Cmd::PopLayer | Cmd::PushLayer { .. } => 0,
-                _ => b.instances.len() as u32 - first,
+            let (first, count) = match cmd {
+                Cmd::PopLayer | Cmd::PushLayer { .. } => (first, 0),
+                Cmd::PushTransform(_) => (b.xform, 0),
+                _ => (first, b.instances.len() as u32 - first),
             };
             b.records.push(CmdRecord {
                 first,
                 count,
                 clip,
                 pass,
+                xform,
             });
         }
         while b.open.len() > 1 {
@@ -1231,20 +1349,52 @@ impl Build {
         self.clips[self.clip as usize].bounds
     }
 
-    /// Adds an instance to the current pass, unless its bounds are outside its clips.
+    /// The open transform.
+    fn xf(&self) -> Xf {
+        self.xf_info[self.xform as usize].xf
+    }
+
+    /// Marks the open transforms as ones a patch can't change alone: something inside them has bounds that were
+    /// worked out through them.
+    fn bounds_through_transforms(&mut self) {
+        let mut x = self.xform as usize;
+        while x != 0 {
+            self.xf_info[x].simple = false;
+            x = self.xf_info[x].parent as usize;
+        }
+    }
+
+    /// Adds an instance to the current pass, drawn through the open transform, unless its bounds (in that
+    /// transform's coordinates) are outside its clips. Layer and canvas composites are in page pixels. Under a
+    /// transform, nothing is left out, so changing the transform alone can bring it into view.
     fn push(&mut self, mut inst: Instance, bounds: Bounds) {
-        let visible = intersect(bounds, self.clip_bounds());
-        if is_empty(visible) {
+        let xform = if inst.kind == LAYER || inst.kind == HOST {
+            0
+        } else {
+            self.xform
+        };
+        let device = if xform == 0 {
+            bounds
+        } else {
+            self.xf_info[xform as usize].xf.device_bounds(bounds)
+        };
+        let visible = intersect(device, self.clip_bounds());
+        if is_empty(visible) && xform == 0 {
             return;
         }
         inst.clip = self.clip;
+        inst.transform = xform;
         if let Some(scratch) = &mut self.scratch {
             scratch.push((inst, visible));
             return;
         }
         let index = self.instances.len() as u32;
         self.instances.push(inst);
-        let pass = self.grow_drawn(visible);
+        let pass = if is_empty(visible) {
+            self.open.last().expect("the root pass is open").0
+        } else {
+            self.grow_drawn(visible)
+        };
         let items = &mut self.passes[pass].items;
         match items.last_mut() {
             Some(PassItem::Instances(r)) if r.end == index => r.end += 1,
@@ -1268,11 +1418,12 @@ impl Build {
         *pass
     }
 
-    /// Whether the current clip, or one it's inside, has rounded corners.
+    /// Whether the current clip, or one it's inside, has rounded corners or is turned or stretched.
     fn clip_rounded(&self) -> bool {
         let mut i = self.clip as usize;
         while i != 0 {
-            if self.clips[i].radii.iter().any(|&r| r > 0.0) {
+            let c = &self.clips[i];
+            if c.radii.iter().any(|&r| r > 0.0) || !self.xf_info[c.xform as usize].xf.moves_only() {
                 return true;
             }
             i = self.clips[i].parent as usize;
@@ -1472,20 +1623,42 @@ impl Build {
             }
             Cmd::PushClip(c) => {
                 let r = c.rect;
-                let bounds = intersect(self.clip_bounds(), [r.x, r.y, r.right(), r.bottom()]);
+                let device = self.xf().device_bounds([r.x, r.y, r.right(), r.bottom()]);
+                let bounds = intersect(self.clip_bounds(), device);
                 self.clips.push(ClipRecord {
                     rect: rect4(c),
                     radii: c.radii,
                     bounds,
                     parent: self.clip,
-                    _pad: [0; 3],
+                    xform: self.xform,
+                    _pad: [0; 2],
                 });
                 self.clip = self.clips.len() as u32 - 1;
+                self.bounds_through_transforms();
+            }
+            Cmd::PushTransform(t) => {
+                if self.scratch.is_some() {
+                    return;
+                }
+                let outer = self.xf();
+                let xf = Xf::new(vector::concat(&outer.fwd, t));
+                self.xforms.push(XformRecord::of(&xf));
+                self.xf_info.push(XfInfo {
+                    parent: self.xform,
+                    local: *t,
+                    xf,
+                    simple: true,
+                });
+                self.xform = self.xf_info.len() as u32 - 1;
+            }
+            Cmd::PopTransform => {
+                self.xform = self.xf_info[self.xform as usize].parent;
             }
             Cmd::PopClip => {
                 self.clip = self.clips[self.clip as usize].parent;
             }
             Cmd::PushLayer { opacity } => {
+                self.bounds_through_transforms();
                 let index = self.passes.len();
                 // Bounded by its parent until it closes and its contents are known.
                 let bounds = self.passes[self.open.last().expect("the root pass is open").0].bounds;
@@ -1512,6 +1685,8 @@ impl Build {
         if self.scratch.is_some() {
             return;
         }
+        self.bounds_through_transforms();
+        let shape = &host_shape(&self.xf(), shape);
         let parent = self.open.last().expect("the root pass is open").0;
         let Some(bounds) = host_bounds(shape, self.clip_bounds(), self.passes[parent].bounds) else {
             return;

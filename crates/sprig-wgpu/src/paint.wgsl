@@ -26,9 +26,20 @@ struct Clip {
     // The intersection of this clip's rectangle and its ancestors': x0, y0, x1, y1.
     bounds: vec4<f32>,
     parent: u32,
-    _pad0: u32,
+    // The transform its rect is in.
+    xform: u32,
     _pad1: u32,
     _pad2: u32,
+}
+
+// A transform (cpu.rs `Xf`): x' = m.x x + m.z y + t.x, y' = m.y x + m.w y + t.y; `im` and `it` undo it. t.z is how
+// much it scales distances, t.w is 0 when it only moves things (coverage is then exact) and 1 otherwise. Record 0
+// is the identity.
+struct Xform {
+    m: vec4<f32>,
+    t: vec4<f32>,
+    im: vec4<f32>,
+    it: vec4<f32>,
 }
 
 struct Stop {
@@ -40,6 +51,7 @@ struct Stop {
 @group(0) @binding(1) var<storage, read> clips: array<Clip>;
 @group(0) @binding(2) var<storage, read> stops: array<Stop>;
 @group(0) @binding(3) var atlas: texture_2d<f32>;
+@group(0) @binding(4) var<storage, read> xforms: array<Xform>;
 @group(1) @binding(0) var layer: texture_2d<f32>;
 
 struct Instance {
@@ -63,6 +75,41 @@ struct Varyings {
     @location(5) @interpolate(flat) tail: vec4<u32>,
 }
 
+// The device pixels the local rectangle b (x0, y0, x1, y1) may touch through transform x (cpu.rs
+// `Xf::device_bounds`).
+fn device_bounds(x: u32, b: vec4<f32>) -> vec4<f32> {
+    if x == 0u {
+        return b;
+    }
+    let f = xforms[x];
+    if f.t.w == 0.0 {
+        return b + vec4(f.t.xy, f.t.xy);
+    }
+    let p0 = to_device(f, b.xy);
+    let p1 = to_device(f, b.zy);
+    let p2 = to_device(f, b.xw);
+    let p3 = to_device(f, b.zw);
+    let lo = min(min(p0, p1), min(p2, p3));
+    let hi = max(max(p0, p1), max(p2, p3));
+    return vec4(lo - 1.0, hi + 1.0);
+}
+
+fn to_device(f: Xform, p: vec2<f32>) -> vec2<f32> {
+    return vec2(f.m.x * p.x + f.m.z * p.y + f.t.x, f.m.y * p.x + f.m.w * p.y + f.t.y);
+}
+
+// The device point c in transform x's local coordinates (cpu.rs `local`).
+fn local(x: u32, c: vec2<f32>) -> vec2<f32> {
+    if x == 0u {
+        return c;
+    }
+    let f = xforms[x];
+    if f.t.w == 0.0 {
+        return c - f.t.xy;
+    }
+    return vec2(f.im.x * c.x + f.im.z * c.y + f.it.x, f.im.y * c.x + f.im.w * c.y + f.it.y);
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
     let kind = inst.head.y;
@@ -71,6 +118,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
         let pad = 3.0 * bitcast<f32>(inst.tail.x) + 1.0;
         b += vec4(-pad, -pad, pad, pad);
     }
+    b = device_bounds(inst.head.w, b);
     // The pixels the item may touch: its bounds inside its clips, out to whole pixels (cpu.rs `region`).
     let cb = clips[inst.head.z].bounds;
     b = vec4(max(b.xy, cb.xy), min(b.zw, cb.zw));
@@ -120,11 +168,23 @@ fn coverage(rect: vec4<f32>, radii: vec4<f32>, p: vec2<f32>) -> f32 {
     return clamp(0.5 - signed_distance(rect, radii, p + 0.5), 0.0, 1.0);
 }
 
+// How much of device pixel p a rounded rectangle in transform x's coordinates covers (cpu.rs `coverage`).
+fn coverage_x(rect: vec4<f32>, radii: vec4<f32>, x: u32, p: vec2<f32>) -> f32 {
+    if x == 0u {
+        return coverage(rect, radii, p);
+    }
+    let f = xforms[x];
+    if f.t.w == 0.0 {
+        return coverage(rect, radii, p - f.t.xy);
+    }
+    return clamp(0.5 - signed_distance(rect, radii, local(x, p + 0.5)) * f.t.z, 0.0, 1.0);
+}
+
 fn clip_coverage(clip: u32, p: vec2<f32>) -> f32 {
     var c = 1.0;
     var i = clip;
     while i != 0u && c > 0.0 {
-        c *= coverage(clips[i].rect, clips[i].radii, p);
+        c *= coverage_x(clips[i].rect, clips[i].radii, clips[i].xform, p);
         i = clips[i].parent;
     }
     return c;
@@ -163,13 +223,13 @@ fn rounded_box_shadow_x(x: f32, y: f32, sigma: f32, corner: f32, half: vec2<f32>
     return hi - lo;
 }
 
-fn shadow_value(rect: vec4<f32>, radii: vec4<f32>, sigma: f32, p: vec2<f32>) -> f32 {
+fn shadow_value(rect: vec4<f32>, radii: vec4<f32>, sigma: f32, x: u32, p: vec2<f32>) -> f32 {
     if sigma < 0.05 {
-        return coverage(rect, radii, p);
+        return coverage_x(rect, radii, x, p);
     }
     let corner = min(max(max(radii.x, radii.y), max(radii.z, radii.w)), min(rect.z, rect.w) * 0.5);
     let half = rect.zw * 0.5;
-    let q = p + 0.5 - (rect.xy + half);
+    let q = local(x, p + 0.5) - (rect.xy + half);
     let low = q.y - half.y;
     let high = q.y + half.y;
     let start = clamp(-3.0 * sigma, low, high);
@@ -182,6 +242,14 @@ fn shadow_value(rect: vec4<f32>, radii: vec4<f32>, sigma: f32, p: vec2<f32>) -> 
         y += step;
     }
     return value;
+}
+
+// Mask texel i of the glyph whose atlas corner is base and whose size is size: 0 outside it.
+fn mask_texel(base: vec2<f32>, size: vec2<f32>, i: vec2<f32>) -> f32 {
+    if any(i < vec2(0.0)) || any(i >= size) {
+        return 0.0;
+    }
+    return textureLoad(atlas, vec2<i32>(base + i), 0).r;
 }
 
 // Interpolates between stops in premultiplied sRGB.
@@ -213,30 +281,38 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
     let color = v.head.x;
     let kind = v.head.y;
     let param = bitcast<f32>(v.tail.x);
+    let x = v.head.w;
+    if x != 0u && xforms[x].t.z <= 0.0 {
+        // A transform that flattens everything.
+        return vec4(0.0);
+    }
+    // The pixel's center in the item's own coordinates.
+    let lc = local(x, center);
     var src = vec4(0.0);
     var cov = 0.0;
     switch kind {
         case FILL: {
-            cov = coverage(v.rect, v.radii, p);
+            cov = coverage_x(v.rect, v.radii, x, p);
             src = premul(color);
         }
         case LINEAR: {
-            cov = coverage(v.rect, v.radii, p);
+            cov = coverage_x(v.rect, v.radii, x, p);
             let d = v.aux0.zw - v.aux0.xy;
             let len2 = dot(d, d);
-            let t = select(0.0, dot(center - v.aux0.xy, d) / len2, len2 > 0.0);
+            let t = select(0.0, dot(lc - v.aux0.xy, d) / len2, len2 > 0.0);
             src = sample(v.tail.y, v.tail.w, t);
         }
         case RADIAL: {
-            cov = coverage(v.rect, v.radii, p);
-            let t = length((center - v.aux0.xy) / v.aux0.zw);
+            cov = coverage_x(v.rect, v.radii, x, p);
+            let t = length((lc - v.aux0.xy) / v.aux0.zw);
             src = sample(v.tail.y, v.tail.w, t);
         }
         case BORDER: {
             let w = v.aux0;
             let inner = vec4(v.rect.xy + w.wx, max(v.rect.zw - w.yz - w.wx, vec2(0.0)));
-            cov = coverage(v.rect, v.radii, p) - coverage(inner, inset_radii(v.radii, w), p);
+            cov = coverage_x(v.rect, v.radii, x, p) - coverage_x(inner, inset_radii(v.radii, w), x, p);
             let r = v.rect;
+            let center = lc;
             // The side whose edge is nearest, in that side's widths: corners split on the diagonal.
             var d = array<f32, 4>(
                 (center.y - r.y) / w.x,
@@ -264,22 +340,34 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
             src = premul(v.aux1[side]);
         }
         case SHADOW: {
-            let outside = 1.0 - coverage(v.aux0, bitcast<vec4<f32>>(v.aux1), p);
+            let outside = 1.0 - coverage_x(v.aux0, bitcast<vec4<f32>>(v.aux1), x, p);
             if outside > 0.0 {
-                cov = shadow_value(v.rect, v.radii, param, p) * outside;
+                cov = shadow_value(v.rect, v.radii, param, x, p) * outside;
             }
             src = premul(color);
         }
         case INSET: {
-            let inside = coverage(v.rect, v.radii, p);
+            let inside = coverage_x(v.rect, v.radii, x, p);
             if inside > 0.0 {
-                cov = (1.0 - shadow_value(v.aux0, bitcast<vec4<f32>>(v.aux1), param, p)) * inside;
+                cov = (1.0 - shadow_value(v.aux0, bitcast<vec4<f32>>(v.aux1), param, x, p)) * inside;
             }
             src = premul(color);
         }
         case GLYPH: {
-            let texel = vec2<i32>(v.aux0.xy + (p - v.rect.xy));
-            cov = textureLoad(atlas, texel, 0).r;
+            if x == 0u {
+                let texel = vec2<i32>(v.aux0.xy + (p - v.rect.xy));
+                cov = textureLoad(atlas, texel, 0).r;
+            } else {
+                // Through a transform, filtered bilinearly (cpu.rs `bilinear`).
+                let u = lc - v.rect.xy - 0.5;
+                let i = floor(u);
+                let f = u - i;
+                let base = v.aux0.xy;
+                let size = v.rect.zw;
+                let top = mix(mask_texel(base, size, i), mask_texel(base, size, i + vec2(1.0, 0.0)), f.x);
+                let bottom = mix(mask_texel(base, size, i + vec2(0.0, 1.0)), mask_texel(base, size, i + 1.0), f.x);
+                cov = mix(top, bottom, f.y);
+            }
             src = premul(color);
         }
         case LAYER: {
