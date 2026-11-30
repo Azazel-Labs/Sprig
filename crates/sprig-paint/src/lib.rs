@@ -280,6 +280,8 @@ struct BoxCmds {
     layer: Option<usize>,
     /// Its shadows, background and border.
     decor: Range<usize>,
+    /// Its `PushClip`, when its overflow clips.
+    clip: Option<usize>,
 }
 
 /// Builds the display list of a laid-out page.
@@ -329,15 +331,17 @@ pub fn build_indexed(
     (list, b.index.unwrap_or_default())
 }
 
-/// Repaints `nodes` in place after style changes that didn't affect layout ([`sprig_layout::affects_layout`]),
-/// and returns the ranges of commands that changed, merged and in order. `None` means the change altered the
-/// list's shape (a box gained or lost a shadow, a layer or its paint, say) and it must be built again; nothing
-/// is changed then.
+/// Repaints in place the boxes of `nodes` and the text they style, and the texts at `texts` (indices into the
+/// layout's texts), after changes to their styles or their layout. The layout must have the same boxes and texts
+/// in the same order as the one the list was built from. Returns the ranges of commands that changed, merged and
+/// in order. `None` means the change altered the list's shape (a box gained or lost a shadow, a layer or its
+/// paint, a clip moved, text gained a line, say) and it must be built again; nothing is changed then.
 #[allow(clippy::too_many_arguments)]
 pub fn patch(
     list: &mut DisplayList,
     index: &PaintIndex,
     nodes: &[NodeId],
+    texts: &[usize],
     tree: &Tree,
     atoms: &Atoms,
     styles: &Styles,
@@ -346,7 +350,10 @@ pub fn patch(
     viewport: (f32, f32),
 ) -> Option<Vec<Range<usize>>> {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
-    if propagated != index.propagated {
+    if propagated != index.propagated
+        || index.boxes.len() != layout.boxes.len()
+        || index.texts.len() != layout.texts.len()
+    {
         return None;
     }
     let mut b = Builder {
@@ -358,9 +365,10 @@ pub fn patch(
         cmds: Vec::new(),
         index: None,
     };
-    // Build every replacement first, so a change that can't be patched leaves the list as it was.
-    let mut edits: Vec<(Range<usize>, Vec<Cmd>)> = Vec::new();
-    let mut texts: Vec<u32> = Vec::new();
+    // Build every replacement first, so a change that can't be patched leaves the list as it was. Each edit is
+    // the range of the list it replaces and where its commands start in `b.cmds`.
+    let mut edits: Vec<(Range<usize>, usize)> = Vec::new();
+    let mut texts: Vec<u32> = texts.iter().map(|&t| t as u32).collect();
     for &node in nodes {
         texts.extend(index.node_texts.get(&node).into_iter().flatten());
         let Some(i) = layout.box_index(node) else { continue };
@@ -374,33 +382,41 @@ pub fn patch(
             continue;
         }
         if let Some(l) = bc.layer {
-            edits.push((l..l + 1, vec![Cmd::PushLayer { opacity: style.opacity }]));
+            edits.push((l..l + 1, b.cmds.len()));
+            b.cmds.push(Cmd::PushLayer { opacity: style.opacity });
         }
-        b.cmds.clear();
-        b.box_decor(&layout.boxes[i], style);
-        if b.cmds.len() != bc.decor.len() {
+        // Clips aren't patched (on the GPU, everything inside refers to them): one that changed is a rebuild.
+        if let Some(c) = bc.clip
+            && list.cmds.get(c) != Some(&Cmd::PushClip(b.clip_shape(&layout.boxes[i], style)))
+        {
             return None;
         }
-        edits.push((bc.decor.clone(), std::mem::take(&mut b.cmds)));
+        let at = b.cmds.len();
+        b.box_decor(&layout.boxes[i], style);
+        if b.cmds.len() - at != bc.decor.len() {
+            return None;
+        }
+        edits.push((bc.decor.clone(), at));
     }
     texts.sort_unstable();
     texts.dedup();
     for t in texts {
-        let range = index.texts[t as usize].clone();
-        b.cmds.clear();
+        let range = index.texts.get(t as usize)?.clone();
+        let at = b.cmds.len();
         b.text(t as usize);
-        if b.cmds.len() != range.len() {
+        if b.cmds.len() - at != range.len() {
             return None;
         }
-        edits.push((range, std::mem::take(&mut b.cmds)));
+        edits.push((range, at));
     }
     list.canvas = canvas;
+    list.size = layout.size;
     let mut changed: Vec<Range<usize>> = Vec::new();
-    for (range, cmds) in edits {
-        for (k, cmd) in cmds.into_iter().enumerate() {
-            let at = range.start + k;
-            if list.cmds[at] != cmd {
-                list.cmds[at] = cmd;
+    for (range, from) in edits {
+        for (k, at) in range.enumerate() {
+            let cmd = &mut b.cmds[from + k];
+            if list.cmds[at] != *cmd {
+                list.cmds[at] = std::mem::replace(cmd, Cmd::PopClip);
                 changed.push(at..at + 1);
             }
         }
@@ -475,13 +491,16 @@ impl Builder<'_> {
                 painted: true,
                 layer: layer.then(|| start - 1),
                 decor: start..end,
+                clip: None,
             };
         }
         let clip = style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible;
         if clip {
-            let ctx = self.ctx(style);
-            let padding_shape = RRect::new(b.rect, radii(style, b.rect, &ctx)).inset(b.border);
-            self.cmds.push(Cmd::PushClip(padding_shape));
+            if let Some(index) = &mut self.index {
+                index.boxes[i].clip = Some(self.cmds.len());
+            }
+            let shape = self.clip_shape(b, style);
+            self.cmds.push(Cmd::PushClip(shape));
         }
         for &child in &b.children {
             self.item(child);
@@ -492,6 +511,12 @@ impl Builder<'_> {
         if layer {
             self.cmds.push(Cmd::PopLayer);
         }
+    }
+
+    /// What a box's overflow clips its contents to: its padding box.
+    fn clip_shape(&self, b: &BoxLayout, style: &ComputedStyle) -> RRect {
+        let ctx = self.ctx(style);
+        RRect::new(b.rect, radii(style, b.rect, &ctx)).inset(b.border)
     }
 
     /// A box's shadows, background and border, if it's visible.

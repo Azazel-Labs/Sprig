@@ -256,6 +256,8 @@ impl App {
                     }
                 }
                 list.canvas = frame.display_list.canvas;
+                let (w, h) = frame.display_list.size;
+                list.size = (w * scale, h * scale);
                 g.renderer
                     .patch(&g.device, &g.queue, list, &ranges, self.doc.engine_mut());
             }

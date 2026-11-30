@@ -23,6 +23,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
@@ -297,9 +298,13 @@ impl Document {
         moved.extend(texts_changed);
         let relayout = resized || !moved.is_empty();
         let size = (viewport.width, viewport.height);
+        // What paint has to redo: the restyled elements, and what moved.
+        let mut nodes: Vec<NodeId> = changes.iter().map(|c| c.node).collect();
+        let mut texts: Vec<usize> = Vec::new();
+        let mut patchable = true;
         if relayout {
             frame.viewport = viewport;
-            frame.layout = self.layouter.layout(
+            let layout = self.layouter.layout(
                 &self.tree,
                 &self.atoms,
                 &frame.styles,
@@ -307,14 +312,19 @@ impl Document {
                 viewport,
                 Some(&moved),
             );
+            let old = std::mem::replace(&mut frame.layout, layout);
+            patchable = layout_moves(&old, &frame.layout, &mut nodes, &mut texts);
         } else if changes.is_empty() {
             return Damage::None;
-        } else {
-            let nodes: Vec<NodeId> = changes.iter().map(|c| c.node).collect();
+        }
+        if patchable {
+            nodes.sort_unstable();
+            nodes.dedup();
             if let Some(ranges) = sprig_paint::patch(
                 &mut frame.display_list,
                 paint_index,
                 &nodes,
+                &texts,
                 &self.tree,
                 &self.atoms,
                 &frame.styles,
@@ -721,6 +731,50 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
+/// Adds to `nodes` the boxes whose geometry changed from `old` to `new`, and to `texts` the texts whose layout
+/// did, when the two have the same shape: the same boxes and texts in the same order, styled by the same
+/// elements, so a display list built from `old` can be patched. Returns `false` when the shape changed, or when
+/// so much moved that building the list again is cheaper.
+fn layout_moves(old: &LayoutResult, new: &LayoutResult, nodes: &mut Vec<NodeId>, texts: &mut Vec<usize>) -> bool {
+    if old.root != new.root || old.boxes.len() != new.boxes.len() || old.texts.len() != new.texts.len() {
+        return false;
+    }
+    let budget = (new.boxes.len() + new.texts.len()) / 2;
+    let mut moved = 0;
+    for (a, b) in old.boxes.iter().zip(&new.boxes) {
+        if a.node != b.node || a.children != b.children {
+            return false;
+        }
+        if a.rect != b.rect || a.border != b.border || a.padding != b.padding {
+            nodes.push(b.node);
+            moved += 1;
+        }
+    }
+    for (i, (a, b)) in old.texts.iter().zip(&new.texts).enumerate() {
+        if a.owner != b.owner {
+            return false;
+        }
+        let same_content = Arc::ptr_eq(&a.content, &b.content);
+        if !same_content {
+            let (a, b) = (&a.content, &b.content);
+            if !a
+                .run_styles
+                .iter()
+                .map(|r| r.node)
+                .eq(b.run_styles.iter().map(|r| r.node))
+                || !a.spans.iter().map(|s| s.node).eq(b.spans.iter().map(|s| s.node))
+            {
+                return false;
+            }
+        }
+        if !same_content || a.rect != b.rect || !Arc::ptr_eq(&a.paragraph, &b.paragraph) {
+            texts.push(i);
+            moved += 1;
+        }
+    }
+    moved <= budget
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,12 +868,22 @@ mod tests {
         // A class tested from an ancestor recolors the text inside: only its glyph runs.
         let d = step(&mut doc, |d| assert!(d.set_class(a, "dark", true)));
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
-        // Geometry, a new layer, a new shadow and new text each need more than a patch.
-        assert_eq!(step(&mut doc, |d| _ = d.set_class(c, "wide", true)), Damage::Full);
+        // A box that grows repaints its background and border, in place; nothing else moved.
+        assert_eq!(
+            step(&mut doc, |d| _ = d.set_class(c, "wide", true)),
+            Damage::Paint(std::iter::once(4..6).collect())
+        );
+        // New text the same shape as the old repaints its glyph runs, and the bold run it pushed along.
+        let text = doc.tree().children(t).next().unwrap();
+        let d = step(&mut doc, |d| _ = d.set_text(text, "Goodbye "));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        // Wrapping onto more lines moves most of this small page: it's built again.
+        step(&mut doc, |d| _ = d.set_class(a, "wide", true));
+        let long = "Goodbye and so long, it has been a pleasure to know you all this time ";
+        assert_eq!(step(&mut doc, |d| _ = d.set_text(text, long)), Damage::Full);
+        // A new layer and a new shadow change the list's shape: it's built again.
         assert_eq!(step(&mut doc, |d| _ = d.set_class(c, "faded", true)), Damage::Full);
         assert_eq!(step(&mut doc, |d| _ = d.set_class(a, "shadow", true)), Damage::Full);
-        let text = doc.tree().children(t).next().unwrap();
-        assert_eq!(step(&mut doc, |d| _ = d.set_text(text, "Goodbye ")), Damage::Full);
         // Changes that cancel out cost nothing.
         assert_eq!(
             step(&mut doc, |d| {
@@ -837,6 +901,41 @@ mod tests {
             ..viewport()
         });
         assert_eq!(doc.current().unwrap().viewport.width, 500.0);
+    }
+
+    #[test]
+    fn geometry_changes_patch_in_place() {
+        let mut rows = String::new();
+        for i in 0..20 {
+            rows.push_str(&format!(
+                r#"<div class="row"><span>row {i}</span><span class="value" id="v{i}">{i}.0</span></div>"#
+            ));
+        }
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; font-size: 14px }}
+            .row {{ display: flex; justify-content: space-between; padding: 2px; border-bottom: 1px solid #ddd }}
+            .value {{ background: #eef; padding: 0 4px }}
+            .pad {{ padding: 10px }}
+        </style></head><body>{rows}</body></html>"#
+        );
+        let mut doc = Document::from_html("rows.html", &html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        let value = |d: &Document, i: usize| d.tree().children(d.element_by_id(&format!("v{i}")).unwrap()).next();
+        // A live number that gets wider moves its own box and text, and nothing else.
+        for (i, t) in [(15, "1234.5"), (15, "7"), (3, "99.99"), (3, "-0.25")] {
+            let n = value(&doc, i).unwrap();
+            let d = step(&mut doc, |d| _ = d.set_text(n, t));
+            assert!(matches!(d, Damage::Paint(_)), "{t}: {d:?}");
+        }
+        // A row near the bottom that grows pushes down the few after it (the page, shorter than the viewport,
+        // keeps its size: a page that changes size is built again).
+        let row = doc.tree().node(doc.element_by_id("v17").unwrap()).parent().unwrap();
+        let d = step(&mut doc, |d| _ = d.set_class(row, "pad", true));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        // One near the top moves most of the page: that's a rebuild.
+        let row = doc.tree().node(doc.element_by_id("v1").unwrap()).parent().unwrap();
+        assert_eq!(step(&mut doc, |d| _ = d.set_class(row, "pad", true)), Damage::Full);
     }
 
     const LAYOUT: &str = r#"<html><head><style>
@@ -903,9 +1002,10 @@ mod tests {
             ("text from nothing", text("d", "now it has text")),
             ("smaller inline", class("s", "big", false)),
         ];
+        let mut patched = 0;
         for (what, change) in changes {
             change(&mut doc);
-            doc.update(vp);
+            patched += matches!(doc.update(vp), Damage::Paint(_)) as u32;
             let live = doc.current().unwrap().display_list.clone();
             let fresh = doc.frame(vp).display_list;
             assert_eq!(live, fresh, "after {what}");
@@ -915,6 +1015,9 @@ mod tests {
             let live = doc.current().unwrap().display_list.clone();
             assert_eq!(live, doc.frame(vp).display_list, "after {what}, resized");
         }
+        // On a page this small most changes move most of it, but text that keeps its line and a flex item that
+        // grows are patched.
+        assert!(patched >= 4, "{patched} patched");
     }
 
     #[test]

@@ -189,15 +189,20 @@ fn patched_frames_match_the_cpu_reference() {
         .fade { opacity: 0.8 }
         .fade:hover { opacity: 0.4; box-shadow: 0 2px 6px rgba(0,0,0,0.25) }
         .dark .title { color: #a0a }
+        .grow { padding: 20px }
+        .row { display: flex; gap: 4px; font-size: 10px }
     </style></head><body>
-        <div class="card" id="a"><p class="title">Hover me</p></div>
+        <div class="row"><span>one</span><span>two</span><span>three</span><span>four</span></div>
+        <div class="row"><span>five</span><span>six</span><span>seven</span><span>eight</span></div>
         <div class="card fade" id="b"><p>Faded <b>card</b></p></div>
+        <div class="card" id="a"><p class="title" id="p">Hover me</p></div>
     </body></html>"#;
     let mut doc = Document::from_html("patch.html", html);
     let viewport = Viewport {
         width: 320.0,
         height: 240.0,
-        auto_height: false,
+        // The page is as tall as its content, so a card that grows makes the page taller.
+        auto_height: true,
     };
     let scale = 1.5;
     assert_eq!(doc.update(viewport), Damage::Full);
@@ -205,12 +210,18 @@ fn patched_frames_match_the_cpu_reference() {
     gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
     let a = doc.element_by_id("a").unwrap();
     let b = doc.element_by_id("b").unwrap();
+    let text = doc.tree().children(doc.element_by_id("p").unwrap()).next().unwrap();
     type Step = (&'static str, Box<dyn Fn(&mut Document)>);
-    let steps: [Step; 4] = [
+    let steps: [Step; 6] = [
         ("hover-a", Box::new(move |d| d.set_hovered(None, Some(a)))),
         ("hover-b", Box::new(move |d| d.set_hovered(Some(a), Some(b)))),
         ("dark", Box::new(move |d| _ = d.set_class(a, "dark", true))),
         ("leave", Box::new(move |d| d.set_hovered(Some(b), None))),
+        // Geometry: the last card grows, and its text moves. (Moving what's in a layer, like the faded card,
+        // can leave the layer's texture: that's a full upload.)
+        ("grow", Box::new(move |d| _ = d.set_class(a, "grow", true))),
+        // A glyph more than before, drawn in the run's spare instances.
+        ("longer", Box::new(move |d| _ = d.set_text(text, "Hover me!"))),
     ];
     for (name, change) in steps {
         change(&mut doc);
@@ -224,6 +235,8 @@ fn patched_frames_match_the_cpu_reference() {
             }
         }
         list.canvas = frame.display_list.canvas;
+        let (w, h) = frame.display_list.size;
+        list.size = (w * scale, h * scale);
         assert!(
             gpu.renderer
                 .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),

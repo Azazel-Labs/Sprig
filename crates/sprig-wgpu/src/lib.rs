@@ -346,6 +346,8 @@ pub struct Renderer {
     pool: Vec<PoolTexture>,
     passes: Vec<Pass>,
     canvas: Color,
+    /// The page size of the display list uploaded last.
+    page: (f32, f32),
     /// What was uploaded last, kept to patch.
     cpu_instances: Vec<Instance>,
     cpu_clips: Vec<ClipRecord>,
@@ -496,6 +498,7 @@ impl Renderer {
             pool: Vec::new(),
             passes: Vec::new(),
             canvas: Color::WHITE,
+            page: (0.0, 0.0),
             cpu_instances: Vec::new(),
             cpu_clips: Vec::new(),
             cpu_stops: Vec::new(),
@@ -563,6 +566,7 @@ impl Renderer {
             + globals.len()) as u64;
         self.passes = passes;
         self.canvas = list.canvas;
+        self.page = list.size;
         self.prepared_stops = stops.len();
         self.cpu_instances = instances;
         self.cpu_clips = clips;
@@ -571,8 +575,10 @@ impl Renderer {
     }
 
     /// Updates the commands in `ranges` (indices into `list.cmds`) after they changed in place, with the list's
-    /// length and every other command the same: the display list [`Renderer::prepare`] last uploaded, patched.
-    /// Only their instances are rewritten. A change that can't be patched (one that adds or removes instances,
+    /// length and every other command the same (its page size may differ): the display list
+    /// [`Renderer::prepare`] last uploaded, patched.
+    /// Only their instances are rewritten, in the room each command was given (glyph runs get some to spare, and
+    /// unused instances draw nothing). A change that can't be patched (one that needs more instances than that,
     /// or draws outside its layer's texture) falls back to [`Renderer::prepare`]; returns whether it patched.
     pub fn patch(
         &mut self,
@@ -635,7 +641,8 @@ impl Renderer {
             b.clip = rec.clip;
             b.cmd(cmd, &mut self.atlas, queue, engine);
             let scratch = b.scratch.as_mut().expect("patching");
-            if b.full || scratch.len() != rec.count as usize {
+            // Fewer instances than it has room for is fine (the rest draw nothing); more isn't.
+            if b.full || scratch.len() > rec.count as usize {
                 ok = false;
                 break;
             }
@@ -649,6 +656,7 @@ impl Renderer {
                 }
             }
             let at = rec.first as usize;
+            scratch.resize(rec.count as usize, (Instance::default(), [0.0; 4]));
             for (k, (inst, _)) in scratch.drain(..).enumerate() {
                 self.cpu_instances[at + k] = inst;
             }
@@ -690,6 +698,16 @@ impl Renderer {
             self.bind(device);
         }
         self.canvas = list.canvas;
+        // A page that grew or shrank: the root pass covers it, and is its size when no view was set.
+        if list.size != self.page {
+            self.page = list.size;
+            self.passes[0].bounds = [0, 0, list.size.0.ceil() as i32, list.size.1.ceil() as i32];
+            if self.view.is_none() {
+                let g = self.root_globals(list);
+                queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&g));
+                self.uploaded += size_of::<Globals>() as u64;
+            }
+        }
         true
     }
 
@@ -1049,6 +1067,24 @@ impl Build {
         }
     }
 
+    /// Reserves `n` empty instances (a zero-sized rectangle draws nothing) after the last one, for the command
+    /// being built to grow into when it's patched. Patching pads its own instances instead.
+    fn push_spare(&mut self, n: u32) {
+        if self.scratch.is_some() {
+            return;
+        }
+        let pass = self.open.last().expect("the root pass is open").0;
+        for _ in 0..n {
+            let index = self.instances.len() as u32;
+            self.instances.push(Instance::default());
+            let items = &mut self.passes[pass].items;
+            match items.last_mut() {
+                Some(PassItem::Instances(r)) if r.end == index => r.end += 1,
+                _ => items.push(PassItem::Instances(index..index + 1)),
+            }
+        }
+    }
+
     fn stops(&mut self, stops: &[Stop]) -> (u32, u32) {
         let start = self.stops.len() as u32;
         self.stops.extend(stops.iter().map(|s| StopRecord {
@@ -1160,6 +1196,7 @@ impl Build {
                 glyphs,
             } => {
                 let color = pack(*color);
+                let start = self.instances.len();
                 for g in glyphs {
                     let (ox, oy, sub) = snap_glyph(g.x, g.y);
                     let slot = match atlas.glyph(queue, engine, *font, g.glyph, *size, *skew, sub) {
@@ -1183,6 +1220,9 @@ impl Build {
                         [x, y, x + w, y + h],
                     );
                 }
+                // Room to grow: text that changes (a counter, a clock) is patched in place while it fits.
+                let drawn = (self.instances.len() - start) as u32;
+                self.push_spare(drawn.div_ceil(4));
             }
             Cmd::PushClip(c) => {
                 let r = c.rect;

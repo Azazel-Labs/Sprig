@@ -255,12 +255,14 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 M0 works end to end: `sprig render examples/dashboard.html` draws the page through every stage. Where it differs
 from a browser today:
 
-- **Paint is incremental only when the geometry holds.** Changes restyle only the subtrees they can reach, and
+- **Paint is incremental while the page keeps its shape.** Changes restyle only the subtrees they can reach, and
   layout updates its kept tree in place (a new `display`, or text appearing where there was only whitespace,
-  builds the tree again). A change that moves nothing patches the display list's commands and the GPU instances
-  of those commands, and nothing else; anything that moves a box rebuilds the display list and uploads all of it.
-  Per-node instance ranges for geometry changes are still to come, and so is the path that reshapes changing text
-  without layout when its box can't change size. Reloading a file restyles and lays out the whole page.
+  builds the tree again). Paint then compares the new layout with the old: when the same boxes and texts are
+  there and fewer than half of them moved, it repaints just the restyled and moved ones in place, and the GPU
+  rewrites just their instances (each glyph run has a quarter more instances than it drew, so text can grow a
+  little in place). A box gaining a shadow or a layer, a clip that moved, or what's inside a layer moving past
+  the layer's texture rebuilds the list and uploads all of it. Shaping changed text still goes through layout,
+  even when its box can't change size. Reloading a file restyles and lays out the whole page.
 - **Hover and active work in `sprig view`**, from M2's hit testing, which came early: the pointer sets `:hover` on
   the element under it and its ancestors, and the left button `:active`. Focus and keyboard input are still M2.
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their

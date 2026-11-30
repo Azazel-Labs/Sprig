@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0 — Geometry changes patch
+
+- **What moves is patched, not rebuilt.** After a relayout, `Document::update` compares the new layout with the
+  old one; when the page has the same boxes and texts and fewer than half of them moved, it repaints only the
+  restyled and moved ones and returns `Damage::Paint`. A live number that changes width, or a row that grows near
+  the bottom of a list, no longer rebuilds the display list or uploads all of it.
+- **`sprig_paint::patch` takes the texts whose layout changed** (a new `texts` argument), repaints moved boxes,
+  updates the list's page size, and refuses (returning `None`) when a box's clip moved.
+- **Glyph runs have room to grow on the GPU.** Each glyph run gets a quarter more instances than it draws, unused
+  ones draw nothing, and `Renderer::patch` takes a page that grew or shrank, so a counter that gains a digit is
+  still patched in place.
+- On the benchmark's 1,000 live numbers, each frame now uploads 0.76 MB instead of 3.8 MB; a theme switch
+  allocates 10.7k times instead of 18k.
+
 ## 0.3.0 — Incremental updates and the benchmark
 
 - **Live documents update in place.** `Document::update` brings the live frame up to date with what changed since

@@ -17,7 +17,7 @@ Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (thro
 renderer, and a GPU renderer on wgpu that draws the same pixels, checked against the reference in CI.
 `sprig view` opens a page in a window, reloads it as you edit, and shows `:hover` and `:active` as you point and
 click. A live document updates incrementally: a change restyles only what it reaches, layout keeps its tree and
-its shaped text between frames, and a change that moves nothing rewrites only its own GPU instances. Focus and
+its shaped text between frames, and paint rewrites only the GPU instances of what changed or moved. Focus and
 keyboard input, scroll containers, transitions and scripting come next; see [`docs/design.md`](docs/design.md)
 for the plan and for what differs from a browser today. Rust 1.93 or later.
 
