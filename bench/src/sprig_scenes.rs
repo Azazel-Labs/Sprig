@@ -4,8 +4,8 @@ use sprig_ui::{Damage, Document, NodeId, Viewport};
 use sprig_wgpu::{Renderer, wgpu};
 
 use crate::scenes::{
-    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, NARROW, NUMBERS_HEIGHT, Scene, WIDTH, buttons_html, dashboard_html, live_number,
-    numbers_html,
+    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT, Scene, WIDTH,
+    buttons_html, dashboard_html, live_number, numbers_html, spinner_time, spinners_html,
 };
 use crate::{Frames, Stats, measure};
 
@@ -147,6 +147,18 @@ impl Sprig {
                 measure(frames, |i| {
                     doc.set_class(html, "dark", i % 2 == 0);
                     let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                    upload(gpu, &mut doc, damage)
+                })
+            }
+            Scene::Spinners => {
+                let mut doc = Document::from_html("spinners.html", &spinners_html());
+                doc.set_animation("spinner.json", SPINNER_JSON)
+                    .expect("the spinner parses");
+                let damage = doc.update(viewport(WIDTH, SPINNERS_HEIGHT));
+                upload(gpu, &mut doc, damage);
+                measure(frames, |i| {
+                    doc.set_time(spinner_time(i));
+                    let damage = doc.update(viewport(WIDTH, SPINNERS_HEIGHT));
                     upload(gpu, &mut doc, damage)
                 })
             }

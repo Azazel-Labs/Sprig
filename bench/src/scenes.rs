@@ -18,6 +18,9 @@ pub enum Scene {
     Resize,
     /// From nothing to the dashboard's first frame: parsing, fonts, layout, everything.
     ColdStart,
+    /// A grid of animated spinners (a turning arc that grows and shrinks, and a pulsing dot), a frame of time
+    /// apart.
+    Spinners,
 }
 
 pub const SCENES: &[Scene] = &[
@@ -27,6 +30,7 @@ pub const SCENES: &[Scene] = &[
     Scene::Restyle,
     Scene::Resize,
     Scene::ColdStart,
+    Scene::Spinners,
 ];
 
 impl Scene {
@@ -38,6 +42,7 @@ impl Scene {
             Scene::Restyle => "restyle",
             Scene::Resize => "resize",
             Scene::ColdStart => "cold-start",
+            Scene::Spinners => "spinners",
         }
     }
 
@@ -49,6 +54,7 @@ impl Scene {
             Scene::Restyle => "Restyle",
             Scene::Resize => "Resize",
             Scene::ColdStart => "Cold start",
+            Scene::Spinners => "Spinners",
         }
     }
 
@@ -107,6 +113,72 @@ pub const BUTTONS_HEIGHT: f32 = 1000.0;
 pub const NUMBERS: usize = 1000;
 pub const NUMBER_COLUMNS: usize = 20;
 pub const NUMBERS_HEIGHT: f32 = 1400.0;
+
+/// The spinner grid: each spinner is SPINNER pixels square.
+pub const SPINNERS: usize = 100;
+pub const SPINNER_COLUMNS: usize = 10;
+pub const SPINNER: f32 = 48.0;
+pub const SPINNER_GAP: f32 = 8.0;
+pub const SPINNERS_HEIGHT: f32 = 600.0;
+/// The arc's radius and width, and the dot's radius at rest.
+pub const ARC_RADIUS: f32 = 18.0;
+pub const ARC_WIDTH: f32 = 4.0;
+pub const DOT_RADIUS: f32 = 4.0;
+
+/// The time of frame `i`, in seconds.
+pub fn spinner_time(i: usize) -> f64 {
+    (i + 1) as f64 / 60.0
+}
+
+/// A spinner at `t` seconds: the arc's start angle (radians, clockwise from the top, as y grows down), how much of
+/// the circle it covers, and the dot's radius. The animation repeats every second.
+pub fn spinner(t: f64) -> (f32, f32, f32) {
+    let p = t.rem_euclid(1.0) as f32;
+    let tri = if p < 0.5 { p * 2.0 } else { 2.0 - p * 2.0 };
+    let start = -std::f32::consts::FRAC_PI_2 + p * std::f32::consts::TAU;
+    (start, 0.08 + (0.75 - 0.08) * tri, DOT_RADIUS * (1.0 + 0.75 * tri))
+}
+
+/// The spinner as a Lottie animation, the same as [`spinner`] draws.
+pub const SPINNER_JSON: &str = r##"{"v":"5.7.0","fr":60,"ip":0,"op":60,"w":48,"h":48,"layers":[
+  {"ty":4,"ind":1,"ip":0,"op":60,"st":0,
+   "ks":{"p":{"a":0,"k":[24,24]},"r":{"a":1,"k":[{"t":0,"s":[0],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},{"t":60,"s":[360]}]}},
+   "shapes":[{"ty":"el","p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[36,36]}},
+     {"ty":"st","c":{"a":0,"k":[0.36,0.36,0.84,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+     {"ty":"tm","s":{"a":0,"k":0},"o":{"a":0,"k":0},"m":1,
+      "e":{"a":1,"k":[{"t":0,"s":[8],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},
+                      {"t":30,"s":[75],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},{"t":60,"s":[8]}]}}]},
+  {"ty":4,"ind":2,"ip":0,"op":60,"st":0,
+   "ks":{"p":{"a":0,"k":[24,24]},"s":{"a":1,"k":[{"t":0,"s":[100,100],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},
+     {"t":30,"s":[175,175],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},{"t":60,"s":[100,100]}]}},
+   "shapes":[{"ty":"el","p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[8,8]}},
+     {"ty":"fl","c":{"a":0,"k":[0.36,0.36,0.84,1]},"o":{"a":0,"k":100},"r":1}]}]}"##;
+
+/// The spinner grid in Sprig.
+pub fn spinners_html() -> String {
+    let mut html = format!(
+        r#"<html><head><style>{THEME}
+        .grid {{ display: grid; grid-template-columns: repeat({SPINNER_COLUMNS}, {SPINNER}px); gap: {SPINNER_GAP}px;
+                 padding: {SPINNER_GAP}px }}
+        lottie {{ width: {SPINNER}px; height: {SPINNER}px }}
+        </style></head><body><div class="grid">"#
+    );
+    for _ in 0..SPINNERS {
+        html.push_str(r#"<lottie src="spinner.json" loop></lottie>"#);
+    }
+    html.push_str("</div></body></html>");
+    html
+}
+
+/// Where spinner `k`'s center is, for the immediate-mode libraries.
+pub fn spinner_center(k: usize) -> (f32, f32) {
+    let step = SPINNER + SPINNER_GAP;
+    let (col, row) = ((k % SPINNER_COLUMNS) as f32, (k / SPINNER_COLUMNS) as f32);
+    (
+        SPINNER_GAP + col * step + SPINNER / 2.0,
+        SPINNER_GAP + row * step + SPINNER / 2.0,
+    )
+}
 
 pub fn label(i: usize) -> String {
     format!("Metric {i}")

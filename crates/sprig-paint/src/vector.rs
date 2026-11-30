@@ -298,41 +298,67 @@ impl PathBuilder {
         }
     }
 
-    pub fn finish(self) -> Path {
-        let mut h = Fnv::new();
-        let point = |h: &mut Fnv, p: &Point| {
-            h.f32(p[0]);
-            h.f32(p[1]);
-        };
-        for s in &self.segs {
-            match s {
-                Seg::Move(p) => {
-                    h.u32(0);
-                    point(&mut h, p);
-                }
-                Seg::Line(p) => {
-                    h.u32(1);
-                    point(&mut h, p);
-                }
-                Seg::Quad(c, p) => {
-                    h.u32(2);
-                    point(&mut h, c);
-                    point(&mut h, p);
-                }
-                Seg::Cubic(a, b, p) => {
-                    h.u32(3);
-                    point(&mut h, a);
-                    point(&mut h, b);
-                    point(&mut h, p);
-                }
-                Seg::Close => h.u32(4),
-            }
-        }
-        Path {
-            segs: self.segs,
-            key: h.0,
+    /// Makes room for `n` more segments.
+    pub fn reserve(&mut self, n: usize) {
+        self.segs.reserve(n);
+    }
+
+    /// A builder that fills `path` again, reusing its memory: [`PathBuilder::finish_into`] puts it back.
+    pub fn reuse(path: &mut Path) -> PathBuilder {
+        let mut segs = std::mem::take(&mut path.segs);
+        segs.clear();
+        PathBuilder {
+            segs,
+            ..PathBuilder::default()
         }
     }
+
+    /// Finishes into `path`, replacing what it held.
+    pub fn finish_into(self, path: &mut Path) {
+        path.key = key(&self.segs);
+        path.segs = self.segs;
+    }
+
+    pub fn finish(self) -> Path {
+        Path {
+            key: key(&self.segs),
+            segs: self.segs,
+        }
+    }
+}
+
+/// The content hash of a path's segments.
+fn key(segs: &[Seg]) -> u64 {
+    let mut h = Fnv::new();
+    let point = |h: &mut Fnv, p: &Point| {
+        h.f32(p[0]);
+        h.f32(p[1]);
+    };
+    for s in segs {
+        match s {
+            Seg::Move(p) => {
+                h.u32(0);
+                point(&mut h, p);
+            }
+            Seg::Line(p) => {
+                h.u32(1);
+                point(&mut h, p);
+            }
+            Seg::Quad(c, p) => {
+                h.u32(2);
+                point(&mut h, c);
+                point(&mut h, p);
+            }
+            Seg::Cubic(a, b, p) => {
+                h.u32(3);
+                point(&mut h, a);
+                point(&mut h, b);
+                point(&mut h, p);
+            }
+            Seg::Close => h.u32(4),
+        }
+    }
+    h.0
 }
 
 /// Reads SVG path data (`d`). Like SVG, it draws up to the first error, and reports whether there was one.
@@ -651,7 +677,7 @@ impl Dash {
 /// Cuts `polylines` into their dashes: open polylines, a single point for a dash of zero length (which round and
 /// square caps draw as a dot). The pattern starts again on each subpath; a closed one whose first and last dash
 /// meet at its start joins them.
-pub fn dash(polylines: &[(Vec<Point>, bool)], d: &Dash, out: &mut Vec<(Vec<Point>, bool)>) {
+pub fn dash(polylines: &Polylines, d: &Dash, out: &mut Polylines) {
     let lengths = d.lengths();
     let period: f32 = lengths.iter().sum();
     // A pattern so fine it would make more dashes than pixels: drawn solid.
@@ -667,10 +693,12 @@ pub fn dash(polylines: &[(Vec<Point>, bool)], d: &Dash, out: &mut Vec<(Vec<Point
         })
         .sum();
     if total / period > 100_000.0 {
-        out.extend(polylines.iter().cloned());
+        for (l, closed) in polylines.iter() {
+            out.push_run(l.iter().copied(), closed);
+        }
         return;
     }
-    for (line, closed) in polylines {
+    for (line, closed) in polylines.iter() {
         if line.is_empty() {
             continue;
         }
@@ -685,12 +713,11 @@ pub fn dash(polylines: &[(Vec<Point>, bool)], d: &Dash, out: &mut Vec<(Vec<Point
         }
         let mut remain = lengths[k] - left;
         let starts_on = k % 2 == 0;
-        let mut cur: Vec<Point> = Vec::new();
         if starts_on {
-            cur.push(line[0]);
+            out.push(line[0]);
         }
         let n = line.len();
-        let segs = if *closed { n } else { n - 1 };
+        let segs = if closed { n } else { n - 1 };
         for i in 0..segs {
             let (a, b) = (line[i], line[(i + 1) % n]);
             let l = dist(a, b);
@@ -699,31 +726,32 @@ pub fn dash(polylines: &[(Vec<Point>, bool)], d: &Dash, out: &mut Vec<(Vec<Point
             while l - t >= remain {
                 t += remain;
                 let p = if l > 0.0 { lerp(a, b, t / l) } else { a };
-                cur.push(p);
+                out.push(p);
                 if k % 2 == 0 {
-                    out.push((std::mem::take(&mut cur), false));
+                    out.end(false);
                 }
                 k = (k + 1) % lengths.len();
                 remain = lengths[k];
             }
             remain -= l - t;
             if k % 2 == 0 {
-                cur.push(b);
+                out.push(b);
             }
         }
-        if k % 2 == 0 && !cur.is_empty() {
-            if *closed && starts_on && out.len() == first_out {
+        if k % 2 == 0 && !out.open().is_empty() {
+            if closed && starts_on && out.len() == first_out {
                 // Never off: the whole subpath, still closed.
-                out.push((line.clone(), true));
-            } else if *closed && starts_on {
+                out.discard_open();
+                out.push_run(line.iter().copied(), true);
+            } else if closed && starts_on {
                 // The last dash runs into the first, through the start.
-                let first = &mut out[first_out].0;
-                cur.pop();
-                cur.extend(first.iter().copied());
-                *first = cur;
+                out.join_open_before(first_out);
             } else {
-                out.push((cur, false));
+                out.end(false);
             }
+        } else {
+            // Points of a gap's end that no dash took up.
+            out.discard_open();
         }
     }
 }
@@ -788,22 +816,113 @@ const TOLERANCE: f32 = 0.1;
 
 /// Flattens `path` into polylines: points through `out_t`, with as many as the curves need to stay within
 /// [`TOLERANCE`] once drawn through `device`. Each polyline comes with whether its subpath was closed.
-pub fn flatten(path: &Path, device: &Transform, out_t: &Transform, out: &mut Vec<(Vec<Point>, bool)>) {
-    let mut cur: Vec<Point> = Vec::new();
+/// Polylines in one buffer: each is a run of points and whether it's closed. Cleared and filled again, it keeps
+/// its memory.
+#[derive(Clone, Debug, Default)]
+pub struct Polylines {
+    points: Vec<Point>,
+    /// Where each run ends in `points`, and whether it's closed.
+    runs: Vec<(usize, bool)>,
+    /// Where the open run starts.
+    start: usize,
+}
+
+impl Polylines {
+    pub fn clear(&mut self) {
+        self.points.clear();
+        self.runs.clear();
+        self.start = 0;
+    }
+
+    /// How many runs there are.
+    pub fn len(&self) -> usize {
+        self.runs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    /// Run `i`.
+    pub fn get(&self, i: usize) -> (&[Point], bool) {
+        let from = if i == 0 { 0 } else { self.runs[i - 1].0 };
+        let (to, closed) = self.runs[i];
+        (&self.points[from..to], closed)
+    }
+
+    /// Run `i`'s points, to change in place.
+    pub fn get_mut(&mut self, i: usize) -> &mut [Point] {
+        let from = if i == 0 { 0 } else { self.runs[i - 1].0 };
+        &mut self.points[from..self.runs[i].0]
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&[Point], bool)> {
+        (0..self.runs.len()).map(|i| self.get(i))
+    }
+
+    /// Every run's points, one after another.
+    pub fn points(&self) -> &[Point] {
+        &self.points[..self.start]
+    }
+
+    /// Adds a point to the open run.
+    pub fn push(&mut self, p: Point) {
+        self.points.push(p);
+    }
+
+    /// Adds a whole run.
+    pub fn push_run(&mut self, points: impl IntoIterator<Item = Point>, closed: bool) {
+        self.points.extend(points);
+        self.flush(closed);
+    }
+
+    /// Ends the open run: kept when it has two points, or one that isn't closed.
+    pub fn end(&mut self, closed: bool) {
+        self.flush(closed);
+    }
+
+    /// The open run's points.
+    fn open(&self) -> &[Point] {
+        &self.points[self.start..]
+    }
+
+    /// Drops the open run.
+    fn discard_open(&mut self) {
+        self.points.truncate(self.start);
+    }
+
+    /// Ends the open run by putting it, less its last point, in front of run `first`.
+    fn join_open_before(&mut self, first: usize) {
+        self.points.pop();
+        let n = self.points.len() - self.start;
+        let from = if first == 0 { 0 } else { self.runs[first - 1].0 };
+        self.points[from..].rotate_right(n);
+        for r in &mut self.runs[first..] {
+            r.0 += n;
+        }
+        self.start = self.points.len();
+    }
+
+    fn flush(&mut self, closed: bool) {
+        let n = self.points.len() - self.start;
+        if n > 1 || (n == 1 && !closed) {
+            self.runs.push((self.points.len(), closed));
+        } else {
+            self.points.truncate(self.start);
+        }
+        self.start = self.points.len();
+    }
+}
+
+pub fn flatten(path: &Path, device: &Transform, out_t: &Transform, out: &mut Polylines) {
+    let cur = out;
     let mut at = [0.0, 0.0];
     let mut start = [0.0, 0.0];
     let dev = |p: Point| apply(device, p);
-    let flush = |cur: &mut Vec<Point>, closed: bool, out: &mut Vec<(Vec<Point>, bool)>| {
-        if cur.len() > 1 || (cur.len() == 1 && !closed) {
-            out.push((std::mem::take(cur), closed));
-        } else {
-            cur.clear();
-        }
-    };
     for seg in path.segs() {
         match *seg {
             Seg::Move(p) => {
-                flush(&mut cur, false, out);
+                cur.flush(false);
                 cur.push(apply(out_t, p));
                 (at, start) = (p, p);
             }
@@ -844,18 +963,18 @@ pub fn flatten(path: &Path, device: &Transform, out_t: &Transform, out: &mut Vec
                 at = p;
             }
             Seg::Close => {
-                flush(&mut cur, true, out);
+                cur.flush(true);
                 at = start;
             }
         }
     }
-    flush(&mut cur, false, out);
+    cur.flush(false);
 }
 
 /// Outlines strokes of `polylines` (in the path's units) as closed polygons that, filled with the nonzero rule once
 /// each is turned the same way, cover the stroke. `scale` is how much the drawing scales lengths, to choose how
 /// finely to draw round joins and caps.
-pub fn stroke(polylines: &[(Vec<Point>, bool)], s: &Stroke, scale: f32, out: &mut Vec<Vec<Point>>) {
+pub fn stroke(polylines: &Polylines, s: &Stroke, scale: f32, out: &mut Polylines) {
     let hw = s.width / 2.0;
     if hw <= 0.0 {
         return;
@@ -863,26 +982,25 @@ pub fn stroke(polylines: &[(Vec<Point>, bool)], s: &Stroke, scale: f32, out: &mu
     // Enough sides that a round join strays less than the tolerance once drawn.
     let r = (hw * scale).max(TOLERANCE * 2.0);
     let sides = ((PI / (1.0 - TOLERANCE / r).clamp(-1.0, 1.0).acos()).ceil() as usize).clamp(8, 256);
-    let circle = |c: Point, out: &mut Vec<Vec<Point>>| {
-        out.push(
-            (0..sides)
-                .map(|i| {
-                    let (sn, cs) = (2.0 * PI * i as f32 / sides as f32).sin_cos();
-                    [c[0] + hw * cs, c[1] + hw * sn]
-                })
-                .collect(),
+    let circle = |c: Point, out: &mut Polylines| {
+        out.push_run(
+            (0..sides).map(|i| {
+                let (sn, cs) = (2.0 * PI * i as f32 / sides as f32).sin_cos();
+                [c[0] + hw * cs, c[1] + hw * sn]
+            }),
+            true,
         );
     };
     let add = |p: Point, d: Point, k: f32| [p[0] + d[0] * k, p[1] + d[1] * k];
     let mut pts: Vec<Point> = Vec::new();
-    for (line, closed) in polylines {
+    for (line, closed) in polylines.iter() {
         pts.clear();
         for &p in line {
             if pts.last() != Some(&p) {
                 pts.push(p);
             }
         }
-        let mut closed = *closed;
+        let mut closed = closed;
         if closed && pts.len() > 2 && pts.first() == pts.last() {
             pts.pop();
         }
@@ -891,12 +1009,15 @@ pub fn stroke(polylines: &[(Vec<Point>, bool)], s: &Stroke, scale: f32, out: &mu
             if let Some(&p) = pts.first() {
                 match s.cap {
                     LineCap::Round => circle(p, out),
-                    LineCap::Square => out.push(vec![
-                        [p[0] - hw, p[1] - hw],
-                        [p[0] + hw, p[1] - hw],
-                        [p[0] + hw, p[1] + hw],
-                        [p[0] - hw, p[1] + hw],
-                    ]),
+                    LineCap::Square => out.push_run(
+                        [
+                            [p[0] - hw, p[1] - hw],
+                            [p[0] + hw, p[1] - hw],
+                            [p[0] + hw, p[1] + hw],
+                            [p[0] - hw, p[1] + hw],
+                        ],
+                        true,
+                    ),
                     LineCap::Butt => {}
                 }
             }
@@ -925,12 +1046,10 @@ pub fn stroke(polylines: &[(Vec<Point>, bool)], s: &Stroke, scale: f32, out: &mu
                     b = add(b, d, hw);
                 }
             }
-            out.push(vec![
-                add(a, nrm, 1.0),
-                add(b, nrm, 1.0),
-                add(b, nrm, -1.0),
-                add(a, nrm, -1.0),
-            ]);
+            out.push_run(
+                [add(a, nrm, 1.0), add(b, nrm, 1.0), add(b, nrm, -1.0), add(a, nrm, -1.0)],
+                true,
+            );
         }
         // Joins at every vertex between two segments.
         let joins = if closed { 0..n } else { 1..n - 1 };
@@ -948,7 +1067,7 @@ pub fn stroke(polylines: &[(Vec<Point>, bool)], s: &Stroke, scale: f32, out: &mu
             let (q0, q1) = (add(p, n0, side * hw), add(p, n1, side * hw));
             match s.join {
                 LineJoin::Round => circle(p, out),
-                LineJoin::Bevel => out.push(vec![p, q0, q1]),
+                LineJoin::Bevel => out.push_run([p, q0, q1], true),
                 LineJoin::Miter => {
                     // The miter's length over the stroke width is 1 / sin(half the angle between segments).
                     let ratio = 1.0 / ((1.0 + dot) / 2.0).max(0.0).sqrt();
@@ -956,9 +1075,9 @@ pub fn stroke(polylines: &[(Vec<Point>, bool)], s: &Stroke, scale: f32, out: &mu
                     let bl = bis[0].hypot(bis[1]);
                     if ratio <= s.miter_limit && bl > 1e-6 {
                         let tip = add(p, [bis[0] / bl, bis[1] / bl], side * hw * ratio);
-                        out.push(vec![p, q0, tip, q1]);
+                        out.push_run([p, q0, tip, q1], true);
                     } else {
-                        out.push(vec![p, q0, q1]);
+                        out.push_run([p, q0, q1], true);
                     }
                 }
             }
@@ -1027,9 +1146,9 @@ mod tests {
         b.move_to([0.0, 0.0]);
         b.arc_to(5.0, 5.0, 0.0, false, true, [10.0, 0.0]);
         let p = b.finish();
-        let mut lines = Vec::new();
+        let mut lines = Polylines::default();
         flatten(&p, &IDENTITY, &IDENTITY, &mut lines);
-        let pts = &lines[0].0;
+        let pts = lines.get(0).0;
         assert_eq!(*pts.last().unwrap(), [10.0, 0.0]);
         // Sweep on, from left to right in y-down coordinates: the arc goes up (negative y).
         let top = pts.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
@@ -1050,8 +1169,8 @@ mod tests {
     #[test]
     fn strokes_cover_their_width() {
         // A horizontal line stroked 4 wide with square caps is a 14 by 4 rectangle.
-        let lines = vec![(vec![[0.0, 0.0], [10.0, 0.0]], false)];
-        let mut out = Vec::new();
+        let lines = runs(&[(&[[0.0, 0.0], [10.0, 0.0]], false)]);
+        let mut out = Polylines::default();
         let s = Stroke {
             width: 4.0,
             cap: LineCap::Square,
@@ -1059,9 +1178,9 @@ mod tests {
         };
         stroke(&lines, &s, 1.0, &mut out);
         assert_eq!(out.len(), 1);
-        assert!(close(signed_area(&out[0]).abs() / 2.0, 56.0));
+        assert!(close(signed_area(out.get(0).0).abs() / 2.0, 56.0));
         // A right-angle miter adds a square at the corner.
-        let lines = vec![(vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], false)];
+        let lines = runs(&[(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], false)]);
         out.clear();
         stroke(
             &lines,
@@ -1073,7 +1192,7 @@ mod tests {
             &mut out,
         );
         assert_eq!(out.len(), 3);
-        assert!(close(signed_area(&out[2]).abs() / 2.0, 1.0));
+        assert!(close(signed_area(out.get(2).0).abs() / 2.0, 1.0));
     }
 
     fn area(path: &Path, t: &Transform, style: &PathStyle) -> f32 {
@@ -1128,8 +1247,16 @@ mod tests {
         assert!(row[1..].iter().all(|&c| close(c, 1.0)), "{:?}", &row[..4]);
     }
 
-    fn spans(out: &[(Vec<Point>, bool)]) -> Vec<(f32, f32)> {
+    fn spans(out: &Polylines) -> Vec<(f32, f32)> {
         out.iter().map(|(l, _)| (l[0][0], l[l.len() - 1][0])).collect()
+    }
+
+    fn runs(lines: &[(&[Point], bool)]) -> Polylines {
+        let mut out = Polylines::default();
+        for &(l, closed) in lines {
+            out.push_run(l.iter().copied(), closed);
+        }
+        out
     }
 
     #[test]
@@ -1147,12 +1274,12 @@ mod tests {
 
     #[test]
     fn dashes_cut_lines_from_their_offset() {
-        let line = vec![(vec![[0.0, 0.0], [4.0, 0.0], [10.0, 0.0]], false)];
-        let mut out = Vec::new();
+        let line = runs(&[(&[[0.0, 0.0], [4.0, 0.0], [10.0, 0.0]], false)]);
+        let mut out = Polylines::default();
         dash(&line, &Dash::new(&[2.0, 1.0], 0.0).unwrap(), &mut out);
         assert_eq!(spans(&out), [(0.0, 2.0), (3.0, 5.0), (6.0, 8.0), (9.0, 10.0)]);
         // The dash across the corner keeps it.
-        assert_eq!(out[1].0, [[3.0, 0.0], [4.0, 0.0], [5.0, 0.0]]);
+        assert_eq!(out.get(1).0, [[3.0, 0.0], [4.0, 0.0], [5.0, 0.0]]);
         out.clear();
         dash(&line, &Dash::new(&[2.0, 1.0], 1.0).unwrap(), &mut out);
         assert_eq!(spans(&out), [(0.0, 1.0), (2.0, 4.0), (5.0, 7.0), (8.0, 10.0)]);
@@ -1169,16 +1296,19 @@ mod tests {
 
     #[test]
     fn closed_dashes_meet_at_the_start() {
-        let square = vec![(vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]], true)];
-        let mut out = Vec::new();
+        let ring: &[Point] = &[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let square = runs(&[(ring, true)]);
+        let mut out = Polylines::default();
         dash(&square, &Dash::new(&[3.0, 1.0], 2.0).unwrap(), &mut out);
         assert_eq!(out.len(), 4, "{out:?}");
         // The last dash, up the left side, runs on through the start to (1, 0).
-        assert_eq!(out[0].0.first(), Some(&[0.0, 2.0]));
-        assert_eq!(out[0].0.last(), Some(&[1.0, 0.0]));
+        assert_eq!(out.get(0).0.first(), Some(&[0.0, 2.0]));
+        assert_eq!(out.get(0).0.last(), Some(&[1.0, 0.0]));
+        // The others are as cut.
+        assert_eq!(spans(&out)[1..], [(2.0, 4.0), (4.0, 3.0), (2.0, 0.0)]);
         // Always on: still a closed ring.
         out.clear();
         dash(&square, &Dash::new(&[100.0, 1.0], 0.0).unwrap(), &mut out);
-        assert_eq!(out, square);
+        assert_eq!(out.iter().collect::<Vec<_>>(), [(ring, true)]);
     }
 }

@@ -14,7 +14,8 @@ use sprig_dom::json::{self, Value};
 use sprig_style::values::Color;
 
 use crate::vector::{
-    self, Dash, FillRule, IDENTITY, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Seg, Stroke, Transform,
+    self, Dash, FillRule, IDENTITY, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Polylines, Seg, Stroke,
+    Transform,
 };
 use crate::{Brush, Cmd, PathGradient, Spread, Stop};
 
@@ -96,14 +97,31 @@ impl Animation {
 
     /// Draws frame `frame`, with `to_page` mapping the composition's coordinates to the page.
     pub fn draw(&self, frame: f32, to_page: &Transform, out: &mut Vec<Cmd>) {
-        self.draw_comp(&self.layers, frame, to_page, 1.0, 0, out);
+        self.draw_with(frame, to_page, out, &mut Scratch::default());
     }
 
-    fn draw_comp(&self, layers: &[Layer], f: f32, base: &Transform, opacity: f32, depth: u32, out: &mut Vec<Cmd>) {
+    /// [`Animation::draw`] with working memory kept from earlier frames, so drawing allocates little or nothing.
+    pub fn draw_with(&self, frame: f32, to_page: &Transform, out: &mut Vec<Cmd>, scratch: &mut Scratch) {
+        self.draw_comp(&self.layers, frame, to_page, 1.0, 0, out, scratch);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_comp(
+        &self,
+        layers: &[Layer],
+        f: f32,
+        base: &Transform,
+        opacity: f32,
+        depth: u32,
+        out: &mut Vec<Cmd>,
+        sc: &mut Scratch,
+    ) {
         if depth > MAX_DEPTH {
             return;
         }
-        let mut worlds = vec![None; layers.len()];
+        // This composition's layers' transforms, after the ones of the compositions it's in.
+        let at = sc.worlds.len();
+        sc.worlds.resize(at + layers.len(), None);
         // The first layer is on top.
         for (i, layer) in layers.iter().enumerate().rev() {
             if layer.hidden || layer.matte || !(layer.ip <= f && f < layer.op) {
@@ -114,22 +132,20 @@ impl Animation {
             if o <= 0.0 {
                 continue;
             }
-            let world = vector::concat(base, &world(layers, i, f, &mut worlds, 0));
+            let world = vector::concat(base, &world(layers, i, f, &mut sc.worlds[at..], 0));
             match &layer.content {
-                Content::Shapes(items) => draw_shapes(items, lf, &world, o, out),
+                Content::Shapes(items) => draw_shapes(items, lf, &world, o, out, sc),
                 Content::Precomp { id, remap } => {
                     if let Some(comp) = self.comps.get(id) {
                         let cf = remap.as_ref().map_or(lf, |t| t.get(lf, 0.0) * self.fps);
-                        self.draw_comp(comp, cf, &world, o, depth + 1, out);
+                        self.draw_comp(comp, cf, &world, o, depth + 1, out, sc);
                     }
                 }
-                Content::Solid { color, w, h } => {
-                    let mut b = PathBuilder::new();
-                    b.rect(0.0, 0.0, *w, *h, 0.0, 0.0);
+                Content::Solid { color, rect } => {
                     let c = color.with_alpha(color.a * o);
                     if !c.is_transparent() {
                         out.push(Cmd::Path {
-                            path: Arc::new(b.finish()),
+                            path: Arc::clone(rect),
                             transform: world,
                             style: PathStyle::Fill(FillRule::NonZero),
                             brush: Brush::Solid(c),
@@ -139,7 +155,69 @@ impl Animation {
                 Content::Null => {}
             }
         }
+        sc.worlds.truncate(at);
     }
+}
+
+/// Working memory for drawing frames, kept between them: see [`Animation::draw_with`]. Paths drawn earlier that
+/// nothing holds any more ([`Scratch::recycle`]) are filled again for the next frame's.
+#[derive(Clone, Debug, Default)]
+pub struct Scratch {
+    worlds: Vec<Option<Transform>>,
+    geoms: Vec<Geom>,
+    /// Always empty between frames: its memory is reused for each frame's paints, which borrow the animation.
+    paints: Vec<Paint<'static>>,
+    work: Work,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Work {
+    /// Shapes flattened for trimming: each shape's runs, and its length.
+    lines: Polylines,
+    runs: Vec<std::ops::Range<usize>>,
+    lengths: Vec<f32>,
+    /// A gradient's values at a frame, and its stops' offsets.
+    values: Vec<f32>,
+    offsets: Vec<f32>,
+    paths: Vec<Arc<Path>>,
+}
+
+/// How many spare paths a [`Scratch`] keeps.
+const SPARE_PATHS: usize = 4096;
+
+impl Scratch {
+    /// Keeps `path` to fill again, if nothing else holds it.
+    pub fn recycle(&mut self, path: Arc<Path>) {
+        recycle(&mut self.work.paths, path);
+    }
+}
+
+fn recycle(paths: &mut Vec<Arc<Path>>, mut path: Arc<Path>) {
+    if paths.len() < SPARE_PATHS && Arc::get_mut(&mut path).is_some() {
+        paths.push(path);
+    }
+}
+
+/// A path drawn by `build`, in a spare path's memory when there is one.
+fn new_path(paths: &mut Vec<Arc<Path>>, build: impl FnOnce(&mut PathBuilder)) -> Arc<Path> {
+    if let Some(mut spare) = paths.pop()
+        && let Some(p) = Arc::get_mut(&mut spare)
+    {
+        let mut b = PathBuilder::reuse(p);
+        build(&mut b);
+        b.finish_into(p);
+        return spare;
+    }
+    let mut b = PathBuilder::new();
+    build(&mut b);
+    Arc::new(b.finish())
+}
+
+/// An empty vector's memory, for items of another lifetime.
+fn reuse<'a, 'b>(mut v: Vec<Paint<'a>>) -> Vec<Paint<'b>> {
+    v.clear();
+    // Collecting from a vector's own iterator into a vector of the same layout reuses its memory.
+    v.into_iter().map(|_| unreachable!("the vector is empty")).collect()
 }
 
 /// Layer `i`'s transform to its composition at comp frame `f`, through its parents.
@@ -468,59 +546,46 @@ impl Bez {
         })
     }
 
-    fn reversed(mut self) -> Bez {
-        // Each vertex's tangents swap ends.
-        self.v.reverse();
-        self.i.reverse();
-        self.o.reverse();
-        std::mem::swap(&mut self.i, &mut self.o);
-        if self.closed && !self.v.is_empty() {
-            // Start where it started.
-            self.v.rotate_right(1);
-            self.i.rotate_right(1);
-            self.o.rotate_right(1);
-        }
-        self
+    fn path(&self, reversed: bool, b: &mut PathBuilder) {
+        emit(
+            self.closed,
+            self.v.len(),
+            reversed,
+            |k| (self.v[k], self.i[k], self.o[k]),
+            b,
+        );
     }
+}
 
-    fn lerp(&self, b: &Bez, e: f32) -> Bez {
-        if self.v.len() != b.v.len() {
-            return self.clone();
-        }
-        let mix = |x: &[Point], y: &[Point]| -> Vec<Point> {
-            x.iter()
-                .zip(y)
-                .map(|(p, q)| [p[0] + (q[0] - p[0]) * e, p[1] + (q[1] - p[1]) * e])
-                .collect()
-        };
-        Bez {
-            closed: self.closed,
-            v: mix(&self.v, &b.v),
-            i: mix(&self.i, &b.i),
-            o: mix(&self.o, &b.o),
-        }
+/// Draws a Bézier path of `n` vertices, `get(k)` giving vertex `k` and its in and out tangents (relative to it).
+/// `reversed` draws it the other way round from the same start, as `"d": 3` asks.
+fn emit(closed: bool, n: usize, reversed: bool, get: impl Fn(usize) -> (Point, Point, Point), b: &mut PathBuilder) {
+    if n == 0 {
+        return;
     }
-
-    fn path(&self, b: &mut PathBuilder) {
-        let Some(&first) = self.v.first() else { return };
-        b.move_to(first);
-        let n = self.v.len();
-        let seg = |b: &mut PathBuilder, j: usize, k: usize| {
-            let (p, q) = (self.v[j], self.v[k]);
-            let (c1, c2) = (self.o[j], self.i[k]);
-            if c1 == [0.0; 2] && c2 == [0.0; 2] {
-                b.line_to(q);
-            } else {
-                b.cubic_to([p[0] + c1[0], p[1] + c1[1]], [q[0] + c2[0], q[1] + c2[1]], q);
-            }
-        };
-        for j in 1..n {
-            seg(b, j - 1, j);
+    let vertex = |j: usize| {
+        if reversed {
+            let (v, i, o) = get(if closed { (n - j) % n } else { n - 1 - j });
+            (v, o, i)
+        } else {
+            get(j)
         }
-        if self.closed {
-            seg(b, n - 1, 0);
-            b.close();
+    };
+    b.move_to(vertex(0).0);
+    let seg = |b: &mut PathBuilder, j: usize, k: usize| {
+        let ((p, _, c1), (q, c2, _)) = (vertex(j), vertex(k));
+        if c1 == [0.0; 2] && c2 == [0.0; 2] {
+            b.line_to(q);
+        } else {
+            b.cubic_to([p[0] + c1[0], p[1] + c1[1]], [q[0] + c2[0], q[1] + c2[1]], q);
         }
+    };
+    for j in 1..n {
+        seg(b, j - 1, j);
+    }
+    if closed {
+        seg(b, n - 1, 0);
+        b.close();
     }
 }
 
@@ -564,33 +629,41 @@ impl ShapeProp {
         (!keys.is_empty()).then_some(ShapeProp::Keys(keys))
     }
 
-    fn at(&self, f: f32) -> Bez {
+    /// Draws the path at frame `f`.
+    fn build(&self, f: f32, reversed: bool, b: &mut PathBuilder) {
         let keys = match self {
-            ShapeProp::Static(b) => return b.clone(),
+            ShapeProp::Static(bez) => return bez.path(reversed, b),
             ShapeProp::Keys(k) => k,
         };
         let i = keys.partition_point(|k| k.t <= f);
-        if i == 0 {
-            return keys[0].s.clone().unwrap_or_default();
-        }
-        if i >= keys.len() {
-            let last = &keys[keys.len() - 1];
-            return match (&last.s, keys.len().checked_sub(2).and_then(|p| keys[p].e.as_ref())) {
-                (Some(s), _) | (None, Some(s)) => s.clone(),
-                (None, None) => Bez::default(),
-            };
-        }
-        let (a, b) = (&keys[i - 1], &keys[i]);
-        let Some(s) = &a.s else { return Bez::default() };
-        let Some(end) = a.e.as_ref().or(b.s.as_ref()) else {
-            return s.clone();
+        let held = if i == 0 {
+            keys[0].s.as_ref()
+        } else if i >= keys.len() {
+            keys[keys.len() - 1]
+                .s
+                .as_ref()
+                .or_else(|| keys.len().checked_sub(2).and_then(|p| keys[p].e.as_ref()))
+        } else {
+            None
         };
-        if a.hold {
-            return s.clone();
+        if i == 0 || i >= keys.len() {
+            if let Some(bez) = held {
+                bez.path(reversed, b);
+            }
+            return;
         }
-        let span = b.t - a.t;
+        let (a, z) = (&keys[i - 1], &keys[i]);
+        let Some(s) = &a.s else { return };
+        let end = a.e.as_ref().or(z.s.as_ref()).filter(|e| e.v.len() == s.v.len());
+        let Some(end) = end.filter(|_| !a.hold) else {
+            return s.path(reversed, b);
+        };
+        let span = z.t - a.t;
         let p = if span > 0.0 { (f - a.t) / span } else { 1.0 };
-        s.lerp(end, ease(a.o.at(0, 0.0), a.i.at(0, 1.0), p))
+        let e = ease(a.o.at(0, 0.0), a.i.at(0, 1.0), p);
+        let mix = |p: Point, q: Point| [p[0] + (q[0] - p[0]) * e, p[1] + (q[1] - p[1]) * e];
+        let get = |k: usize| (mix(s.v[k], end.v[k]), mix(s.i[k], end.i[k]), mix(s.o[k], end.o[k]));
+        emit(s.closed, s.v.len(), reversed, get, b);
     }
 }
 
@@ -631,33 +704,47 @@ impl Geo {
         }
     }
 
-    fn path(&self, f: f32, reversed: bool) -> Arc<Path> {
-        let mut b = PathBuilder::new();
-        self.at(f, reversed).path(&mut b);
-        Arc::new(b.finish())
-    }
-
-    fn at(&self, f: f32, reversed: bool) -> Bez {
-        let bez = match self {
-            Geo::Path(s) => s.at(f),
+    /// Draws the shape at frame `f`.
+    fn build(&self, f: f32, reversed: bool, b: &mut PathBuilder) {
+        let z = [0.0; 2];
+        match self {
+            Geo::Path(s) => s.build(f, reversed, b),
             Geo::Rect { p, s, r } => {
                 let [x, y] = opt2(p, f, [0.0; 2]);
                 let [w, h] = opt2(s, f, [0.0; 2]);
                 let (w2, h2) = (w / 2.0, h / 2.0);
                 let r = opt(r, f, 0.0).max(0.0).min(w2).min(h2);
-                rect_bez(x, y, w2, h2, r)
+                // From the top right, clockwise.
+                let (l, t, rt, bt) = (x - w2, y - h2, x + w2, y + h2);
+                if r <= 0.0 {
+                    let v = [[rt, t], [rt, bt], [l, bt], [l, t]];
+                    return emit(true, 4, reversed, |k| (v[k], z, z), b);
+                }
+                let k = r * KAPPA;
+                let v = [
+                    [rt, t + r],
+                    [rt, bt - r],
+                    [rt - r, bt],
+                    [l + r, bt],
+                    [l, bt - r],
+                    [l, t + r],
+                    [l + r, t],
+                    [rt - r, t],
+                ];
+                let i = [[0.0, -k], z, [k, 0.0], z, [0.0, k], z, [-k, 0.0], z];
+                let o = [z, [0.0, k], z, [-k, 0.0], z, [0.0, -k], z, [k, 0.0]];
+                emit(true, 8, reversed, |n| (v[n], i[n], o[n]), b);
             }
             Geo::Ellipse { p, s } => {
                 let [x, y] = opt2(p, f, [0.0; 2]);
                 let [w, h] = opt2(s, f, [0.0; 2]);
                 let (rx, ry) = (w / 2.0, h / 2.0);
                 let (kx, ky) = (rx * KAPPA, ry * KAPPA);
-                Bez {
-                    closed: true,
-                    v: vec![[x, y - ry], [x + rx, y], [x, y + ry], [x - rx, y]],
-                    i: vec![[-kx, 0.0], [0.0, -ky], [kx, 0.0], [0.0, ky]],
-                    o: vec![[kx, 0.0], [0.0, ky], [-kx, 0.0], [0.0, -ky]],
-                }
+                // From the top, clockwise.
+                let v = [[x, y - ry], [x + rx, y], [x, y + ry], [x - rx, y]];
+                let i = [[-kx, 0.0], [0.0, -ky], [kx, 0.0], [0.0, ky]];
+                let o = [[kx, 0.0], [0.0, ky], [-kx, 0.0], [0.0, -ky]];
+                emit(true, 4, reversed, |n| (v[n], i[n], o[n]), b);
             }
             Geo::Star {
                 star,
@@ -673,52 +760,14 @@ impl Geo {
                 let (outer, inner) = (opt(or, f, 0.0), opt(ir, f, 0.0));
                 let count = if *star { 2 * n } else { n };
                 let step = std::f32::consts::TAU / count as f32;
-                let v: Vec<Point> = (0..count)
-                    .map(|k| {
-                        let rad = if *star && k % 2 == 1 { inner } else { outer };
-                        let a = turn + step * k as f32;
-                        [x + rad * a.cos(), y + rad * a.sin()]
-                    })
-                    .collect();
-                Bez {
-                    closed: true,
-                    i: vec![[0.0; 2]; v.len()],
-                    o: vec![[0.0; 2]; v.len()],
-                    v,
-                }
+                let vertex = |k: usize| {
+                    let rad = if *star && k % 2 == 1 { inner } else { outer };
+                    let a = turn + step * k as f32;
+                    ([x + rad * a.cos(), y + rad * a.sin()], z, z)
+                };
+                emit(true, count, reversed, vertex, b);
             }
-        };
-        if reversed { bez.reversed() } else { bez }
-    }
-}
-
-/// A rectangle centered at (x, y), half `w2` by `h2`, with corners of radius `r`: from the top right, clockwise.
-fn rect_bez(x: f32, y: f32, w2: f32, h2: f32, r: f32) -> Bez {
-    let (l, t, rt, b) = (x - w2, y - h2, x + w2, y + h2);
-    if r <= 0.0 {
-        return Bez {
-            closed: true,
-            v: vec![[rt, t], [rt, b], [l, b], [l, t]],
-            i: vec![[0.0; 2]; 4],
-            o: vec![[0.0; 2]; 4],
-        };
-    }
-    let k = r * KAPPA;
-    let z = [0.0; 2];
-    Bez {
-        closed: true,
-        v: vec![
-            [rt, t + r],
-            [rt, b - r],
-            [rt - r, b],
-            [l + r, b],
-            [l, b - r],
-            [l, t + r],
-            [l + r, t],
-            [rt - r, t],
-        ],
-        i: vec![[0.0, -k], z, [k, 0.0], z, [0.0, k], z, [-k, 0.0], z],
-        o: vec![z, [0.0, k], z, [-k, 0.0], z, [0.0, -k], z, [k, 0.0]],
+        }
     }
 }
 
@@ -790,8 +839,15 @@ impl Xform {
 enum Content {
     Null,
     Shapes(Vec<Item>),
-    Precomp { id: String, remap: Option<Prop> },
-    Solid { color: Color, w: f32, h: f32 },
+    Precomp {
+        id: String,
+        remap: Option<Prop>,
+    },
+    /// A solid's color, and its rectangle, made once.
+    Solid {
+        color: Color,
+        rect: Arc<Path>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -840,11 +896,15 @@ fn layer(v: &Value, w: &mut Warnings) -> Option<Layer> {
             id: v.at("refId").as_str().unwrap_or_default().to_string(),
             remap: Prop::parse(v.at("tm"), w),
         },
-        1 => Content::Solid {
-            color: hex(v.at("sc").as_str().unwrap_or("#000000")),
-            w: v.at("sw").as_f32().unwrap_or(0.0),
-            h: v.at("sh").as_f32().unwrap_or(0.0),
-        },
+        1 => {
+            let mut b = PathBuilder::new();
+            let (w, h) = (v.at("sw").as_f32().unwrap_or(0.0), v.at("sh").as_f32().unwrap_or(0.0));
+            b.rect(0.0, 0.0, w, h, 0.0, 0.0);
+            Content::Solid {
+                color: hex(v.at("sc").as_str().unwrap_or("#000000")),
+                rect: Arc::new(b.finish()),
+            }
+        }
         4 => Content::Shapes(items(v.at("shapes"), w)),
         2 => {
             w.add("images aren't drawn");
@@ -961,12 +1021,14 @@ struct Grad {
     /// How many color stops come first in `g`; alpha stops follow them.
     count: usize,
     g: Option<Prop>,
+    /// The stops at full opacity, when they aren't animated.
+    fixed: Option<Arc<[Stop]>>,
 }
 
 impl Grad {
     fn parse(v: &Value, w: &mut Warnings) -> Grad {
         let g = v.at("g");
-        Grad {
+        let mut grad = Grad {
             radial: v.at("t").as_f64() == Some(2.0),
             s: Prop::parse(v.at("s"), w),
             e: Prop::parse(v.at("e"), w),
@@ -974,18 +1036,32 @@ impl Grad {
             a: Prop::parse(v.at("a"), w),
             count: g.at("p").as_f64().unwrap_or(0.0).max(0.0) as usize,
             g: Prop::parse(g.at("k"), w),
+            fixed: None,
+        };
+        if matches!(grad.g, Some(Prop::Static(_))) {
+            grad.fixed = grad.make_stops(0.0, 1.0, &mut Work::default());
+        }
+        grad
+    }
+
+    /// The stops at frame `f`, their colors times `alpha`.
+    fn stops(&self, f: f32, alpha: f32, w: &mut Work) -> Option<Arc<[Stop]>> {
+        match &self.fixed {
+            Some(s) if alpha == 1.0 => Some(Arc::clone(s)),
+            _ => self.make_stops(f, alpha, w),
         }
     }
 
-    /// The brush at frame `f`, its colors times `alpha`, in coordinates `to_cmd` maps to the command's.
-    fn brush(&self, f: f32, to_cmd: &Transform, alpha: f32) -> Option<Brush> {
+    fn make_stops(&self, f: f32, alpha: f32, w: &mut Work) -> Option<Arc<[Stop]>> {
         let g = self.g.as_ref()?;
         let n = match g {
             Prop::Static(v) => v.len(),
             Prop::Keys(k) => k.first().map_or(0, |k| k.s.len()),
         };
-        let mut v = vec![0.0; n];
-        g.value(f, &mut v);
+        let v = &mut w.values;
+        v.clear();
+        v.resize(n, 0.0);
+        g.value(f, v);
         let colors = self.count.min(v.len() / 4);
         if colors == 0 {
             return None;
@@ -1020,7 +1096,9 @@ impl Grad {
             }
         };
         // Every color and alpha stop's offset, in order.
-        let mut offsets: Vec<f32> = cs.as_chunks::<4>().0.iter().map(|s| s[0]).collect();
+        let offsets = &mut w.offsets;
+        offsets.clear();
+        offsets.extend(cs.as_chunks::<4>().0.iter().map(|s| s[0]));
         offsets.extend(alpha_pairs.iter().map(|s| s[0]));
         offsets.sort_by(f32::total_cmp);
         offsets.dedup();
@@ -1034,9 +1112,12 @@ impl Grad {
                 }
             })
             .collect();
-        if stops.iter().all(|s| s.color.is_transparent()) {
-            return None;
-        }
+        (!stops.iter().all(|s| s.color.is_transparent())).then_some(stops)
+    }
+
+    /// The brush at frame `f`, its colors times `alpha`, in coordinates `to_cmd` maps to the command's.
+    fn brush(&self, f: f32, to_cmd: &Transform, alpha: f32, w: &mut Work) -> Option<Brush> {
+        let stops = self.stops(f, alpha, w)?;
         let s = opt2(&self.s, f, [0.0; 2]);
         let e = opt2(&self.e, f, [0.0; 2]);
         let gradient = if self.radial {
@@ -1113,7 +1194,11 @@ fn item(v: &Value, w: &mut Warnings) -> Option<Item> {
     };
     let reversed = v.at("d").as_f64() == Some(3.0);
     let geo = |geo: Geo| {
-        let fixed = geo.is_static().then(|| geo.path(0.0, reversed));
+        let fixed = geo.is_static().then(|| {
+            let mut b = PathBuilder::new();
+            geo.build(0.0, reversed, &mut b);
+            Arc::new(b.finish())
+        });
         Some(Item::Geo { geo, reversed, fixed })
     };
     match v.at("ty").as_str()? {
@@ -1203,6 +1288,7 @@ fn item(v: &Value, w: &mut Warnings) -> Option<Item> {
 // Drawing a shape layer.
 
 /// A shape's path in its group's coordinates, and the transform from them to the layer's.
+#[derive(Clone, Debug)]
 struct Geom {
     path: Arc<Path>,
     xform: Transform,
@@ -1210,6 +1296,7 @@ struct Geom {
 
 /// A fill or stroke: the shapes before it in its group (and in groups before it), its group's transform and the
 /// opacity of the groups it's in.
+#[derive(Clone, Debug)]
 struct Paint<'a> {
     item: &'a Item,
     geoms: std::ops::Range<usize>,
@@ -1217,18 +1304,31 @@ struct Paint<'a> {
     opacity: f32,
 }
 
-fn draw_shapes(items: &[Item], f: f32, world: &Transform, opacity: f32, out: &mut Vec<Cmd>) {
-    let mut geoms = Vec::new();
-    let mut paints = Vec::new();
-    collect(items, f, world, IDENTITY, opacity, &mut geoms, &mut paints);
+fn draw_shapes(items: &[Item], f: f32, world: &Transform, opacity: f32, out: &mut Vec<Cmd>, sc: &mut Scratch) {
+    let mut paints = reuse(std::mem::take(&mut sc.paints));
+    collect(
+        items,
+        f,
+        world,
+        IDENTITY,
+        opacity,
+        &mut sc.geoms,
+        &mut paints,
+        &mut sc.work,
+    );
     // The first item is on top.
     for p in paints.iter().rev() {
-        paint(p, &geoms, f, world, out);
+        paint(p, &sc.geoms, f, world, out, &mut sc.work);
+    }
+    sc.paints = reuse(paints);
+    for g in sc.geoms.drain(..) {
+        recycle(&mut sc.work.paths, g.path);
     }
 }
 
 /// Gathers a group's shapes and paints in order. Geometry is final before anything is painted, since a trim
 /// changes the shapes before it whether they're painted before or after it.
+#[allow(clippy::too_many_arguments)]
 fn collect<'a>(
     items: &'a [Item],
     f: f32,
@@ -1237,6 +1337,7 @@ fn collect<'a>(
     opacity: f32,
     geoms: &mut Vec<Geom>,
     paints: &mut Vec<Paint<'a>>,
+    w: &mut Work,
 ) {
     let start = geoms.len();
     for item in items {
@@ -1247,23 +1348,31 @@ fn collect<'a>(
                     None => (IDENTITY, 1.0),
                 };
                 if o > 0.0 {
-                    collect(items, f, world, vector::concat(&xform, &m), opacity * o, geoms, paints);
+                    collect(
+                        items,
+                        f,
+                        world,
+                        vector::concat(&xform, &m),
+                        opacity * o,
+                        geoms,
+                        paints,
+                        w,
+                    );
                 }
             }
             Item::Geo { geo, reversed, fixed } => geoms.push(Geom {
                 path: match fixed {
                     Some(p) => Arc::clone(p),
-                    None => geo.path(f, *reversed),
+                    None => new_path(&mut w.paths, |b| geo.build(f, *reversed, b)),
                 },
                 xform,
             }),
             Item::Trim { s, e, o, together } => trim(
                 &mut geoms[start..],
                 world,
-                opt(s, f, 0.0),
-                opt(e, f, 100.0),
-                opt(o, f, 0.0),
+                (opt(s, f, 0.0), opt(e, f, 100.0), opt(o, f, 0.0)),
                 *together,
+                w,
             ),
             _ => paints.push(Paint {
                 item,
@@ -1290,7 +1399,7 @@ fn color(c: &Option<Prop>, f: f32, alpha: f32) -> Color {
     Color::rgba(v[0], v[1], v[2], (v[3] * alpha).clamp(0.0, 1.0))
 }
 
-fn paint(p: &Paint<'_>, geoms: &[Geom], f: f32, world: &Transform, out: &mut Vec<Cmd>) {
+fn paint(p: &Paint<'_>, geoms: &[Geom], f: f32, world: &Transform, out: &mut Vec<Cmd>, w: &mut Work) {
     let shapes = &geoms[p.geoms.clone()];
     if shapes.is_empty() {
         return;
@@ -1302,14 +1411,14 @@ fn paint(p: &Paint<'_>, geoms: &[Geom], f: f32, world: &Transform, out: &mut Vec
         Arc::clone(&g.path)
     } else {
         let Some(inv) = vector::invert(&p.xform) else { return };
-        let mut b = PathBuilder::new();
-        for g in shapes {
-            append(&mut b, &g.path, &vector::concat(&inv, &g.xform));
-        }
-        Arc::new(b.finish())
+        new_path(&mut w.paths, |b| {
+            for g in shapes {
+                append(b, &g.path, &vector::concat(&inv, &g.xform));
+            }
+        })
     };
     if path.is_empty() {
-        return;
+        return recycle(&mut w.paths, path);
     }
     let transform = vector::concat(world, &p.xform);
     let alpha = |o: &Option<Prop>| opt(o, f, 100.0) / 100.0 * p.opacity;
@@ -1317,28 +1426,28 @@ fn paint(p: &Paint<'_>, geoms: &[Geom], f: f32, world: &Transform, out: &mut Vec
         Item::Fill { c, o, rule } => (PathStyle::Fill(*rule), Brush::Solid(color(c, f, alpha(o)))),
         Item::Stroke { c, o, line } => (PathStyle::Stroke(line.at(f)), Brush::Solid(color(c, f, alpha(o)))),
         Item::GradFill { o, rule, g } => {
-            let Some(b) = g.brush(f, &transform, alpha(o)) else {
-                return;
+            let Some(b) = g.brush(f, &transform, alpha(o), w) else {
+                return recycle(&mut w.paths, path);
             };
             (PathStyle::Fill(*rule), b)
         }
         Item::GradStroke { o, line, g } => {
-            let Some(b) = g.brush(f, &transform, alpha(o)) else {
-                return;
+            let Some(b) = g.brush(f, &transform, alpha(o), w) else {
+                return recycle(&mut w.paths, path);
             };
             (PathStyle::Stroke(line.at(f)), b)
         }
-        _ => return,
+        _ => return recycle(&mut w.paths, path),
     };
     if let Brush::Solid(c) = brush
         && c.is_transparent()
     {
-        return;
+        return recycle(&mut w.paths, path);
     }
     if let PathStyle::Stroke(s) = style
         && (s.width.is_nan() || s.width <= 0.0)
     {
-        return;
+        return recycle(&mut w.paths, path);
     }
     out.push(Cmd::Path {
         path,
@@ -1362,9 +1471,9 @@ fn append(b: &mut PathBuilder, path: &Path, t: &Transform) {
     }
 }
 
-/// Trims `geoms` to the part from `s` to `e` percent of the way along, moved on by `o` degrees of a full turn:
-/// each shape alike, or all of them as one path when `together`.
-fn trim(geoms: &mut [Geom], world: &Transform, s: f32, e: f32, o: f32, together: bool) {
+/// Trims `geoms` to the part from `s` to `e` percent of the way along, moved on by `o` degrees of a full turn
+/// (`seo`): each shape alike, or all of them as one path when `together`.
+fn trim(geoms: &mut [Geom], world: &Transform, (s, e, o): (f32, f32, f32), together: bool, w: &mut Work) {
     let (mut a, mut b) = (s / 100.0, e / 100.0);
     if a > b {
         std::mem::swap(&mut a, &mut b);
@@ -1377,48 +1486,63 @@ fn trim(geoms: &mut [Geom], world: &Transform, s: f32, e: f32, o: f32, together:
     // The kept stretch, as one or two ranges within 0 to 1.
     let base = a.floor();
     let (a, b) = (a - base, b - base);
-    let ranges: &[(f32, f32)] = &if b <= 1.0 {
+    let ranges = if b <= 1.0 {
         [(a, b), (0.0, 0.0)]
     } else {
         [(a, 1.0), (0.0, b - 1.0)]
     };
+    let Work {
+        lines,
+        runs,
+        lengths,
+        paths,
+        ..
+    } = w;
     // Each shape flattened finely enough for how large it's drawn.
-    let lines: Vec<Vec<(Vec<Point>, bool)>> = geoms
-        .iter()
-        .map(|g| {
-            let s = vector::max_scale(&vector::concat(world, &g.xform)).max(1e-3);
-            let mut out = Vec::new();
-            vector::flatten(&g.path, &[s, 0.0, 0.0, s, 0.0, 0.0], &IDENTITY, &mut out);
-            out
-        })
-        .collect();
-    let lengths: Vec<f32> = lines.iter().map(|l| polylines_length(l)).collect();
+    lines.clear();
+    runs.clear();
+    lengths.clear();
+    for g in geoms.iter() {
+        let s = vector::max_scale(&vector::concat(world, &g.xform)).max(1e-3);
+        let from = lines.len();
+        vector::flatten(&g.path, &[s, 0.0, 0.0, s, 0.0, 0.0], &IDENTITY, lines);
+        runs.push(from..lines.len());
+        lengths.push(polylines_length(lines, from..lines.len()));
+    }
     let total: f32 = lengths.iter().sum();
     let mut before = 0.0;
-    for ((g, l), len) in geoms.iter_mut().zip(&lines).zip(&lengths) {
-        let mut pb = PathBuilder::new();
-        for &(ra, rb) in ranges {
-            if rb <= ra {
-                continue;
+    for (k, g) in geoms.iter_mut().enumerate() {
+        let len = lengths[k];
+        let cut_path = new_path(paths, |pb| {
+            // Room for the whole shape, twice over (a cut can wrap around): a spare path grows to it once, not
+            // frame by frame as a trim animates.
+            let points: usize = runs[k].clone().map(|r| lines.get(r).0.len() + 2).sum();
+            pb.reserve(2 * points);
+            for &(ra, rb) in &ranges {
+                if rb <= ra {
+                    continue;
+                }
+                let (from, to) = if together {
+                    (ra * total - before, rb * total - before)
+                } else {
+                    (ra * len, rb * len)
+                };
+                cut(lines, runs[k].clone(), from, to, pb);
             }
-            let (from, to) = if together {
-                (ra * total - before, rb * total - before)
-            } else {
-                (ra * len, rb * len)
-            };
-            cut(l, from, to, &mut pb);
-        }
+        });
         before += len;
-        g.path = Arc::new(pb.finish());
+        let old = std::mem::replace(&mut g.path, cut_path);
+        recycle(paths, old);
     }
 }
 
-fn polylines_length(lines: &[(Vec<Point>, bool)]) -> f32 {
-    lines
-        .iter()
-        .map(|(l, closed)| {
+/// The length of runs `range` of `lines`.
+fn polylines_length(lines: &Polylines, range: std::ops::Range<usize>) -> f32 {
+    range
+        .map(|r| {
+            let (l, closed) = lines.get(r);
             let n = l.len();
-            let segs = if *closed { n } else { n.saturating_sub(1) };
+            let segs = if closed { n } else { n.saturating_sub(1) };
             (0..segs)
                 .map(|i| {
                     let (p, q) = (l[i], l[(i + 1) % n]);
@@ -1429,15 +1553,16 @@ fn polylines_length(lines: &[(Vec<Point>, bool)]) -> f32 {
         .sum()
 }
 
-/// The stretch of `lines` from length `from` to `to`, as open polylines onto `b`.
-fn cut(lines: &[(Vec<Point>, bool)], from: f32, to: f32, b: &mut PathBuilder) {
+/// The stretch of runs `range` of `lines` from length `from` to `to`, as open polylines onto `b`.
+fn cut(lines: &Polylines, range: std::ops::Range<usize>, from: f32, to: f32, b: &mut PathBuilder) {
     if to <= from {
         return;
     }
     let mut run = 0.0;
-    for (line, closed) in lines {
+    for r in range {
+        let (line, closed) = lines.get(r);
         let n = line.len();
-        let segs = if *closed { n } else { n.saturating_sub(1) };
+        let segs = if closed { n } else { n.saturating_sub(1) };
         let mut down = false;
         for i in 0..segs {
             let (p, q) = (line[i], line[(i + 1) % n]);
@@ -1580,11 +1705,11 @@ mod tests {
         // Its parent moves it, then its own position.
         assert_eq!([transform[4], transform[5]], [35.0, 40.0]);
         // Half the circle's length: from the top, clockwise round to the bottom.
-        let mut lines = Vec::new();
+        let mut lines = Polylines::default();
         vector::flatten(path, &IDENTITY, &IDENTITY, &mut lines);
-        let len = polylines_length(&lines);
+        let len = polylines_length(&lines, 0..lines.len());
         assert!((len - std::f32::consts::PI * 5.0).abs() < 0.2, "{len}");
-        let last = *lines.last().unwrap().0.last().unwrap();
+        let last = *lines.get(lines.len() - 1).0.last().unwrap();
         assert!(last[0].abs() < 0.01 && (last[1] - 5.0).abs() < 0.01, "{last:?}");
         assert!(paths(&a, 19.0).len() == 1);
     }

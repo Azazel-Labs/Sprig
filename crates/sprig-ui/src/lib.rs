@@ -76,6 +76,31 @@ pub struct Document {
     media: Media,
     /// The live frame's layout tree, kept to update in place.
     layouter: Layouter,
+    /// An update's lists, kept for the next.
+    work: UpdateWork,
+}
+
+/// The lists an update fills, emptied after it so the next one reuses their memory: the changes it takes in
+/// (swapped with the document's), the nodes layout has to take in, the nodes and texts paint has to redo.
+#[derive(Default)]
+struct UpdateWork {
+    roots: Vec<RestyleRoot>,
+    texts_changed: Vec<NodeId>,
+    svgs_changed: Vec<NodeId>,
+    moved: Vec<NodeId>,
+    nodes: Vec<NodeId>,
+    texts: Vec<usize>,
+}
+
+impl UpdateWork {
+    fn clear(&mut self) {
+        self.roots.clear();
+        self.texts_changed.clear();
+        self.svgs_changed.clear();
+        self.moved.clear();
+        self.nodes.clear();
+        self.texts.clear();
+    }
 }
 
 /// What changed in the display list at an [`Document::update`], for a renderer to redraw.
@@ -157,6 +182,7 @@ impl Document {
             restyle: Vec::new(),
             texts_changed: Vec::new(),
             svgs_changed: Vec::new(),
+            work: UpdateWork::default(),
             media: Media::default(),
             layouter: Layouter::default(),
         }
@@ -225,15 +251,13 @@ impl Document {
     /// repaints the ones whose frame moved.
     pub fn set_time(&mut self, seconds: f64) {
         let before = std::mem::replace(&mut self.media.time, seconds);
-        let moved: Vec<NodeId> = self
-            .lotties()
-            .filter(|&n| {
-                let looping = self.attr(n, "loop").is_some_and(|v| v != "false");
-                self.animation(n)
-                    .is_some_and(|a| a.frame_at(before, looping) != a.frame_at(seconds, looping))
-            })
-            .collect();
-        self.svgs_changed.extend(moved);
+        let mut changed = std::mem::take(&mut self.svgs_changed);
+        changed.extend(self.lotties().filter(|&n| {
+            let looping = self.attr(n, "loop").is_some_and(|v| v != "false");
+            self.animation(n)
+                .is_some_and(|a| a.frame_at(before, looping) != a.frame_at(seconds, looping))
+        }));
+        self.svgs_changed = changed;
     }
 
     /// The clock's time.
@@ -365,9 +389,26 @@ impl Document {
     /// what changed in its display list. The first update, and any after a style sheet or font was added,
     /// runs the whole pipeline.
     pub fn update(&mut self, viewport: Viewport) -> Damage {
-        let roots = std::mem::take(&mut self.restyle);
-        let texts_changed = std::mem::take(&mut self.texts_changed);
-        let mut svgs_changed = std::mem::take(&mut self.svgs_changed);
+        let mut work = std::mem::take(&mut self.work);
+        std::mem::swap(&mut self.restyle, &mut work.roots);
+        std::mem::swap(&mut self.texts_changed, &mut work.texts_changed);
+        std::mem::swap(&mut self.svgs_changed, &mut work.svgs_changed);
+        let damage = self.update_with(viewport, &mut work);
+        work.clear();
+        self.work = work;
+        damage
+    }
+
+    /// [`Document::update`]'s work, with the changes it takes in and its lists.
+    fn update_with(&mut self, viewport: Viewport, work: &mut UpdateWork) -> Damage {
+        let UpdateWork {
+            roots,
+            texts_changed,
+            svgs_changed,
+            moved,
+            nodes,
+            texts,
+        } = work;
         let Some((frame, paint_index)) = self.current.as_mut().filter(|_| self.index.is_some()) else {
             self.current = Some(self.run(viewport, true));
             return Damage::Full;
@@ -390,32 +431,32 @@ impl Document {
                     viewport: (viewport.width, viewport.height),
                 },
                 &mut frame.styles,
-                &roots,
+                roots,
                 &mut frame.diagnostics,
             )
         };
         // What layout has to take in: styles that change it (or that appeared or went away), and text.
-        let mut moved: Vec<NodeId> = changes
-            .iter()
-            .filter(|c| match (&c.old, &c.new) {
-                (Some(a), Some(b)) => sprig_layout::affects_layout(a, b),
-                _ => true,
-            })
-            .map(|c| c.node)
-            .collect();
-        moved.extend(texts_changed);
+        moved.extend(
+            changes
+                .iter()
+                .filter(|c| match (&c.old, &c.new) {
+                    (Some(a), Some(b)) => sprig_layout::affects_layout(a, b),
+                    _ => true,
+                })
+                .map(|c| c.node),
+        );
+        moved.append(texts_changed);
         let relayout = resized || !moved.is_empty();
         let size = (viewport.width, viewport.height);
         // What paint has to redo: the restyled elements, and what moved.
-        let mut nodes: Vec<NodeId> = changes.iter().map(|c| c.node).collect();
+        nodes.extend(changes.iter().map(|c| c.node));
         // What's drawn in an svg is painted with the svg's box.
         if self.atoms.get("svg").is_some() {
             svgs_changed.extend(nodes.iter().filter_map(|&n| svg_root(&self.tree, &self.atoms, n)));
         }
         let restyled = !changes.is_empty() || !svgs_changed.is_empty();
-        nodes.extend(svgs_changed);
+        nodes.append(svgs_changed);
         frame.styles.recycle(changes);
-        let mut texts: Vec<usize> = Vec::new();
         let mut patchable = true;
         if relayout {
             frame.viewport = viewport;
@@ -425,10 +466,10 @@ impl Document {
                 &frame.styles,
                 &mut self.engine,
                 viewport,
-                Some(&moved),
+                Some(moved),
             );
             let old = std::mem::replace(&mut frame.layout, layout);
-            patchable = layout_moves(&old, &frame.layout, &mut nodes, &mut texts);
+            patchable = layout_moves(&old, &frame.layout, nodes, texts);
             self.layouter.recycle(old);
         } else if !restyled {
             return Damage::None;
@@ -439,8 +480,8 @@ impl Document {
             if let Some(ranges) = sprig_paint::patch(
                 &mut frame.display_list,
                 paint_index,
-                &nodes,
-                &texts,
+                nodes,
+                texts,
                 &self.tree,
                 &self.atoms,
                 &frame.styles,

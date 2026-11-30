@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use sprig_style::values::Color;
 use sprig_text::{FontId, OutlineSegment, TextEngine};
 
-use crate::vector::{self, FillRule, Path, PathStyle, Transform, flatten, max_scale, signed_area, stroke};
+use crate::vector::{self, FillRule, Path, PathStyle, Polylines, Transform, flatten, max_scale, signed_area, stroke};
 use crate::{Brush, Cmd, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Stop};
 
 /// An image in straight-alpha RGBA8, rows top to bottom.
@@ -919,25 +919,25 @@ pub fn snap_path(t: &Transform) -> (f32, f32, [u8; 2]) {
 /// positioned relative to the origin [`snap_path`] gives.
 pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) -> GlyphMask {
     let t = [t[0], t[1], t[2], t[3], f32::from(sub[0]) / 4.0, f32::from(sub[1]) / 4.0];
-    let mut polylines = Vec::new();
-    let mut polys: Vec<Vec<[f32; 2]>> = Vec::new();
+    // Polygons to fill: every subpath of a fill (fills close them), the outlines of a stroke.
+    let mut polys = Polylines::default();
     let rule = match style {
         PathStyle::Fill(rule) => {
-            flatten(path, &t, &t, &mut polylines);
-            // Fills close every subpath.
-            polys.extend(polylines.into_iter().map(|(p, _)| p));
+            flatten(path, &t, &t, &mut polys);
             *rule
         }
         PathStyle::Stroke(s) => {
-            flatten(path, &t, &vector::IDENTITY, &mut polylines);
+            let mut lines = Polylines::default();
+            flatten(path, &t, &vector::IDENTITY, &mut lines);
             if let Some(d) = &s.dash {
-                let mut dashes = Vec::new();
-                vector::dash(&polylines, d, &mut dashes);
-                polylines = dashes;
+                let mut dashes = Polylines::default();
+                vector::dash(&lines, d, &mut dashes);
+                lines = dashes;
             }
-            stroke(&polylines, s, max_scale(&t), &mut polys);
+            stroke(&lines, s, max_scale(&t), &mut polys);
             // Turned the same way, so where the pieces overlap they add instead of cancelling.
-            for p in &mut polys {
+            for i in 0..polys.len() {
+                let p = polys.get_mut(i);
                 for q in p.iter_mut() {
                     *q = vector::apply(&t, *q);
                 }
@@ -956,7 +956,7 @@ pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) ->
         cov: Vec::new(),
     };
     let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for p in polys.iter().flatten() {
+    for p in polys.points() {
         x0 = x0.min(p[0]);
         y0 = y0.min(p[1]);
         x1 = x1.max(p[0]);
@@ -972,7 +972,7 @@ pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) ->
     let aw = w + 2;
     let mut acc = vec![0.0f32; aw * h + 2];
     let right = w as f32;
-    for poly in &polys {
+    for (poly, _) in polys.iter() {
         let n = poly.len();
         if n < 2 {
             continue;

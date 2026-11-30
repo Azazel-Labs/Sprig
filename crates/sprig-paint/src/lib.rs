@@ -444,6 +444,8 @@ struct Builder<'a> {
     /// The `lottie` tag, and what its elements draw.
     lottie_tag: Option<Atom>,
     media: &'a Media,
+    /// Working memory for drawing animations, with spare paths.
+    lottie: lottie::Scratch,
     /// Svg elements' parsed attributes.
     svg: HashMap<NodeId, svg::Parsed>,
     /// Which build this is, for dropping what a rebuild didn't use from `svg`.
@@ -464,14 +466,16 @@ struct Builder<'a> {
 /// How many emptied glyph runs a [`PaintIndex`] keeps.
 const SPARE_RUNS: usize = 8192;
 
-/// Empties the glyph runs of `cmds` into `pool`.
-fn recycle_glyphs(pool: &mut Vec<Vec<GlyphPos>>, cmds: impl Iterator<Item = Cmd>) {
+/// Empties the glyph runs of `cmds` into `pool`, and keeps their paths that nothing else holds in `paths`.
+fn recycle_glyphs(pool: &mut Vec<Vec<GlyphPos>>, paths: &mut lottie::Scratch, cmds: impl Iterator<Item = Cmd>) {
     for c in cmds {
-        if let Cmd::Glyphs { mut glyphs, .. } = c
-            && pool.len() < SPARE_RUNS
-        {
-            glyphs.clear();
-            pool.push(glyphs);
+        match c {
+            Cmd::Glyphs { mut glyphs, .. } if pool.len() < SPARE_RUNS => {
+                glyphs.clear();
+                pool.push(glyphs);
+            }
+            Cmd::Path { path, .. } => paths.recycle(path),
+            _ => {}
         }
     }
 }
@@ -494,6 +498,19 @@ pub struct PaintIndex {
     /// Svg elements' parsed attributes, and the build that last used them.
     svg: HashMap<NodeId, svg::Parsed>,
     svg_gen: u32,
+    /// Working memory for drawing animations, kept between builds.
+    lottie: lottie::Scratch,
+    /// A patch's lists, kept for the next.
+    work: PatchWork,
+}
+
+/// The lists [`patch`] fills: the edits it makes (the range of the list each replaces, and where its commands
+/// start in the builder's), the texts it redraws, and the commands that changed.
+#[derive(Clone, Debug, Default)]
+struct PatchWork {
+    edits: Vec<(Range<usize>, usize)>,
+    texts: Vec<u32>,
+    changed: Vec<Range<usize>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -562,8 +579,9 @@ pub fn rebuild(
 ) {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
     let mut pool = std::mem::take(&mut index.glyphs);
+    let mut lottie = std::mem::take(&mut index.lottie);
     let mut cmds = std::mem::take(&mut list.cmds);
-    recycle_glyphs(&mut pool, cmds.drain(..));
+    recycle_glyphs(&mut pool, &mut lottie, cmds.drain(..));
     let mut index_now = std::mem::take(index);
     index_now.boxes.clear();
     index_now.boxes.resize(layout.boxes.len(), BoxCmds::default());
@@ -592,6 +610,7 @@ pub fn rebuild(
         cmds,
         index: Some(index_now),
         pool,
+        lottie,
     };
     for &item in layout.root() {
         b.item(item);
@@ -599,6 +618,7 @@ pub fn rebuild(
     *index = b.index.take().unwrap_or_default();
     index.node_texts.retain(|_, v| !v.is_empty());
     index.glyphs = b.pool;
+    index.lottie = b.lottie;
     b.svg.retain(|_, p| p.seen == svg_gen);
     (index.svg, index.svg_gen) = (b.svg, svg_gen);
     *list = DisplayList {
@@ -651,11 +671,40 @@ pub fn patch(
         cmds: std::mem::take(&mut index.scratch),
         index: None,
         pool: std::mem::take(&mut index.glyphs),
+        lottie: std::mem::take(&mut index.lottie),
     };
+    let mut work = std::mem::take(&mut index.work);
+    let result = patch_with(&mut b, &mut work, list, index, nodes, texts, canvas);
+    index.work = work;
+    // Whatever happened, the builder's memory goes back for the next patch.
+    recycle_glyphs(&mut b.pool, &mut b.lottie, b.cmds.drain(..));
+    (index.glyphs, index.scratch, index.svg, index.lottie) = (b.pool, b.cmds, b.svg, b.lottie);
+    result
+}
+
+/// [`patch`]'s work, with its builder.
+fn patch_with(
+    b: &mut Builder<'_>,
+    work: &mut PatchWork,
+    list: &mut DisplayList,
+    index: &mut PaintIndex,
+    nodes: &[NodeId],
+    texts: &[usize],
+    canvas: Color,
+) -> Option<Vec<Range<usize>>> {
+    let (layout, styles) = (b.layout, b.styles);
     // Build every replacement first, so a change that can't be patched leaves the list as it was. Each edit is
     // the range of the list it replaces and where its commands start in `b.cmds`.
-    let mut edits: Vec<(Range<usize>, usize)> = Vec::new();
-    let mut texts: Vec<u32> = texts.iter().map(|&t| t as u32).collect();
+    let PatchWork {
+        edits,
+        texts: redraw,
+        changed,
+    } = work;
+    edits.clear();
+    redraw.clear();
+    changed.clear();
+    redraw.extend(texts.iter().map(|&t| t as u32));
+    let texts = redraw;
     for &node in nodes {
         texts.extend(index.node_texts.get(&node).into_iter().flatten());
         let Some(i) = layout.box_index(node) else { continue };
@@ -671,7 +720,6 @@ pub fn patch(
         let ctx = b.ctx(style);
         let transform = box_transform(style, layout.boxes[i].rect, &ctx);
         if transform.is_some() != bc.transform.is_some() {
-            index.svg = b.svg;
             return None;
         }
         if let (Some(at), Some(t)) = (bc.transform, transform) {
@@ -691,21 +739,19 @@ pub fn patch(
         let at = b.cmds.len();
         b.box_decor(&layout.boxes[i], style);
         if b.cmds.len() - at != bc.decor.len() {
-            index.svg = b.svg;
             return None;
         }
         edits.push((bc.decor.clone(), at));
         let at = b.cmds.len();
         b.content(&layout.boxes[i], style);
         if b.cmds.len() - at != bc.content.len() {
-            index.svg = b.svg;
             return None;
         }
         edits.push((bc.content.clone(), at));
     }
     texts.sort_unstable();
     texts.dedup();
-    for t in texts {
+    for &mut t in texts {
         let range = index.texts.get(t as usize)?.clone();
         let at = b.cmds.len();
         b.text(t as usize);
@@ -716,8 +762,7 @@ pub fn patch(
     }
     list.canvas = canvas;
     list.size = layout.size;
-    let mut changed: Vec<Range<usize>> = Vec::new();
-    for (range, from) in edits {
+    for (range, from) in edits.drain(..) {
         for (k, at) in range.enumerate() {
             let cmd = &mut b.cmds[from + k];
             if list.cmds[at] != *cmd {
@@ -727,11 +772,10 @@ pub fn patch(
             }
         }
     }
-    recycle_glyphs(&mut b.pool, b.cmds.drain(..));
-    (index.glyphs, index.scratch, index.svg) = (b.pool, b.cmds, b.svg);
     changed.sort_unstable_by_key(|r| r.start);
-    let mut merged: Vec<Range<usize>> = Vec::new();
-    for r in changed {
+    // The one list a patch hands out, sized once.
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(changed.len());
+    for r in changed.drain(..) {
         match merged.last_mut() {
             Some(m) if m.end >= r.start => m.end = m.end.max(r.end),
             _ => merged.push(r),
@@ -897,7 +941,7 @@ impl Builder<'_> {
             content.y + (content.h - anim.height * s) / 2.0,
         ];
         let frame = anim.frame_at(self.media.time, looping);
-        anim.draw(frame, &to_page, &mut self.cmds);
+        anim.draw_with(frame, &to_page, &mut self.cmds, &mut self.lottie);
     }
 
     /// What a box's overflow clips its contents to: its padding box.

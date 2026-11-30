@@ -476,6 +476,9 @@ pub struct Renderer {
     prepared_stops: usize,
     /// Bytes written to GPU buffers by the last prepare or patch.
     uploaded: u64,
+    /// A patch's rebuilt instances and the instance ranges it writes, kept for the next.
+    patch_instances: Vec<(Instance, Bounds)>,
+    patch_writes: Vec<Range<u32>>,
     /// The root target's size and the page pixel at its top-left corner, when set with
     /// [`Renderer::set_view`]; otherwise the target is the page's size, at the origin.
     view: Option<((u32, u32), (f32, f32))>,
@@ -628,6 +631,8 @@ impl Renderer {
             records: Vec::new(),
             prepared_stops: 0,
             uploaded: 0,
+            patch_instances: Vec::new(),
+            patch_writes: Vec::new(),
             view: None,
         }
     }
@@ -750,9 +755,10 @@ impl Renderer {
             xform: 0,
             full: false,
             records: Vec::new(),
-            scratch: Some(Vec::new()),
+            scratch: Some(std::mem::take(&mut self.patch_instances)),
         };
-        let mut writes: Vec<Range<u32>> = Vec::new();
+        let mut writes = std::mem::take(&mut self.patch_writes);
+        writes.clear();
         // The first transform record a changed transform altered: it and every one after it are composed again.
         let mut xforms_from = usize::MAX;
         let mut ok = true;
@@ -847,6 +853,10 @@ impl Renderer {
         self.cpu_stops = b.stops;
         self.cpu_xforms = b.xforms;
         self.xf_info = b.xf_info;
+        if let Some(mut instances) = b.scratch {
+            instances.clear();
+            self.patch_instances = instances;
+        }
         let xforms_changed = ok && xforms_from < self.xf_info.len();
         if xforms_changed {
             for k in xforms_from..self.xf_info.len() {
@@ -859,19 +869,25 @@ impl Renderer {
         }
         // Each patched gradient appends its stops; past a bound, a full upload compacts them.
         if !ok || self.cpu_stops.len() > 2 * self.prepared_stops + 256 {
+            self.patch_writes = writes;
             return false;
         }
         writes.sort_unstable_by_key(|r| r.start);
-        let mut merged: Vec<Range<u32>> = Vec::new();
-        for w in writes {
-            match merged.last_mut() {
-                Some(m) if m.end >= w.start => m.end = m.end.max(w.end),
-                _ => merged.push(w),
+        // Overlapping and touching ranges merge in place.
+        let mut n = 0;
+        for k in 0..writes.len() {
+            let w = writes[k].clone();
+            if n > 0 && writes[n - 1].end >= w.start {
+                writes[n - 1].end = writes[n - 1].end.max(w.end);
+            } else {
+                writes[n] = w;
+                n += 1;
             }
         }
+        writes.truncate(n);
         let size = size_of::<Instance>() as u64;
         self.uploaded = 0;
-        for r in merged {
+        for r in writes.iter().cloned() {
             let data = &self.cpu_instances[r.start as usize..r.end as usize];
             queue.write_buffer(
                 &self.instances.buffer,
@@ -880,6 +896,7 @@ impl Renderer {
             );
             self.uploaded += size_of_val(data) as u64;
         }
+        self.patch_writes = writes;
         if self.cpu_stops.len() > self.prepared_stops {
             self.uploaded += size_of_val(self.cpu_stops.as_slice()) as u64;
         }

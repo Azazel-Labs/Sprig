@@ -157,7 +157,7 @@ layer, is drawn into a texture that Sprig composites with antialiased corners. S
 ## Benchmarks
 
 [`bench/`](bench/README.md) builds the same scenes in Sprig, Dear ImGui and egui (an idle dashboard, hover, live
-numbers, a theme switch, a resize and a cold start) and measures each frame's CPU time, allocations and the bytes
+numbers, a theme switch, a resize, a cold start and a grid of animated spinners) and measures each frame's CPU time, allocations and the bytes
 it hands the GPU. The numbers come from CI runners and go here once the repository is public, losses included.
 
 ## License

@@ -281,6 +281,7 @@ frame, bytes uploaded and allocations:
 - **Restyle:** swapping the theme's custom properties on the whole tree.
 - **Resize:** a window resize that relayouts everything.
 - **Cold start:** from source files to the first frame on screen.
+- **Spinners:** 100 animated loading spinners, a Lottie animation in Sprig and drawn by hand in the others.
 
 The results go in the README once the repository is public, losses included, and a regression beyond the runners' noise fails CI.
 

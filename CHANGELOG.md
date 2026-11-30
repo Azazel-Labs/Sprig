@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.1 — Pooled animation frames
+
+- **Animation frames reuse their memory.** Drawing a Lottie frame keeps its working lists, spare paths and
+  flattened outlines between frames (`lottie::Scratch`, `Animation::draw_with`), builds static shapes, solid
+  layers and fixed gradient stops once at parse, and writes geometry straight into reused paths. A grid of 100
+  animated spinners went from 1,681 allocations a frame to 39.
+- Patches and updates keep their lists too: `patch`'s edits and changed ranges, `Document::update`'s change queues
+  and node lists, and the GPU renderer's patched instances and write ranges.
+- `vector::Polylines` holds polylines in one buffer. `flatten`, `dash` and `stroke` read and write it in place of
+  a vector per polyline; `PathBuilder::reuse`, `finish_into` and `reserve` refill a path's memory.
+- Fixed: a patch that fell back to a rebuild dropped its spare glyph runs and command memory.
+- The bench has a Spinners scene.
+
 ## 0.8.0 — Lottie
 
 - **`<lottie src="file.json">`** plays a Lottie (Bodymovin) animation, fitted and centered in its box, sized like

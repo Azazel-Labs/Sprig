@@ -4,9 +4,12 @@
 use dear_imgui_rs::render::{DrawIdx, DrawVert};
 use dear_imgui_rs::{BackendFlags, Condition, Context, Ui, WindowFlags};
 
+use dear_imgui_rs::{DrawFlags, DrawSegmentCount};
+
 use crate::scenes::{
-    BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, NARROW, NUMBER_COLUMNS, NUMBERS,
-    NUMBERS_HEIGHT, Scene, WIDTH, button_label, label, live_number, value,
+    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, NARROW,
+    NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH, button_label, label, live_number,
+    spinner, spinner_center, spinner_time, value,
 };
 use crate::{Frames, Stats, measure};
 
@@ -127,6 +130,30 @@ pub fn run(scene: Scene, frames: Frames) -> Stats {
             measure(frames, |i| {
                 ctx.io_mut().add_mouse_pos_event(centers[i % centers.len()]);
                 frame(&mut ctx, size, |ui| buttons(ui, None))
+            })
+        }
+        Scene::Spinners => {
+            let size = [WIDTH, SPINNERS_HEIGHT];
+            let mut ctx = context(size);
+            let color = [0.36, 0.36, 0.84, 1.0];
+            measure(frames, |i| {
+                let (start, sweep, dot) = spinner(spinner_time(i));
+                frame(&mut ctx, size, |ui| {
+                    let list = ui.get_window_draw_list();
+                    for k in 0..SPINNERS {
+                        let (x, y) = spinner_center(k);
+                        list.path_clear();
+                        list.path_arc_to(
+                            [x, y],
+                            ARC_RADIUS,
+                            start,
+                            start + sweep * std::f32::consts::TAU,
+                            DrawSegmentCount::AUTO,
+                        );
+                        list.path_stroke(color, ARC_WIDTH, DrawFlags::NONE);
+                        list.add_circle([x, y], dot, color).filled(true).build();
+                    }
+                })
             })
         }
         Scene::LiveNumbers => {

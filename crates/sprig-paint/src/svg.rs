@@ -107,13 +107,11 @@ fn path_bounds(path: &Path) -> Option<[f32; 4]> {
         return Some(hull);
     }
     let s = 1024.0 / size;
-    let mut lines = Vec::new();
+    let mut lines = vector::Polylines::default();
     vector::flatten(path, &[s, 0.0, 0.0, s, 0.0, 0.0], &IDENTITY, &mut lines);
     let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    for (line, _) in &lines {
-        for &p in line {
-            add(&mut b, p);
-        }
+    for &p in lines.points() {
+        add(&mut b, p);
     }
     (b[0] <= b[2]).then_some(b)
 }

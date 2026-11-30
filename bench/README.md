@@ -18,6 +18,7 @@ This is a workspace of its own, so these libraries never become dependencies of 
 | Restyle | The dashboard switches between light and dark themes. |
 | Resize | The dashboard's window switches between 1,600 and 1,400 pixels wide. |
 | Cold start | Everything: from nothing to the dashboard's first frame. |
+| Spinners | 100 animated spinners (a turning, growing arc and a pulsing dot), a Lottie animation in Sprig. |
 
 For each, the table reports the median and 99th percentile CPU time per frame, heap allocations per frame, and
 the bytes the frame hands the GPU (vertices and indices, texture updates, or Sprig's instance records).

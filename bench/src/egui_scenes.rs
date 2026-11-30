@@ -2,12 +2,16 @@
 //! meshes (what its renderer would upload).
 
 use egui::epaint::Primitive;
-use egui::{Context, Event, Pos2, RawInput, Rect, Ui, Visuals, vec2};
+use egui::{Color32, Context, Event, Pos2, RawInput, Rect, Shape, Stroke, Ui, Visuals, pos2, vec2};
 
 use crate::scenes::{
-    BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, NARROW, NUMBER_COLUMNS, NUMBERS,
-    NUMBERS_HEIGHT, Scene, WIDTH, button_label, label, live_number, value,
+    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, NARROW,
+    NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH, button_label, label, live_number,
+    spinner, spinner_center, spinner_time, value,
 };
+
+/// Segments in a whole circle of the spinner's arc.
+const ARC_SEGMENTS: f32 = 48.0;
 use crate::{Frames, Stats, measure};
 
 /// One frame of `content` on a screen of `size`, with `events`. Returns the bytes of vertices and indices.
@@ -122,6 +126,29 @@ pub fn run(scene: Scene, frames: Frames) -> Stats {
             measure(frames, |i| {
                 let at = centers[i % centers.len()];
                 frame(&ctx, size, vec![Event::PointerMoved(at)], |ui| buttons(ui, None))
+            })
+        }
+        Scene::Spinners => {
+            let size = (WIDTH, SPINNERS_HEIGHT);
+            let ctx = Context::default();
+            let color = Color32::from_rgb(92, 92, 214);
+            measure(frames, |i| {
+                let (start, sweep, dot) = spinner(spinner_time(i));
+                frame(&ctx, size, Vec::new(), |ui| {
+                    let painter = ui.painter();
+                    let n = (sweep * ARC_SEGMENTS).ceil().max(2.0) as usize;
+                    for k in 0..SPINNERS {
+                        let (x, y) = spinner_center(k);
+                        let points: Vec<Pos2> = (0..=n)
+                            .map(|j| {
+                                let a = start + sweep * std::f32::consts::TAU * j as f32 / n as f32;
+                                pos2(x + ARC_RADIUS * a.cos(), y + ARC_RADIUS * a.sin())
+                            })
+                            .collect();
+                        painter.add(Shape::line(points, Stroke::new(ARC_WIDTH, color)));
+                        painter.add(Shape::circle_filled(pos2(x, y), dot, color));
+                    }
+                })
             })
         }
         Scene::LiveNumbers => {
