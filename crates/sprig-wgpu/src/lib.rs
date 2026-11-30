@@ -43,6 +43,7 @@ const INSET: u32 = 5;
 const GLYPH: u32 = 6;
 const LAYER: u32 = 7;
 const HOST: u32 = 8;
+const MASKED: u32 = 9;
 /// Side of the glyph atlas texture.
 const ATLAS_SIZE: u32 = 2048;
 /// Stride of the per-pass uniforms (the minimum uniform offset alignment WebGPU guarantees).
@@ -159,6 +160,15 @@ struct CmdRecord {
 
 const EVERYWHERE: Bounds = [-1e9, -1e9, 1e9, 1e9];
 
+/// A mask being built: its pass, what it drew (once its content started), and how it masks.
+struct MaskOpen {
+    pass: usize,
+    drawn: Option<[i32; 4]>,
+    content: bool,
+    luminance: bool,
+    inverted: bool,
+}
+
 /// The `PopClip` that closes the clip `cmds[start]` opens.
 fn clip_end(cmds: &[Cmd], start: usize) -> Option<usize> {
     let mut depth = 0usize;
@@ -196,6 +206,8 @@ struct Pass {
     texture: Option<usize>,
     /// Whether anything draws this pass: false for a layer that turned out empty.
     composited: bool,
+    /// For what a mask masks: its texture and the mask's, bound together for the composite.
+    bind: Option<wgpu::BindGroup>,
 }
 
 #[derive(Debug)]
@@ -203,6 +215,9 @@ enum PassItem {
     Instances(Range<u32>),
     /// The composite of a child layer or masked canvas: its pass index, and its compositing instance.
     Layer(usize, u32),
+    /// The composite of what a mask masks: its pass, the mask's pass (none when the mask drew nothing), and the
+    /// compositing instance.
+    Masked(usize, Option<usize>, u32),
     /// Where the host draws: an index into the hosts.
     Host(usize),
 }
@@ -489,6 +504,8 @@ pub struct Renderer {
     bind0: Option<wgpu::BindGroup>,
     /// Bound at group 1 when nothing samples a layer.
     no_layer: wgpu::BindGroup,
+    /// A 1 by 1 texture, for the bindings nothing samples.
+    empty_view: wgpu::TextureView,
     atlas: Atlas,
     pool: Vec<PoolTexture>,
     passes: Vec<Pass>,
@@ -571,7 +588,7 @@ impl Renderer {
         });
         let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sprig layer"),
-            entries: &[texture(0)],
+            entries: &[texture(0), texture(1)],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sprig paint"),
@@ -630,15 +647,20 @@ impl Renderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
+        let empty_view = empty.create_view(&wgpu::TextureViewDescriptor::default());
         let no_layer = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sprig no layer"),
             layout: &layout1,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(
-                    &empty.create_view(&wgpu::TextureViewDescriptor::default()),
-                ),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&empty_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&empty_view),
+                },
+            ],
         });
         Renderer {
             pipeline,
@@ -652,6 +674,7 @@ impl Renderer {
             layout1,
             bind0: None,
             no_layer,
+            empty_view,
             atlas: Atlas::new(device),
             pool: Vec::new(),
             passes: Vec::new(),
@@ -704,6 +727,20 @@ impl Renderer {
             let [x0, y0, x1, y1] = pass.bounds;
             let size = ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32);
             pass.texture = Some(self.pool_texture(device, size));
+        }
+        // What a mask masks samples its own texture and the mask's.
+        for p in 0..passes.len() {
+            for k in 0..passes[p].items.len() {
+                let PassItem::Masked(content, mask, _) = passes[p].items[k] else {
+                    continue;
+                };
+                let Some(t) = passes[content].texture else { continue };
+                let mask = match mask.and_then(|m| passes[m].texture) {
+                    Some(m) => &self.pool[m].view,
+                    None => &self.empty_view,
+                };
+                passes[content].bind = Some(self.layer_bind(device, &self.pool[t].view, mask));
+            }
         }
 
         // Per-pass uniforms: the pass's size and origin.
@@ -788,6 +825,7 @@ impl Renderer {
             passes: Vec::new(),
             hosts: Vec::new(),
             open: Vec::new(),
+            masks: Vec::new(),
             clip: 0,
             xform: 0,
             full: false,
@@ -837,6 +875,7 @@ impl Renderer {
                             Cmd::PushClip(_)
                                 | Cmd::PushClipPath(_)
                                 | Cmd::PushLayer { .. }
+                                | Cmd::PushMask { .. }
                                 | Cmd::PushTransform(_)
                                 | Cmd::Host { .. }
                         )
@@ -889,7 +928,14 @@ impl Renderer {
                     }
                     continue;
                 }
-                Cmd::PushClip(_) | Cmd::PushClipPath(_) | Cmd::PopClip | Cmd::PopLayer | Cmd::PopTransform => {
+                Cmd::PushClip(_)
+                | Cmd::PushClipPath(_)
+                | Cmd::PopClip
+                | Cmd::PopLayer
+                | Cmd::PopTransform
+                | Cmd::PushMask { .. }
+                | Cmd::MaskContent
+                | Cmd::PopMask => {
                     ok = false;
                     break;
                 }
@@ -1112,6 +1158,29 @@ impl Renderer {
         }
     }
 
+    /// A group 1 binding of a layer texture, and a mask's.
+    fn layer_bind(
+        &self,
+        device: &wgpu::Device,
+        layer: &wgpu::TextureView,
+        mask: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sprig layer"),
+            layout: &self.layout1,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(layer),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(mask),
+                },
+            ],
+        })
+    }
+
     fn pool_texture(&mut self, device: &wgpu::Device, size: (u32, u32)) -> usize {
         if let Some(i) = self.pool.iter().position(|t| !t.in_use && t.size == size) {
             self.pool[i].in_use = true;
@@ -1137,14 +1206,7 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sprig layer"),
-            layout: &self.layout1,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            }],
-        });
+        let bind_group = self.layer_bind(device, &view, &self.empty_view);
         self.pool.push(PoolTexture {
             size,
             view,
@@ -1245,6 +1307,15 @@ impl Renderer {
                         let Some(t) = self.passes[*child].texture else { continue };
                         let rp = rp.get_or_insert_with(|| begin(encoder, wgpu::LoadOp::Load));
                         rp.set_bind_group(1, &self.pool[t].bind_group, &[]);
+                        rp.draw(0..4, *instance..*instance + 1);
+                        rp.set_bind_group(1, &self.no_layer, &[]);
+                    }
+                    PassItem::Masked(content, _, instance) => {
+                        let Some(bind) = &self.passes[*content].bind else {
+                            continue;
+                        };
+                        let rp = rp.get_or_insert_with(|| begin(encoder, wgpu::LoadOp::Load));
+                        rp.set_bind_group(1, bind, &[]);
                         rp.draw(0..4, *instance..*instance + 1);
                         rp.set_bind_group(1, &self.no_layer, &[]);
                     }
@@ -1402,6 +1473,8 @@ struct Build {
     /// The open passes, innermost last, with each one's opacity, the union of what it drew, and the command
     /// that opened it.
     open: Vec<(usize, f32, Bounds, usize)>,
+    /// The masks open, innermost last.
+    masks: Vec<MaskOpen>,
     clip: u32,
     /// The transform open.
     xform: u32,
@@ -1439,9 +1512,11 @@ impl Build {
                 items: Vec::new(),
                 texture: None,
                 composited: true,
+                bind: None,
             }],
             hosts: Vec::new(),
             open: vec![(0, 1.0, [0.0; 4], 0)],
+            masks: Vec::new(),
             clip: 0,
             xform: 0,
             full: false,
@@ -1525,7 +1600,7 @@ impl Build {
     /// transform's coordinates) are outside its clips. Layer and canvas composites are in page pixels. Under a
     /// transform, nothing is left out, so changing the transform alone can bring it into view.
     fn push(&mut self, mut inst: Instance, bounds: Bounds) {
-        let xform = if inst.kind == LAYER || inst.kind == HOST {
+        let xform = if inst.kind == LAYER || inst.kind == HOST || inst.kind == MASKED {
             0
         } else {
             self.xform
@@ -1845,9 +1920,27 @@ impl Build {
                     items: Vec::new(),
                     texture: None,
                     composited: false,
+                    bind: None,
                 });
                 self.open.push((index, *opacity, [0.0; 4], self.records.len()));
             }
+            Cmd::PushMask { luminance, inverted } => {
+                self.bounds_through_transforms();
+                // A mask's passes cover its clip, not just what they drew, so what's in them can move when a
+                // tick patches it.
+                let bounds = self.clip_pass_bounds();
+                let pass = self.open_pass(bounds);
+                self.passes[pass].composited = bounds.is_some();
+                self.masks.push(MaskOpen {
+                    pass,
+                    drawn: bounds,
+                    content: false,
+                    luminance: *luminance,
+                    inverted: *inverted,
+                });
+            }
+            Cmd::MaskContent => self.mask_content(),
+            Cmd::PopMask => self.pop_mask(),
             Cmd::PopLayer => {
                 if self.open.len() > 1 {
                     self.pop_layer();
@@ -1891,6 +1984,7 @@ impl Build {
             items: vec![PassItem::Host(index)],
             texture: None,
             composited: true,
+            bind: None,
         });
         self.hosts.push(HostSlot {
             node,
@@ -1912,12 +2006,86 @@ impl Build {
             },
             [r.x, r.y, r.right(), r.bottom()],
         );
-        self.composite(pass, instance);
+        self.composite(PassItem::Layer(pass, instance), instance);
+    }
+
+    /// The current clip's bounds in whole pixels inside the current pass, or `None` when they're empty.
+    fn clip_pass_bounds(&self) -> Option<[i32; 4]> {
+        let c = self.clip_bounds();
+        let parent = self.passes[self.open.last().expect("the root pass is open").0].bounds;
+        let b = [
+            (c[0].floor().max(i32::MIN as f32) as i32).max(parent[0]),
+            (c[1].floor().max(i32::MIN as f32) as i32).max(parent[1]),
+            (c[2].ceil().min(i32::MAX as f32) as i32).min(parent[2]),
+            (c[3].ceil().min(i32::MAX as f32) as i32).min(parent[3]),
+        ];
+        (b[2] > b[0] && b[3] > b[1]).then_some(b)
+    }
+
+    /// Opens a pass for a mask or what it masks, bounded by `bounds` (or an empty rectangle), and returns it.
+    fn open_pass(&mut self, bounds: Option<[i32; 4]>) -> usize {
+        let index = self.passes.len();
+        self.passes.push(Pass {
+            bounds: bounds.unwrap_or([0; 4]),
+            items: Vec::new(),
+            texture: None,
+            composited: false,
+            bind: None,
+        });
+        self.open.push((index, 1.0, [0.0; 4], self.records.len()));
+        index
+    }
+
+    /// Ends the innermost mask's drawing, and opens a pass for what it masks, over the same rectangle.
+    fn mask_content(&mut self) {
+        if self.scratch.is_some() || self.open.len() < 2 {
+            return;
+        }
+        let Some(m) = self.masks.last_mut().filter(|m| !m.content) else {
+            return;
+        };
+        m.content = true;
+        let bounds = m.drawn;
+        self.open.pop();
+        self.bounds_through_transforms();
+        let pass = self.open_pass(bounds);
+        self.passes[pass].composited = bounds.is_some();
+    }
+
+    /// Closes what the innermost mask masks, and composites it through the mask.
+    fn pop_mask(&mut self) {
+        if self.scratch.is_some() || self.open.len() < 2 {
+            return;
+        }
+        let Some(m) = self.masks.pop() else { return };
+        let (index, ..) = self.open.pop().expect("a pass is open");
+        let Some(b) = m.drawn.filter(|_| m.content) else {
+            return;
+        };
+        let mask = [b[0] as f32, b[1] as f32, (b[2] - b[0]) as f32, (b[3] - b[1]) as f32];
+        // The composite isn't clipped: what it composites was, as it was drawn (as in cpu.rs).
+        let saved = self.clip;
+        self.clip = 0;
+        let instance = self.instances.len() as u32;
+        let rect = [b[0] as f32, b[1] as f32, (b[2] - b[0]) as f32, (b[3] - b[1]) as f32];
+        self.push(
+            Instance {
+                kind: MASKED,
+                rect,
+                aux0: mask,
+                param: 1.0,
+                flags: u32::from(m.luminance) | u32::from(m.inverted) << 1,
+                ..Instance::default()
+            },
+            [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]],
+        );
+        self.clip = saved;
+        self.composite(PassItem::Masked(index, Some(m.pass), instance), instance);
     }
 
     /// Draws instance `instance`, which `push` just appended to the current pass's instance run, on its own,
-    /// with pass `child`'s texture bound. Returns whether it was drawn at all.
-    fn composite(&mut self, child: usize, instance: u32) -> bool {
+    /// as `item`, with the textures it names bound. Returns whether it was drawn at all.
+    fn composite(&mut self, item: PassItem, instance: u32) -> bool {
         let parent = self.open.last().expect("the root pass is open").0;
         let items = &mut self.passes[parent].items;
         match items.last_mut() {
@@ -1929,7 +2097,7 @@ impl Build {
             }
             _ => return false,
         }
-        items.push(PassItem::Layer(child, instance));
+        items.push(item);
         true
     }
 
@@ -1966,7 +2134,7 @@ impl Build {
             [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]],
         );
         self.clip = saved;
-        if !self.composite(index, instance) {
+        if !self.composite(PassItem::Layer(index, instance), instance) {
             return;
         }
         if let Some(r) = self.records.get_mut(cmd) {

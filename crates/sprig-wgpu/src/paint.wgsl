@@ -13,6 +13,7 @@ const INSET: u32 = 5u;
 const GLYPH: u32 = 6u;
 const LAYER: u32 = 7u;
 const HOST: u32 = 8u;
+const MASKED: u32 = 9u;
 
 struct Globals {
     // The target's size in pixels, and the page pixel at its top-left corner.
@@ -53,6 +54,8 @@ struct Stop {
 @group(0) @binding(3) var atlas: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read> xforms: array<Xform>;
 @group(1) @binding(0) var layer: texture_2d<f32>;
+// A mask's layer, for what it masks (MASKED).
+@group(1) @binding(1) var mask_layer: texture_2d<f32>;
 
 struct Instance {
     @location(0) rect: vec4<f32>,
@@ -424,6 +427,27 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
             let texel = vec2<i32>(p - v.rect.xy);
             cov = param;
             src = textureLoad(layer, texel, 0);
+        }
+        case MASKED: {
+            // What a mask masks, its layer's top-left corner at rect.xy, shown as much as the mask's layer (at
+            // aux0.xy, aux0.zw in size) says: by its alpha, or by its luminance (flag 1), inverted (flag 2).
+            // Outside the mask's layer, the mask is empty. As `mask_value` in cpu.rs.
+            let mp = p - v.aux0.xy;
+            var m = 0.0;
+            if mp.x >= 0.0 && mp.y >= 0.0 && mp.x < v.aux0.z && mp.y < v.aux0.w {
+                let s = textureLoad(mask_layer, vec2<i32>(mp), 0);
+                if (v.tail.w & 1u) != 0u {
+                    m = 0.2125 * s.r + 0.7154 * s.g + 0.0721 * s.b;
+                } else {
+                    m = s.a;
+                }
+                m = clamp(m, 0.0, 1.0);
+            }
+            if (v.tail.w & 2u) != 0u {
+                m = 1.0 - m;
+            }
+            cov = param * m;
+            src = textureLoad(layer, vec2<i32>(p - v.rect.xy), 0);
         }
         case HOST: {
             // A canvas the host drew into a texture whose top-left corner is page pixel aux0.xy.

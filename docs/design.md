@@ -238,6 +238,12 @@ inverted or not, at its opacity. They start from nothing when the first adds, an
 otherwise; the frame also bounds an inverted mask. On the GPU, a tick that changes a mask rewrites its clip
 record in place and rebuilds the instances inside it, so an animated mask doesn't upload the page again.
 
+A track matte is a content mask: `PushMask { luminance, inverted }`, the matte layer's commands, `MaskContent`,
+the matted layer's, and `PopMask`. Each half draws into a layer of its own, and the second is composited where
+the first's alpha (or the luminance of its premultiplied color, CSS Masking's) says, or where it doesn't when
+inverted. On the GPU both halves are passes the size of the clip they're in (the `<lottie>` box), not of what
+they drew, so a tick that moves a shape inside a matte patches its instances like any other.
+
 **Transforms.** A box with a `transform` wraps its commands (shadows to children) in `PushTransform` and
 `PopTransform`. The matrix maps the box's coordinates to its parent's, about `transform-origin`, and renderers
 compose the ones that nest. Both renderers evaluate every item in its own coordinates: each device pixel's center
@@ -376,8 +382,7 @@ from a browser today:
   `fill-box` keywords). A group or a use has no bounds yet, so a basic shape or an `objectBoundingBox` clip
   path on one clips nothing. Not yet: patterns, `text`, masks, markers, and a mask larger than 2048 pixels on a side,
   which is cut off.
-- **Lottie leaves out** track mattes (a matte's source layer is hidden, the matted layer drawn whole), mask
-  expansion and feathering, effects, image and text layers, expressions, 3D (drawn flat), round corners, merge paths, repeaters, offset,
+- **Lottie leaves out** mask expansion and feathering, track matte modes past alpha and luma, effects, image and text layers, expressions, 3D (drawn flat), round corners, merge paths, repeaters, offset,
   pucker, twist and zig-zag, and rounded star points; each is reported once per file. Every animation plays from
   the document's clock at 0, without per-element play, pause or speed yet.
 - **`sprig view` scrolls the whole page** with the mouse wheel; scroll containers come in M3.

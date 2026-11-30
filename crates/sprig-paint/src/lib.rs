@@ -337,6 +337,17 @@ pub enum Cmd {
         opacity: f32,
     },
     PopLayer,
+    /// Masks what comes between the matching [`Cmd::MaskContent`] and [`Cmd::PopMask`] by what comes before
+    /// `MaskContent`: each pixel shows as much as the mask's alpha there, or its luminance (times its alpha),
+    /// or one minus that when inverted. Both are drawn in layers, composited with the page's clips at the time
+    /// they were drawn.
+    PushMask {
+        luminance: bool,
+        inverted: bool,
+    },
+    /// Ends a mask's drawing and starts what it masks.
+    MaskContent,
+    PopMask,
     /// What comes until the matching [`Cmd::PopTransform`] is drawn through this transform, from its own
     /// coordinates to those of the enclosing transform (the page's, outside any). Clips pushed inside are in its
     /// coordinates too; layers stay in the page's.

@@ -66,6 +66,7 @@ pub fn render_with(
         layers: vec![Layer {
             px: vec![premul(list.canvas); w * h],
             opacity: 1.0,
+            mask: LayerMask::None,
         }],
         clips: Vec::new(),
         xfs: vec![Xf::IDENTITY],
@@ -106,6 +107,35 @@ fn premul(c: Color) -> [f32; 4] {
 struct Layer {
     px: Vec<[f32; 4]>,
     opacity: f32,
+    mask: LayerMask,
+}
+
+/// What a layer is to a mask ([`Cmd::PushMask`]).
+enum LayerMask {
+    None,
+    /// The mask's own drawing.
+    Source {
+        luminance: bool,
+        inverted: bool,
+    },
+    /// What the mask, drawn earlier, masks.
+    Masked {
+        px: Vec<[f32; 4]>,
+        luminance: bool,
+        inverted: bool,
+    },
+}
+
+/// How much of what's masked a mask pixel `m` (premultiplied) shows. The luminance is CSS Masking's, of the
+/// premultiplied color, so it's times the alpha.
+pub fn mask_value(m: [f32; 4], luminance: bool, inverted: bool) -> f32 {
+    let v = if luminance {
+        0.2125 * m[0] + 0.7154 * m[1] + 0.0721 * m[2]
+    } else {
+        m[3]
+    };
+    let v = v.clamp(0.0, 1.0);
+    if inverted { 1.0 - v } else { v }
 }
 
 /// A glyph's coverage, positioned relative to its origin: `cov` is `w` by `h`, row by row, and its top-left
@@ -236,7 +266,14 @@ impl Raster {
         if self.xf().scale <= 0.0 && !matches!(cmd, Cmd::PopTransform | Cmd::PushTransform(_)) {
             // A transform that flattens everything: nothing inside shows (clips and layers still pair up).
             match cmd {
-                Cmd::PushClip(_) | Cmd::PushClipPath(_) | Cmd::PopClip | Cmd::PushLayer { .. } | Cmd::PopLayer => {}
+                Cmd::PushClip(_)
+                | Cmd::PushClipPath(_)
+                | Cmd::PopClip
+                | Cmd::PushLayer { .. }
+                | Cmd::PopLayer
+                | Cmd::PushMask { .. }
+                | Cmd::MaskContent
+                | Cmd::PopMask => {}
                 _ => return,
             }
         }
@@ -297,7 +334,41 @@ impl Raster {
             Cmd::PushLayer { opacity } => self.layers.push(Layer {
                 px: vec![[0.0; 4]; self.w * self.h],
                 opacity: *opacity,
+                mask: LayerMask::None,
             }),
+            Cmd::PushMask { luminance, inverted } => self.layers.push(Layer {
+                px: vec![[0.0; 4]; self.w * self.h],
+                opacity: 1.0,
+                mask: LayerMask::Source {
+                    luminance: *luminance,
+                    inverted: *inverted,
+                },
+            }),
+            Cmd::MaskContent => {
+                if let Some(Layer {
+                    mask: LayerMask::Source { luminance, inverted },
+                    ..
+                }) = self.layers.last()
+                {
+                    let (luminance, inverted) = (*luminance, *inverted);
+                    let source = self.layers.pop().expect("the mask's layer");
+                    self.layers.push(Layer {
+                        px: vec![[0.0; 4]; self.w * self.h],
+                        opacity: 1.0,
+                        mask: LayerMask::Masked {
+                            px: source.px,
+                            luminance,
+                            inverted,
+                        },
+                    });
+                }
+            }
+            Cmd::PopMask => {
+                if self.layers.len() > 1 && matches!(self.layers.last(), Some(l) if !matches!(l.mask, LayerMask::None))
+                {
+                    self.pop_layer();
+                }
+            }
             Cmd::PopLayer => {
                 if self.layers.len() > 1 {
                     self.pop_layer();
@@ -371,9 +442,26 @@ impl Raster {
     fn pop_layer(&mut self) {
         let top = self.layers.pop().expect("layer");
         let dst = &mut self.layers.last_mut().expect("base layer").px;
-        for (d, s) in dst.iter_mut().zip(&top.px) {
-            if s[3] > 0.0 {
-                blend(d, *s, top.opacity);
+        match &top.mask {
+            LayerMask::None => {
+                for (d, s) in dst.iter_mut().zip(&top.px) {
+                    if s[3] > 0.0 {
+                        blend(d, *s, top.opacity);
+                    }
+                }
+            }
+            // A mask that's never shown its content shows nothing.
+            LayerMask::Source { .. } => {}
+            LayerMask::Masked {
+                px,
+                luminance,
+                inverted,
+            } => {
+                for ((d, s), m) in dst.iter_mut().zip(&top.px).zip(px) {
+                    if s[3] > 0.0 {
+                        blend(d, *s, top.opacity * mask_value(*m, *luminance, *inverted));
+                    }
+                }
             }
         }
     }

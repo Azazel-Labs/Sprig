@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.2 — Lottie track mattes
+
+- **Lottie track mattes** mask the layer they're set on by the layer above it (or the one `tp` names): alpha,
+  inverted alpha, luma and inverted luma. The matte layer is drawn only as the mask.
+- **Content masks:** `Cmd::PushMask { luminance, inverted }`, `Cmd::MaskContent` and `Cmd::PopMask` draw a mask
+  and then what it masks, each into a layer of its own, and composite the second through the first. The CPU
+  reference and the GPU renderer agree; `cpu::mask_value` is how much a mask pixel shows.
+- `reveal.json` in `examples/clips.html` adds a sweeping shine under an alpha matte and a luma-matte vignette.
+
 ## 0.9.1 — Lottie masks
 
 - **Lottie layer masks** clip their layers: add, subtract, intersect, lighten, darken and difference, inverted or

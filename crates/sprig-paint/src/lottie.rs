@@ -3,10 +3,10 @@
 //!
 //! Drawn: shape layers (groups, paths, rectangles, ellipses, stars and polygons; fills, strokes with dashes,
 //! linear and radial gradient fills and strokes; trim paths), solid layers, null layers, precompositions with time
-//! remapping, parenting, layer masks (every mode, inverted, with opacity), and every transform property, with
-//! Bézier easing, holds and curved motion paths. What a file uses beyond that is listed in
-//! [`Animation::warnings`] and left out: track mattes (the matte layer is hidden, the matted one drawn whole),
-//! mask expansion and feathering, effects, images, text, expressions, and some shape modifiers.
+//! remapping, parenting, layer masks (every mode, inverted, with opacity), track mattes (alpha and luma, inverted
+//! or not), and every transform property, with Bézier easing, holds and curved motion paths. What a file uses
+//! beyond that is listed in [`Animation::warnings`] and left out: mask expansion and feathering, effects, images,
+//! text, expressions, and some shape modifiers.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -130,39 +130,75 @@ impl Animation {
             if layer.hidden || layer.matte || !(layer.ip <= f && f < layer.op) {
                 continue;
             }
-            let lf = layer.local(f);
-            let o = opacity * layer.ks.o.get(lf, 100.0) / 100.0;
-            if o <= 0.0 {
-                continue;
-            }
-            let world = vector::concat(base, &world(layers, i, f, &mut sc.worlds[at..], 0));
-            let masked = !layer.masks.is_empty() && push_masks(&layer.masks, lf, &world, out, sc);
-            match &layer.content {
-                Content::Shapes(items) => draw_shapes(items, lf, &world, o, out, sc),
-                Content::Precomp { id, remap } => {
-                    if let Some(comp) = self.comps.get(id) {
-                        let cf = remap.as_ref().map_or(lf, |t| t.get(lf, 0.0) * self.fps);
-                        self.draw_comp(comp, cf, &world, o, depth + 1, out, sc);
-                    }
+            // A track matte: the layer it names (or the one above it) is a mask over it.
+            let source = layer.track.and_then(|_| match layer.matte_parent {
+                Some(p) => layers.iter().position(|l| l.ind == Some(p)),
+                None => i.checked_sub(1),
+            });
+            match (layer.track, source.filter(|&s| s != i)) {
+                (Some((luminance, inverted)), Some(s)) => {
+                    out.push(Cmd::PushMask { luminance, inverted });
+                    self.draw_layer(layers, s, f, base, opacity, depth, at, out, sc);
+                    out.push(Cmd::MaskContent);
+                    self.draw_layer(layers, i, f, base, opacity, depth, at, out, sc);
+                    out.push(Cmd::PopMask);
                 }
-                Content::Solid { color, rect } => {
-                    let c = color.with_alpha(color.a * o);
-                    if !c.is_transparent() {
-                        out.push(Cmd::Path {
-                            path: Arc::clone(rect),
-                            transform: world,
-                            style: PathStyle::Fill(FillRule::NonZero),
-                            brush: Brush::Solid(c),
-                        });
-                    }
-                }
-                Content::Null => {}
-            }
-            if masked {
-                out.push(Cmd::PopClip);
+                _ => self.draw_layer(layers, i, f, base, opacity, depth, at, out, sc),
             }
         }
         sc.worlds.truncate(at);
+    }
+
+    /// Draws layer `i` of a composition at its frame `f`, when it's showing; `at` is where the composition's
+    /// layers' transforms start in the scratch's.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_layer(
+        &self,
+        layers: &[Layer],
+        i: usize,
+        f: f32,
+        base: &Transform,
+        opacity: f32,
+        depth: u32,
+        at: usize,
+        out: &mut Vec<Cmd>,
+        sc: &mut Scratch,
+    ) {
+        let layer = &layers[i];
+        if !(layer.ip <= f && f < layer.op) {
+            return;
+        }
+        let lf = layer.local(f);
+        let o = opacity * layer.ks.o.get(lf, 100.0) / 100.0;
+        if o <= 0.0 {
+            return;
+        }
+        let world = vector::concat(base, &world(layers, i, f, &mut sc.worlds[at..], 0));
+        let masked = !layer.masks.is_empty() && push_masks(&layer.masks, lf, &world, out, sc);
+        match &layer.content {
+            Content::Shapes(items) => draw_shapes(items, lf, &world, o, out, sc),
+            Content::Precomp { id, remap } => {
+                if let Some(comp) = self.comps.get(id) {
+                    let cf = remap.as_ref().map_or(lf, |t| t.get(lf, 0.0) * self.fps);
+                    self.draw_comp(comp, cf, &world, o, depth + 1, out, sc);
+                }
+            }
+            Content::Solid { color, rect } => {
+                let c = color.with_alpha(color.a * o);
+                if !c.is_transparent() {
+                    out.push(Cmd::Path {
+                        path: Arc::clone(rect),
+                        transform: world,
+                        style: PathStyle::Fill(FillRule::NonZero),
+                        brush: Brush::Solid(c),
+                    });
+                }
+            }
+            Content::Null => {}
+        }
+        if masked {
+            out.push(Cmd::PopClip);
+        }
     }
 }
 
@@ -906,6 +942,10 @@ struct Layer {
     hidden: bool,
     /// A track matte's source, which isn't drawn itself.
     matte: bool,
+    /// The track matte over it: whether it's by luminance (or alpha), and inverted.
+    track: Option<(bool, bool)>,
+    /// The `ind` of its matte's source (`tp`), when it isn't the layer above.
+    matte_parent: Option<i64>,
     /// Its masks, in order.
     masks: Vec<Mask>,
     content: Content,
@@ -967,9 +1007,17 @@ fn layers(v: &Value, w: &mut Warnings) -> Vec<Layer> {
 fn layer(v: &Value, w: &mut Warnings) -> Option<Layer> {
     let ty = v.at("ty").as_f64()? as i64;
     let int = |k: &str| v.at(k).as_f64().map(|n| n as i64);
-    if v.get("tt").is_some() {
-        w.add("track mattes aren't drawn");
-    }
+    let track = match int("tt") {
+        None | Some(0) => None,
+        Some(1) => Some((false, false)),
+        Some(2) => Some((false, true)),
+        Some(3) => Some((true, false)),
+        Some(4) => Some((true, true)),
+        Some(_) => {
+            w.add("track matte modes other than alpha and luma aren't drawn");
+            None
+        }
+    };
     if !v.at("ef").items().is_empty() {
         w.add("effects aren't drawn");
     }
@@ -1012,6 +1060,8 @@ fn layer(v: &Value, w: &mut Warnings) -> Option<Layer> {
         ks: Xform::parse(v.at("ks"), w),
         hidden: v.at("hd").as_bool() == Some(true),
         matte: v.at("td").as_f64().is_some_and(|n| n != 0.0),
+        track,
+        matte_parent: int("tp"),
         masks: masks(v.at("masksProperties"), w),
         content,
     })
@@ -1814,6 +1864,51 @@ mod tests {
     }
 
     #[test]
+    fn track_mattes_mask_the_layer_below() {
+        let a = anim(
+            r##"{"ty":1,"ind":1,"td":1,"ip":0,"op":10,"st":0,"ks":{},"sc":"#ffffff","sw":50,"sh":50},
+               {"ty":1,"ind":2,"tt":3,"ip":0,"op":10,"st":0,"ks":{},"sc":"#ff0000","sw":100,"sh":100},
+               {"ty":1,"ind":3,"ip":0,"op":10,"st":0,"ks":{},"sc":"#00ff00","sw":100,"sh":100,"tt":2,"tp":1}"##,
+        );
+        assert!(a.warnings.is_empty(), "{:?}", a.warnings);
+        let cmds = paths(&a, 0.0);
+        let kinds: Vec<&str> = cmds
+            .iter()
+            .map(|c| match c {
+                Cmd::PushMask {
+                    luminance: true,
+                    inverted: false,
+                } => "luma",
+                Cmd::PushMask {
+                    luminance: false,
+                    inverted: true,
+                } => "alpha inverted",
+                Cmd::MaskContent => "content",
+                Cmd::PopMask => "pop",
+                Cmd::Path { .. } => "path",
+                _ => "other",
+            })
+            .collect();
+        // Bottom first: the green solid, inverted by the white one it names; then the red one, by the white one
+        // above it, which isn't drawn on its own.
+        assert_eq!(
+            kinds,
+            [
+                "alpha inverted",
+                "path",
+                "content",
+                "path",
+                "pop",
+                "luma",
+                "path",
+                "content",
+                "path",
+                "pop"
+            ]
+        );
+    }
+
+    #[test]
     fn parents_precomps_and_trims() {
         let text = r#"{"fr":10,"ip":0,"op":20,"w":100,"h":100,
             "assets":[{"id":"inner","layers":[
@@ -1826,9 +1921,9 @@ mod tests {
                 {"ty":3,"ind":1,"ip":0,"op":20,"st":0,"ks":{"p":{"a":0,"k":[30,40]}}},
                 {"ty":0,"ind":2,"parent":1,"refId":"inner","ip":0,"op":20,"st":5,"ks":{"p":{"a":0,"k":[5,0]}},
                  "w":100,"h":100},
-                {"ty":4,"ind":3,"ip":0,"op":20,"st":0,"ks":{},"tt":1,"hasMask":true,"shapes":[]}]}"#;
+                {"ty":4,"ind":3,"ip":0,"op":20,"st":0,"ks":{},"hasMask":true,"shapes":[]}]}"#;
         let a = Animation::parse(text).unwrap();
-        assert_eq!(a.warnings, ["track mattes aren't drawn"]);
+        assert!(a.warnings.is_empty(), "{:?}", a.warnings);
         // The precomp starts at frame 5, so its trim is empty before then.
         assert!(paths(&a, 4.0).is_empty());
         let cmds = paths(&a, 10.0);

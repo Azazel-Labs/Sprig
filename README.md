@@ -80,8 +80,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
 - **Lottie:** `<lottie src="spinner.json" loop>` plays a Lottie (Bodymovin) animation, fitted into its box:
   shape layers (paths, rectangles, ellipses, stars, groups), fills, strokes with dashes, linear and radial
   gradients, trim paths, solids, precomps with time remapping, parenting, layer masks (every mode, inverted,
-  animated, with opacity), every transform property, Bézier easing, holds and motion paths. It draws through the same vector paths as svg, between the page's own
-  boxes and text, and each clock tick repaints just its commands. `sprig check` names what a file uses that
+  animated, with opacity), track mattes (alpha and luma, inverted or not), every transform property, Bézier
+  easing, holds and motion paths. It draws through the same vector paths as svg, between the page's own boxes
+  and text, and each clock tick repaints just its commands. `sprig check` names what a file uses that
   isn't drawn.
 - **Text:** `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`.
   Inter (variable weight, upright and italic) is built in, so a page renders the same on every machine.
