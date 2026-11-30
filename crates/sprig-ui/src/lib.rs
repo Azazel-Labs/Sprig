@@ -1155,6 +1155,60 @@ mod tests {
     }
 
     #[test]
+    fn svg_gradients_paint_and_patch() {
+        let html = r##"<html><head><style>
+            body { margin: 0 }
+            svg { width: 100px; height: 20px }
+            .warm stop:first-child { stop-color: #ffff00 }
+        </style></head><body>
+            <svg id="s" viewBox="0 0 100 20">
+                <defs>
+                    <linearGradient id="g">
+                        <stop offset="0" stop-color="#ff0000"/>
+                        <stop offset="1" stop-color="#0000ff"/>
+                    </linearGradient>
+                    <linearGradient id="back" href="#g" x1="1" x2="0"/>
+                    <radialGradient id="r"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#000000"/></radialGradient>
+                </defs>
+                <rect id="a" width="50" height="10" fill="url(#g)"/>
+                <rect id="b" x="50" width="50" height="10" fill="url(#back)"/>
+                <rect id="c" y="10" width="10" height="10" fill="url(#none) #00ff00"/>
+                <rect id="d" x="10" y="10" width="10" height="10" fill="url(#none)"/>
+                <rect id="e" x="20" y="10" width="20" height="10" fill="url(#r)"/>
+            </svg>
+        </body></html>"##;
+        let mut doc = Document::from_html("grad.html", html);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let frame = doc.frame(viewport());
+        let image = doc.render(&frame, 1.0);
+        // Across each shape's own bounds; the second runs backward from the first's stops.
+        let [r, _, b, _] = image.pixel(1, 5);
+        assert!(r > 240 && b < 15, "{r} {b}");
+        let [r, _, b, _] = image.pixel(48, 5);
+        assert!(r < 15 && b > 240, "{r} {b}");
+        let [r, _, b, _] = image.pixel(51, 5);
+        assert!(r < 15 && b > 240, "{r} {b}");
+        // A missing gradient paints the fallback, or nothing.
+        assert_eq!(image.pixel(5, 15), [0, 255, 0, 255]);
+        assert_eq!(image.pixel(15, 15), [255, 255, 255, 255]);
+        // Radial: white at the center of its box, black past its edge.
+        assert!(image.pixel(30, 15)[0] > 200);
+        assert!(image.pixel(21, 11)[0] < 30, "{:?}", image.pixel(21, 11));
+        // A stop's style changing repaints the shapes that use it.
+        let s = doc.element_by_id("s").unwrap();
+        let damage = step(&mut doc, |d| _ = d.set_class(s, "warm", true));
+        assert!(matches!(damage, Damage::Paint(_)), "{damage:?}");
+        let a = doc.element_by_id("a").unwrap();
+        step(&mut doc, |d| _ = d.set_attr(a, "fill", Some("url(#r)")));
+        step(&mut doc, |d| _ = d.set_attr(a, "stroke", Some("url(#back)")));
+        step(&mut doc, |d| _ = d.set_attr(a, "fill", Some("#123456")));
+        let frame = doc.current().unwrap().clone();
+        let image = doc.render(&frame, 1.0);
+        assert_eq!(image.pixel(25, 5), [0x12, 0x34, 0x56, 255]);
+    }
+
+    #[test]
     fn svg_paint_is_css() {
         let html = r##"<html><head><style>
             body { margin: 0; color: #0000ff }

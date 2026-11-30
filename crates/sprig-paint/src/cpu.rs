@@ -11,7 +11,7 @@ use sprig_style::values::Color;
 use sprig_text::{FontId, OutlineSegment, TextEngine};
 
 use crate::vector::{self, FillRule, Path, PathStyle, Transform, flatten, max_scale, signed_area, stroke};
-use crate::{Cmd, DisplayList, GlyphPos, NodeId, Paint, RRect, Stop};
+use crate::{Brush, Cmd, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Stop};
 
 /// An image in straight-alpha RGBA8, rows top to bottom.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,8 +253,8 @@ impl Raster {
                 path,
                 transform,
                 style,
-                color,
-            } => self.path(path, transform, style, *color),
+                brush,
+            } => self.path(path, transform, style, brush),
             Cmd::PushClip(c) => {
                 let xf = self.xf();
                 let r = c.rect;
@@ -508,25 +508,34 @@ impl Raster {
                 Some(m) => m,
                 None => glyph_mask(engine, font, g.glyph, size, skew, sub),
             };
-            self.mask(&mask, ox as i32 + mask.x, oy as i32 + mask.y, c);
+            self.mask(&mask, ox as i32 + mask.x, oy as i32 + mask.y, c, None);
             self.glyphs.insert(key, mask);
         }
     }
 
-    fn path(&mut self, path: &Path, t: &Transform, style: &PathStyle, color: Color) {
+    fn path(&mut self, path: &Path, t: &Transform, style: &PathStyle, brush: &Brush) {
         let (ox, oy, sub) = snap_path(t);
         let key = vector::mask_key(path, t, sub, style);
         let mask = match self.paths.remove(&key) {
             Some(m) => m,
             None => path_mask(path, t, style, sub),
         };
-        self.mask(&mask, ox as i32 + mask.x, oy as i32 + mask.y, premul(color));
+        let (mx, my) = (ox as i32 + mask.x, oy as i32 + mask.y);
+        match brush {
+            Brush::Solid(c) => self.mask(&mask, mx, my, premul(*c), None),
+            Brush::Gradient(g) => self.mask(&mask, mx, my, [0.0; 4], Some(g)),
+        }
         self.paths.insert(key, mask);
     }
 
-    /// Blends `color` through `mask`, with its top-left pixel at (`mx`, `my`) in local coordinates. Through a
-    /// transform that doesn't land it on whole pixels, the mask is filtered bilinearly.
-    fn mask(&mut self, mask: &GlyphMask, mx: i32, my: i32, c: [f32; 4]) {
+    /// Blends `c`, or `gradient` when there is one, through `mask`, with its top-left pixel at (`mx`, `my`) in
+    /// local coordinates. Through a transform that doesn't land it on whole pixels, the mask is filtered
+    /// bilinearly.
+    fn mask(&mut self, mask: &GlyphMask, mx: i32, my: i32, c: [f32; 4], gradient: Option<&PathGradient>) {
+        let color = |xf: &Xf, x: usize, y: usize| match gradient {
+            None => c,
+            Some(g) => sample(&g.stops, g.t(local(xf, x, y))),
+        };
         let (mw, mh) = (mask.w as i32, mask.h as i32);
         let Some(reg) = self.region([mx as f32, my as f32, (mx + mw) as f32, (my + mh) as f32]) else {
             return;
@@ -539,7 +548,7 @@ impl Raster {
                 for x in reg.x0..reg.x1 {
                     let a = mask.cov[row * mask.w + (x as i32 - mx) as usize];
                     if a > 0.0 {
-                        self.put(x, y, c, a);
+                        self.put(x, y, color(&xf, x, y), a);
                     }
                 }
             }
@@ -550,7 +559,7 @@ impl Raster {
                 let [lx, ly] = local(&xf, x, y);
                 let a = bilinear(mask, lx - mx as f32 - 0.5, ly - my as f32 - 0.5);
                 if a > 0.0 {
-                    self.put(x, y, c, a);
+                    self.put(x, y, color(&xf, x, y), a);
                 }
             }
         }

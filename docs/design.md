@@ -74,7 +74,7 @@ instead of being repaired into a different tree.
 | `p`, `h1`–`h6`, `label` | Text blocks |
 | `button` | A focusable, clickable container |
 | `canvas` | Where the host draws (see Drawing with the host); its children are fallback and aren't rendered |
-| `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon` | Vector drawing (see Vector drawing) |
+| `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `defs`, `linearGradient`, `radialGradient`, `stop` | Vector drawing (see Vector drawing) |
 | `img` | An image (`src`) |
 | `input`, `textarea` | Text entry (M3) |
 | `scene` | A Speedline `.pvs` scene (M5) |
@@ -189,7 +189,12 @@ CSS, then by its `width` and `height` attributes, with its `viewBox`'s aspect ra
 and 300 by 150 with none of those. Its shapes paint in its content box, after its background and inside its clip
 (the UA sheet gives it `overflow: hidden`, as browsers do), through the viewBox fitted by `preserveAspectRatio`.
 Each fill or stroke is one `Path` command: a path in its own units, a transform to the page, a fill rule or a
-stroke, and a color. Curves are flattened to a tenth of a device pixel, strokes are outlined (miter, round and
+stroke, and a brush: a color, or a gradient as a matrix from the page to the gradient's unit space (where a
+linear gradient runs along x and a radial one out to the unit circle, from its focal point), a spread method and
+stops. `url(#id)` resolves when the svg paints: the id in the svg, then in the page, its `href` chain followed
+for stops and attributes, `objectBoundingBox` coordinates taken from the shape's bounds (cached with its parsed
+attributes), and the opacities multiplied into the stops. The mask is the same as for a color; only the paint
+differs, so the GPU's instance carries the matrix and a stop range where a color would be. Curves are flattened to a tenth of a device pixel, strokes are outlined (miter, round and
 bevel joins; butt, round and square caps; dashes, restarting on each subpath, up to eight lengths) before the transform so a stretched stroke stretches as SVG's does, and
 the outline is filled with the same signed-area rasterizer as glyphs. The mask is cached by the path's content
 hash, the transform's linear part and a quarter-pixel offset, and the GPU renderer draws it from the glyph atlas
@@ -329,7 +334,8 @@ from a browser today:
   draws into a rectangle. A transformed glyph is filtered from its upright mask, so large scales look soft.
   Changing a transform with a clip, layer or canvas inside it uploads everything again.
 - **An svg is a block too,** not inline. A group's `opacity` multiplies into each shape's color instead of
-  compositing the group, which differs where its shapes overlap. Not yet: gradients and patterns, `text`, `use`
-  and `defs`, `clipPath` and masks, markers, nested viewports (a nested `svg` is a `g`), and a mask
+  compositing the group, which differs where its shapes overlap. A focal point outside a radial gradient's
+  circle is pulled just inside it, as SVG 1.1 does (SVG 2 draws a cone), and `fr` isn't read. Not yet: patterns,
+  `text`, `use`, `clipPath` and masks, markers, nested viewports (a nested `svg` is a `g`), and a mask
   larger than 2048 pixels on a side, which is cut off.
 - **`sprig view` scrolls the whole page** with the mouse wheel; scroll containers come in M3.

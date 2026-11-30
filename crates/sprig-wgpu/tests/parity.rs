@@ -180,7 +180,7 @@ body { margin: 0; padding: 16px; background: #f4f1ea; font-family: inter; displa
 #[test]
 fn patched_frames_match_the_cpu_reference() {
     let Some(mut gpu) = gpu() else { return };
-    let html = r#"<html><head><style>
+    let html = r##"<html><head><style>
         body { margin: 0; font-size: 14px; background: white }
         .card { margin: 8px; padding: 12px; background: #eee; border: 2px solid #ccc; border-radius: 6px;
                 box-shadow: 0 2px 6px rgba(0,0,0,0.25) }
@@ -198,12 +198,15 @@ fn patched_frames_match_the_cpu_reference() {
     </style></head><body>
         <div class="tilt" id="t">Tilted <b>text</b></div>
         <svg class="icon" id="i" viewBox="0 0 24 24"><path id="ip" d="M4 4L20 12L4 20Z" fill="currentColor"/>
-            <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+            <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/>
+            <defs><radialGradient id="ig"><stop offset="0.2" stop-color="#fc0"/>
+                <stop offset="1" stop-color="currentColor"/></radialGradient></defs>
+            <rect x="15" y="15" width="8" height="8" fill="url(#ig)"/></svg>
         <div class="row"><span>one</span><span>two</span><span>three</span><span>four</span></div>
         <div class="row"><span>five</span><span>six</span><span>seven</span><span>eight</span></div>
         <div class="card fade" id="b"><p>Faded <b>card</b></p></div>
         <div class="card" id="a"><p class="title" id="p">Hover me</p></div>
-    </body></html>"#;
+    </body></html>"##;
     let mut doc = Document::from_html("patch.html", html);
     let viewport = Viewport {
         width: 320.0,
@@ -225,7 +228,7 @@ fn patched_frames_match_the_cpu_reference() {
         // A transform that changes moves everything in it by rewriting one record.
         ("tilt-hover", Box::new(move |d| d.set_hovered(None, Some(tilt)))),
         ("tilt-leave", Box::new(move |d| d.set_hovered(Some(tilt), None))),
-        // An svg's `currentColor` shapes recolor, and its geometry changes, in place.
+        // An svg's `currentColor` shapes and gradient stops recolor, and its geometry changes, in place.
         ("svg-hover", Box::new(move |d| d.set_hovered(None, Some(icon)))),
         (
             "svg-path",
@@ -323,6 +326,26 @@ svg { margin: 4px; background: white }
         stroke-dashoffset="3" stroke-linejoin="round"/>
   <line x1="36" y1="15" x2="72" y2="15" stroke="#262" stroke-width="3" stroke-linecap="round"
         style="stroke-dasharray: 0 6"/>
+</svg>
+<svg width="200" height="80" viewBox="0 0 100 40" style="transform: rotate(6deg)">
+  <defs>
+    <linearGradient id="sun">
+      <stop offset="0" stop-color="#f30"/>
+      <stop offset="60%" stop-color="#fc0" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#3a6"/>
+    </linearGradient>
+    <linearGradient id="stripes" href="#sun" x2="0.25" spreadMethod="reflect" gradientTransform="rotate(30)"/>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="75" cy="20" r="18" fx="68" fy="14">
+      <stop offset="0" stop-color="white"/>
+      <stop offset="1" stop-color="#36c"/>
+    </radialGradient>
+    <radialGradient id="rings" href="#glow" spreadMethod="repeat" r="6" fx="73" fy="19"/>
+  </defs>
+  <rect x="2" y="2" width="40" height="16" rx="3" fill="url(#sun)"/>
+  <rect x="2" y="22" width="40" height="16" fill="url(#stripes)" stroke="url(#sun)" stroke-width="1.5"/>
+  <circle cx="75" cy="20" r="18" fill="url(#glow)"/>
+  <circle cx="75" cy="20" r="8" fill="url(#rings)" fill-opacity="0.7"/>
+  <rect x="48" y="30" width="6" height="6" fill="url(#missing) #909"/>
 </svg>
 </body></html>"##;
 

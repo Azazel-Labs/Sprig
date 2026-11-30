@@ -247,7 +247,19 @@ pub fn restyle(
 
 /// Elements of an svg drawing.
 const SVG_ELEMENTS: &[&str] = &[
-    "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+    "svg",
+    "g",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "defs",
+    "lineargradient",
+    "radialgradient",
+    "stop",
 ];
 
 /// SVG's presentation attributes Sprig reads: each sets the CSS property of the same name, below every author
@@ -264,6 +276,8 @@ const PRESENTATION: &[&str] = &[
     "stroke-opacity",
     "stroke-dasharray",
     "stroke-dashoffset",
+    "stop-color",
+    "stop-opacity",
     "opacity",
 ];
 

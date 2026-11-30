@@ -24,7 +24,7 @@ use std::ops::Range;
 
 use sprig_paint::cpu::{GlyphMask, Image, Xf, glyph_mask, host_shape, path_mask, snap_glyph, snap_path};
 use sprig_paint::vector::{self, MaskKey};
-use sprig_paint::{Cmd, DisplayList, NodeId, Paint, RRect, Stop};
+use sprig_paint::{Brush, Cmd, DisplayList, NodeId, Paint, RRect, Spread, Stop};
 use sprig_style::values::Color;
 use sprig_text::{FontId, TextEngine};
 
@@ -1592,7 +1592,7 @@ impl Build {
                 path,
                 transform,
                 style,
-                color,
+                brush,
             } => {
                 let (ox, oy, sub) = snap_path(transform);
                 let slot = match atlas.path(queue, path, transform, style, sub) {
@@ -1610,16 +1610,31 @@ impl Build {
                 };
                 let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
                 let (w, h) = (slot.w as f32, slot.h as f32);
-                self.push(
-                    Instance {
-                        kind: GLYPH,
-                        rect: [x, y, w, h],
-                        aux0: [slot.u as f32, slot.v as f32, 0.0, 0.0],
-                        color: pack(*color),
-                        ..Instance::default()
-                    },
-                    [x, y, x + w, y + h],
-                );
+                let mut inst = Instance {
+                    kind: GLYPH,
+                    rect: [x, y, w, h],
+                    aux0: [slot.u as f32, slot.v as f32, 0.0, 0.0],
+                    ..Instance::default()
+                };
+                match brush {
+                    Brush::Solid(c) => inst.color = pack(*c),
+                    Brush::Gradient(g) => {
+                        // The mask's coverage, painted with the gradient (`path_paint` in paint.wgsl): the matrix
+                        // to unit space in radii and aux0.zw, the focal point and spread in aux1.
+                        let u = g.to_unit;
+                        inst.radii = [u[0], u[1], u[2], u[3]];
+                        inst.aux0[2..].copy_from_slice(&u[4..]);
+                        let [fx, fy] = g.focal.unwrap_or([0.0; 2]);
+                        let spread = match g.spread {
+                            Spread::Pad => 0,
+                            Spread::Reflect => 1,
+                            Spread::Repeat => 2,
+                        };
+                        inst.aux1 = [fx.to_bits(), fy.to_bits(), u32::from(g.focal.is_some()), spread];
+                        (inst.stops, inst.flags) = self.stops(&g.stops);
+                    }
+                }
+                self.push(inst, [x, y, x + w, y + h]);
             }
             Cmd::PushClip(c) => {
                 let r = c.rect;

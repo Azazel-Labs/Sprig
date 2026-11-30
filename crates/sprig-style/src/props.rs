@@ -203,7 +203,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     ),
     inh("pointer-events", "interaction", "auto | none"),
     // Svg: also presentation attributes of svg elements.
-    inh("fill", "svg", "none | <color>"),
+    inh("fill", "svg", "none | <color> | url(#id) [none | <color>]?"),
     inh("fill-rule", "svg", "nonzero | evenodd"),
     inh("fill-opacity", "svg", "<number> | <percentage>"),
     inh("stroke", "svg", "none | <color>"),
@@ -211,6 +211,8 @@ pub const PROPERTIES: &[PropSpec] = &[
     inh("stroke-linecap", "svg", "butt | round | square"),
     inh("stroke-linejoin", "svg", "miter | round | bevel"),
     inh("stroke-miterlimit", "svg", "<number>"),
+    inh("stop-color", "svg", "<color>"),
+    inh("stop-opacity", "svg", "<number> | <percentage>"),
     inh(
         "stroke-dasharray",
         "svg",
@@ -385,10 +387,12 @@ pub enum Decl {
     Visibility(Visibility),
     Cursor(Arc<str>),
     PointerEvents(PointerEvents),
-    Fill(Option<ColorValue>),
+    Fill(SvgFill),
     FillRule(FillRule),
     FillOpacity(f32),
-    Stroke(Option<ColorValue>),
+    Stroke(SvgFill),
+    StopColor(ColorValue),
+    StopOpacity(f32),
     StrokeWidth(Length),
     StrokeLinecap(LineCap),
     StrokeLinejoin(LineJoin),
@@ -846,9 +850,31 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
         }
         "fill" | "stroke" => {
             let paint = if i.eat_ident("none") {
-                None
+                SvgFill::None
+            } else if let Some(Tok::Function(f)) = i.peek()
+                && f.eq_ignore_ascii_case("url")
+            {
+                i.next();
+                let mut a = i.args().ok_or(None)?;
+                let id = match a.next() {
+                    Some(Tok::Hash(id)) => id,
+                    Some(Tok::Str(s)) => s.strip_prefix('#').ok_or(None)?,
+                    _ => return Err(None),
+                };
+                if !a.at_end() {
+                    return Err(None);
+                }
+                let fallback = if i.at_end() || i.eat_ident("none") {
+                    None
+                } else {
+                    Some(i.color().ok_or(None)?)
+                };
+                SvgFill::Url {
+                    id: id.into(),
+                    fallback,
+                }
             } else {
-                Some(i.color().ok_or(None)?)
+                SvgFill::Color(i.color().ok_or(None)?)
             };
             push(
                 out,
@@ -859,7 +885,8 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 },
             );
         }
-        "fill-opacity" | "stroke-opacity" => {
+        "stop-color" => push(out, Decl::StopColor(i.color().ok_or(None)?)),
+        "fill-opacity" | "stroke-opacity" | "stop-opacity" => {
             let v = match i.next() {
                 Some(Tok::Number(v)) => v,
                 Some(Tok::Percentage(p)) => p / 100.0,
@@ -868,10 +895,10 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             .clamp(0.0, 1.0);
             push(
                 out,
-                if name == "fill-opacity" {
-                    Decl::FillOpacity(v)
-                } else {
-                    Decl::StrokeOpacity(v)
+                match name {
+                    "fill-opacity" => Decl::FillOpacity(v),
+                    "stroke-opacity" => Decl::StrokeOpacity(v),
+                    _ => Decl::StopOpacity(v),
                 },
             );
         }
@@ -1248,10 +1275,12 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_
         Decl::Visibility(v) => s.visibility = *v,
         Decl::Cursor(v) => s.cursor = v.clone(),
         Decl::PointerEvents(v) => s.pointer_events = *v,
-        Decl::Fill(v) => Arc::make_mut(&mut s.svg).fill = *v,
+        Decl::Fill(v) => Arc::make_mut(&mut s.svg).fill = v.clone(),
         Decl::FillRule(v) => Arc::make_mut(&mut s.svg).fill_rule = *v,
         Decl::FillOpacity(v) => Arc::make_mut(&mut s.svg).fill_opacity = *v,
-        Decl::Stroke(v) => Arc::make_mut(&mut s.svg).stroke = *v,
+        Decl::Stroke(v) => Arc::make_mut(&mut s.svg).stroke = v.clone(),
+        Decl::StopColor(v) => Arc::make_mut(&mut s.svg).stop_color = *v,
+        Decl::StopOpacity(v) => Arc::make_mut(&mut s.svg).stop_opacity = *v,
         Decl::StrokeWidth(v) => Arc::make_mut(&mut s.svg).stroke_width = *v,
         Decl::StrokeLinecap(v) => Arc::make_mut(&mut s.svg).stroke_linecap = *v,
         Decl::StrokeLinejoin(v) => Arc::make_mut(&mut s.svg).stroke_linejoin = *v,
@@ -1380,6 +1409,30 @@ mod tests {
         assert_eq!(
             parse_str("stroke-dashoffset", "-3").unwrap(),
             [Decl::StrokeDashoffset(px(-3.0))]
+        );
+    }
+
+    #[test]
+    fn svg_paints_name_gradients() {
+        let url = |id: &str, fallback| {
+            Decl::Fill(SvgFill::Url {
+                id: id.into(),
+                fallback,
+            })
+        };
+        assert_eq!(parse_str("fill", "url(#sky)").unwrap(), [url("sky", None)]);
+        assert_eq!(parse_str("fill", "url(\"#sky\") none").unwrap(), [url("sky", None)]);
+        assert_eq!(
+            parse_str("fill", "url(#sky) #ff0000").unwrap(),
+            [url("sky", Some(ColorValue::Color(Color::from_hex(0xff0000))))]
+        );
+        assert_eq!(parse_str("stroke", "none").unwrap(), [Decl::Stroke(SvgFill::None)]);
+        assert!(parse_str("fill", "url(sky)").is_err());
+        assert!(parse_str("fill", "url(#sky) red blue").is_err());
+        assert_eq!(parse_str("stop-opacity", "40%").unwrap(), [Decl::StopOpacity(0.4)]);
+        assert_eq!(
+            parse_str("stop-color", "currentColor").unwrap(),
+            [Decl::StopColor(ColorValue::CurrentColor)]
         );
     }
 

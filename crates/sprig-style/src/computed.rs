@@ -157,13 +157,24 @@ pub enum LineJoin {
 
 /// How svg shapes are painted: SVG's `fill` and `stroke` properties, all inherited. Shared between elements
 /// until one sets them.
+/// What an svg shape's `fill` or `stroke` paints with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SvgFill {
+    None,
+    Color(ColorValue),
+    /// A gradient by its element's id, and what to paint when there's no such gradient (nothing, without one).
+    Url {
+        id: Arc<str>,
+        fallback: Option<ColorValue>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SvgPaint {
-    /// `None` is `none`.
-    pub fill: Option<ColorValue>,
+    pub fill: SvgFill,
     pub fill_rule: FillRule,
     pub fill_opacity: f32,
-    pub stroke: Option<ColorValue>,
+    pub stroke: SvgFill,
     /// In user units; a percentage is of the viewport's diagonal over the square root of 2.
     pub stroke_width: Length,
     pub stroke_linecap: LineCap,
@@ -173,15 +184,19 @@ pub struct SvgPaint {
     /// Dash and gap lengths, in user units; empty is `none`.
     pub stroke_dasharray: Arc<[Length]>,
     pub stroke_dashoffset: Length,
+    /// A gradient stop's color and opacity. (Inherited here, where SVG doesn't inherit them; it only differs for a
+    /// stop inside an element that sets them.)
+    pub stop_color: ColorValue,
+    pub stop_opacity: f32,
 }
 
 impl SvgPaint {
     fn initial() -> SvgPaint {
         SvgPaint {
-            fill: Some(ColorValue::Color(Color::BLACK)),
+            fill: SvgFill::Color(ColorValue::Color(Color::BLACK)),
             fill_rule: FillRule::NonZero,
             fill_opacity: 1.0,
-            stroke: None,
+            stroke: SvgFill::None,
             stroke_width: Length::Px(1.0),
             stroke_linecap: LineCap::Butt,
             stroke_linejoin: LineJoin::Miter,
@@ -189,6 +204,8 @@ impl SvgPaint {
             stroke_opacity: 1.0,
             stroke_dasharray: Arc::from([]),
             stroke_dashoffset: Length::ZERO,
+            stop_color: ColorValue::Color(Color::BLACK),
+            stop_opacity: 1.0,
         }
     }
 }

@@ -252,6 +252,34 @@ fn mask_texel(base: vec2<f32>, size: vec2<f32>, i: vec2<f32>) -> f32 {
     return textureLoad(atlas, vec2<i32>(base + i), 0).r;
 }
 
+// A path's gradient at local point c (lib.rs `PathGradient::t`): the matrix to unit space in radii and aux0.zw,
+// the focal point in aux1.xy, whether it's radial in aux1.z and the spread in aux1.w.
+fn path_paint(v: Varyings, c: vec2<f32>) -> vec4<f32> {
+    let m = v.radii;
+    let q = vec2(m.x * c.x + m.z * c.y + v.aux0.z, m.y * c.x + m.w * c.y + v.aux0.w);
+    var t = q.x;
+    if v.aux1.z != 0u {
+        let f = bitcast<vec2<f32>>(v.aux1.xy);
+        let d = q - f;
+        let a = dot(d, d);
+        let b = dot(f, d);
+        let cc = dot(f, f) - 1.0;
+        let s = (-b + sqrt(max(b * b - a * cc, 0.0))) / a;
+        t = select(0.0, 1.0 / s, a > 0.0 && s > 0.0);
+    }
+    switch v.aux1.w {
+        case 1u: {
+            let r = t - 2.0 * floor(t / 2.0);
+            t = select(r, 2.0 - r, r > 1.0);
+        }
+        case 2u: {
+            t = t - floor(t);
+        }
+        default: {}
+    }
+    return sample(v.tail.y, v.tail.w, t);
+}
+
 // Interpolates between stops in premultiplied sRGB.
 fn sample(start: u32, count: u32, t: f32) -> vec4<f32> {
     if count == 0u {
@@ -368,7 +396,11 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
                 let bottom = mix(mask_texel(base, size, i + vec2(0.0, 1.0)), mask_texel(base, size, i + 1.0), f.x);
                 cov = mix(top, bottom, f.y);
             }
-            src = premul(color);
+            if v.tail.w != 0u {
+                src = path_paint(v, lc);
+            } else {
+                src = premul(color);
+            }
         }
         case LAYER: {
             let texel = vec2<i32>(p - v.rect.xy);

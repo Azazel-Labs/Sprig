@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.2 — SVG gradients
+
+- **`linearGradient` and `radialGradient`**, painted with `fill="url(#id)"` or `stroke="url(#id)"` (also from
+  CSS), with an optional fallback color. `gradientUnits` (bounding box or user space), `gradientTransform`,
+  `spreadMethod` (`pad`, `reflect`, `repeat`), focal points, and `href` chains that pass on stops and attributes.
+  `stop` takes `offset`, `stop-color` (`currentColor` too) and `stop-opacity`, as attributes or CSS, so a hover
+  rule can recolor a gradient with a paint-only patch.
+- `defs` holds them undrawn. A missing gradient paints the fallback, or nothing; one stop paints solid.
+- `Cmd::Path` takes a `Brush` (a color or a `PathGradient`) in place of a color. Both renderers evaluate the
+  gradient per pixel through the same matrix, so they agree at any transform.
+
 ## 0.7.1 — Dashed strokes
 
 - **`stroke-dasharray` and `stroke-dashoffset`**, as CSS properties and presentation attributes: lengths with

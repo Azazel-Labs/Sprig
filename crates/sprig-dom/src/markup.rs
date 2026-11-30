@@ -97,6 +97,19 @@ pub const ELEMENTS: &[ElementSpec] = &[
     el("line", "An svg line (`x1`, `y1`, `x2`, `y2`)"),
     el("polyline", "An svg polyline (`points`)"),
     el("polygon", "An svg polygon (`points`)"),
+    el("defs", "Holds svg definitions (gradients) that aren't drawn themselves"),
+    el(
+        "lineargradient",
+        "An svg gradient along a line (`x1`, `y1`, `x2`, `y2`), painted with `fill=\"url(#id)\"`",
+    ),
+    el(
+        "radialgradient",
+        "An svg gradient out from a center (`cx`, `cy`, `r`, `fx`, `fy`), painted with `fill=\"url(#id)\"`",
+    ),
+    el(
+        "stop",
+        "A color of an svg gradient (`offset`, `stop-color`, `stop-opacity`)",
+    ),
     planned("img", "An image (`src`)", "M1"),
     planned("input", "Single-line text entry", "M3"),
     planned("textarea", "Multi-line text entry", "M3"),
@@ -181,10 +194,44 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("x2", "End x of an svg line"),
     ("y2", "End y of an svg line"),
     ("points", "Points of an svg polyline or polygon (x,y pairs)"),
+    (
+        "stroke-dasharray",
+        "Dash and gap lengths of an svg outline, or `none`; inherited",
+    ),
+    (
+        "stroke-dashoffset",
+        "How far into the dash pattern an outline starts; inherited",
+    ),
+    ("fx", "Focal point x of an svg radial gradient"),
+    ("fy", "Focal point y of an svg radial gradient"),
+    ("offset", "Where a gradient stop falls, 0 to 1 or a percentage"),
+    ("stop-color", "Color of a gradient stop"),
+    ("stop-opacity", "Opacity of a gradient stop"),
+    (
+        "gradientunits",
+        "`objectBoundingBox` (the default: fractions of the shape's bounds) or `userSpaceOnUse`",
+    ),
+    ("gradienttransform", "Transform of an svg gradient"),
+    (
+        "spreadmethod",
+        "`pad`, `reflect` or `repeat`: how a gradient goes on past its ends",
+    ),
+    (
+        "xlink:href",
+        "An svg gradient whose stops and attributes this one starts from",
+    ),
 ];
 
 /// SVG's mixed-case names, accepted as written and kept lowercase.
-const SVG_CASE: &[&str] = &["viewBox", "preserveAspectRatio"];
+const SVG_CASE: &[&str] = &[
+    "viewBox",
+    "preserveAspectRatio",
+    "linearGradient",
+    "radialGradient",
+    "gradientUnits",
+    "gradientTransform",
+    "spreadMethod",
+];
 
 /// A `<style>` element's text, parsed as a style sheet by the caller.
 #[derive(Clone, Debug)]

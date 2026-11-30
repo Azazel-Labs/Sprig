@@ -79,6 +79,65 @@ pub struct Stop {
     pub color: Color,
 }
 
+/// How a gradient goes on past its ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spread {
+    /// The end colors carry on.
+    Pad,
+    /// It runs back and forth.
+    Reflect,
+    /// It starts over.
+    Repeat,
+}
+
+/// What a [`Cmd::Path`] is painted with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Brush {
+    Solid(Color),
+    Gradient(PathGradient),
+}
+
+/// A gradient across a path, as SVG paints one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathGradient {
+    /// From the command's coordinates (the page's, inside any open transforms) to the gradient's unit space, where
+    /// a linear gradient runs along x from 0 to 1 and a radial one from its focal point out to the unit circle.
+    pub to_unit: vector::Transform,
+    /// A radial gradient's focal point in unit space, inside the unit circle; `None` for a linear gradient.
+    pub focal: Option<vector::Point>,
+    pub spread: Spread,
+    /// At least two.
+    pub stops: Arc<[Stop]>,
+}
+
+impl PathGradient {
+    /// Where the point `p` (in the command's coordinates) falls along the gradient, spread applied: 0 to 1 for
+    /// reflect and repeat, unbounded for pad (the stops clamp it).
+    pub fn t(&self, p: vector::Point) -> f32 {
+        let [qx, qy] = vector::apply(&self.to_unit, p);
+        let t = match self.focal {
+            None => qx,
+            Some([fx, fy]) => {
+                // Out along the ray from the focal point: t is how far `q` is toward the circle.
+                let (dx, dy) = (qx - fx, qy - fy);
+                let a = dx * dx + dy * dy;
+                let b = fx * dx + fy * dy;
+                let c = fx * fx + fy * fy - 1.0;
+                let s = (-b + (b * b - a * c).max(0.0).sqrt()) / a;
+                if a > 0.0 && s > 0.0 { 1.0 / s } else { 0.0 }
+            }
+        };
+        match self.spread {
+            Spread::Pad => t,
+            Spread::Repeat => t - t.floor(),
+            Spread::Reflect => {
+                let m = t.rem_euclid(2.0);
+                if m > 1.0 { 2.0 - m } else { m }
+            }
+        }
+    }
+}
+
 /// What a fill is painted with.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
@@ -150,13 +209,13 @@ pub enum Cmd {
     /// coordinates too; layers stay in the page's.
     PushTransform(vector::Transform),
     PopTransform,
-    /// A vector path, filled or stroked in one color, drawn through `transform` (from the path's units to the
-    /// page's).
+    /// A vector path, filled or stroked with a color or a gradient, drawn through `transform` (from the path's
+    /// units to the page's).
     Path {
         path: Arc<vector::Path>,
         transform: vector::Transform,
         style: vector::PathStyle,
-        color: Color,
+        brush: Brush,
     },
     /// A `canvas` element's content box, where the host draws (a game view, a 3D model, video) after what came
     /// before and under what comes after, inside the clips and layers that are open.
@@ -269,12 +328,22 @@ impl Cmd {
                 path,
                 transform,
                 style,
-                color,
+                brush,
             } => Cmd::Path {
                 path: path.clone(),
                 transform: transform.map(|v| v * s),
                 style: *style,
-                color: *color,
+                brush: match brush {
+                    Brush::Solid(c) => Brush::Solid(*c),
+                    // Unit space stays put while the page grows: its linear part shrinks by `s`.
+                    Brush::Gradient(g) => {
+                        let u = g.to_unit;
+                        Brush::Gradient(PathGradient {
+                            to_unit: [u[0] / s, u[1] / s, u[2] / s, u[3] / s, u[4], u[5]],
+                            ..g.clone()
+                        })
+                    }
+                },
             },
             Cmd::Host { node, shape } => Cmd::Host {
                 node: *node,
@@ -1052,6 +1121,36 @@ mod tests {
     use super::*;
     use sprig_dom::{SourceId, parse};
     use sprig_layout::Viewport;
+
+    #[test]
+    fn path_gradients_spread_past_their_ends() {
+        let stops: Arc<[Stop]> = Arc::from([]);
+        let mut g = PathGradient {
+            // x from 10 to 30 is 0 to 1.
+            to_unit: [0.05, 0.0, 0.0, 0.05, -0.5, 0.0],
+            focal: None,
+            spread: Spread::Pad,
+            stops,
+        };
+        assert_eq!(g.t([20.0, 7.0]), 0.5);
+        assert_eq!(g.t([50.0, 0.0]), 2.0);
+        g.spread = Spread::Repeat;
+        assert!((g.t([35.0, 0.0]) - 0.25).abs() < 1e-5);
+        g.spread = Spread::Reflect;
+        assert!((g.t([35.0, 0.0]) - 0.75).abs() < 1e-5);
+        assert!((g.t([5.0, 0.0]) - 0.25).abs() < 1e-5);
+        // Radial: out from the focal point to the unit circle.
+        g.spread = Spread::Pad;
+        g.to_unit = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        g.focal = Some([0.0, 0.0]);
+        assert!((g.t([0.6, 0.8]) - 1.0).abs() < 1e-5);
+        assert!((g.t([0.3, 0.0]) - 0.3).abs() < 1e-5);
+        g.focal = Some([0.5, 0.0]);
+        assert_eq!(g.t([0.5, 0.0]), 0.0);
+        // Halfway from the focal point to the circle, either way.
+        assert!((g.t([0.75, 0.0]) - 0.5).abs() < 1e-5);
+        assert!((g.t([-0.25, 0.0]) - 0.5).abs() < 1e-5);
+    }
     use sprig_style::{CascadeInput, Origin, RuleIndex, USER_AGENT_CSS, compute, parse_sheet};
 
     fn draw(body: &str, css: &str, w: f32, h: f32) -> (DisplayList, cpu::Image) {
