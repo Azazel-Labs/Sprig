@@ -78,8 +78,8 @@ fn check(name: &str, cpu: &Image, gpu_image: &Image, scale: f32) {
     // SPRIG_PARITY_IMAGES=1 keeps the images of passing pages too.
     if share > MAX_OFF || std::env::var_os("SPRIG_PARITY_IMAGES").is_some() {
         let dir = out_dir();
-        save(&dir.join(format!("{name}-{scale}x-cpu.png")), &cpu);
-        save(&dir.join(format!("{name}-{scale}x-gpu.png")), &gpu_image);
+        save(&dir.join(format!("{name}-{scale}x-cpu.png")), cpu);
+        save(&dir.join(format!("{name}-{scale}x-gpu.png")), gpu_image);
         save(
             &dir.join(format!("{name}-{scale}x-diff.png")),
             &Image {
@@ -205,7 +205,8 @@ fn patched_frames_match_the_cpu_reference() {
     gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
     let a = doc.element_by_id("a").unwrap();
     let b = doc.element_by_id("b").unwrap();
-    let steps: [(&str, Box<dyn Fn(&mut Document)>); 4] = [
+    type Step = (&'static str, Box<dyn Fn(&mut Document)>);
+    let steps: [Step; 4] = [
         ("hover-a", Box::new(move |d| d.set_hovered(None, Some(a)))),
         ("hover-b", Box::new(move |d| d.set_hovered(Some(a), Some(b)))),
         ("dark", Box::new(move |d| _ = d.set_class(a, "dark", true))),

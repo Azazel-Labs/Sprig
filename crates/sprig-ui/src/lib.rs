@@ -816,6 +816,35 @@ mod tests {
     }
 
     #[test]
+    fn hovering_every_element_of_the_examples_matches_a_fresh_frame() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "html") {
+                continue;
+            }
+            let mut doc = Document::open(&path).unwrap();
+            doc.update(viewport());
+            let elements: Vec<NodeId> = doc
+                .tree()
+                .descendants(doc.tree().root())
+                .filter(|&n| doc.tree().element(n).is_some())
+                .collect();
+            let mut hovered = None;
+            let mut patched = 0;
+            for &n in &elements {
+                let d = step(&mut doc, |d| d.set_hovered(hovered, Some(n)));
+                patched += usize::from(matches!(d, Damage::Paint(_)));
+                hovered = Some(n);
+                // And pressing it.
+                step(&mut doc, |d| _ = d.set_state(n, ElementState::ACTIVE, true));
+                step(&mut doc, |d| _ = d.set_state(n, ElementState::ACTIVE, false));
+            }
+            assert!(patched > 0, "{}: no hover was a paint-only update", path.display());
+        }
+    }
+
+    #[test]
     fn hit_testing_finds_the_innermost_box() {
         let mut doc = Document::from_html("live.html", LIVE);
         assert_eq!(doc.hit_test(10.0, 10.0), None);

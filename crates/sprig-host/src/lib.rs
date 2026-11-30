@@ -3,17 +3,19 @@
 //! [`run`] opens a page in a window. When the page or a style sheet it links to changes on disk, it's read
 //! again and the window shows the new version; if the new version has errors, they're printed and the
 //! window keeps showing the last version that had none. The window draws only when something changed:
-//! a reload, a resize, or a scroll, which is one uniform write and no new upload.
+//! a reload, a resize, a scroll (one uniform write, no new upload), or the pointer moving onto another
+//! element. `:hover` and `:active` follow the mouse, and a change that only repaints (a hover color) costs a
+//! restyle of the elements involved and a rewrite of their GPU instances, not a new frame.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use sprig_ui::{Document, Severity, Viewport};
+use sprig_ui::{Damage, DisplayList, Document, ElementState, NodeId, Severity, Viewport};
 use sprig_wgpu::{Renderer, block_on, wgpu};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event::{ElementState as Press, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
@@ -48,8 +50,12 @@ pub fn run(page: &Path, options: Options) -> Result<(), String> {
         gfx: None,
         scroll: 0.0,
         page_height: 0.0,
-        stale: true,
         error: None,
+        list: None,
+        printed: 0,
+        cursor: None,
+        hovered: None,
+        pressed: false,
     };
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
@@ -109,9 +115,17 @@ struct App {
     scroll: f32,
     /// The laid-out page's height, in CSS pixels.
     page_height: f32,
-    /// Whether the document changed since the last frame was prepared.
-    stale: bool,
     error: Option<String>,
+    /// The display list on the GPU, in device pixels, and the scale it was made at.
+    list: Option<(DisplayList, f32)>,
+    /// How many of the frame's style diagnostics were printed.
+    printed: usize,
+    /// The pointer, in window pixels, while it's over the window.
+    cursor: Option<(f32, f32)>,
+    /// The element under the pointer.
+    hovered: Option<NodeId>,
+    /// Whether the left button is down (`:active`).
+    pressed: bool,
 }
 
 impl App {
@@ -195,7 +209,10 @@ impl App {
                 self.watched = watch_list(&self.page, &doc);
                 if errors == 0 {
                     self.doc = doc;
-                    self.stale = true;
+                    self.list = None;
+                    self.printed = 0;
+                    self.hovered = None;
+                    self.pressed = false;
                     if let Some(g) = &self.gfx {
                         g.window.request_redraw();
                     }
@@ -213,24 +230,70 @@ impl App {
         }
     }
 
-    /// Lays out and uploads a new frame for the window's current size.
+    /// Brings the frame up to date for the window's current size and uploads what changed: nothing when nothing
+    /// did, the changed instances after a paint-only change, the whole list otherwise.
     fn prepare(&mut self) {
         let Some(g) = &mut self.gfx else { return };
         let scale = g.window.scale_factor() as f32;
         let (w, h) = (g.config.width as f32 / scale, g.config.height as f32 / scale);
-        let frame = self.doc.frame(Viewport {
+        let damage = self.doc.update(Viewport {
             width: w,
             height: h,
             auto_height: true,
         });
-        for d in &frame.diagnostics {
+        let frame = self.doc.current().expect("a frame after an update");
+        for d in &frame.diagnostics[self.printed..] {
             eprint!("{}", self.doc.render_diagnostics(std::slice::from_ref(d)));
         }
+        self.printed = frame.diagnostics.len();
         self.page_height = frame.layout.size.1;
-        let list = frame.display_list.scaled(scale);
-        g.renderer.prepare(&g.device, &g.queue, &list, self.doc.engine_mut());
-        self.stale = false;
+        match (damage, &mut self.list) {
+            (Damage::None, Some((_, s))) if *s == scale => return,
+            (Damage::Paint(ranges), Some((list, s))) if *s == scale => {
+                for r in &ranges {
+                    for i in r.clone() {
+                        list.cmds[i] = frame.display_list.cmds[i].scaled(scale);
+                    }
+                }
+                list.canvas = frame.display_list.canvas;
+                g.renderer
+                    .patch(&g.device, &g.queue, list, &ranges, self.doc.engine_mut());
+            }
+            _ => {
+                let list = frame.display_list.scaled(scale);
+                g.renderer.prepare(&g.device, &g.queue, &list, self.doc.engine_mut());
+                self.list = Some((list, scale));
+            }
+        }
         self.clamp_scroll();
+    }
+
+    /// Moves `:hover` to the element under the pointer, if that changed.
+    fn hover(&mut self) {
+        let Some(g) = &self.gfx else { return };
+        let scale = g.window.scale_factor() as f32;
+        let target = self
+            .cursor
+            .and_then(|(x, y)| self.doc.hit_test(x / scale, y / scale + self.scroll));
+        if target == self.hovered {
+            return;
+        }
+        g.window.request_redraw();
+        self.doc.set_hovered(self.hovered, target);
+        if self.pressed {
+            self.set_active(self.hovered, false);
+            self.set_active(target, true);
+        }
+        self.hovered = target;
+    }
+
+    /// Turns `:active` on or off for an element and its ancestors.
+    fn set_active(&mut self, node: Option<NodeId>, on: bool) {
+        let Some(node) = node else { return };
+        let chain: Vec<NodeId> = std::iter::once(node).chain(self.doc.tree().ancestors(node)).collect();
+        for n in chain {
+            self.doc.set_state(n, ElementState::ACTIVE, on);
+        }
     }
 
     fn clamp_scroll(&mut self) {
@@ -246,9 +309,9 @@ impl App {
     }
 
     fn draw(&mut self) {
-        if self.stale {
-            self.prepare();
-        }
+        // Changes made through the document (hover, active) are found by its update, so it runs every frame;
+        // with nothing changed it returns at once.
+        self.prepare();
         let Some(g) = &mut self.gfx else { return };
         let texture = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
@@ -293,7 +356,6 @@ impl ApplicationHandler for App {
             Ok(g) => {
                 g.window.request_redraw();
                 self.gfx = Some(g);
-                self.stale = true;
             }
             Err(e) => {
                 self.error = Some(e);
@@ -309,7 +371,7 @@ impl ApplicationHandler for App {
                 event:
                     KeyEvent {
                         logical_key: Key::Named(NamedKey::Escape),
-                        state: ElementState::Pressed,
+                        state: Press::Pressed,
                         ..
                     },
                 ..
@@ -321,7 +383,6 @@ impl ApplicationHandler for App {
                     g.surface.configure(&g.device, &g.config);
                     g.window.request_redraw();
                 }
-                self.stale = true;
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let Some(g) = &self.gfx else { return };
@@ -335,6 +396,26 @@ impl ApplicationHandler for App {
                 if self.scroll != before
                     && let Some(g) = &self.gfx
                 {
+                    g.window.request_redraw();
+                    self.hover();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Some((position.x as f32, position.y as f32));
+                self.hover();
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = None;
+                self.hover();
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.pressed = state == Press::Pressed;
+                self.set_active(self.hovered, self.pressed);
+                if let Some(g) = &self.gfx {
                     g.window.request_redraw();
                 }
             }

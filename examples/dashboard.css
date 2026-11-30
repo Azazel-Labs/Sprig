@@ -38,6 +38,7 @@ h1 { font-size: 20px; margin: 0; }
 nav { display: flex; gap: 4px; margin-left: auto; }
 nav a { padding: 6px 12px; border-radius: 6px; color: var(--muted); }
 nav a.active { background: var(--panel); color: var(--text); }
+nav a:hover { color: var(--text); }
 
 .grid {
   display: grid;
@@ -53,6 +54,7 @@ nav a.active { background: var(--panel); color: var(--text); }
   padding: 18px 20px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
+.card:hover { border-color: #3a4256; }
 
 .stat .label { margin: 0; color: var(--muted); font-size: 12px; }
 .stat .value { margin: 6px 0 4px; font-size: 32px; font-weight: 700; }
@@ -91,6 +93,9 @@ button.primary {
   border-color: var(--accent);
   box-shadow: 0 2px 10px rgba(124, 92, 255, 0.5);
 }
+button:enabled:hover { background: #283042; }
+button.primary:enabled:hover { background: #8d72ff; }
+button:enabled:active { background: #171b24; }
 button:disabled { opacity: 0.45; }
 
 .list ul { margin: 0; padding: 0; }
