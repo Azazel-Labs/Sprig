@@ -3,8 +3,13 @@
 //! [`TextEngine`] owns the fonts and a shaper. Layout asks it to measure and lay out paragraphs (styled runs of
 //! text); paint asks it for glyph outlines. Inter (variable weight, upright and italic) is built in, so every
 //! machine renders the same page the same way; hosts add their own fonts by family name.
+//!
+//! Shaping is the expensive part of text, so the engine keeps every paragraph's unwrapped layout: laying it out
+//! again at any width it fits in, aligned any way, reuses it without shaping. Only text that changed, or that
+//! actually wraps, is shaped again. [`TextEngine::trim`] forgets paragraphs that are no longer laid out.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -135,13 +140,12 @@ pub struct Line {
     pub height: f32,
 }
 
-/// Laid out text.
+/// Laid out text, its lines aligned in the width it was laid out in (or the widest line's).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Paragraph {
     pub glyphs: Vec<Glyph>,
     pub lines: Vec<Line>,
-    /// The box: the given width (or the widest line) by the lines' height.
-    pub width: f32,
+    /// The lines' height.
     pub height: f32,
     /// The widest line's ink advance, trailing spaces excluded: what the text needs.
     pub content_width: f32,
@@ -166,6 +170,50 @@ pub struct TextEngine {
     shaper: Shaper,
     outlines: HashMap<(FontId, u32), Outline>,
     builtin: usize,
+    /// Shaped paragraphs, by a hash of their text, runs and line height.
+    shaped: HashMap<u64, Shaped>,
+}
+
+/// A paragraph shaped once, kept for laying it out again.
+struct Shaped {
+    text: Box<str>,
+    runs: Box<[TextRun]>,
+    line_height: Option<u32>,
+    /// Laid out unwrapped and start-aligned. `None` if it has right-to-left lines, whose glyphs move with the
+    /// box's width even when start-aligned: those are always laid out afresh.
+    unwrapped: Option<Arc<Paragraph>>,
+    min_content: Option<f32>,
+    /// Start-aligned layouts at widths it wraps at (as bits), the most recent last.
+    wrapped: Vec<(u32, Arc<Paragraph>)>,
+    /// Laid out since the last [`TextEngine::trim`].
+    used: bool,
+}
+
+impl Shaped {
+    fn is(&self, text: &str, runs: &[TextRun], line_height: Option<u32>) -> bool {
+        self.line_height == line_height && *self.text == *text && *self.runs == *runs
+    }
+}
+
+fn shaped_key(text: &str, runs: &[TextRun], line_height: Option<u32>) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    line_height.hash(&mut h);
+    for r in runs {
+        r.range.hash(&mut h);
+        r.font.hash(&mut h);
+        r.size.to_bits().hash(&mut h);
+        r.style.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// How many wrapped layouts a paragraph keeps: layout measures at one width and places at another.
+const WRAPPED_KEPT: usize = 2;
+
+/// How far past a line's width the box may be and still hold it: rounding in the line breaker's sums.
+fn fit_slack(width: f32) -> f32 {
+    1e-3 + width * 1e-6
 }
 
 impl Default for TextEngine {
@@ -184,6 +232,7 @@ impl TextEngine {
             shaper: Shaper::new(),
             outlines: HashMap::new(),
             builtin: 0,
+            shaped: HashMap::new(),
         };
         e.builtin = e
             .add_face(
@@ -227,7 +276,7 @@ impl TextEngine {
     pub fn choose(&mut self, families: &[Arc<str>], weight: u16, italic: bool) -> FontChoice {
         let face = families
             .iter()
-            .find_map(|f| self.best_face(&f.trim().to_ascii_lowercase(), weight, italic))
+            .find_map(|f| self.best_face(f.trim(), weight, italic))
             .unwrap_or_else(|| self.best_face("inter", weight, italic).unwrap_or(self.builtin));
         let synthetic_italic = italic && !self.faces[face].info.italic;
         let w = match self.faces[face].info.variable_weight {
@@ -240,8 +289,10 @@ impl TextEngine {
         }
     }
 
+    /// The best face of `family` (any case: names are stored lowercase).
     fn best_face(&self, family: &str, weight: u16, italic: bool) -> Option<usize> {
-        let family = if GENERIC.contains(&family) && !self.faces.iter().any(|f| f.family == family) {
+        let generic = GENERIC.iter().any(|g| g.eq_ignore_ascii_case(family));
+        let family = if generic && !self.faces.iter().any(|f| f.family.eq_ignore_ascii_case(family)) {
             "inter"
         } else {
             family
@@ -249,7 +300,7 @@ impl TextEngine {
         self.faces
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.family == family)
+            .filter(|(_, f)| f.family.eq_ignore_ascii_case(family))
             .min_by_key(|(_, f)| {
                 let w = match f.info.variable_weight {
                     Some((lo, hi)) => weight.clamp(lo, hi),
@@ -281,11 +332,108 @@ impl TextEngine {
         (m.ascender as f32, -m.descender as f32, m.line_height as f32)
     }
 
-    /// Lays out `text` in `runs` (which should cover it, in order).
+    /// Lays out `text` in `runs` (which should cover it, in order). Reuses the paragraph's shaping from an
+    /// earlier call whenever its lines fit the width unbroken.
     pub fn layout(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> Paragraph {
+        Arc::unwrap_or_clone(self.layout_shared(text, runs, params))
+    }
+
+    /// [`TextEngine::layout`], shared with the cache: start-aligned text that fits its width unbroken costs
+    /// nothing to lay out again.
+    pub fn layout_shared(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> Arc<Paragraph> {
         if runs.is_empty() {
-            return Paragraph::default();
+            return Arc::default();
         }
+        match self.cached(text, runs, params) {
+            Some(p) if params.align == TextAlign::Start => p.clone(),
+            Some(p) => Arc::new(realign(p, params.width, params.align)),
+            None => Arc::new(self.layout_uncached(text, runs, params).0),
+        }
+    }
+
+    /// The size laying out would give, without the glyphs: the widest line's ink advance (trailing spaces
+    /// excluded) and the lines' height.
+    pub fn measure(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> (f32, f32) {
+        if runs.is_empty() {
+            return (0.0, 0.0);
+        }
+        match self.cached(text, runs, params) {
+            Some(p) => (p.content_width, p.height),
+            None => {
+                let p = self.layout_uncached(text, runs, params).0;
+                (p.content_width, p.height)
+            }
+        }
+    }
+
+    /// The paragraph's start-aligned layout at the width `params` asks for, from the cache, made if need be;
+    /// `None` for paragraphs with right-to-left lines.
+    fn cached(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> Option<&Arc<Paragraph>> {
+        let entry = self.shaped_entry(text, runs, params.line_height);
+        let content_width = entry.unwrapped.as_ref()?.content_width;
+        let width = match params.width {
+            Some(w) if params.wrap && w + fit_slack(w) < content_width => w,
+            // It fits unbroken.
+            _ => return self.shaped_entry(text, runs, params.line_height).unwrapped.as_ref(),
+        };
+        let bits = width.to_bits();
+        if !entry.wrapped.iter().any(|(b, _)| *b == bits) {
+            let start = ParagraphParams {
+                width: Some(width),
+                wrap: true,
+                align: TextAlign::Start,
+                line_height: params.line_height,
+            };
+            let p = self.layout_uncached(text, runs, &start).0;
+            let entry = self.shaped_entry(text, runs, params.line_height);
+            if entry.wrapped.len() >= WRAPPED_KEPT {
+                entry.wrapped.remove(0);
+            }
+            entry.wrapped.push((bits, Arc::new(p)));
+        }
+        let entry = self.shaped_entry(text, runs, params.line_height);
+        entry.wrapped.iter().find(|(b, _)| *b == bits).map(|(_, p)| p)
+    }
+
+    /// The cache entry for a paragraph, with its unwrapped layout, made if it's new.
+    fn shaped_entry(&mut self, text: &str, runs: &[TextRun], line_height: Option<f32>) -> &mut Shaped {
+        let bits = line_height.map(f32::to_bits);
+        let key = shaped_key(text, runs, bits);
+        let fresh = !self.shaped.get(&key).is_some_and(|s| s.is(text, runs, bits));
+        if fresh {
+            let params = ParagraphParams {
+                width: None,
+                wrap: false,
+                align: TextAlign::Start,
+                line_height,
+            };
+            let (p, rtl) = self.layout_uncached(text, runs, &params);
+            self.shaped.insert(
+                key,
+                Shaped {
+                    text: text.into(),
+                    runs: runs.into(),
+                    line_height: bits,
+                    unwrapped: (!rtl).then(|| Arc::new(p)),
+                    min_content: None,
+                    wrapped: Vec::new(),
+                    used: true,
+                },
+            );
+        }
+        let entry = self.shaped.get_mut(&key).expect("just made");
+        entry.used = true;
+        entry
+    }
+
+    /// Forgets the paragraphs not laid out (or measured) since the last call. A host that lays out every
+    /// paragraph each pass calls this after one, so the cache holds what's on the page.
+    pub fn trim(&mut self) {
+        self.shaped.retain(|_, s| std::mem::take(&mut s.used));
+    }
+
+    /// Lays out with no cache, and says whether any line is right to left.
+    fn layout_uncached(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> (Paragraph, bool) {
         // One font list per distinct font: the font, then the built-in as a fallback for characters it lacks.
         let mut ids: Vec<FontId> = Vec::new();
         let mut spans = Vec::with_capacity(runs.len());
@@ -362,17 +510,33 @@ impl TextEngine {
             })
             .collect();
         let content_width = lines.iter().map(|l| l.width).fold(0.0, f32::max);
-        Paragraph {
+        let rtl = laid.lines.iter().any(|l| l.rtl);
+        let p = Paragraph {
             glyphs,
             lines,
-            width: laid.width,
             height: laid.height,
             content_width,
-        }
+        };
+        (p, rtl)
     }
 
     /// The narrowest the text can be set without breaking inside a word: its widest word.
     pub fn min_content_width(&mut self, text: &str, runs: &[TextRun], line_height: Option<f32>) -> f32 {
+        if runs.is_empty() {
+            return 0.0;
+        }
+        let entry = self.shaped_entry(text, runs, line_height);
+        if let Some(w) = entry.min_content {
+            return w;
+        }
+        // One word: it's as wide as the whole text, already laid out.
+        if !text.contains([' ', '\t'])
+            && let Some(u) = &entry.unwrapped
+        {
+            let w = u.content_width;
+            entry.min_content = Some(w);
+            return w;
+        }
         // Every breakable space becomes a line break (same byte length, so the runs still fit), and the widest
         // resulting line is the widest word. No-break spaces stay.
         let words: String = text
@@ -385,7 +549,9 @@ impl TextEngine {
             align: TextAlign::Start,
             line_height,
         };
-        self.layout(&words, runs, &params).content_width
+        let w = self.layout_uncached(&words, runs, &params).0.content_width;
+        self.shaped_entry(text, runs, line_height).min_content = Some(w);
+        w
     }
 
     /// A glyph's outline, in em units with y up; empty for glyphs without one (spaces).
@@ -417,6 +583,29 @@ impl TextEngine {
         self.outlines.insert((font, glyph), o.clone());
         o
     }
+}
+
+/// A start-aligned left-to-right paragraph, laid out unwrapped or at `width`, set in a box `width` wide (the
+/// widest line's if `None`) and aligned: what laying it out there would give.
+fn realign(p: &Paragraph, width: Option<f32>, align: TextAlign) -> Paragraph {
+    let width = width.unwrap_or(p.content_width);
+    let mut out = p.clone();
+    if align != TextAlign::Start {
+        for line in &mut out.lines {
+            // The same sums the line breaker makes, so the glyphs land on the same pixels.
+            let x = match align {
+                TextAlign::Start => 0.0,
+                TextAlign::End => width - line.width,
+                TextAlign::Center => 0.5 * (width - line.width),
+            };
+            let shift = x - line.x;
+            for g in &mut out.glyphs[line.glyphs.clone()] {
+                g.x += shift;
+            }
+            line.x += shift;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -469,6 +658,57 @@ mod tests {
         );
         let min = e.min_content_width(text, &runs, None);
         assert!(min < one.content_width && min > 20.0);
+    }
+
+    #[test]
+    fn cached_layouts_match_fresh_ones() {
+        let texts = [
+            "Hello wide world",
+            "Short",
+            "Two\nparagraphs here",
+            "",
+            "Wrapping is a thing that happens to long text",
+        ];
+        let widths = [None, Some(30.0), Some(60.0), Some(118.5), Some(400.0)];
+        let aligns = [TextAlign::Start, TextAlign::Center, TextAlign::End];
+        let mut cached = TextEngine::new();
+        for text in texts {
+            for &width in &widths {
+                for &align in &aligns {
+                    for wrap in [false, true] {
+                        let params = ParagraphParams {
+                            width,
+                            wrap,
+                            align,
+                            line_height: Some(18.0),
+                        };
+                        let runs = run(&mut cached, text, 14.0);
+                        let fresh = TextEngine::new().layout_uncached(text, &runs, &params).0;
+                        assert_eq!(cached.layout(text, &runs, &params), fresh, "{text:?} {params:?}");
+                    }
+                }
+            }
+            let runs = run(&mut cached, text, 14.0);
+            let mut fresh = TextEngine::new();
+            let words: String = text.replace(' ', "\n");
+            let unwrapped = ParagraphParams {
+                line_height: Some(18.0),
+                ..unwrapped()
+            };
+            let want = fresh.layout_uncached(&words, &runs, &unwrapped).0.content_width;
+            assert_eq!(cached.min_content_width(text, &runs, Some(18.0)), want);
+        }
+        assert_eq!(cached.shaped.len(), texts.len());
+        cached.trim();
+        assert_eq!(cached.shaped.len(), texts.len(), "all used since the start");
+        let runs = run(&mut cached, "Short", 14.0);
+        cached.layout("Short", &runs, &unwrapped());
+        cached.trim();
+        assert_eq!(
+            cached.shaped.len(),
+            1,
+            "only the paragraph laid out since the last trim"
+        );
     }
 
     #[test]

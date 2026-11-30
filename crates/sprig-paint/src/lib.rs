@@ -578,10 +578,11 @@ impl Builder<'_> {
         if let Some(index) = &mut self.index {
             index.texts[i] = start..end;
             let nodes = t
+                .content
                 .run_styles
                 .iter()
                 .map(|r| r.node)
-                .chain(t.spans.iter().map(|s| s.node));
+                .chain(t.content.spans.iter().map(|s| s.node));
             for node in nodes {
                 let v = index.node_texts.entry(node).or_default();
                 if v.last() != Some(&(i as u32)) {
@@ -596,7 +597,7 @@ impl Builder<'_> {
         let p = &t.paragraph;
 
         // Inline elements' backgrounds and borders, one fragment per line they touch.
-        for span in &t.spans {
+        for span in &t.content.spans {
             let Some(style) = self.styles.get(span.node) else {
                 continue;
             };
@@ -661,7 +662,7 @@ impl Builder<'_> {
                 }
                 j += 1;
             }
-            let run = t.run_styles.get(first.style as usize);
+            let run = t.content.run_styles.get(first.style as usize);
             let style = run.and_then(|r| self.styles.get(r.node));
             if let Some(style) = style
                 && style.visibility == Visibility::Visible

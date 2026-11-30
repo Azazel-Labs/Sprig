@@ -25,7 +25,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
-pub use sprig_layout::{BoxLayout, Item, LayoutResult, Rect, Viewport};
+pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
 pub use sprig_paint::cpu::Image;
 pub use sprig_paint::{Cmd, DisplayList};
 pub use sprig_style::{ComputedStyle, Styles, spec_json};
@@ -62,8 +62,10 @@ pub struct Document {
     current: Option<(Frame, PaintIndex)>,
     /// Where to restyle from at the next update.
     restyle: Vec<RestyleRoot>,
-    /// Whether text changed, so the next update must lay out again.
-    text_changed: bool,
+    /// Text nodes whose text changed since the last update.
+    texts_changed: Vec<NodeId>,
+    /// The live frame's layout tree, kept to update in place.
+    layouter: Layouter,
 }
 
 /// What changed in the display list at an [`Document::update`], for a renderer to redraw.
@@ -143,7 +145,8 @@ impl Document {
             linked: Vec::new(),
             current: None,
             restyle: Vec::new(),
-            text_changed: false,
+            texts_changed: Vec::new(),
+            layouter: Layouter::default(),
         }
     }
 
@@ -247,7 +250,7 @@ impl Document {
 
     /// Computes styles, lays out and paints, from scratch.
     pub fn frame(&mut self, viewport: Viewport) -> Frame {
-        self.run(viewport).0
+        self.run(viewport, false).0
     }
 
     /// Brings the live frame up to date with every change since the last update, for `viewport`, and returns
@@ -255,14 +258,14 @@ impl Document {
     /// runs the whole pipeline.
     pub fn update(&mut self, viewport: Viewport) -> Damage {
         let roots = std::mem::take(&mut self.restyle);
-        let text_changed = std::mem::take(&mut self.text_changed);
+        let texts_changed = std::mem::take(&mut self.texts_changed);
         let Some((frame, paint_index)) = self.current.as_mut().filter(|_| self.index.is_some()) else {
-            self.current = Some(self.run(viewport));
+            self.current = Some(self.run(viewport, true));
             return Damage::Full;
         };
         let resized = frame.viewport != viewport;
         if resized && frame.styles.viewport_dependent {
-            self.current = Some(self.run(viewport));
+            self.current = Some(self.run(viewport, true));
             return Damage::Full;
         }
         let changes = if roots.is_empty() {
@@ -282,16 +285,28 @@ impl Document {
                 &mut frame.diagnostics,
             )
         };
-        let relayout = resized
-            || text_changed
-            || changes.iter().any(|c| match (&c.old, &c.new) {
+        // What layout has to take in: styles that change it (or that appeared or went away), and text.
+        let mut moved: Vec<NodeId> = changes
+            .iter()
+            .filter(|c| match (&c.old, &c.new) {
                 (Some(a), Some(b)) => sprig_layout::affects_layout(a, b),
                 _ => true,
-            });
+            })
+            .map(|c| c.node)
+            .collect();
+        moved.extend(texts_changed);
+        let relayout = resized || !moved.is_empty();
         let size = (viewport.width, viewport.height);
         if relayout {
             frame.viewport = viewport;
-            frame.layout = sprig_layout::layout(&self.tree, &self.atoms, &frame.styles, &mut self.engine, viewport);
+            frame.layout = self.layouter.layout(
+                &self.tree,
+                &self.atoms,
+                &frame.styles,
+                &mut self.engine,
+                viewport,
+                Some(&moved),
+            );
         } else if changes.is_empty() {
             return Damage::None;
         } else {
@@ -438,7 +453,7 @@ impl Document {
         match &mut n.kind {
             NodeKind::Text(t) if t != text => {
                 text.clone_into(t);
-                self.text_changed = true;
+                self.texts_changed.push(node);
                 true
             }
             _ => false,
@@ -485,9 +500,10 @@ impl Document {
     }
 
     /// Computes styles, lays out and paints, from scratch.
-    fn run(&mut self, viewport: Viewport) -> (Frame, PaintIndex) {
+    /// Runs the whole pipeline. `live` keeps its layout tree for updates; otherwise it's built aside.
+    fn run(&mut self, viewport: Viewport, live: bool) -> (Frame, PaintIndex) {
         self.restyle.clear();
-        self.text_changed = false;
+        self.texts_changed.clear();
         let sheets = &self.sheets;
         let index = self.index.get_or_insert_with(|| RuleIndex::new(sheets));
         let mut diagnostics = Vec::new();
@@ -502,7 +518,9 @@ impl Document {
             },
             &mut diagnostics,
         );
-        let layout = sprig_layout::layout(&self.tree, &self.atoms, &styles, &mut self.engine, viewport);
+        let mut aside = Layouter::default();
+        let layouter = if live { &mut self.layouter } else { &mut aside };
+        let layout = layouter.layout(&self.tree, &self.atoms, &styles, &mut self.engine, viewport, None);
         let (display_list, paint_index) = sprig_paint::build_indexed(
             &self.tree,
             &self.atoms,
@@ -566,7 +584,7 @@ impl Document {
                 let _ = writeln!(
                     out,
                     "{pad}{:?} {},{} {}x{} ({lines} line{})",
-                    clip(&t.text, 60),
+                    clip(&t.content.text, 60),
                     num(r.x),
                     num(r.y),
                     num(r.w),
@@ -638,7 +656,7 @@ impl Document {
                 let _ = write!(
                     out,
                     "{{\"text\":{},\"rect\":{},\"lines\":{}}}",
-                    json::string(&t.text),
+                    json::string(&t.content.text),
                     rect(t.rect),
                     t.paragraph.lines.len()
                 );
@@ -819,6 +837,84 @@ mod tests {
             ..viewport()
         });
         assert_eq!(doc.current().unwrap().viewport.width, 500.0);
+    }
+
+    const LAYOUT: &str = r#"<html><head><style>
+        body { margin: 0; font-size: 14px }
+        .row { display: flex; gap: 6px }
+        .grid { display: grid; grid-template-columns: 1fr 2fr; gap: 4px }
+        .big { font-size: 22px }
+        .pad { padding: 12px }
+        .gone { display: none }
+        .flex { display: flex }
+        .pre { white-space: pre }
+        .center { text-align: center }
+        .bold { font-weight: 700 }
+        .tall { line-height: 30px }
+    </style></head><body>
+        <p id="p">A paragraph long enough to wrap onto more than one line, with <span id="s">inline</span> text.</p>
+        <div class="row" id="row"><span id="r1">one</span><span id="r2">two</span><div id="r3">three</div></div>
+        <div class="grid" id="grid"><div id="g1">cell</div><div id="g2">another cell</div> <div id="g3">third</div></div>
+        <div id="d"> </div>
+    </body></html>"#;
+
+    #[test]
+    fn layout_updates_match_a_fresh_frame() {
+        let mut doc = Document::from_html("layout.html", LAYOUT);
+        let mut vp = viewport();
+        doc.update(vp);
+        // Each change, updated and checked against a frame from scratch, in order: the kept tree carries
+        // every earlier change into the next.
+        type Change = Box<dyn Fn(&mut Document)>;
+        let class = |el: &'static str, c: &'static str, on: bool| -> Change {
+            Box::new(move |d: &mut Document| {
+                let n = d.element_by_id(el).unwrap();
+                d.set_class(n, c, on);
+            })
+        };
+        let text = |el: &'static str, t: &'static str| -> Change {
+            Box::new(move |d: &mut Document| {
+                let n = d.tree().children(d.element_by_id(el).unwrap()).next().unwrap();
+                d.set_text(n, t);
+            })
+        };
+        let changes: Vec<(&str, Change)> = vec![
+            ("bigger inline", class("s", "big", true)),
+            ("bigger owner", class("p", "big", true)),
+            ("padding", class("row", "pad", true)),
+            ("longer text", text("r1", "one, and then some more words")),
+            ("shorter text", text("r1", "1")),
+            ("text in a span", text("s", "a much longer inline span of text")),
+            ("bold flex item", class("r3", "bold", true)),
+            ("centered", class("p", "center", true)),
+            ("line height", class("p", "tall", true)),
+            ("pre", class("p", "pre", true)),
+            ("not pre", class("p", "pre", false)),
+            ("hidden", class("g2", "gone", true)),
+            ("shown", class("g2", "gone", false)),
+            (
+                "grid item text",
+                text("g1", "a cell with text that wraps in its column"),
+            ),
+            ("display flex", class("p", "flex", true)),
+            ("display block", class("p", "flex", false)),
+            ("whitespace only", text("r1", "  ")),
+            ("text again", text("r1", "back")),
+            ("text from nothing", text("d", "now it has text")),
+            ("smaller inline", class("s", "big", false)),
+        ];
+        for (what, change) in changes {
+            change(&mut doc);
+            doc.update(vp);
+            let live = doc.current().unwrap().display_list.clone();
+            let fresh = doc.frame(vp).display_list;
+            assert_eq!(live, fresh, "after {what}");
+            // And at another width, without a change.
+            vp.width = if vp.width == 800.0 { 333.0 } else { 800.0 };
+            doc.update(vp);
+            let live = doc.current().unwrap().display_list.clone();
+            assert_eq!(live, doc.frame(vp).display_list, "after {what}, resized");
+        }
     }
 
     #[test]

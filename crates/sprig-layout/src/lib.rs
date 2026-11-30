@@ -5,10 +5,15 @@
 //! the [`TextEngine`], so block, flex and grid containers size around real glyphs. The result holds every
 //! box in absolute page coordinates, each text leaf's final [`Paragraph`], and the order to paint them in.
 //!
+//! A [`Layouter`] keeps the taffy tree and text leaves between passes. Told which elements' styles and which
+//! texts changed, it updates those nodes in place, so taffy re-measures only what they reach; a change it can't
+//! take in place (a different `display`, a leaf appearing or going away) builds the tree again.
+//!
 //! Inline elements do not get boxes of their own: their text joins the surrounding leaf as styled runs, and
 //! their extent is kept as an [`InlineSpan`] so backgrounds and borders can be painted line by line.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, NodeId, NodeKind, Tree};
 use sprig_style::Styles;
@@ -111,12 +116,20 @@ pub struct TextLayout {
     pub owner: NodeId,
     /// The leaf's box, in page coordinates; the paragraph's origin is its top left.
     pub rect: Rect,
+    /// Its text and styles, shared with the layout that keeps them between passes.
+    pub content: Arc<InlineText>,
+    /// Shared with the text engine's cache.
+    pub paragraph: Arc<Paragraph>,
+}
+
+/// The text of a run of inline content and how it's styled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineText {
     pub text: String,
     pub runs: Vec<TextRun>,
     /// Indexed by each run's and glyph's `style`.
     pub run_styles: Vec<RunStyle>,
     pub spans: Vec<InlineSpan>,
-    pub paragraph: Paragraph,
 }
 
 /// A laid-out document.
@@ -162,19 +175,28 @@ enum Kind {
     Text(usize),
 }
 
-/// A text leaf while laying out.
+/// A text leaf, kept between passes.
 struct Leaf {
     owner: NodeId,
-    text: String,
-    runs: Vec<TextRun>,
-    run_styles: Vec<RunStyle>,
-    spans: Vec<InlineSpan>,
+    /// Its taffy node.
+    node: taffy::NodeId,
+    /// The first and last of the inline-level children of `owner` it was made from (see [`Builder::run_nodes`]).
+    run: (NodeId, NodeId),
+    content: Arc<InlineText>,
     wrap: bool,
     align: sprig_text::TextAlign,
     line_height: f32,
     min_content: Option<f32>,
     /// Recent measurements: wrap width (as bits, `None` for unwrapped) to size.
     cache: Vec<(Option<u32>, f32, f32)>,
+}
+
+/// A text leaf's settings, before it has a taffy node.
+struct LeafContent {
+    content: Arc<InlineText>,
+    wrap: bool,
+    align: sprig_text::TextAlign,
+    line_height: f32,
 }
 
 impl Leaf {
@@ -185,6 +207,16 @@ impl Leaf {
             align,
             line_height: Some(self.line_height),
         }
+    }
+
+    /// Takes new content, dropping what was measured of the old.
+    fn set(&mut self, c: LeafContent) {
+        self.content = c.content;
+        self.wrap = c.wrap;
+        self.align = c.align;
+        self.line_height = c.line_height;
+        self.min_content = None;
+        self.cache.clear();
     }
 
     fn measure(
@@ -209,17 +241,17 @@ impl Leaf {
         let (w, h) = match self.cache.iter().find(|c| c.0 == key) {
             Some(&(_, w, h)) => (w, h),
             None => {
-                let p = engine.layout(
-                    &self.text,
-                    &self.runs,
+                let (content_width, height) = engine.measure(
+                    &self.content.text,
+                    &self.content.runs,
                     &self.params(limit, sprig_text::TextAlign::Start),
                 );
-                let w = limit.map_or(p.content_width, |l| p.content_width.min(l));
+                let w = limit.map_or(content_width, |l| content_width.min(l));
                 if self.cache.len() >= 4 {
                     self.cache.remove(0);
                 }
-                self.cache.push((key, w, p.height));
-                (w, p.height)
+                self.cache.push((key, w, height));
+                (w, height)
             }
         };
         taffy::Size {
@@ -232,23 +264,43 @@ impl Leaf {
         if let Some(w) = self.min_content {
             return w;
         }
-        let w = engine.min_content_width(&self.text, &self.runs, Some(self.line_height));
+        let w = engine.min_content_width(&self.content.text, &self.content.runs, Some(self.line_height));
         self.min_content = Some(w);
         w
     }
 }
 
-struct Builder<'a> {
-    tree: &'a Tree,
-    styles: &'a Styles,
-    engine: &'a mut TextEngine,
-    viewport: Viewport,
-    br: Option<Atom>,
-    taffy: TaffyTree<Kind>,
-    leaves: Vec<Leaf>,
+/// What the last pass made of a DOM node.
+#[derive(Clone, Debug, Default)]
+struct NodeInfo {
+    /// The element's taffy node, if it got a box.
+    taffy: Option<taffy::NodeId>,
+    /// The display it was laid out with: elements with boxes, and inline content.
+    display: Option<Display>,
+    /// The text leaf holding it, for inline content.
+    leaf: Option<u32>,
+    /// The leaves made while building its box: its own and its descendants'.
+    leaves: Range<u32>,
 }
 
-/// Lays out a styled document.
+/// Layout that lasts between passes: the taffy tree and text leaves of the last pass, updated in place when only
+/// some styles or some text changed, so taffy reuses what it measured of the rest.
+#[derive(Default)]
+pub struct Layouter {
+    built: Option<Built>,
+}
+
+struct Built {
+    taffy: TaffyTree<Kind>,
+    doc: taffy::NodeId,
+    leaves: Vec<Leaf>,
+    /// By DOM node index.
+    info: Vec<NodeInfo>,
+    viewport: Viewport,
+    root_font_size: f32,
+}
+
+/// Lays out a styled document from scratch.
 pub fn layout(
     tree: &Tree,
     atoms: &Atoms,
@@ -256,25 +308,38 @@ pub fn layout(
     engine: &mut TextEngine,
     viewport: Viewport,
 ) -> LayoutResult {
-    let mut b = Builder {
-        tree,
-        styles,
-        engine,
-        viewport,
-        br: atoms.get("br"),
-        taffy: TaffyTree::new(),
-        leaves: Vec::new(),
-    };
-    b.taffy.disable_rounding();
+    Layouter::default().layout(tree, atoms, styles, engine, viewport, None)
+}
 
-    // The document node is the initial containing block.
-    let mut children = Vec::new();
-    for child in tree.children(tree.root()) {
-        if let Some(n) = b.element(child) {
-            children.push(n);
+impl Layouter {
+    /// Lays out a styled document. `changed` lists what changed since the last pass: elements whose style
+    /// changed in a way that [`affects_layout`], and text nodes whose text did. `None` (or a change the kept
+    /// tree can't take in place, such as a different `display`) builds everything again.
+    pub fn layout(
+        &mut self,
+        tree: &Tree,
+        atoms: &Atoms,
+        styles: &Styles,
+        engine: &mut TextEngine,
+        viewport: Viewport,
+        changed: Option<&[NodeId]>,
+    ) -> LayoutResult {
+        let kept = match (&mut self.built, changed) {
+            (Some(built), Some(changed)) => built.update(tree, atoms, styles, engine, viewport, changed),
+            _ => false,
+        };
+        if !kept {
+            self.built = Some(Built::new(tree, atoms, styles, engine, viewport));
         }
+        self.built
+            .as_mut()
+            .expect("built")
+            .compute(tree, styles, engine, viewport)
     }
-    let doc_style = taffy::Style {
+}
+
+fn doc_style(viewport: Viewport) -> taffy::Style {
+    taffy::Style {
         display: taffy::Display::Block,
         size: taffy::Size {
             width: taffy::Dimension::length(viewport.width),
@@ -285,68 +350,190 @@ pub fn layout(
             },
         },
         ..Default::default()
-    };
-    let doc = b.taffy.new_with_children(doc_style, &children).expect("taffy node");
+    }
+}
 
-    let Builder {
-        mut taffy,
-        mut leaves,
-        engine,
-        ..
-    } = b;
-    let avail = taffy::Size {
-        width: AvailableSpace::Definite(viewport.width),
-        height: if viewport.auto_height {
-            AvailableSpace::MaxContent
-        } else {
-            AvailableSpace::Definite(viewport.height)
-        },
-    };
-    taffy
-        .compute_layout_with_measure(doc, avail, |inputs, _, ctx, style| {
-            taffy::compute_leaf_layout(
-                inputs,
-                style,
-                |_, _| 0.0,
-                |known, avail| match ctx {
-                    Some(&mut Kind::Text(leaf)) => leaves[leaf].measure(engine, known, avail),
-                    _ => taffy::Size::ZERO,
+impl Built {
+    fn new(tree: &Tree, atoms: &Atoms, styles: &Styles, engine: &mut TextEngine, viewport: Viewport) -> Built {
+        let mut taffy = TaffyTree::new();
+        taffy.disable_rounding();
+        // The document node is the initial containing block.
+        let doc = taffy.new_leaf(doc_style(viewport)).expect("taffy node");
+        let mut built = Built {
+            taffy,
+            doc,
+            leaves: Vec::new(),
+            info: vec![NodeInfo::default(); tree.capacity()],
+            viewport,
+            root_font_size: styles.root_font_size,
+        };
+        let mut b = Builder {
+            tree,
+            styles,
+            engine,
+            viewport,
+            br: atoms.get("br"),
+            built: &mut built,
+            kids: Vec::new(),
+            scratch: InlineBuilder::default(),
+        };
+        for child in tree.children(tree.root()) {
+            if let Some(n) = b.element(child) {
+                b.kids.push(n);
+            }
+        }
+        let kids = std::mem::take(&mut b.kids);
+        built.taffy.set_children(doc, &kids).expect("taffy node");
+        built
+    }
+
+    /// Takes in `changed` in place. Returns false if it can't, and everything must be built again.
+    fn update(
+        &mut self,
+        tree: &Tree,
+        atoms: &Atoms,
+        styles: &Styles,
+        engine: &mut TextEngine,
+        viewport: Viewport,
+        changed: &[NodeId],
+    ) -> bool {
+        if self.info.len() != tree.capacity() || self.root_font_size != styles.root_font_size {
+            return false;
+        }
+        if self.viewport != viewport {
+            if styles.viewport_dependent {
+                return false;
+            }
+            self.taffy.set_style(self.doc, doc_style(viewport)).expect("taffy node");
+            self.viewport = viewport;
+        }
+        let mut dirty: Vec<u32> = Vec::new();
+        for &n in changed {
+            let Some(info) = self.info.get(n.index()) else {
+                return false;
+            };
+            match &tree.node(n).kind {
+                NodeKind::Text(_) => match info.leaf {
+                    Some(l) => dirty.push(l),
+                    None => return false,
                 },
-            )
-        })
-        .expect("taffy layout");
+                NodeKind::Element(_) => {
+                    let Some(style) = styles.get(n) else { return false };
+                    if info.display != Some(style.display) {
+                        return false;
+                    }
+                    if let Some(l) = info.leaf {
+                        dirty.push(l);
+                    }
+                    if let Some(t) = info.taffy {
+                        let ctx = style.length_ctx(styles.root_font_size, (viewport.width, viewport.height));
+                        self.taffy.set_style(t, to_taffy(style, &ctx)).expect("taffy node");
+                        dirty.extend(info.leaves.clone().filter(|&l| self.leaves[l as usize].owner == n));
+                    }
+                    if info.leaf.is_none() && info.taffy.is_none() {
+                        return false;
+                    }
+                }
+                NodeKind::Document => return false,
+            }
+        }
+        dirty.sort_unstable();
+        dirty.dedup();
+        let mut b = Builder {
+            tree,
+            styles,
+            engine,
+            viewport,
+            br: atoms.get("br"),
+            built: self,
+            kids: Vec::new(),
+            scratch: InlineBuilder::default(),
+        };
+        for l in dirty {
+            let leaf = &b.built.leaves[l as usize];
+            let (owner, node) = (leaf.owner, leaf.node);
+            let content = b.leaf_content(owner, leaf.run);
+            let leaf = &mut b.built.leaves[l as usize];
+            // A leaf that's now only collapsible whitespace goes away: that's a new tree.
+            let Some(content) = content else { return false };
+            leaf.set(content);
+            b.built.taffy.mark_dirty(node).expect("taffy node");
+        }
+        true
+    }
 
-    let mut out = LayoutResult {
-        by_node: vec![None; tree.capacity()],
-        ..Default::default()
-    };
-    let mut walk = Walk {
-        taffy: &taffy,
-        leaves: &mut leaves,
-        engine,
-        styles,
-        out: &mut out,
-        bottom: 0.0,
-    };
-    let root = walk.collect(doc, (0.0, 0.0));
-    let bottom = walk.bottom;
-    out.root = root;
-    let doc_height = taffy.layout(doc).expect("doc layout").size.height;
-    out.size = (
-        viewport.width,
-        if viewport.auto_height {
-            doc_height.max(bottom).ceil()
-        } else {
-            viewport.height
-        },
-    );
-    out
+    /// Computes the layout and reads it out.
+    fn compute(&mut self, tree: &Tree, styles: &Styles, engine: &mut TextEngine, viewport: Viewport) -> LayoutResult {
+        let avail = taffy::Size {
+            width: AvailableSpace::Definite(viewport.width),
+            height: if viewport.auto_height {
+                AvailableSpace::MaxContent
+            } else {
+                AvailableSpace::Definite(viewport.height)
+            },
+        };
+        let leaves = &mut self.leaves;
+        self.taffy
+            .compute_layout_with_measure(self.doc, avail, |inputs, _, ctx, style| {
+                taffy::compute_leaf_layout(
+                    inputs,
+                    style,
+                    |_, _| 0.0,
+                    |known, avail| match ctx {
+                        Some(&mut Kind::Text(leaf)) => leaves[leaf].measure(engine, known, avail),
+                        _ => taffy::Size::ZERO,
+                    },
+                )
+            })
+            .expect("taffy layout");
+
+        let mut out = LayoutResult {
+            by_node: vec![None; tree.capacity()],
+            ..Default::default()
+        };
+        let mut walk = Walk {
+            taffy: &self.taffy,
+            leaves: &self.leaves,
+            engine: &mut *engine,
+            styles,
+            out: &mut out,
+            bottom: 0.0,
+        };
+        let root = walk.collect(self.doc, (0.0, 0.0));
+        let bottom = walk.bottom;
+        out.root = root;
+        // Every paragraph on the page was just laid out: the engine can forget the rest.
+        engine.trim();
+        let doc_height = self.taffy.layout(self.doc).expect("doc layout").size.height;
+        out.size = (
+            viewport.width,
+            if viewport.auto_height {
+                doc_height.max(bottom).ceil()
+            } else {
+                viewport.height
+            },
+        );
+        out
+    }
+}
+
+struct Builder<'a> {
+    tree: &'a Tree,
+    styles: &'a Styles,
+    engine: &'a mut TextEngine,
+    viewport: Viewport,
+    br: Option<Atom>,
+    built: &'a mut Built,
+    /// Children of the elements being built, innermost last: each element's are on top while it's built.
+    kids: Vec<taffy::NodeId>,
+    /// Reused for every leaf's text.
+    scratch: InlineBuilder,
 }
 
 /// Reads the computed taffy tree back out into page coordinates.
 struct Walk<'a> {
     taffy: &'a TaffyTree<Kind>,
-    leaves: &'a mut [Leaf],
+    leaves: &'a [Leaf],
     engine: &'a mut TextEngine,
     styles: &'a Styles,
     out: &'a mut LayoutResult,
@@ -359,7 +546,8 @@ impl Walk<'_> {
     fn collect(&mut self, node: taffy::NodeId, origin: (f32, f32)) -> Vec<Item> {
         let mut flow = Vec::new();
         let mut positioned = Vec::new();
-        for child in self.taffy.children(node).expect("children") {
+        let taffy = self.taffy;
+        for child in (0..).map_while(|i| taffy.child_at_index(node, i).ok()) {
             let l = self.taffy.layout(child).expect("layout");
             let rect = Rect::new(
                 origin.0 + l.location.x,
@@ -371,16 +559,15 @@ impl Walk<'_> {
             match self.taffy.get_node_context(child).copied().unwrap_or(Kind::Document) {
                 Kind::Document => {}
                 Kind::Text(i) => {
-                    let leaf = &mut self.leaves[i];
+                    let leaf = &self.leaves[i];
                     let params = leaf.params(Some(rect.w + 1e-3), leaf.align);
-                    let paragraph = self.engine.layout(&leaf.text, &leaf.runs, &params);
+                    let paragraph = self
+                        .engine
+                        .layout_shared(&leaf.content.text, &leaf.content.runs, &params);
                     self.out.texts.push(TextLayout {
                         owner: leaf.owner,
                         rect,
-                        text: std::mem::take(&mut leaf.text),
-                        runs: std::mem::take(&mut leaf.runs),
-                        run_styles: std::mem::take(&mut leaf.run_styles),
-                        spans: std::mem::take(&mut leaf.spans),
+                        content: leaf.content.clone(),
                         paragraph,
                     });
                     flow.push(Item::Text(self.out.texts.len() - 1));
@@ -421,65 +608,127 @@ impl Builder<'_> {
         if style.display == Display::None {
             return None;
         }
+        let first_leaf = self.built.leaves.len() as u32;
         let inline_runs = matches!(style.display, Display::Block | Display::Inline);
-        let mut children = Vec::new();
-        let mut run: Vec<NodeId> = Vec::new();
+        let base = self.kids.len();
+        let mut run: Option<(NodeId, NodeId)> = None;
         for child in self.tree.children(node) {
             let child_style = self.styles.get(child);
             let is_text = matches!(&self.tree.node(child).kind, NodeKind::Text(_));
             let is_inline = child_style.is_some_and(|s| s.display == Display::Inline);
             if is_text || (is_inline && inline_runs) {
-                run.push(child);
+                run = Some((run.map_or(child, |r| r.0), child));
                 continue;
             }
             if child_style.is_none_or(|s| s.display == Display::None) {
                 continue;
             }
-            self.flush(node, &mut run, &mut children);
+            self.flush(node, run.take());
             if let Some(n) = self.element(child) {
-                children.push(n);
+                self.kids.push(n);
             }
         }
-        self.flush(node, &mut run, &mut children);
+        self.flush(node, run.take());
 
         let ctx = style.length_ctx(self.styles.root_font_size, (self.viewport.width, self.viewport.height));
         let n = self
+            .built
             .taffy
-            .new_with_children(to_taffy(style, &ctx), &children)
+            .new_with_children(to_taffy(style, &ctx), &self.kids[base..])
             .expect("taffy node");
-        self.taffy
+        self.kids.truncate(base);
+        self.built
+            .taffy
             .set_node_context(n, Some(Kind::Element(node)))
             .expect("taffy node");
+        if let Some(info) = self.built.info.get_mut(node.index()) {
+            info.taffy = Some(n);
+            info.display = Some(style.display);
+            info.leaves = first_leaf..self.built.leaves.len() as u32;
+        }
         Some(n)
     }
 
     /// Turns a run of inline content into an anonymous text leaf, unless it is only collapsible whitespace.
-    fn flush(&mut self, owner: NodeId, run: &mut Vec<NodeId>, children: &mut Vec<taffy::NodeId>) {
-        if run.is_empty() {
+    fn flush(&mut self, owner: NodeId, run: Option<(NodeId, NodeId)>) {
+        let Some(run) = run else { return };
+        let Some(c) = self.leaf_content(owner, run) else {
             return;
+        };
+        let leaf = self.built.leaves.len();
+        let mut next = Some(run.0);
+        while let Some(n) = next {
+            next = (n != run.1).then(|| self.tree.node(n).next_sibling()).flatten();
+            if self.in_run(owner, n) {
+                self.mark(n, leaf as u32);
+            }
         }
+        let n = self
+            .built
+            .taffy
+            .new_leaf_with_context(taffy::Style::default(), Kind::Text(leaf))
+            .expect("taffy leaf");
+        self.built.leaves.push(Leaf {
+            owner,
+            node: n,
+            run,
+            content: c.content,
+            wrap: c.wrap,
+            align: c.align,
+            line_height: c.line_height,
+            min_content: None,
+            cache: Vec::new(),
+        });
+        self.kids.push(n);
+    }
+
+    /// Whether `node`, a child of `owner`, is inline content that joins a leaf: text, or an inline element
+    /// unless `owner` lays its children out as flex or grid items.
+    fn in_run(&self, owner: NodeId, node: NodeId) -> bool {
+        match &self.tree.node(node).kind {
+            NodeKind::Text(_) => true,
+            NodeKind::Element(_) => {
+                let inline_runs = self
+                    .styles
+                    .get(owner)
+                    .is_some_and(|s| matches!(s.display, Display::Block | Display::Inline));
+                inline_runs && self.styles.get(node).is_some_and(|s| s.display == Display::Inline)
+            }
+            NodeKind::Document => false,
+        }
+    }
+
+    /// The text and settings of a leaf made of `run`, or `None` if it's only collapsible whitespace.
+    fn leaf_content(&mut self, owner: NodeId, run: (NodeId, NodeId)) -> Option<LeafContent> {
         let style = self.styles.get(owner).expect("owner style");
-        let mut b = InlineBuilder::default();
-        for &n in run.iter() {
-            self.inline(n, owner, &mut b);
+        let mut b = std::mem::take(&mut self.scratch);
+        b.clear();
+        let mut next = Some(run.0);
+        while let Some(n) = next {
+            next = (n != run.1).then(|| self.tree.node(n).next_sibling()).flatten();
+            if self.in_run(owner, n) {
+                self.inline(n, owner, &mut b);
+            }
         }
-        run.clear();
-        let (text, runs) = b.finish();
-        if text.trim_matches(' ').is_empty() {
-            return;
-        }
+        let runs = b.finish();
+        let blank = b.text.trim_matches(' ').is_empty();
+        // Copies sized to fit: the builder keeps its buffers for the next leaf.
+        let content = (!blank).then(|| InlineText {
+            text: b.text.clone(),
+            runs,
+            run_styles: b.styles.clone(),
+            spans: b.spans.clone(),
+        });
+        self.scratch = b;
+        let content = content?;
         let choice = self.engine.choose(
             &style.font_family,
             style.font_weight,
             style.font_style == FontStyle::Italic,
         );
         let font_line_height = self.engine.metrics(choice.font).2;
-        self.leaves.push(Leaf {
-            owner,
-            text,
-            runs,
-            run_styles: b.styles,
-            spans: b.spans,
+        Some(LeafContent {
+            content: Arc::new(content),
             wrap: matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreWrap),
             align: match style.text_align {
                 TextAlign::Start | TextAlign::Left => sprig_text::TextAlign::Start,
@@ -487,15 +736,28 @@ impl Builder<'_> {
                 TextAlign::Center => sprig_text::TextAlign::Center,
             },
             line_height: style.line_height_px(font_line_height),
-            min_content: None,
-            cache: Vec::new(),
-        });
-        let leaf = self.leaves.len() - 1;
-        let n = self
-            .taffy
-            .new_leaf_with_context(taffy::Style::default(), Kind::Text(leaf))
-            .expect("taffy leaf");
-        children.push(n);
+        })
+    }
+
+    /// Records that inline content (a node of a leaf's run, and what [`Builder::inline`] reads of it) is in
+    /// `leaf`.
+    fn mark(&mut self, node: NodeId, leaf: u32) {
+        if let Some(info) = self.built.info.get_mut(node.index()) {
+            info.leaf = Some(leaf);
+        }
+        let NodeKind::Element(e) = &self.tree.node(node).kind else {
+            return;
+        };
+        let Some(style) = self.styles.get(node) else { return };
+        if let Some(info) = self.built.info.get_mut(node.index()) {
+            info.display = Some(style.display);
+        }
+        if style.display == Display::None || Some(e.tag) == self.br {
+            return;
+        }
+        for child in self.tree.children(node) {
+            self.mark(child, leaf);
+        }
     }
 
     /// Appends one inline-level node (text or an inline element) to the leaf being built.
@@ -606,7 +868,15 @@ impl InlineBuilder {
         self.text.push('\n');
     }
 
-    fn finish(&mut self) -> (String, Vec<TextRun>) {
+    fn clear(&mut self) {
+        self.text.clear();
+        self.starts.clear();
+        self.styles.clear();
+        self.spans.clear();
+    }
+
+    /// Ends the text (trailing spaces collapse away) and returns its runs.
+    fn finish(&mut self) -> Vec<TextRun> {
         while self.text.ends_with(' ') {
             self.text.pop();
         }
@@ -627,7 +897,7 @@ impl InlineBuilder {
         for s in &mut self.spans {
             s.range = s.range.start.min(len)..s.range.end.min(len);
         }
-        (std::mem::take(&mut self.text), runs)
+        runs
     }
 }
 
@@ -1038,10 +1308,10 @@ mod tests {
             fixed(400.0, 300.0),
         );
         let t = &p.result.texts[0];
-        assert_eq!(t.text, "Hello big world\nnext");
-        assert_eq!(t.spans.len(), 1);
-        assert_eq!(&t.text[t.spans[0].range.clone()], "big ");
-        assert_eq!(t.runs.len(), 3, "{:?}", t.runs);
+        assert_eq!(t.content.text, "Hello big world\nnext");
+        assert_eq!(t.content.spans.len(), 1);
+        assert_eq!(&t.content.text[t.content.spans[0].range.clone()], "big ");
+        assert_eq!(t.content.runs.len(), 3, "{:?}", t.content.runs);
         assert_eq!(t.paragraph.lines.len(), 2);
     }
 
@@ -1058,7 +1328,7 @@ mod tests {
             "#x { white-space: pre }",
             fixed(400.0, 300.0),
         );
-        assert_eq!(p.result.texts[0].text, "a  b\nc");
+        assert_eq!(p.result.texts[0].content.text, "a  b\nc");
         assert_eq!(p.result.texts[0].paragraph.lines.len(), 2);
     }
 
