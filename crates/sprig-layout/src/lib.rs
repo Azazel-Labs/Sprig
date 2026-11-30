@@ -172,13 +172,17 @@ pub struct Viewport {
 enum Kind {
     Document,
     Element(NodeId),
+    /// An anonymous text leaf.
     Text(usize),
+    /// A block element whose content is one text leaf, laid out as that leaf (taffy measures it directly,
+    /// inside the element's padding and border) instead of as a block holding it.
+    TextBox(NodeId, usize),
 }
 
 /// A text leaf, kept between passes.
 struct Leaf {
     owner: NodeId,
-    /// Its taffy node.
+    /// Its taffy node: its own, or its owner's when the owner is a [`Kind::TextBox`].
     node: taffy::NodeId,
     /// The first and last of the inline-level children of `owner` it was made from (see [`Builder::run_nodes`]).
     run: (NodeId, NodeId),
@@ -480,7 +484,9 @@ impl Built {
                     style,
                     |_, _| 0.0,
                     |known, avail| match ctx {
-                        Some(&mut Kind::Text(leaf)) => leaves[leaf].measure(engine, known, avail),
+                        Some(&mut (Kind::Text(leaf) | Kind::TextBox(_, leaf))) => {
+                            leaves[leaf].measure(engine, known, avail)
+                        }
                         _ => taffy::Size::ZERO,
                     },
                 )
@@ -556,35 +562,35 @@ impl Walk<'_> {
                 l.size.height,
             );
             self.bottom = self.bottom.max(rect.bottom() + l.margin.bottom.max(0.0));
-            match self.taffy.get_node_context(child).copied().unwrap_or(Kind::Document) {
+            let kind = self.taffy.get_node_context(child).copied().unwrap_or(Kind::Document);
+            match kind {
                 Kind::Document => {}
                 Kind::Text(i) => {
-                    let leaf = &self.leaves[i];
-                    let params = leaf.params(Some(rect.w + 1e-3), leaf.align);
-                    let paragraph = self
-                        .engine
-                        .layout_shared(&leaf.content.text, &leaf.content.runs, &params);
-                    self.out.texts.push(TextLayout {
-                        owner: leaf.owner,
-                        rect,
-                        content: leaf.content.clone(),
-                        paragraph,
-                    });
-                    flow.push(Item::Text(self.out.texts.len() - 1));
+                    let index = self.text(i, rect, false);
+                    flow.push(Item::Text(index));
                 }
-                Kind::Element(dom) => {
+                Kind::Element(dom) | Kind::TextBox(dom, _) => {
                     let index = self.out.boxes.len();
+                    let border = [l.border.top, l.border.right, l.border.bottom, l.border.left];
+                    let padding = [l.padding.top, l.padding.right, l.padding.bottom, l.padding.left];
                     self.out.boxes.push(BoxLayout {
                         node: dom,
                         rect,
-                        border: [l.border.top, l.border.right, l.border.bottom, l.border.left],
-                        padding: [l.padding.top, l.padding.right, l.padding.bottom, l.padding.left],
+                        border,
+                        padding,
                         children: Vec::new(),
                     });
                     if let Some(slot) = self.out.by_node.get_mut(dom.index()) {
                         *slot = Some(index as u32);
                     }
-                    let items = self.collect(child, (rect.x, rect.y));
+                    let items = if let Kind::TextBox(_, leaf) = kind {
+                        // The text fills the content box's width, as an anonymous block child would, and is as
+                        // tall as its lines.
+                        let content = rect.inset(border).inset(padding);
+                        vec![Item::Text(self.text(leaf, content, true))]
+                    } else {
+                        self.collect(child, (rect.x, rect.y))
+                    };
                     self.out.boxes[index].children = items;
                     if self.styles.get(dom).is_some_and(|s| s.position == Position::Absolute) {
                         positioned.push(Item::Box(index));
@@ -596,6 +602,26 @@ impl Walk<'_> {
         }
         flow.extend(positioned);
         flow
+    }
+
+    /// Lays out leaf `i`'s text in `rect` and records it; with `fit`, the rect is as tall as the lines.
+    fn text(&mut self, i: usize, mut rect: Rect, fit: bool) -> usize {
+        let leaf = &self.leaves[i];
+        let params = leaf.params(Some(rect.w + 1e-3), leaf.align);
+        let paragraph = self
+            .engine
+            .layout_shared(&leaf.content.text, &leaf.content.runs, &params);
+        if fit {
+            rect.h = paragraph.height;
+            self.bottom = self.bottom.max(rect.bottom());
+        }
+        self.out.texts.push(TextLayout {
+            owner: leaf.owner,
+            rect,
+            content: leaf.content.clone(),
+            paragraph,
+        });
+        self.out.texts.len() - 1
     }
 }
 
@@ -612,6 +638,7 @@ impl Builder<'_> {
         let inline_runs = matches!(style.display, Display::Block | Display::Inline);
         let base = self.kids.len();
         let mut run: Option<(NodeId, NodeId)> = None;
+        let mut blocks = false;
         for child in self.tree.children(node) {
             let child_style = self.styles.get(child);
             let is_text = matches!(&self.tree.node(child).kind, NodeKind::Text(_));
@@ -623,14 +650,32 @@ impl Builder<'_> {
             if child_style.is_none_or(|s| s.display == Display::None) {
                 continue;
             }
+            blocks = true;
             self.flush(node, run.take());
             if let Some(n) = self.element(child) {
                 self.kids.push(n);
             }
         }
+        let ctx = style.length_ctx(self.styles.root_font_size, (self.viewport.width, self.viewport.height));
+        // A block of nothing but inline content is that content's leaf. (Not when it scrolls or clips: taffy
+        // lays out scroll containers' contents its own way.)
+        let visible = style.overflow_x == Overflow::Visible && style.overflow_y == Overflow::Visible;
+        if !blocks
+            && inline_runs
+            && visible
+            && let Some(run) = run
+            && let Some(c) = self.leaf_content(node, run)
+        {
+            let n = self.new_leaf(node, run, c, to_taffy(style, &ctx), |leaf| Kind::TextBox(node, leaf));
+            if let Some(info) = self.built.info.get_mut(node.index()) {
+                info.taffy = Some(n);
+                info.display = Some(style.display);
+                info.leaves = first_leaf..self.built.leaves.len() as u32;
+            }
+            return Some(n);
+        }
         self.flush(node, run.take());
 
-        let ctx = style.length_ctx(self.styles.root_font_size, (self.viewport.width, self.viewport.height));
         let n = self
             .built
             .taffy
@@ -655,6 +700,19 @@ impl Builder<'_> {
         let Some(c) = self.leaf_content(owner, run) else {
             return;
         };
+        let n = self.new_leaf(owner, run, c, taffy::Style::default(), Kind::Text);
+        self.kids.push(n);
+    }
+
+    /// Makes a text leaf of `run` with its taffy node, styled `style` and standing for `kind(leaf)`.
+    fn new_leaf(
+        &mut self,
+        owner: NodeId,
+        run: (NodeId, NodeId),
+        c: LeafContent,
+        style: taffy::Style,
+        kind: impl FnOnce(usize) -> Kind,
+    ) -> taffy::NodeId {
         let leaf = self.built.leaves.len();
         let mut next = Some(run.0);
         while let Some(n) = next {
@@ -666,7 +724,7 @@ impl Builder<'_> {
         let n = self
             .built
             .taffy
-            .new_leaf_with_context(taffy::Style::default(), Kind::Text(leaf))
+            .new_leaf_with_context(style, kind(leaf))
             .expect("taffy leaf");
         self.built.leaves.push(Leaf {
             owner,
@@ -679,7 +737,7 @@ impl Builder<'_> {
             min_content: None,
             cache: Vec::new(),
         });
-        self.kids.push(n);
+        n
     }
 
     /// Whether `node`, a child of `owner`, is inline content that joins a leaf: text, or an inline element
@@ -1298,6 +1356,30 @@ mod tests {
         assert!(t.paragraph.lines.iter().all(|l| l.width <= 120.0 + 0.01));
         let h = p.by_id("t").rect.h;
         assert!((h - 20.0 * t.paragraph.lines.len() as f32).abs() < 0.5, "height {h}");
+    }
+
+    #[test]
+    fn a_box_of_only_text_is_its_text() {
+        // Laid out as one taffy leaf: the text sits in the content box, as wide as it, and as tall as its lines.
+        let p = page(
+            r#"<div id="a">some words</div><div id="b">text taller than its box</div><div id="c">after</div>"#,
+            "body { margin: 0; font-size: 16px; line-height: 20px }
+             #a { padding: 4px 6px; border: 2px solid; width: 200px }
+             #b { height: 5px }",
+            Viewport {
+                width: 400.0,
+                height: 10.0,
+                auto_height: true,
+            },
+        );
+        let a = p.by_id("a");
+        assert_eq!(a.rect, Rect::new(0.0, 0.0, 216.0, 32.0));
+        assert_eq!(a.children, vec![Item::Text(0)]);
+        assert_eq!(p.result.texts[0].rect, Rect::new(8.0, 6.0, 200.0, 20.0));
+        // Text overflowing a fixed height still reaches past it, and the next box starts after the box.
+        assert_eq!(p.result.texts[1].rect.h, 20.0);
+        assert_eq!(p.by_id("c").rect.y, 37.0);
+        assert_eq!(p.result.size, (400.0, 57.0));
     }
 
     #[test]

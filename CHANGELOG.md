@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2 — A box of text is its text
+
+- **A block whose only content is one run of inline text** (a label, a `<span>` in a flex row, a grid cell, a
+  button) is laid out as that text's leaf: taffy measures the text directly inside the element's padding and
+  border, instead of laying out a block around an anonymous leaf. Layouts are the same as before, with a node
+  fewer per such element and no block layout pass for it.
+- On the benchmark, 1,000 live numbers allocate 14k times a frame instead of 19k, a resize 20k instead of 23k,
+  and a cold start 133k instead of 145k.
+
 ## 0.4.1 — Shaping allocates less
 
 - **Glyphux 0.5.1**, whose paragraph layout keeps its working memory between calls, reuses a one-line
