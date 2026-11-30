@@ -1,0 +1,85 @@
+name: CI
+
+# Formatting, clippy, the API docs, the tests on Linux and Windows (they render and check examples/), and the
+# minimum Rust version Cargo.toml declares. Auto release runs after this passes on main.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate the workflows
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -O https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          curl --fail --location --retry 3 -O https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_checksums.txt
+          sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt
+          tar -xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint"
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      - name: Render the example pages
+        shell: bash
+        run: |
+          for page in examples/*.html; do
+            cargo run --quiet --locked -p sprig-cli -- render "$page" -o "$RUNNER_TEMP/$(basename "$page" .html).png"
+          done
+
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the rust-version from Cargo.toml
+        id: msrv
+        run: |
+          msrv="$(sed -n '/^\[workspace.package\]/,/^\[/ s/^rust-version = "\([^"]*\)".*/\1/p' Cargo.toml)"
+          rustup toolchain install "$msrv" --profile minimal
+          echo "rust=$msrv" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv-${{ steps.msrv.outputs.rust }}
+      - run: cargo +${{ steps.msrv.outputs.rust }} check --workspace --all-targets --locked

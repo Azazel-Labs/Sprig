@@ -1,0 +1,1226 @@
+//! Properties: the table of what Sprig supports, the declaration parser, and how declarations apply to a computed
+//! style.
+
+use std::sync::Arc;
+
+use sprig_dom::Status;
+
+use crate::computed::*;
+use crate::token::{Tok, Token};
+use crate::values::*;
+
+/// A property Sprig knows.
+pub struct PropSpec {
+    pub name: &'static str,
+    pub group: &'static str,
+    /// The accepted values, in CSS value-definition style.
+    pub syntax: &'static str,
+    pub inherited: bool,
+    pub status: Status,
+}
+
+const fn p(name: &'static str, group: &'static str, syntax: &'static str) -> PropSpec {
+    PropSpec {
+        name,
+        group,
+        syntax,
+        inherited: false,
+        status: Status::Supported,
+    }
+}
+
+const fn inh(name: &'static str, group: &'static str, syntax: &'static str) -> PropSpec {
+    PropSpec {
+        inherited: true,
+        ..p(name, group, syntax)
+    }
+}
+
+const fn later(name: &'static str, group: &'static str, syntax: &'static str, milestone: &'static str) -> PropSpec {
+    PropSpec {
+        status: Status::Planned(milestone),
+        ..p(name, group, syntax)
+    }
+}
+
+const LEN: &str = "<length> | <percentage>";
+const LEN_AUTO: &str = "<length> | <percentage> | auto";
+const SIZE: &str = "<length> | <percentage> | auto | min-content | max-content | fit-content";
+const MAX_SIZE: &str = "<length> | <percentage> | none | min-content | max-content | fit-content";
+const CONTENT: &str =
+    "start | end | flex-start | flex-end | center | stretch | space-between | space-around | space-evenly | normal";
+const ITEMS: &str = "start | end | flex-start | flex-end | center | baseline | stretch | normal";
+const BORDER_STYLE: &str = "none | solid | dashed";
+const TRACKS: &str = "none | <track>+ where <track> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>) | repeat(<count> | auto-fill | auto-fit, <track>+)";
+const LINE: &str = "auto | <integer> | span <integer>";
+
+/// Every property Sprig knows, supported or planned.
+pub const PROPERTIES: &[PropSpec] = &[
+    // Box.
+    p("display", "box", "none | block | flex | grid | inline"),
+    p("position", "box", "static | relative | absolute"),
+    p("inset", "box", "<length-auto>{1,4}"),
+    p("top", "box", LEN_AUTO),
+    p("right", "box", LEN_AUTO),
+    p("bottom", "box", LEN_AUTO),
+    p("left", "box", LEN_AUTO),
+    p("width", "box", SIZE),
+    p("height", "box", SIZE),
+    p("min-width", "box", SIZE),
+    p("min-height", "box", SIZE),
+    p("max-width", "box", MAX_SIZE),
+    p("max-height", "box", MAX_SIZE),
+    p("aspect-ratio", "box", "auto | <number> | <number> / <number>"),
+    p("box-sizing", "box", "content-box | border-box"),
+    p("overflow", "box", "[visible | hidden | clip | scroll | auto]{1,2}"),
+    p("overflow-x", "box", "visible | hidden | clip | scroll | auto"),
+    p("overflow-y", "box", "visible | hidden | clip | scroll | auto"),
+    // Spacing.
+    p("margin", "spacing", "<length-auto>{1,4}"),
+    p("margin-top", "spacing", LEN_AUTO),
+    p("margin-right", "spacing", LEN_AUTO),
+    p("margin-bottom", "spacing", LEN_AUTO),
+    p("margin-left", "spacing", LEN_AUTO),
+    p("padding", "spacing", "<length>{1,4}"),
+    p("padding-top", "spacing", LEN),
+    p("padding-right", "spacing", LEN),
+    p("padding-bottom", "spacing", LEN),
+    p("padding-left", "spacing", LEN),
+    p("gap", "spacing", "<row-gap> <column-gap>?"),
+    p("row-gap", "spacing", LEN),
+    p("column-gap", "spacing", LEN),
+    // Flex.
+    p(
+        "flex",
+        "flex",
+        "none | auto | initial | <grow> <shrink>? <basis>? | <basis>",
+    ),
+    p("flex-direction", "flex", "row | row-reverse | column | column-reverse"),
+    p("flex-wrap", "flex", "nowrap | wrap | wrap-reverse"),
+    p("flex-flow", "flex", "<flex-direction> || <flex-wrap>"),
+    p("flex-grow", "flex", "<number>"),
+    p("flex-shrink", "flex", "<number>"),
+    p("flex-basis", "flex", SIZE),
+    p("justify-content", "flex", CONTENT),
+    p("align-content", "flex", CONTENT),
+    p("align-items", "flex", ITEMS),
+    p(
+        "align-self",
+        "flex",
+        "auto | start | end | flex-start | flex-end | center | baseline | stretch",
+    ),
+    p("place-content", "flex", "<align-content> <justify-content>?"),
+    p("place-items", "flex", "<align-items> <justify-items>?"),
+    p("place-self", "flex", "<align-self> <justify-self>?"),
+    // Grid.
+    p("grid-template-columns", "grid", TRACKS),
+    p("grid-template-rows", "grid", TRACKS),
+    p("grid-column", "grid", "<line> [/ <line>]?"),
+    p("grid-row", "grid", "<line> [/ <line>]?"),
+    p("grid-column-start", "grid", LINE),
+    p("grid-column-end", "grid", LINE),
+    p("grid-row-start", "grid", LINE),
+    p("grid-row-end", "grid", LINE),
+    p("grid-auto-flow", "grid", "row | column | row dense | column dense"),
+    p("justify-items", "grid", ITEMS),
+    p(
+        "justify-self",
+        "grid",
+        "auto | start | end | center | baseline | stretch",
+    ),
+    // Paint.
+    p("background", "paint", "<color> | <gradient> [,? <color>]? | none"),
+    p("background-color", "paint", "<color>"),
+    p("background-image", "paint", "<gradient> | none"),
+    p("border", "paint", "<length> || <border-style> || <color>"),
+    p("border-top", "paint", "<length> || <border-style> || <color>"),
+    p("border-right", "paint", "<length> || <border-style> || <color>"),
+    p("border-bottom", "paint", "<length> || <border-style> || <color>"),
+    p("border-left", "paint", "<length> || <border-style> || <color>"),
+    p("border-width", "paint", "<length>{1,4}"),
+    p("border-style", "paint", "[none | solid | dashed]{1,4}"),
+    p("border-color", "paint", "<color>{1,4}"),
+    p("border-top-width", "paint", "<length>"),
+    p("border-right-width", "paint", "<length>"),
+    p("border-bottom-width", "paint", "<length>"),
+    p("border-left-width", "paint", "<length>"),
+    p("border-top-style", "paint", BORDER_STYLE),
+    p("border-right-style", "paint", BORDER_STYLE),
+    p("border-bottom-style", "paint", BORDER_STYLE),
+    p("border-left-style", "paint", BORDER_STYLE),
+    p("border-top-color", "paint", "<color>"),
+    p("border-right-color", "paint", "<color>"),
+    p("border-bottom-color", "paint", "<color>"),
+    p("border-left-color", "paint", "<color>"),
+    p("border-radius", "paint", "<length>{1,4}"),
+    p("border-top-left-radius", "paint", LEN),
+    p("border-top-right-radius", "paint", LEN),
+    p("border-bottom-right-radius", "paint", LEN),
+    p("border-bottom-left-radius", "paint", LEN),
+    p(
+        "box-shadow",
+        "paint",
+        "none | [inset? <x> <y> <blur>? <spread>? <color>?]#",
+    ),
+    p("opacity", "paint", "<number> | <percentage>"),
+    // Text.
+    inh("color", "text", "<color>"),
+    inh(
+        "font-family",
+        "text",
+        "[<family-name> | sans-serif | serif | monospace | system-ui]#",
+    ),
+    inh(
+        "font-size",
+        "text",
+        "<length> | <percentage> | xx-small | x-small | small | medium | large | x-large | xx-large | smaller | larger",
+    ),
+    inh(
+        "font-weight",
+        "text",
+        "normal | bold | bolder | lighter | <number 1-1000>",
+    ),
+    inh("font-style", "text", "normal | italic | oblique"),
+    inh("line-height", "text", "normal | <number> | <length> | <percentage>"),
+    inh("text-align", "text", "start | end | left | right | center"),
+    inh("white-space", "text", "normal | nowrap | pre | pre-wrap"),
+    // Interaction.
+    inh("visibility", "interaction", "visible | hidden"),
+    inh(
+        "cursor",
+        "interaction",
+        "auto | default | pointer | text | move | grab | not-allowed | ...",
+    ),
+    inh("pointer-events", "interaction", "auto | none"),
+    // Planned.
+    later("letter-spacing", "text", "normal | <length>", "M1"),
+    later("text-overflow", "text", "clip | ellipsis", "M1"),
+    later("text-decoration", "text", "none | underline | line-through", "M1"),
+    later("text-shadow", "text", "none | <x> <y> <blur>? <color>?", "M1"),
+    later(
+        "text-transform",
+        "text",
+        "none | uppercase | lowercase | capitalize",
+        "M1",
+    ),
+    later(
+        "font",
+        "text",
+        "<font-style>? <font-weight>? <font-size>[/<line-height>]? <font-family>",
+        "M1",
+    ),
+    later("outline", "paint", "<length> || <outline-style> || <color>", "M2"),
+    later("z-index", "box", "auto | <integer>", "M3"),
+    later(
+        "transform",
+        "motion",
+        "none | [translate() | scale() | rotate()]+",
+        "M3",
+    ),
+    later(
+        "transition",
+        "motion",
+        "[<property> <duration> <easing>? <delay>?]#",
+        "M3",
+    ),
+    later("user-select", "interaction", "auto | none | text", "M3"),
+];
+
+/// Properties Sprig deliberately leaves out, and what to use instead.
+const UNSUPPORTED: &[(&str, &str)] = &[
+    ("float", "use display: flex or grid"),
+    ("clear", "use display: flex or grid"),
+    ("vertical-align", "align with flex or grid (align-items) instead"),
+    ("filter", "filters need an offscreen pass per element; not in Sprig"),
+    (
+        "backdrop-filter",
+        "backdrop filters need an offscreen pass per element; not in Sprig",
+    ),
+    ("mask", "masks aren't supported; use border-radius and overflow: hidden"),
+    (
+        "clip-path",
+        "clip paths aren't supported; use border-radius and overflow: hidden",
+    ),
+    (
+        "animation",
+        "keyframe animations aren't supported; transitions are planned for M3",
+    ),
+    ("perspective", "3D transforms aren't supported"),
+    ("content", "pseudo-elements aren't supported; use a real element"),
+    (
+        "list-style",
+        "list markers aren't drawn; use a real element for the marker",
+    ),
+    (
+        "grid-template-areas",
+        "named grid areas aren't supported; place items with grid-column and grid-row",
+    ),
+    (
+        "grid-area",
+        "named grid areas aren't supported; use grid-column and grid-row",
+    ),
+    ("table-layout", "tables aren't supported; use display: grid"),
+];
+
+/// Why a declaration wasn't used.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeclError {
+    Unknown {
+        suggestion: Option<&'static str>,
+    },
+    Unsupported {
+        reason: &'static str,
+    },
+    Planned {
+        milestone: &'static str,
+    },
+    /// The value didn't parse; the property's syntax says what would.
+    Invalid {
+        syntax: &'static str,
+    },
+    /// A value Sprig understands but leaves out, with a reason.
+    UnsupportedValue {
+        reason: &'static str,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FontSizeValue {
+    Length(Length),
+    Px(f32),
+    Smaller,
+    Larger,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FontWeightValue {
+    Absolute(u16),
+    Bolder,
+    Lighter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineHeightValue {
+    Normal,
+    Number(f32),
+    Length(Length),
+}
+
+/// One longhand declaration, parsed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Decl {
+    Display(Display),
+    Position(Position),
+    Inset(usize, LengthAuto),
+    Width(Size),
+    Height(Size),
+    MinWidth(Size),
+    MinHeight(Size),
+    MaxWidth(Size),
+    MaxHeight(Size),
+    AspectRatio(Option<f32>),
+    BoxSizing(BoxSizing),
+    OverflowX(Overflow),
+    OverflowY(Overflow),
+    Margin(usize, LengthAuto),
+    Padding(usize, Length),
+    RowGap(Length),
+    ColumnGap(Length),
+    FlexDirection(FlexDirection),
+    FlexWrap(FlexWrap),
+    FlexGrow(f32),
+    FlexShrink(f32),
+    FlexBasis(Size),
+    JustifyContent(Option<ContentAlign>),
+    AlignContent(Option<ContentAlign>),
+    AlignItems(Option<ItemAlign>),
+    AlignSelf(Option<ItemAlign>),
+    JustifyItems(Option<ItemAlign>),
+    JustifySelf(Option<ItemAlign>),
+    GridTemplateColumns(Arc<[Track]>),
+    GridTemplateRows(Arc<[Track]>),
+    GridColumnStart(GridLine),
+    GridColumnEnd(GridLine),
+    GridRowStart(GridLine),
+    GridRowEnd(GridLine),
+    GridAutoFlow(GridAutoFlow),
+    BackgroundColor(ColorValue),
+    BackgroundImage(Option<Arc<Gradient>>),
+    BorderWidth(usize, Length),
+    BorderStyle(usize, BorderStyle),
+    BorderColor(usize, ColorValue),
+    BorderRadius(usize, Length),
+    BoxShadow(Arc<[Shadow]>),
+    Opacity(f32),
+    Color(ColorValue),
+    FontFamily(Arc<[Arc<str>]>),
+    FontSize(FontSizeValue),
+    FontWeight(FontWeightValue),
+    FontStyle(FontStyle),
+    LineHeight(LineHeightValue),
+    TextAlign(TextAlign),
+    WhiteSpace(WhiteSpace),
+    Visibility(Visibility),
+    Cursor(Arc<str>),
+    PointerEvents(PointerEvents),
+    /// `--name: value`.
+    Custom(Arc<str>, Arc<str>),
+    /// A declaration whose value uses `var()`: parsed once the custom properties are known.
+    Pending {
+        name: &'static str,
+        value: Arc<str>,
+    },
+}
+
+pub fn spec(name: &str) -> Option<&'static PropSpec> {
+    PROPERTIES.iter().find(|p| p.name == name)
+}
+
+/// Checks a property name: its spec, or why it can't be used.
+pub fn lookup(name: &str) -> Result<&'static PropSpec, DeclError> {
+    if let Some(s) = spec(name) {
+        return match s.status {
+            Status::Supported => Ok(s),
+            Status::Planned(m) => Err(DeclError::Planned { milestone: m }),
+        };
+    }
+    if let Some((_, reason)) = UNSUPPORTED
+        .iter()
+        .find(|(n, _)| *n == name || name.starts_with(&format!("{n}-")))
+    {
+        return Err(DeclError::Unsupported { reason });
+    }
+    if name.starts_with('-') {
+        return Err(DeclError::Unsupported {
+            reason: "vendor-prefixed properties aren't needed; use the unprefixed name",
+        });
+    }
+    if name.starts_with("animation") || name.starts_with("transition") || name.starts_with("transform") {
+        return Err(DeclError::Planned { milestone: "M3" });
+    }
+    if name.starts_with("background-") {
+        return Err(DeclError::Planned { milestone: "M1" });
+    }
+    Err(DeclError::Unknown {
+        suggestion: sprig_dom::diag::suggest(name, PROPERTIES.iter().map(|p| p.name)),
+    })
+}
+
+/// Parses `name: value` into longhand declarations. The name is lowercase; the value has no `var()` (see
+/// [`Decl::Pending`]).
+pub fn parse(name: &str, toks: &[Token<'_>]) -> Result<Vec<Decl>, DeclError> {
+    let spec = lookup(name)?;
+    let invalid = || DeclError::Invalid { syntax: spec.syntax };
+    let mut i = Input::new(toks);
+    let mut out = Vec::new();
+    parse_into(name, &mut i, &mut out).map_err(|e| e.unwrap_or_else(invalid))?;
+    if !i.at_end() {
+        return Err(invalid());
+    }
+    Ok(out)
+}
+
+/// `Err(None)` for "invalid value"; `Err(Some(..))` for a more specific reason.
+fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<(), Option<DeclError>> {
+    macro_rules! kw {
+        ($($s:literal => $v:expr),+ $(,)?) => {{
+            match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+                $(Some($s) => $v,)+
+                _ => return Err(None),
+            }
+        }};
+    }
+    let push = |out: &mut Vec<Decl>, d: Decl| out.push(d);
+    match name {
+        "display" => {
+            let d = match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("none") => Display::None,
+                Some("block") => Display::Block,
+                Some("flex") => Display::Flex,
+                Some("grid") => Display::Grid,
+                Some("inline") => Display::Inline,
+                Some("inline-block" | "inline-flex" | "inline-grid") => {
+                    return Err(Some(DeclError::UnsupportedValue {
+                        reason: "inline boxes aren't supported; put the element in a flex row (display: flex on the parent) or give it width: fit-content",
+                    }));
+                }
+                Some("contents" | "table" | "table-row" | "table-cell" | "list-item" | "flow-root") => {
+                    return Err(Some(DeclError::UnsupportedValue {
+                        reason: "Sprig supports display: none | block | flex | grid | inline",
+                    }));
+                }
+                _ => return Err(None),
+            };
+            push(out, Decl::Display(d));
+        }
+        "position" => {
+            let v = kw!("static" => Position::Relative, "relative" => Position::Relative, "absolute" => Position::Absolute,
+                "fixed" => return Err(Some(DeclError::UnsupportedValue { reason: "use position: absolute on a child of the root" })),
+                "sticky" => return Err(Some(DeclError::UnsupportedValue { reason: "sticky positioning isn't supported" })));
+            push(out, Decl::Position(v));
+        }
+        "inset" => four(i, Input::length_auto)?
+            .into_iter()
+            .enumerate()
+            .for_each(|(s, v)| out.push(Decl::Inset(s, v))),
+        "top" | "right" | "bottom" | "left" => push(out, Decl::Inset(side(name), i.length_auto().ok_or(None)?)),
+        "width" => push(out, Decl::Width(i.size(false).ok_or(None)?)),
+        "height" => push(out, Decl::Height(i.size(false).ok_or(None)?)),
+        "min-width" => push(out, Decl::MinWidth(i.size(false).ok_or(None)?)),
+        "min-height" => push(out, Decl::MinHeight(i.size(false).ok_or(None)?)),
+        "max-width" => push(out, Decl::MaxWidth(i.size(true).ok_or(None)?)),
+        "max-height" => push(out, Decl::MaxHeight(i.size(true).ok_or(None)?)),
+        "aspect-ratio" => {
+            let v = if i.eat_ident("auto") {
+                None
+            } else {
+                let a = i.number().ok_or(None)?;
+                let b = if i.eat(Tok::Delim('/')) {
+                    i.number().ok_or(None)?
+                } else {
+                    1.0
+                };
+                if a <= 0.0 || b <= 0.0 {
+                    return Err(None);
+                }
+                Some(a / b)
+            };
+            push(out, Decl::AspectRatio(v));
+        }
+        "box-sizing" => push(
+            out,
+            Decl::BoxSizing(kw!("content-box" => BoxSizing::ContentBox, "border-box" => BoxSizing::BorderBox)),
+        ),
+        "overflow" | "overflow-x" | "overflow-y" => {
+            let x = overflow(i)?;
+            let y = if name == "overflow" && !i.at_end() {
+                overflow(i)?
+            } else {
+                x
+            };
+            match name {
+                "overflow-x" => push(out, Decl::OverflowX(x)),
+                "overflow-y" => push(out, Decl::OverflowY(x)),
+                _ => {
+                    push(out, Decl::OverflowX(x));
+                    push(out, Decl::OverflowY(y));
+                }
+            }
+        }
+        "margin" => four(i, Input::length_auto)?
+            .into_iter()
+            .enumerate()
+            .for_each(|(s, v)| out.push(Decl::Margin(s, v))),
+        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+            push(out, Decl::Margin(side(&name[7..]), i.length_auto().ok_or(None)?))
+        }
+        "padding" => four(i, non_negative)?
+            .into_iter()
+            .enumerate()
+            .for_each(|(s, v)| out.push(Decl::Padding(s, v))),
+        "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+            push(out, Decl::Padding(side(&name[8..]), non_negative(i).ok_or(None)?))
+        }
+        "gap" => {
+            let row = non_negative(i).ok_or(None)?;
+            let col = if i.at_end() { row } else { non_negative(i).ok_or(None)? };
+            push(out, Decl::RowGap(row));
+            push(out, Decl::ColumnGap(col));
+        }
+        "row-gap" => push(out, Decl::RowGap(non_negative(i).ok_or(None)?)),
+        "column-gap" => push(out, Decl::ColumnGap(non_negative(i).ok_or(None)?)),
+        "flex" => {
+            let (g, s, b) = if i.eat_ident("none") {
+                (0.0, 0.0, Size::Auto)
+            } else if i.eat_ident("auto") {
+                (1.0, 1.0, Size::Auto)
+            } else if i.eat_ident("initial") {
+                (0.0, 1.0, Size::Auto)
+            } else if let Some(g) = i.number() {
+                let s = i.number().unwrap_or(1.0);
+                let b = if i.at_end() {
+                    Size::Length(Length::Percent(0.0))
+                } else {
+                    i.size(false).ok_or(None)?
+                };
+                (g, s, b)
+            } else {
+                (1.0, 1.0, i.size(false).ok_or(None)?)
+            };
+            push(out, Decl::FlexGrow(g));
+            push(out, Decl::FlexShrink(s));
+            push(out, Decl::FlexBasis(b));
+        }
+        "flex-direction" => push(out, Decl::FlexDirection(flex_direction(i)?)),
+        "flex-wrap" => push(out, Decl::FlexWrap(flex_wrap(i)?)),
+        "flex-flow" => {
+            while !i.at_end() {
+                if let Some(Tok::Ident(s)) = i.peek() {
+                    if s.contains("wrap") {
+                        push(out, Decl::FlexWrap(flex_wrap(i)?));
+                    } else {
+                        push(out, Decl::FlexDirection(flex_direction(i)?));
+                    }
+                } else {
+                    return Err(None);
+                }
+            }
+        }
+        "flex-grow" => push(out, Decl::FlexGrow(i.number().filter(|v| *v >= 0.0).ok_or(None)?)),
+        "flex-shrink" => push(out, Decl::FlexShrink(i.number().filter(|v| *v >= 0.0).ok_or(None)?)),
+        "flex-basis" => push(out, Decl::FlexBasis(i.size(false).ok_or(None)?)),
+        "justify-content" => push(out, Decl::JustifyContent(content_align(i)?)),
+        "align-content" => push(out, Decl::AlignContent(content_align(i)?)),
+        "align-items" => push(out, Decl::AlignItems(item_align(i)?)),
+        "align-self" => push(
+            out,
+            Decl::AlignSelf(if i.eat_ident("auto") { None } else { item_align(i)? }),
+        ),
+        "justify-items" => push(out, Decl::JustifyItems(item_align(i)?)),
+        "justify-self" => push(
+            out,
+            Decl::JustifySelf(if i.eat_ident("auto") { None } else { item_align(i)? }),
+        ),
+        "place-content" => {
+            let a = content_align(i)?;
+            let j = if i.at_end() { a } else { content_align(i)? };
+            push(out, Decl::AlignContent(a));
+            push(out, Decl::JustifyContent(j));
+        }
+        "place-items" => {
+            let a = item_align(i)?;
+            let j = if i.at_end() { a } else { item_align(i)? };
+            push(out, Decl::AlignItems(a));
+            push(out, Decl::JustifyItems(j));
+        }
+        "place-self" => {
+            let a = if i.eat_ident("auto") { None } else { item_align(i)? };
+            let j = if i.at_end() {
+                a
+            } else if i.eat_ident("auto") {
+                None
+            } else {
+                item_align(i)?
+            };
+            push(out, Decl::AlignSelf(a));
+            push(out, Decl::JustifySelf(j));
+        }
+        "grid-template-columns" => push(out, Decl::GridTemplateColumns(track_list(i).ok_or(None)?.into())),
+        "grid-template-rows" => push(out, Decl::GridTemplateRows(track_list(i).ok_or(None)?.into())),
+        "grid-column" | "grid-row" => {
+            let start = grid_line(i).ok_or(None)?;
+            let end = if i.eat(Tok::Delim('/')) {
+                grid_line(i).ok_or(None)?
+            } else {
+                GridLine::Auto
+            };
+            if name == "grid-column" {
+                push(out, Decl::GridColumnStart(start));
+                push(out, Decl::GridColumnEnd(end));
+            } else {
+                push(out, Decl::GridRowStart(start));
+                push(out, Decl::GridRowEnd(end));
+            }
+        }
+        "grid-column-start" => push(out, Decl::GridColumnStart(grid_line(i).ok_or(None)?)),
+        "grid-column-end" => push(out, Decl::GridColumnEnd(grid_line(i).ok_or(None)?)),
+        "grid-row-start" => push(out, Decl::GridRowStart(grid_line(i).ok_or(None)?)),
+        "grid-row-end" => push(out, Decl::GridRowEnd(grid_line(i).ok_or(None)?)),
+        "grid-auto-flow" => {
+            let col = match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("row") => false,
+                Some("column") => true,
+                Some("dense") => false,
+                _ => return Err(None),
+            };
+            let dense = i.eat_ident("dense");
+            push(
+                out,
+                Decl::GridAutoFlow(match (col, dense) {
+                    (false, false) => GridAutoFlow::Row,
+                    (true, false) => GridAutoFlow::Column,
+                    (false, true) => GridAutoFlow::RowDense,
+                    (true, true) => GridAutoFlow::ColumnDense,
+                }),
+            );
+        }
+        "background" | "background-image" | "background-color" => {
+            if i.eat_ident("none") {
+                if name != "background-color" {
+                    push(out, Decl::BackgroundImage(None));
+                }
+                if name == "background" {
+                    push(out, Decl::BackgroundColor(ColorValue::Color(Color::TRANSPARENT)));
+                }
+                return Ok(());
+            }
+            if name != "background-color"
+                && let Some(Tok::Function(f)) = i.peek()
+            {
+                let lower = f.to_ascii_lowercase();
+                if lower.ends_with("gradient") {
+                    if lower.starts_with("repeating-") || lower.starts_with("conic") {
+                        return Err(Some(DeclError::UnsupportedValue {
+                            reason: "Sprig supports linear-gradient() and radial-gradient()",
+                        }));
+                    }
+                    i.next();
+                    let g = gradient(f, &mut i.args().ok_or(None)?).ok_or(None)?;
+                    push(out, Decl::BackgroundImage(Some(Arc::new(g))));
+                    if name == "background" {
+                        // One image layer, then an optional color: `<gradient>, <color>` or `<gradient> <color>`.
+                        let comma = i.eat(Tok::Comma);
+                        if let Some(Tok::Function(f)) = i.peek()
+                            && f.to_ascii_lowercase().ends_with("gradient")
+                        {
+                            return Err(Some(DeclError::UnsupportedValue {
+                                reason: "Sprig paints one background image layer (plus a color)",
+                            }));
+                        }
+                        let color = if comma || !i.at_end() {
+                            i.color().ok_or(None)?
+                        } else {
+                            ColorValue::Color(Color::TRANSPARENT)
+                        };
+                        push(out, Decl::BackgroundColor(color));
+                    }
+                    return Ok(());
+                }
+                if lower == "url" {
+                    return Err(Some(DeclError::Planned { milestone: "M1" }));
+                }
+            }
+            if name == "background-image" {
+                return Err(None);
+            }
+            let c = i.color().ok_or(None)?;
+            if name == "background" {
+                push(out, Decl::BackgroundImage(None));
+            }
+            push(out, Decl::BackgroundColor(c));
+        }
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            let mut width = None;
+            let mut style = None;
+            let mut color = None;
+            while !i.at_end() {
+                if let Some(l) = i.length_no_percent() {
+                    width = Some(l);
+                } else if let Some(s) = border_style_opt(i)? {
+                    style = Some(s);
+                } else if let Some(c) = i.color() {
+                    color = Some(c);
+                } else {
+                    return Err(None);
+                }
+            }
+            let sides: &[usize] = if name == "border" {
+                &[0, 1, 2, 3]
+            } else {
+                &[side(&name[7..])]
+            };
+            for &s in sides {
+                push(out, Decl::BorderWidth(s, width.unwrap_or(Length::Px(3.0))));
+                push(out, Decl::BorderStyle(s, style.unwrap_or(BorderStyle::None)));
+                push(out, Decl::BorderColor(s, color.unwrap_or(ColorValue::CurrentColor)));
+            }
+        }
+        "border-width" => four(i, Input::length_no_percent)?
+            .into_iter()
+            .enumerate()
+            .for_each(|(s, v)| out.push(Decl::BorderWidth(s, v))),
+        "border-style" => four(i, |i| border_style_opt(i).ok().flatten())?
+            .into_iter()
+            .enumerate()
+            .for_each(|(s, v)| out.push(Decl::BorderStyle(s, v))),
+        "border-color" => four(i, Input::color)?
+            .into_iter()
+            .enumerate()
+            .for_each(|(s, v)| out.push(Decl::BorderColor(s, v))),
+        "border-radius" => {
+            let v = four(i, non_negative)?;
+            if i.eat(Tok::Delim('/')) {
+                return Err(Some(DeclError::UnsupportedValue {
+                    reason: "elliptical corners (`/`) aren't supported; give one radius per corner",
+                }));
+            }
+            // border-radius goes clockwise from top-left, like the sides from top.
+            v.into_iter()
+                .enumerate()
+                .for_each(|(c, l)| out.push(Decl::BorderRadius(c, l)));
+        }
+        _ if name.starts_with("border-") && name.ends_with("-radius") => {
+            let corner = match &name[7..name.len() - 7] {
+                "top-left" => 0,
+                "top-right" => 1,
+                "bottom-right" => 2,
+                "bottom-left" => 3,
+                _ => return Err(None),
+            };
+            push(out, Decl::BorderRadius(corner, non_negative(i).ok_or(None)?));
+        }
+        _ if name.starts_with("border-") => {
+            let rest = &name[7..];
+            let (s, what) = rest.split_once('-').ok_or(None)?;
+            let s = side(s);
+            match what {
+                "width" => push(out, Decl::BorderWidth(s, i.length_no_percent().ok_or(None)?)),
+                "style" => push(out, Decl::BorderStyle(s, border_style_opt(i)?.ok_or(None)?)),
+                "color" => push(out, Decl::BorderColor(s, i.color().ok_or(None)?)),
+                _ => return Err(None),
+            }
+        }
+        "box-shadow" => push(out, Decl::BoxShadow(shadows(i).ok_or(None)?)),
+        "opacity" => {
+            let v = match i.next() {
+                Some(Tok::Number(v)) => v,
+                Some(Tok::Percentage(p)) => p / 100.0,
+                _ => return Err(None),
+            };
+            push(out, Decl::Opacity(v.clamp(0.0, 1.0)));
+        }
+        "color" => push(out, Decl::Color(i.color().ok_or(None)?)),
+        "font-family" => {
+            let mut families: Vec<Arc<str>> = Vec::new();
+            while !i.at_end() {
+                let mut part = i.until_comma();
+                let name = match part.peek() {
+                    Some(Tok::Str(s)) => {
+                        part.next();
+                        s.to_string()
+                    }
+                    _ => {
+                        let mut words = Vec::new();
+                        while let Some(w) = part.ident() {
+                            words.push(w);
+                        }
+                        words.join(" ")
+                    }
+                };
+                if name.is_empty() || !part.at_end() {
+                    return Err(None);
+                }
+                families.push(name.into());
+            }
+            push(out, Decl::FontFamily(families.into()));
+        }
+        "font-size" => {
+            let v = if let Some(l) = non_negative(i) {
+                FontSizeValue::Length(l)
+            } else {
+                kw!("xx-small" => FontSizeValue::Px(9.0), "x-small" => FontSizeValue::Px(10.0), "small" => FontSizeValue::Px(13.0),
+                    "medium" => FontSizeValue::Px(16.0), "large" => FontSizeValue::Px(18.0), "x-large" => FontSizeValue::Px(24.0),
+                    "xx-large" => FontSizeValue::Px(32.0), "xxx-large" => FontSizeValue::Px(48.0),
+                    "smaller" => FontSizeValue::Smaller, "larger" => FontSizeValue::Larger)
+            };
+            push(out, Decl::FontSize(v));
+        }
+        "font-weight" => {
+            let v = if let Some(n) = i.number() {
+                if !(1.0..=1000.0).contains(&n) {
+                    return Err(None);
+                }
+                FontWeightValue::Absolute(n as u16)
+            } else {
+                kw!("normal" => FontWeightValue::Absolute(400), "bold" => FontWeightValue::Absolute(700),
+                    "bolder" => FontWeightValue::Bolder, "lighter" => FontWeightValue::Lighter)
+            };
+            push(out, Decl::FontWeight(v));
+        }
+        "font-style" => push(
+            out,
+            Decl::FontStyle(
+                kw!("normal" => FontStyle::Normal, "italic" => FontStyle::Italic, "oblique" => FontStyle::Italic),
+            ),
+        ),
+        "line-height" => {
+            let v = if i.eat_ident("normal") {
+                LineHeightValue::Normal
+            } else if let Some(n) = i.number() {
+                LineHeightValue::Number(n.max(0.0))
+            } else {
+                LineHeightValue::Length(non_negative(i).ok_or(None)?)
+            };
+            push(out, Decl::LineHeight(v));
+        }
+        "text-align" => push(
+            out,
+            Decl::TextAlign(
+                kw!("start" => TextAlign::Start, "end" => TextAlign::End, "left" => TextAlign::Left,
+            "right" => TextAlign::Right, "center" => TextAlign::Center,
+            "justify" => return Err(Some(DeclError::Planned { milestone: "M1" }))),
+            ),
+        ),
+        "white-space" => push(
+            out,
+            Decl::WhiteSpace(kw!("normal" => WhiteSpace::Normal, "nowrap" => WhiteSpace::NoWrap,
+            "pre" => WhiteSpace::Pre, "pre-wrap" => WhiteSpace::PreWrap, "pre-line" => WhiteSpace::PreWrap,
+            "break-spaces" => WhiteSpace::PreWrap)),
+        ),
+        "visibility" => push(
+            out,
+            Decl::Visibility(
+                kw!("visible" => Visibility::Visible, "hidden" => Visibility::Hidden, "collapse" => Visibility::Hidden),
+            ),
+        ),
+        "cursor" => push(out, Decl::Cursor(i.ident().ok_or(None)?.to_ascii_lowercase().into())),
+        "pointer-events" => push(
+            out,
+            Decl::PointerEvents(kw!("auto" => PointerEvents::Auto, "none" => PointerEvents::None)),
+        ),
+        _ => return Err(None),
+    }
+    Ok(())
+}
+
+fn side(name: &str) -> usize {
+    match name {
+        "top" => 0,
+        "right" => 1,
+        "bottom" => 2,
+        _ => 3,
+    }
+}
+
+/// One to four values expanded to top, right, bottom, left.
+fn four<'t, 'a, T: Copy>(
+    i: &mut Input<'t, 'a>,
+    mut one: impl FnMut(&mut Input<'t, 'a>) -> Option<T>,
+) -> Result<[T; 4], Option<DeclError>> {
+    let mut v = Vec::with_capacity(4);
+    while v.len() < 4 && !i.at_end() {
+        v.push(one(i).ok_or(None)?);
+    }
+    Ok(match v[..] {
+        [a] => [a, a, a, a],
+        [a, b] => [a, b, a, b],
+        [a, b, c] => [a, b, c, b],
+        [a, b, c, d] => [a, b, c, d],
+        _ => return Err(None),
+    })
+}
+
+fn non_negative(i: &mut Input<'_, '_>) -> Option<Length> {
+    let l = i.length()?;
+    let v = match l {
+        Length::Px(v) | Length::Percent(v) | Length::Em(v) | Length::Rem(v) | Length::Vw(v) | Length::Vh(v) => v,
+    };
+    (v >= 0.0).then_some(l)
+}
+
+fn overflow(i: &mut Input<'_, '_>) -> Result<Overflow, Option<DeclError>> {
+    match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("visible") => Ok(Overflow::Visible),
+        Some("hidden" | "clip") => Ok(Overflow::Hidden),
+        Some("scroll" | "auto") => Ok(Overflow::Scroll),
+        _ => Err(None),
+    }
+}
+
+fn flex_direction(i: &mut Input<'_, '_>) -> Result<FlexDirection, Option<DeclError>> {
+    match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("row") => Ok(FlexDirection::Row),
+        Some("row-reverse") => Ok(FlexDirection::RowReverse),
+        Some("column") => Ok(FlexDirection::Column),
+        Some("column-reverse") => Ok(FlexDirection::ColumnReverse),
+        _ => Err(None),
+    }
+}
+
+fn flex_wrap(i: &mut Input<'_, '_>) -> Result<FlexWrap, Option<DeclError>> {
+    match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("nowrap") => Ok(FlexWrap::NoWrap),
+        Some("wrap") => Ok(FlexWrap::Wrap),
+        Some("wrap-reverse") => Ok(FlexWrap::WrapReverse),
+        _ => Err(None),
+    }
+}
+
+fn content_align(i: &mut Input<'_, '_>) -> Result<Option<ContentAlign>, Option<DeclError>> {
+    Ok(Some(match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("normal") => return Ok(None),
+        Some("start" | "left") => ContentAlign::Start,
+        Some("end" | "right") => ContentAlign::End,
+        Some("flex-start") => ContentAlign::FlexStart,
+        Some("flex-end") => ContentAlign::FlexEnd,
+        Some("center") => ContentAlign::Center,
+        Some("stretch") => ContentAlign::Stretch,
+        Some("space-between") => ContentAlign::SpaceBetween,
+        Some("space-around") => ContentAlign::SpaceAround,
+        Some("space-evenly") => ContentAlign::SpaceEvenly,
+        _ => return Err(None),
+    }))
+}
+
+fn item_align(i: &mut Input<'_, '_>) -> Result<Option<ItemAlign>, Option<DeclError>> {
+    Ok(Some(match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("normal") => return Ok(None),
+        Some("start" | "self-start" | "left") => ItemAlign::Start,
+        Some("end" | "self-end" | "right") => ItemAlign::End,
+        Some("flex-start") => ItemAlign::FlexStart,
+        Some("flex-end") => ItemAlign::FlexEnd,
+        Some("center") => ItemAlign::Center,
+        Some("baseline") => ItemAlign::Baseline,
+        Some("stretch") => ItemAlign::Stretch,
+        _ => return Err(None),
+    }))
+}
+
+/// A border style keyword if one is next; dotted, double and the 3D styles are refused with a reason.
+fn border_style_opt(i: &mut Input<'_, '_>) -> Result<Option<BorderStyle>, Option<DeclError>> {
+    let Some(Tok::Ident(s)) = i.peek() else { return Ok(None) };
+    let v = match s.to_ascii_lowercase().as_str() {
+        "none" | "hidden" => BorderStyle::None,
+        "solid" => BorderStyle::Solid,
+        "dashed" => BorderStyle::Dashed,
+        "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" => {
+            return Err(Some(DeclError::UnsupportedValue {
+                reason: "Sprig's border styles are none, solid and dashed",
+            }));
+        }
+        _ => return Ok(None),
+    };
+    i.next();
+    Ok(Some(v))
+}
+
+/// Whether a declaration resolves before the others: font size (other lengths' `em` depends on it) and custom
+/// properties.
+pub fn is_early(d: &Decl) -> bool {
+    matches!(d, Decl::FontSize(_) | Decl::Custom(..))
+}
+
+/// Applies a declaration to `s`, whose parent's computed style is `parent`.
+pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_size: f32, viewport: (f32, f32)) {
+    match d {
+        Decl::Display(v) => s.display = *v,
+        Decl::Position(v) => s.position = *v,
+        Decl::Inset(i, v) => s.inset[*i] = *v,
+        Decl::Width(v) => s.width = *v,
+        Decl::Height(v) => s.height = *v,
+        Decl::MinWidth(v) => s.min_width = *v,
+        Decl::MinHeight(v) => s.min_height = *v,
+        Decl::MaxWidth(v) => s.max_width = *v,
+        Decl::MaxHeight(v) => s.max_height = *v,
+        Decl::AspectRatio(v) => s.aspect_ratio = *v,
+        Decl::BoxSizing(v) => s.box_sizing = *v,
+        Decl::OverflowX(v) => s.overflow_x = *v,
+        Decl::OverflowY(v) => s.overflow_y = *v,
+        Decl::Margin(i, v) => s.margin[*i] = *v,
+        Decl::Padding(i, v) => s.padding[*i] = *v,
+        Decl::RowGap(v) => s.row_gap = *v,
+        Decl::ColumnGap(v) => s.column_gap = *v,
+        Decl::FlexDirection(v) => s.flex_direction = *v,
+        Decl::FlexWrap(v) => s.flex_wrap = *v,
+        Decl::FlexGrow(v) => s.flex_grow = *v,
+        Decl::FlexShrink(v) => s.flex_shrink = *v,
+        Decl::FlexBasis(v) => s.flex_basis = *v,
+        Decl::JustifyContent(v) => s.justify_content = *v,
+        Decl::AlignContent(v) => s.align_content = *v,
+        Decl::AlignItems(v) => s.align_items = *v,
+        Decl::AlignSelf(v) => s.align_self = *v,
+        Decl::JustifyItems(v) => s.justify_items = *v,
+        Decl::JustifySelf(v) => s.justify_self = *v,
+        Decl::GridTemplateColumns(v) => s.grid_template_columns = v.clone(),
+        Decl::GridTemplateRows(v) => s.grid_template_rows = v.clone(),
+        Decl::GridColumnStart(v) => s.grid_column.0 = *v,
+        Decl::GridColumnEnd(v) => s.grid_column.1 = *v,
+        Decl::GridRowStart(v) => s.grid_row.0 = *v,
+        Decl::GridRowEnd(v) => s.grid_row.1 = *v,
+        Decl::GridAutoFlow(v) => s.grid_auto_flow = *v,
+        Decl::BackgroundColor(v) => s.background_color = *v,
+        Decl::BackgroundImage(v) => s.background_image = v.clone(),
+        Decl::BorderWidth(i, v) => s.border_width[*i] = *v,
+        Decl::BorderStyle(i, v) => s.border_style[*i] = *v,
+        Decl::BorderColor(i, v) => s.border_color[*i] = *v,
+        Decl::BorderRadius(i, v) => s.border_radius[*i] = *v,
+        Decl::BoxShadow(v) => s.box_shadow = v.clone(),
+        Decl::Opacity(v) => s.opacity = *v,
+        Decl::Color(v) => s.color = v.resolve(parent.color),
+        Decl::FontFamily(v) => s.font_family = v.clone(),
+        Decl::FontSize(v) => {
+            let base = parent.font_size;
+            s.font_size = match *v {
+                FontSizeValue::Px(px) => px,
+                FontSizeValue::Smaller => base / 1.2,
+                FontSizeValue::Larger => base * 1.2,
+                FontSizeValue::Length(l) => {
+                    // `em` and percentages are of the parent's font size here.
+                    let ctx = LengthCtx {
+                        font_size: base,
+                        root_font_size,
+                        viewport,
+                    };
+                    l.resolve(base, &ctx)
+                }
+            }
+        }
+        Decl::FontWeight(v) => {
+            let w = parent.font_weight;
+            s.font_weight = match *v {
+                FontWeightValue::Absolute(n) => n,
+                FontWeightValue::Bolder if w < 350 => 400,
+                FontWeightValue::Bolder if w < 550 => 700,
+                FontWeightValue::Bolder => 900,
+                FontWeightValue::Lighter if w < 550 => 100,
+                FontWeightValue::Lighter if w < 750 => 400,
+                FontWeightValue::Lighter => 700,
+            }
+        }
+        Decl::FontStyle(v) => s.font_style = *v,
+        Decl::LineHeight(v) => {
+            s.line_height = match *v {
+                LineHeightValue::Normal => LineHeight::Normal,
+                LineHeightValue::Number(n) => LineHeight::Number(n),
+                LineHeightValue::Length(Length::Percent(p)) => LineHeight::Px(p * s.font_size / 100.0),
+                LineHeightValue::Length(l) => {
+                    LineHeight::Px(l.to_px(&s.length_ctx(root_font_size, viewport)).unwrap_or(0.0))
+                }
+            }
+        }
+        Decl::TextAlign(v) => s.text_align = *v,
+        Decl::WhiteSpace(v) => s.white_space = *v,
+        Decl::Visibility(v) => s.visibility = *v,
+        Decl::Cursor(v) => s.cursor = v.clone(),
+        Decl::PointerEvents(v) => s.pointer_events = *v,
+        Decl::Custom(..) | Decl::Pending { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::token::tokenize;
+
+    fn parse_str(name: &str, value: &str) -> Result<Vec<Decl>, DeclError> {
+        parse(name, &tokenize(value))
+    }
+
+    #[test]
+    fn table_names_are_unique_and_lowercase() {
+        let mut names: Vec<_> = PROPERTIES.iter().map(|p| p.name).collect();
+        assert!(
+            names
+                .iter()
+                .all(|n| n.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
+        );
+        names.sort();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(n, names.len());
+    }
+
+    #[test]
+    fn every_supported_property_parses_something() {
+        let samples: &[(&str, &str)] = &[
+            ("inset", "0"),
+            ("aspect-ratio", "16 / 9"),
+            ("flex-flow", "column wrap"),
+            ("grid-auto-flow", "row dense"),
+            ("border-style", "solid"),
+            ("border-color", "red"),
+            ("border-width", "1px"),
+            ("font-family", "\"Inter\", sans-serif"),
+            ("cursor", "pointer"),
+            ("background", "red"),
+            ("box-shadow", "none"),
+            ("position", "absolute"),
+            ("box-sizing", "border-box"),
+            ("overflow", "hidden"),
+            ("overflow-x", "hidden"),
+            ("overflow-y", "hidden"),
+            ("flex-direction", "column"),
+            ("flex-wrap", "wrap"),
+            ("font-style", "italic"),
+            ("white-space", "nowrap"),
+            ("visibility", "hidden"),
+        ];
+        for p in PROPERTIES.iter().filter(|p| p.status == Status::Supported) {
+            let value = samples.iter().find(|(n, _)| *n == p.name).map(|(_, v)| *v);
+            let candidates: Vec<&str> = match value {
+                Some(v) => vec![v],
+                None => vec![
+                    "0",
+                    "1",
+                    "auto",
+                    "red",
+                    "none",
+                    "normal",
+                    "1 / 3",
+                    "solid",
+                    "1px solid red",
+                    "center",
+                ],
+            };
+            assert!(
+                candidates.iter().any(|v| parse_str(p.name, v).is_ok()),
+                "{} accepts none of {candidates:?}",
+                p.name
+            );
+        }
+    }
+
+    #[test]
+    fn shorthands_expand() {
+        let d = parse_str("margin", "1px auto").unwrap();
+        assert_eq!(d[1], Decl::Margin(1, LengthAuto::Auto));
+        assert_eq!(d[2], Decl::Margin(2, LengthAuto::Length(Length::Px(1.0))));
+        let d = parse_str("border", "2px dashed #000").unwrap();
+        assert_eq!(d.len(), 12);
+        let d = parse_str("flex", "1").unwrap();
+        assert_eq!(
+            d,
+            [
+                Decl::FlexGrow(1.0),
+                Decl::FlexShrink(1.0),
+                Decl::FlexBasis(Size::Length(Length::Percent(0.0)))
+            ]
+        );
+        assert_eq!(
+            parse_str("border-top-left-radius", "4px").unwrap(),
+            [Decl::BorderRadius(0, Length::Px(4.0))]
+        );
+        assert_eq!(parse_str("border-left-color", "red").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn background_takes_one_image_layer_and_a_color() {
+        let red = Decl::BackgroundColor(ColorValue::Color(Color::from_hex(0xff0000)));
+        for v in ["linear-gradient(red, blue), red", "linear-gradient(red, blue) red"] {
+            let d = parse_str("background", v).unwrap();
+            assert!(matches!(d[0], Decl::BackgroundImage(Some(_))), "{v}");
+            assert_eq!(d[1], red, "{v}");
+        }
+        let d = parse_str("background", "linear-gradient(red, blue)").unwrap();
+        assert_eq!(d[1], Decl::BackgroundColor(ColorValue::Color(Color::TRANSPARENT)));
+        assert!(matches!(
+            parse_str("background", "linear-gradient(red, blue), linear-gradient(red, blue)"),
+            Err(DeclError::UnsupportedValue { .. })
+        ));
+    }
+
+    #[test]
+    fn explains_what_it_refuses() {
+        assert_eq!(
+            parse_str("colr", "red"),
+            Err(DeclError::Unknown {
+                suggestion: Some("color")
+            })
+        );
+        assert!(matches!(parse_str("float", "left"), Err(DeclError::Unsupported { .. })));
+        assert_eq!(
+            parse_str("transform", "none"),
+            Err(DeclError::Planned { milestone: "M3" })
+        );
+        assert!(matches!(
+            parse_str("display", "inline-block"),
+            Err(DeclError::UnsupportedValue { .. })
+        ));
+        assert!(matches!(parse_str("width", "red"), Err(DeclError::Invalid { .. })));
+        assert!(matches!(parse_str("padding", "-1px"), Err(DeclError::Invalid { .. })));
+        assert!(matches!(
+            parse_str("-webkit-box-flex", "1"),
+            Err(DeclError::Unsupported { .. })
+        ));
+    }
+}

@@ -1,0 +1,499 @@
+//! The node arena: nodes live in slots addressed by generational ids, linked as a tree.
+//!
+//! An id stays valid until its node is removed; after that it resolves to nothing, even when the slot is reused, so a
+//! host, a script or a live-reload diff can hold ids without dangling. The tree carries a dirty mask per node, which
+//! the pipeline stages read and clear.
+
+use crate::atom::Atom;
+use crate::diag::Span;
+
+/// A node's address in a [`Tree`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId {
+    index: u32,
+    generation: u32,
+}
+
+impl NodeId {
+    /// Index of the node's slot: dense, so per-node side tables can be vectors.
+    pub fn index(self) -> usize {
+        self.index as usize
+    }
+}
+
+/// Which stages a change invalidated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Dirty(u8);
+
+impl Dirty {
+    pub const NONE: Dirty = Dirty(0);
+    /// Selectors may match differently, or declarations changed.
+    pub const STYLE: Dirty = Dirty(1);
+    /// Geometry may have changed.
+    pub const LAYOUT: Dirty = Dirty(2);
+    /// Pixels may have changed.
+    pub const PAINT: Dirty = Dirty(4);
+    pub const ALL: Dirty = Dirty(7);
+
+    pub fn contains(self, other: Dirty) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl std::ops::BitOr for Dirty {
+    type Output = Dirty;
+    fn bitor(self, rhs: Dirty) -> Dirty {
+        Dirty(self.0 | rhs.0)
+    }
+}
+
+impl std::ops::BitOrAssign for Dirty {
+    fn bitor_assign(&mut self, rhs: Dirty) {
+        self.0 |= rhs.0;
+    }
+}
+
+/// Interaction state that pseudo-classes read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ElementState(u8);
+
+impl ElementState {
+    pub const HOVER: ElementState = ElementState(1);
+    pub const ACTIVE: ElementState = ElementState(2);
+    pub const FOCUS: ElementState = ElementState(4);
+
+    pub fn contains(self, other: ElementState) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn set(&mut self, flag: ElementState, on: bool) {
+        if on {
+            self.0 |= flag.0;
+        } else {
+            self.0 &= !flag.0;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attr {
+    pub name: Atom,
+    pub value: String,
+    /// Where the value is in the source (inside the quotes), for diagnostics about it, like a `style` attribute's.
+    pub value_span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Element {
+    pub tag: Atom,
+    pub id: Option<Atom>,
+    pub classes: Vec<Atom>,
+    /// Every attribute, `id` and `class` included, in source order.
+    pub attrs: Vec<Attr>,
+}
+
+impl Element {
+    pub fn new(tag: Atom) -> Element {
+        Element {
+            tag,
+            id: None,
+            classes: Vec::new(),
+            attrs: Vec::new(),
+        }
+    }
+
+    pub fn attr(&self, name: Atom) -> Option<&Attr> {
+        self.attrs.iter().find(|a| a.name == name)
+    }
+
+    pub fn has_class(&self, class: Atom) -> bool {
+        self.classes.contains(&class)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum NodeKind {
+    /// The root; there is exactly one.
+    Document,
+    Element(Element),
+    Text(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub kind: NodeKind,
+    /// Where the node starts in its source (an element's start tag, a text's characters).
+    pub span: Span,
+    pub dirty: Dirty,
+    pub state: ElementState,
+    parent: Option<NodeId>,
+    first_child: Option<NodeId>,
+    last_child: Option<NodeId>,
+    prev_sibling: Option<NodeId>,
+    next_sibling: Option<NodeId>,
+}
+
+impl Node {
+    pub fn parent(&self) -> Option<NodeId> {
+        self.parent
+    }
+
+    pub fn first_child(&self) -> Option<NodeId> {
+        self.first_child
+    }
+
+    pub fn last_child(&self) -> Option<NodeId> {
+        self.last_child
+    }
+
+    pub fn prev_sibling(&self) -> Option<NodeId> {
+        self.prev_sibling
+    }
+
+    pub fn next_sibling(&self) -> Option<NodeId> {
+        self.next_sibling
+    }
+
+    pub fn element(&self) -> Option<&Element> {
+        match &self.kind {
+            NodeKind::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        match &self.kind {
+            NodeKind::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Slot {
+    generation: u32,
+    node: Option<Node>,
+}
+
+/// A document's nodes.
+#[derive(Clone, Debug)]
+pub struct Tree {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    root: NodeId,
+    len: usize,
+}
+
+impl Default for Tree {
+    fn default() -> Self {
+        Tree::new()
+    }
+}
+
+impl Tree {
+    /// A tree holding only its [`NodeKind::Document`] root.
+    pub fn new() -> Tree {
+        let mut t = Tree {
+            slots: Vec::new(),
+            free: Vec::new(),
+            root: NodeId {
+                index: 0,
+                generation: 0,
+            },
+            len: 0,
+        };
+        t.root = t.create(NodeKind::Document, Span::default());
+        t
+    }
+
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    /// Live nodes, the root included.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// One past the highest slot index in use: the length per-node side tables need.
+    pub fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// A detached node; [`Tree::append`] puts it in the tree.
+    pub fn create(&mut self, kind: NodeKind, span: Span) -> NodeId {
+        let node = Node {
+            kind,
+            span,
+            dirty: Dirty::ALL,
+            state: ElementState::default(),
+            parent: None,
+            first_child: None,
+            last_child: None,
+            prev_sibling: None,
+            next_sibling: None,
+        };
+        self.len += 1;
+        if let Some(index) = self.free.pop() {
+            let slot = &mut self.slots[index as usize];
+            slot.node = Some(node);
+            NodeId {
+                index,
+                generation: slot.generation,
+            }
+        } else {
+            self.slots.push(Slot {
+                generation: 0,
+                node: Some(node),
+            });
+            NodeId {
+                index: self.slots.len() as u32 - 1,
+                generation: 0,
+            }
+        }
+    }
+
+    pub fn get(&self, id: NodeId) -> Option<&Node> {
+        let slot = self.slots.get(id.index as usize)?;
+        if slot.generation != id.generation {
+            return None;
+        }
+        slot.node.as_ref()
+    }
+
+    pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        let slot = self.slots.get_mut(id.index as usize)?;
+        if slot.generation != id.generation {
+            return None;
+        }
+        slot.node.as_mut()
+    }
+
+    /// The node; panics if `id` is stale. For ids the caller just got from this tree.
+    pub fn node(&self, id: NodeId) -> &Node {
+        self.get(id).expect("stale NodeId")
+    }
+
+    fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        self.get_mut(id).expect("stale NodeId")
+    }
+
+    pub fn element(&self, id: NodeId) -> Option<&Element> {
+        self.get(id)?.element()
+    }
+
+    pub fn element_mut(&mut self, id: NodeId) -> Option<&mut Element> {
+        match &mut self.get_mut(id)?.kind {
+            NodeKind::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Makes `child` the last child of `parent`, detaching it from wherever it was.
+    pub fn append(&mut self, parent: NodeId, child: NodeId) {
+        self.detach(child);
+        let last = self.node(parent).last_child;
+        {
+            let c = self.node_mut(child);
+            c.parent = Some(parent);
+            c.prev_sibling = last;
+        }
+        match last {
+            Some(l) => self.node_mut(l).next_sibling = Some(child),
+            None => self.node_mut(parent).first_child = Some(child),
+        }
+        self.node_mut(parent).last_child = Some(child);
+        self.mark(parent, Dirty::LAYOUT | Dirty::PAINT);
+    }
+
+    /// Puts `child` just before `before`, detaching it from wherever it was.
+    pub fn insert_before(&mut self, before: NodeId, child: NodeId) {
+        self.detach(child);
+        let (parent, prev) = {
+            let b = self.node(before);
+            (b.parent.expect("insert_before a detached node"), b.prev_sibling)
+        };
+        {
+            let c = self.node_mut(child);
+            c.parent = Some(parent);
+            c.prev_sibling = prev;
+            c.next_sibling = Some(before);
+        }
+        self.node_mut(before).prev_sibling = Some(child);
+        match prev {
+            Some(p) => self.node_mut(p).next_sibling = Some(child),
+            None => self.node_mut(parent).first_child = Some(child),
+        }
+        self.mark(parent, Dirty::LAYOUT | Dirty::PAINT);
+    }
+
+    /// Takes a node (and its subtree) out of the tree without freeing it.
+    pub fn detach(&mut self, id: NodeId) {
+        let (parent, prev, next) = {
+            let n = self.node(id);
+            (n.parent, n.prev_sibling, n.next_sibling)
+        };
+        let Some(parent) = parent else { return };
+        match prev {
+            Some(p) => self.node_mut(p).next_sibling = next,
+            None => self.node_mut(parent).first_child = next,
+        }
+        match next {
+            Some(n) => self.node_mut(n).prev_sibling = prev,
+            None => self.node_mut(parent).last_child = prev,
+        }
+        let n = self.node_mut(id);
+        n.parent = None;
+        n.prev_sibling = None;
+        n.next_sibling = None;
+        self.mark(parent, Dirty::LAYOUT | Dirty::PAINT);
+    }
+
+    /// Removes a node and its subtree; their ids go stale.
+    pub fn remove(&mut self, id: NodeId) {
+        assert_ne!(id, self.root, "the root can't be removed");
+        self.detach(id);
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            stack.extend(self.children(n));
+            let slot = &mut self.slots[n.index as usize];
+            slot.node = None;
+            slot.generation = slot.generation.wrapping_add(1);
+            self.free.push(n.index);
+            self.len -= 1;
+        }
+    }
+
+    /// Adds `dirty` to a node's mask.
+    pub fn mark(&mut self, id: NodeId, dirty: Dirty) {
+        if let Some(n) = self.get_mut(id) {
+            n.dirty |= dirty;
+        }
+    }
+
+    pub fn children(&self, id: NodeId) -> Children<'_> {
+        Children {
+            tree: self,
+            next: self.get(id).and_then(|n| n.first_child),
+        }
+    }
+
+    pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(self.get(id).and_then(|n| n.parent), |&p| self.node(p).parent)
+    }
+
+    /// `id` and everything under it, in document order.
+    pub fn descendants(&self, id: NodeId) -> Descendants<'_> {
+        Descendants {
+            tree: self,
+            root: id,
+            next: self.get(id).map(|_| id),
+        }
+    }
+}
+
+pub struct Children<'a> {
+    tree: &'a Tree,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Children<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        let id = self.next?;
+        self.next = self.tree.node(id).next_sibling;
+        Some(id)
+    }
+}
+
+pub struct Descendants<'a> {
+    tree: &'a Tree,
+    root: NodeId,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Descendants<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        let id = self.next?;
+        let n = self.tree.node(id);
+        self.next = n.first_child.or_else(|| {
+            let mut cur = id;
+            loop {
+                if cur == self.root {
+                    return None;
+                }
+                let c = self.tree.node(cur);
+                if let Some(s) = c.next_sibling {
+                    return Some(s);
+                }
+                cur = c.parent?;
+            }
+        });
+        Some(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(t: &mut Tree, s: &str) -> NodeId {
+        t.create(NodeKind::Text(s.into()), Span::default())
+    }
+
+    #[test]
+    fn links_children_in_order() {
+        let mut t = Tree::new();
+        let r = t.root();
+        let a = text(&mut t, "a");
+        let b = text(&mut t, "b");
+        let c = text(&mut t, "c");
+        t.append(r, a);
+        t.append(r, c);
+        t.insert_before(c, b);
+        let names: Vec<_> = t.children(r).map(|n| t.node(n).text().unwrap().to_string()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        t.detach(b);
+        assert_eq!(t.children(r).count(), 2);
+        assert_eq!(t.node(c).prev_sibling(), Some(a));
+    }
+
+    #[test]
+    fn removed_ids_go_stale_even_when_the_slot_is_reused() {
+        let mut t = Tree::new();
+        let r = t.root();
+        let a = text(&mut t, "a");
+        t.append(r, a);
+        t.remove(a);
+        assert!(t.get(a).is_none());
+        let b = text(&mut t, "b");
+        assert_eq!(a.index(), b.index());
+        assert!(t.get(a).is_none());
+        assert_eq!(t.node(b).text(), Some("b"));
+        assert_eq!(t.len(), 2);
+    }
+
+    #[test]
+    fn descendants_in_document_order() {
+        let mut t = Tree::new();
+        let r = t.root();
+        let ids: Vec<_> = (0..4).map(|i| text(&mut t, &i.to_string())).collect();
+        t.append(r, ids[0]);
+        t.append(ids[0], ids[1]);
+        t.append(ids[0], ids[2]);
+        t.append(r, ids[3]);
+        let order: Vec<_> = t.descendants(r).skip(1).collect();
+        assert_eq!(order, ids);
+        assert_eq!(t.descendants(ids[0]).count(), 3);
+        assert_eq!(t.ancestors(ids[2]).collect::<Vec<_>>(), [ids[0], r]);
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "sprig-layout"
+description = "Sprig's layout: computed styles and text into CSS block, flex and grid boxes with taffy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+sprig-dom.workspace = true
+sprig-style.workspace = true
+sprig-text.workspace = true
+taffy.workspace = true
+
+[lints]
+workspace = true

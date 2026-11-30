@@ -1,0 +1,8 @@
+# LF everywhere, whatever core.autocrlf says.
+* text=auto eol=lf
+
+# Fixtures and rendered output stay byte-for-byte.
+*.png binary
+*.ttf binary
+*.otf binary
+*.pvs binary

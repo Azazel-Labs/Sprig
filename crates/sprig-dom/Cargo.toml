@@ -1,0 +1,13 @@
+[package]
+name = "sprig-dom"
+description = "Sprig's document: a generational node arena, the strict HTML-shaped markup parser, and diagnostics with source positions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

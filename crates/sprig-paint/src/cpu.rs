@@ -1,0 +1,642 @@
+//! The CPU reference renderer: draws a [`DisplayList`] into an RGBA8 image.
+//!
+//! Pixels are premultiplied sRGB in `f32` and blend source-over in sRGB, as browsers do. Rounded rectangles
+//! get analytic coverage from a signed distance; plain rectangles get exact area coverage. Box shadows use
+//! Evan Wallace's closed-form gaussian for rounded boxes. Glyph outlines are filled with a signed-area
+//! accumulation rasterizer and cached per glyph, size and quarter-pixel offset.
+
+use std::collections::HashMap;
+
+use sprig_style::values::Color;
+use sprig_text::{FontId, OutlineSegment, TextEngine};
+
+use crate::{Cmd, DisplayList, GlyphPos, Paint, RRect, Stop};
+
+/// An image in straight-alpha RGBA8, rows top to bottom.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl Image {
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * self.width + x) * 4) as usize;
+        [
+            self.pixels[i],
+            self.pixels[i + 1],
+            self.pixels[i + 2],
+            self.pixels[i + 3],
+        ]
+    }
+}
+
+/// Renders a display list; its size is in device pixels (see [`DisplayList::scaled`]).
+pub fn render(list: &DisplayList, engine: &mut TextEngine) -> Image {
+    let w = list.size.0.ceil().max(1.0) as usize;
+    let h = list.size.1.ceil().max(1.0) as usize;
+    let mut r = Raster {
+        w,
+        h,
+        layers: vec![Layer {
+            px: vec![premul(list.canvas); w * h],
+            opacity: 1.0,
+        }],
+        clips: Vec::new(),
+        glyphs: HashMap::new(),
+    };
+    for cmd in &list.cmds {
+        r.cmd(cmd, engine);
+    }
+    while r.layers.len() > 1 {
+        r.pop_layer();
+    }
+    let px = &r.layers[0].px;
+    let mut pixels = Vec::with_capacity(w * h * 4);
+    for p in px {
+        let a = p[3].clamp(0.0, 1.0);
+        let un = |c: f32| if a > 0.0 { (c / a).clamp(0.0, 1.0) } else { 0.0 };
+        pixels.extend_from_slice(&[to8(un(p[0])), to8(un(p[1])), to8(un(p[2])), to8(a)]);
+    }
+    Image {
+        width: w as u32,
+        height: h as u32,
+        pixels,
+    }
+}
+
+fn to8(v: f32) -> u8 {
+    (v * 255.0 + 0.5) as u8
+}
+
+fn premul(c: Color) -> [f32; 4] {
+    [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
+}
+
+struct Layer {
+    px: Vec<[f32; 4]>,
+    opacity: f32,
+}
+
+/// A glyph's coverage, positioned relative to its origin.
+struct Mask {
+    x: i32,
+    y: i32,
+    w: usize,
+    h: usize,
+    cov: Vec<f32>,
+}
+
+struct Raster {
+    w: usize,
+    h: usize,
+    layers: Vec<Layer>,
+    clips: Vec<RRect>,
+    glyphs: HashMap<(FontId, u32, u32, u8, u32), Mask>,
+}
+
+/// An integer pixel region: x0..x1, y0..y1.
+#[derive(Clone, Copy)]
+struct Region {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+
+impl Raster {
+    fn cmd(&mut self, cmd: &Cmd, engine: &mut TextEngine) {
+        match cmd {
+            Cmd::Fill { shape, paint } => self.fill(shape, paint),
+            Cmd::Border {
+                outer,
+                widths,
+                colors,
+                dashed,
+            } => self.border(outer, *widths, *colors, *dashed),
+            Cmd::Shadow {
+                shape,
+                color,
+                sigma,
+                clip_out,
+            } => self.shadow(shape, *color, *sigma, clip_out),
+            Cmd::InsetShadow {
+                shape,
+                hole,
+                color,
+                sigma,
+            } => self.inset_shadow(shape, hole, *color, *sigma),
+            Cmd::Glyphs {
+                font,
+                size,
+                color,
+                skew,
+                glyphs,
+            } => self.glyph_run(engine, *font, *size, *color, *skew, glyphs),
+            Cmd::PushClip(c) => self.clips.push(*c),
+            Cmd::PopClip => {
+                self.clips.pop();
+            }
+            Cmd::PushLayer { opacity } => self.layers.push(Layer {
+                px: vec![[0.0; 4]; self.w * self.h],
+                opacity: *opacity,
+            }),
+            Cmd::PopLayer => {
+                if self.layers.len() > 1 {
+                    self.pop_layer();
+                }
+            }
+        }
+    }
+
+    fn pop_layer(&mut self) {
+        let top = self.layers.pop().expect("layer");
+        let dst = &mut self.layers.last_mut().expect("base layer").px;
+        for (d, s) in dst.iter_mut().zip(&top.px) {
+            if s[3] > 0.0 {
+                blend(d, *s, top.opacity);
+            }
+        }
+    }
+
+    /// The pixels a shape's bounds (grown by `pad`) cover, inside the canvas and the clips.
+    fn region(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Region> {
+        let (mut x0, mut y0, mut x1, mut y1) = (x0, y0, x1, y1);
+        for c in &self.clips {
+            x0 = x0.max(c.rect.x);
+            y0 = y0.max(c.rect.y);
+            x1 = x1.min(c.rect.right());
+            y1 = y1.min(c.rect.bottom());
+        }
+        let r = Region {
+            x0: x0.floor().max(0.0) as usize,
+            y0: y0.floor().max(0.0) as usize,
+            x1: (x1.ceil().max(0.0) as usize).min(self.w),
+            y1: (y1.ceil().max(0.0) as usize).min(self.h),
+        };
+        (r.x0 < r.x1 && r.y0 < r.y1).then_some(r)
+    }
+
+    fn clip_coverage(&self, x: usize, y: usize) -> f32 {
+        let mut c = 1.0;
+        for clip in &self.clips {
+            c *= coverage(clip, x, y);
+            if c <= 0.0 {
+                break;
+            }
+        }
+        c
+    }
+
+    fn put(&mut self, x: usize, y: usize, color: [f32; 4], cov: f32) {
+        let cov = cov * self.clip_coverage(x, y);
+        if cov > 0.0 {
+            let w = self.w;
+            let px = &mut self.layers.last_mut().expect("layer").px[y * w + x];
+            blend(px, color, cov);
+        }
+    }
+
+    fn fill(&mut self, shape: &RRect, paint: &Paint) {
+        let r = shape.rect;
+        let Some(reg) = self.region(r.x, r.y, r.right(), r.bottom()) else {
+            return;
+        };
+        let solid = match paint {
+            Paint::Solid(c) => Some(premul(*c)),
+            _ => None,
+        };
+        for y in reg.y0..reg.y1 {
+            for x in reg.x0..reg.x1 {
+                let cov = coverage(shape, x, y);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let color = solid.unwrap_or_else(|| paint_at(paint, x as f32 + 0.5, y as f32 + 0.5));
+                self.put(x, y, color, cov);
+            }
+        }
+    }
+
+    fn border(&mut self, outer: &RRect, widths: [f32; 4], colors: [Color; 4], dashed: [bool; 4]) {
+        let inner = outer.inset(widths);
+        let r = outer.rect;
+        let Some(reg) = self.region(r.x, r.y, r.right(), r.bottom()) else {
+            return;
+        };
+        let colors = colors.map(premul);
+        for y in reg.y0..reg.y1 {
+            for x in reg.x0..reg.x1 {
+                let cov = coverage(outer, x, y) - coverage(&inner, x, y);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                // The side whose edge is nearest, measured in that side's widths: the corners split on the
+                // diagonal from the outer to the inner corner.
+                let d = [
+                    (py - r.y) / widths[0],
+                    (r.right() - px) / widths[1],
+                    (r.bottom() - py) / widths[2],
+                    (px - r.x) / widths[3],
+                ];
+                let mut side = 0;
+                for i in 1..4 {
+                    if widths[i] > 0.0 && (widths[side] <= 0.0 || d[i] < d[side]) {
+                        side = i;
+                    }
+                }
+                if dashed[side] {
+                    let w = widths[side].max(1.0);
+                    let dash = 3.0 * w;
+                    let t = if side % 2 == 0 { px - r.x } else { py - r.y };
+                    let corner = if side % 2 == 0 { widths[3] } else { widths[0] };
+                    if t > corner && (t - corner).rem_euclid(2.0 * dash) >= dash {
+                        continue;
+                    }
+                }
+                self.put(x, y, colors[side], cov);
+            }
+        }
+    }
+
+    fn shadow(&mut self, shape: &RRect, color: Color, sigma: f32, clip_out: &RRect) {
+        let pad = 3.0 * sigma + 1.0;
+        let r = shape.rect;
+        let Some(reg) = self.region(r.x - pad, r.y - pad, r.right() + pad, r.bottom() + pad) else {
+            return;
+        };
+        let c = premul(color);
+        let corner = shape
+            .radii
+            .iter()
+            .fold(0.0f32, |a, &b| a.max(b))
+            .min(r.w.min(r.h) / 2.0);
+        for y in reg.y0..reg.y1 {
+            for x in reg.x0..reg.x1 {
+                let outside = 1.0 - coverage(clip_out, x, y);
+                if outside <= 0.0 {
+                    continue;
+                }
+                let v = shadow_value(shape, corner, sigma, x, y);
+                if v > 0.0 {
+                    self.put(x, y, c, v * outside);
+                }
+            }
+        }
+    }
+
+    fn inset_shadow(&mut self, shape: &RRect, hole: &RRect, color: Color, sigma: f32) {
+        let r = shape.rect;
+        let Some(reg) = self.region(r.x, r.y, r.right(), r.bottom()) else {
+            return;
+        };
+        let c = premul(color);
+        let hr = hole.rect;
+        let corner = hole
+            .radii
+            .iter()
+            .fold(0.0f32, |a, &b| a.max(b))
+            .min(hr.w.min(hr.h) / 2.0);
+        for y in reg.y0..reg.y1 {
+            for x in reg.x0..reg.x1 {
+                let inside = coverage(shape, x, y);
+                if inside <= 0.0 {
+                    continue;
+                }
+                let v = 1.0 - shadow_value(hole, corner, sigma, x, y);
+                if v > 0.0 {
+                    self.put(x, y, c, v * inside);
+                }
+            }
+        }
+    }
+
+    fn glyph_run(
+        &mut self,
+        engine: &mut TextEngine,
+        font: FontId,
+        size: f32,
+        color: Color,
+        skew: f32,
+        glyphs: &[GlyphPos],
+    ) {
+        let c = premul(color);
+        for g in glyphs {
+            let ox = g.x.floor();
+            let sub = ((g.x - ox) * 4.0).round() as u8;
+            let (ox, sub) = if sub == 4 { (ox + 1.0, 0) } else { (ox, sub) };
+            let oy = g.y.round();
+            let key = (font, g.glyph, size.to_bits(), sub, skew.to_bits());
+            // Out of the cache while drawing, so blending can borrow the raster.
+            let mask = match self.glyphs.remove(&key) {
+                Some(m) => m,
+                None => rasterize(engine, font, g.glyph, size, skew, sub as f32 / 4.0),
+            };
+            let (mx, my) = (ox as i32 + mask.x, oy as i32 + mask.y);
+            let region = self.region(
+                mx as f32,
+                my as f32,
+                (mx + mask.w as i32) as f32,
+                (my + mask.h as i32) as f32,
+            );
+            if let Some(reg) = region {
+                for y in reg.y0..reg.y1 {
+                    let row = (y as i32 - my) as usize;
+                    for x in reg.x0..reg.x1 {
+                        let a = mask.cov[row * mask.w + (x as i32 - mx) as usize];
+                        if a > 0.0 {
+                            self.put(x, y, c, a);
+                        }
+                    }
+                }
+            }
+            self.glyphs.insert(key, mask);
+        }
+    }
+}
+
+fn blend(dst: &mut [f32; 4], src: [f32; 4], cov: f32) {
+    let k = 1.0 - src[3] * cov;
+    for i in 0..4 {
+        dst[i] = src[i] * cov + dst[i] * k;
+    }
+}
+
+/// How much of pixel (x, y) a rounded rectangle covers.
+fn coverage(s: &RRect, x: usize, y: usize) -> f32 {
+    let r = s.rect;
+    let (fx, fy) = (x as f32, y as f32);
+    if s.is_rect() {
+        let w = ((fx + 1.0).min(r.right()) - fx.max(r.x)).clamp(0.0, 1.0);
+        let h = ((fy + 1.0).min(r.bottom()) - fy.max(r.y)).clamp(0.0, 1.0);
+        return w * h;
+    }
+    (0.5 - signed_distance(s, fx + 0.5, fy + 0.5)).clamp(0.0, 1.0)
+}
+
+/// Distance from (x, y) to a rounded rectangle's edge: negative inside.
+fn signed_distance(s: &RRect, x: f32, y: f32) -> f32 {
+    let r = s.rect;
+    let (hw, hh) = (r.w / 2.0, r.h / 2.0);
+    let (px, py) = (x - (r.x + hw), y - (r.y + hh));
+    let radius = match (px < 0.0, py < 0.0) {
+        (true, true) => s.radii[0],
+        (false, true) => s.radii[1],
+        (false, false) => s.radii[2],
+        (true, false) => s.radii[3],
+    }
+    .min(hw.min(hh));
+    let qx = px.abs() - hw + radius;
+    let qy = py.abs() - hh + radius;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+/// The blurred coverage of a rounded box at pixel (x, y).
+fn shadow_value(shape: &RRect, corner: f32, sigma: f32, x: usize, y: usize) -> f32 {
+    if sigma < 0.05 {
+        return coverage(shape, x, y);
+    }
+    let r = shape.rect;
+    rounded_box_shadow(
+        [r.x, r.y],
+        [r.right(), r.bottom()],
+        [x as f32 + 0.5, y as f32 + 0.5],
+        sigma,
+        corner,
+    )
+}
+
+// Evan Wallace, "Fast Rounded Rectangle Shadows" (2015): exact along x through erf, four samples along y.
+
+fn erf(x: f32) -> f32 {
+    let s = x.signum();
+    let a = x.abs();
+    let t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+    let t = t * t;
+    s - s / (t * t)
+}
+
+fn gaussian(x: f32, sigma: f32) -> f32 {
+    const SQRT_2PI: f32 = 2.506_628_3;
+    (-(x * x) / (2.0 * sigma * sigma)).exp() / (SQRT_2PI * sigma)
+}
+
+fn rounded_box_shadow_x(x: f32, y: f32, sigma: f32, corner: f32, half: [f32; 2]) -> f32 {
+    let delta = (half[1] - corner - y.abs()).min(0.0);
+    let curved = half[0] - corner + (corner * corner - delta * delta).max(0.0).sqrt();
+    let k = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+    let lo = 0.5 + 0.5 * erf((x - curved) * k);
+    let hi = 0.5 + 0.5 * erf((x + curved) * k);
+    hi - lo
+}
+
+fn rounded_box_shadow(lower: [f32; 2], upper: [f32; 2], point: [f32; 2], sigma: f32, corner: f32) -> f32 {
+    let center = [(lower[0] + upper[0]) / 2.0, (lower[1] + upper[1]) / 2.0];
+    let half = [(upper[0] - lower[0]) / 2.0, (upper[1] - lower[1]) / 2.0];
+    let p = [point[0] - center[0], point[1] - center[1]];
+    let low = p[1] - half[1];
+    let high = p[1] + half[1];
+    let start = (-3.0 * sigma).clamp(low, high);
+    let end = (3.0 * sigma).clamp(low, high);
+    let step = (end - start) / 4.0;
+    let mut y = start + step * 0.5;
+    let mut value = 0.0;
+    for _ in 0..4 {
+        value += rounded_box_shadow_x(p[0], p[1] - y, sigma, corner, half) * gaussian(y, sigma) * step;
+        y += step;
+    }
+    value
+}
+
+/// The color of a gradient paint at (x, y), premultiplied.
+fn paint_at(paint: &Paint, x: f32, y: f32) -> [f32; 4] {
+    match paint {
+        Paint::Solid(c) => premul(*c),
+        Paint::Linear { start, end, stops } => {
+            let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 {
+                ((x - start[0]) * dx + (y - start[1]) * dy) / len2
+            } else {
+                0.0
+            };
+            sample(stops, t)
+        }
+        Paint::Radial { center, radius, stops } => {
+            let t = ((x - center[0]) / radius[0]).hypot((y - center[1]) / radius[1]);
+            sample(stops, t)
+        }
+    }
+}
+
+/// Interpolates between stops in premultiplied sRGB.
+fn sample(stops: &[Stop], t: f32) -> [f32; 4] {
+    let Some(first) = stops.first() else { return [0.0; 4] };
+    if t <= first.offset {
+        return premul(first.color);
+    }
+    for w in stops.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if t <= b.offset {
+            let span = b.offset - a.offset;
+            let f = if span > 0.0 { (t - a.offset) / span } else { 1.0 };
+            let (pa, pb) = (premul(a.color), premul(b.color));
+            return [0, 1, 2, 3].map(|i| pa[i] + (pb[i] - pa[i]) * f);
+        }
+    }
+    premul(stops.last().expect("stops").color)
+}
+
+/// Fills a glyph outline at `size` pixels per em, shifted right by `sub` pixels.
+fn rasterize(engine: &mut TextEngine, font: FontId, glyph: u32, size: f32, skew: f32, sub: f32) -> Mask {
+    let outline = engine.outline(font, glyph);
+    let tf = |p: [f32; 2]| [p[0] * size + skew * p[1] * size + sub, -p[1] * size];
+    let mut lines: Vec<([f32; 2], [f32; 2])> = Vec::new();
+    for contour in outline.iter() {
+        for seg in contour {
+            match *seg {
+                OutlineSegment::Line([a, b]) => lines.push((tf(a), tf(b))),
+                OutlineSegment::Quad([a, b, c]) => {
+                    let (a, b, c) = (tf(a), tf(b), tf(c));
+                    let dev = (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1]);
+                    let n = if dev < 0.333 {
+                        1
+                    } else {
+                        1 + (3.0 * dev).sqrt().sqrt() as usize
+                    };
+                    let mut prev = a;
+                    for i in 1..=n {
+                        let t = i as f32 / n as f32;
+                        let u = 1.0 - t;
+                        let p = [
+                            u * u * a[0] + 2.0 * u * t * b[0] + t * t * c[0],
+                            u * u * a[1] + 2.0 * u * t * b[1] + t * t * c[1],
+                        ];
+                        lines.push((prev, p));
+                        prev = p;
+                    }
+                }
+                OutlineSegment::Cubic([a, b, c, d]) => {
+                    let (a, b, c, d) = (tf(a), tf(b), tf(c), tf(d));
+                    let dev1 = (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1]);
+                    let dev2 = (b[0] - 2.0 * c[0] + d[0]).hypot(b[1] - 2.0 * c[1] + d[1]);
+                    let dev = dev1.max(dev2);
+                    let n = if dev < 0.333 {
+                        1
+                    } else {
+                        1 + (6.0 * dev).sqrt().sqrt() as usize
+                    };
+                    let mut prev = a;
+                    for i in 1..=n {
+                        let t = i as f32 / n as f32;
+                        let u = 1.0 - t;
+                        let (k0, k1, k2, k3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                        let p = [
+                            k0 * a[0] + k1 * b[0] + k2 * c[0] + k3 * d[0],
+                            k0 * a[1] + k1 * b[1] + k2 * c[1] + k3 * d[1],
+                        ];
+                        lines.push((prev, p));
+                        prev = p;
+                    }
+                }
+            }
+        }
+    }
+    if lines.is_empty() {
+        return Mask {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            cov: Vec::new(),
+        };
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for (a, b) in &lines {
+        for p in [a, b] {
+            x0 = x0.min(p[0]);
+            y0 = y0.min(p[1]);
+            x1 = x1.max(p[0]);
+            y1 = y1.max(p[1]);
+        }
+    }
+    let (mx, my) = (x0.floor() as i32 - 1, y0.floor() as i32 - 1);
+    let w = (x1.ceil() as i32 - mx + 2) as usize;
+    let h = (y1.ceil() as i32 - my + 1) as usize;
+    let mut acc = vec![0.0f32; w * h + 2];
+    for (a, b) in &lines {
+        let a = [a[0] - mx as f32, a[1] - my as f32];
+        let b = [b[0] - mx as f32, b[1] - my as f32];
+        accumulate_line(&mut acc, w, h, a, b);
+    }
+    let mut sum = 0.0;
+    let cov = acc[..w * h]
+        .iter()
+        .map(|&d| {
+            sum += d;
+            sum.abs().min(1.0)
+        })
+        .collect();
+    Mask {
+        x: mx,
+        y: my,
+        w,
+        h,
+        cov,
+    }
+}
+
+/// Adds a line's signed area to the accumulation buffer (Raph Levien's font-rs method).
+fn accumulate_line(acc: &mut [f32], w: usize, h: usize, p0: [f32; 2], p1: [f32; 2]) {
+    if (p0[1] - p1[1]).abs() <= f32::EPSILON {
+        return;
+    }
+    let (dir, p0, p1) = if p0[1] < p1[1] { (1.0, p0, p1) } else { (-1.0, p1, p0) };
+    let dxdy = (p1[0] - p0[0]) / (p1[1] - p0[1]);
+    let mut x = p0[0];
+    let y0 = p0[1].max(0.0) as usize;
+    if p0[1] < 0.0 {
+        x -= p0[1] * dxdy;
+    }
+    let y_end = (p1[1].ceil() as usize).min(h);
+    for y in y0..y_end {
+        let ls = y * w;
+        let dy = ((y + 1) as f32).min(p1[1]) - (y as f32).max(p0[1]);
+        let xnext = x + dxdy * dy;
+        let d = dy * dir;
+        let (xa, xb) = if x < xnext { (x, xnext) } else { (xnext, x) };
+        let xa_floor = xa.floor();
+        let xa_i = xa_floor as i64;
+        let xb_ceil = xb.ceil();
+        let xb_i = xb_ceil as i64;
+        let last = acc.len() as i64 - 1;
+        let at = |i: i64| (ls as i64 + i).clamp(0, last) as usize;
+        if xb_i <= xa_i + 1 {
+            let xmf = 0.5 * (x + xnext) - xa_floor;
+            acc[at(xa_i)] += d - d * xmf;
+            acc[at(xa_i + 1)] += d * xmf;
+        } else {
+            let s = (xb - xa).recip();
+            let xa_f = xa - xa_floor;
+            let a0 = 0.5 * s * (1.0 - xa_f) * (1.0 - xa_f);
+            let xb_f = xb - xb_ceil + 1.0;
+            let am = 0.5 * s * xb_f * xb_f;
+            acc[at(xa_i)] += d * a0;
+            if xb_i == xa_i + 2 {
+                acc[at(xa_i + 1)] += d * (1.0 - a0 - am);
+            } else {
+                let a1 = s * (1.5 - xa_f);
+                acc[at(xa_i + 1)] += d * (a1 - a0);
+                for xi in xa_i + 2..xb_i - 1 {
+                    acc[at(xi)] += d * s;
+                }
+                let a2 = a1 + (xb_i - xa_i - 3) as f32 * s;
+                acc[at(xb_i - 1)] += d * (1.0 - a2 - am);
+            }
+            acc[at(xb_i)] += d * am;
+        }
+        x = xnext;
+    }
+}

@@ -1,0 +1,104 @@
+:root {
+  --bg: #0f1115;
+  --panel: #171a21;
+  --line: #262b36;
+  --text: #e6e9ef;
+  --muted: #8b93a7;
+  --accent: #7c5cff;
+  --good: #3ccf91;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, sans-serif;
+  font-size: 14px;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, #1a1530, #0f1115 60%);
+}
+
+h1 { font-size: 20px; margin: 0; }
+
+.tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(124, 92, 255, 0.18);
+  color: #b9a8ff;
+  font-size: 12px;
+}
+
+nav { display: flex; gap: 4px; margin-left: auto; }
+nav a { padding: 6px 12px; border-radius: 6px; color: var(--muted); }
+nav a.active { background: var(--panel); color: var(--text); }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  padding: 24px;
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px 20px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.stat .label { margin: 0; color: var(--muted); font-size: 12px; }
+.stat .value { margin: 6px 0 4px; font-size: 32px; font-weight: 700; }
+.stat .value small { font-size: 14px; color: var(--muted); font-weight: 400; }
+.stat .delta { margin: 0; color: var(--muted); font-size: 12px; }
+.stat .delta.up { color: var(--good); }
+
+.accent {
+  background: radial-gradient(circle at 100% 0%, rgba(124, 92, 255, 0.35), transparent 70%), var(--panel);
+  border-color: rgba(124, 92, 255, 0.5);
+}
+
+.wide { grid-column: span 2; }
+h2 { font-size: 15px; margin: 0 0 10px; }
+.wide p { margin: 0 0 16px; color: #c3c9d6; line-height: 1.6; }
+
+code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #222735;
+  color: #ffcf70;
+  font-size: 13px;
+}
+
+.buttons { display: flex; gap: 8px; }
+button {
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #1f2430;
+  color: var(--text);
+  font-size: 13px;
+}
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 2px 10px rgba(124, 92, 255, 0.5);
+}
+button:disabled { opacity: 0.45; }
+
+.list ul { margin: 0; padding: 0; }
+.list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }

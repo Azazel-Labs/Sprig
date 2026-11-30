@@ -1,0 +1,1065 @@
+//! Sprig's layout: computed styles and text into CSS block, flex and grid boxes with taffy.
+//!
+//! [`layout`] builds a taffy tree from the document: one node per rendered element, plus one anonymous leaf
+//! for each run of inline content (text and inline elements). A leaf is measured by shaping its text with
+//! the [`TextEngine`], so block, flex and grid containers size around real glyphs. The result holds every
+//! box in absolute page coordinates, each text leaf's final [`Paragraph`], and the order to paint them in.
+//!
+//! Inline elements do not get boxes of their own: their text joins the surrounding leaf as styled runs, and
+//! their extent is kept as an [`InlineSpan`] so backgrounds and borders can be painted line by line.
+
+use std::ops::Range;
+
+use sprig_dom::{Atom, Atoms, NodeId, NodeKind, Tree};
+use sprig_style::Styles;
+use sprig_style::computed::{
+    BoxSizing, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, FontStyle, GridAutoFlow, ItemAlign,
+    Overflow, Position, TextAlign, WhiteSpace,
+};
+use sprig_style::values::{Breadth, GridLine, Length, LengthAuto, LengthCtx, Repeat, Size, Track, TrackSize};
+use sprig_text::{FontId, Paragraph, ParagraphParams, TextEngine, TextRun};
+use taffy::{AvailableSpace, CheapCloneStr, TaffyTree};
+
+/// A rectangle in page pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    /// This rectangle shrunk by `[top, right, bottom, left]`.
+    pub fn inset(self, s: [f32; 4]) -> Rect {
+        Rect {
+            x: self.x + s[3],
+            y: self.y + s[0],
+            w: (self.w - s[1] - s[3]).max(0.0),
+            h: (self.h - s[0] - s[2]).max(0.0),
+        }
+    }
+
+    pub fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+}
+
+/// Something to paint, in order: an element's box or a text leaf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Box(usize),
+    Text(usize),
+}
+
+/// One element's laid-out box.
+#[derive(Clone, Debug)]
+pub struct BoxLayout {
+    pub node: NodeId,
+    /// The border box, in page coordinates.
+    pub rect: Rect,
+    /// Used border widths, `[top, right, bottom, left]`.
+    pub border: [f32; 4],
+    /// Used padding, `[top, right, bottom, left]`.
+    pub padding: [f32; 4],
+    /// Children in paint order: in-flow content first, then absolutely positioned boxes.
+    pub children: Vec<Item>,
+}
+
+impl BoxLayout {
+    pub fn padding_box(&self) -> Rect {
+        self.rect.inset(self.border)
+    }
+
+    pub fn content_box(&self) -> Rect {
+        self.padding_box().inset(self.padding)
+    }
+}
+
+/// The style of one run of a text leaf.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RunStyle {
+    /// The element whose computed style gives the run its color.
+    pub node: NodeId,
+    pub font: FontId,
+    pub synthetic_italic: bool,
+}
+
+/// An inline element's share of a text leaf, for painting its background and borders line by line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineSpan {
+    pub node: NodeId,
+    pub range: Range<usize>,
+}
+
+/// One run of inline content, shaped into lines.
+#[derive(Clone, Debug)]
+pub struct TextLayout {
+    /// The block, flex or grid container the text flows in.
+    pub owner: NodeId,
+    /// The leaf's box, in page coordinates; the paragraph's origin is its top left.
+    pub rect: Rect,
+    pub text: String,
+    pub runs: Vec<TextRun>,
+    /// Indexed by each run's and glyph's `style`.
+    pub run_styles: Vec<RunStyle>,
+    pub spans: Vec<InlineSpan>,
+    pub paragraph: Paragraph,
+}
+
+/// A laid-out document.
+#[derive(Clone, Debug, Default)]
+pub struct LayoutResult {
+    pub boxes: Vec<BoxLayout>,
+    pub texts: Vec<TextLayout>,
+    /// The document's top-level items (normally just the `html` box), in paint order.
+    pub root: Vec<Item>,
+    /// The page size: the viewport, grown to fit the content when the height is automatic.
+    pub size: (f32, f32),
+    by_node: Vec<Option<u32>>,
+}
+
+impl LayoutResult {
+    /// The box of an element, if it rendered.
+    pub fn box_of(&self, node: NodeId) -> Option<&BoxLayout> {
+        let i = (*self.by_node.get(node.index())?)?;
+        let b = &self.boxes[i as usize];
+        (b.node == node).then_some(b)
+    }
+}
+
+/// The page to lay out into.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    /// The height; `vh` units and percentage heights at the root resolve against it.
+    pub height: f32,
+    /// Grow the page to fit the content instead of fixing it at `height`.
+    pub auto_height: bool,
+}
+
+/// What a taffy node stands for.
+#[derive(Clone, Copy)]
+enum Kind {
+    Document,
+    Element(NodeId),
+    Text(usize),
+}
+
+/// A text leaf while laying out.
+struct Leaf {
+    owner: NodeId,
+    text: String,
+    runs: Vec<TextRun>,
+    run_styles: Vec<RunStyle>,
+    spans: Vec<InlineSpan>,
+    wrap: bool,
+    align: sprig_text::TextAlign,
+    line_height: f32,
+    min_content: Option<f32>,
+    /// Recent measurements: wrap width (as bits, `None` for unwrapped) to size.
+    cache: Vec<(Option<u32>, f32, f32)>,
+}
+
+impl Leaf {
+    fn params(&self, width: Option<f32>, align: sprig_text::TextAlign) -> ParagraphParams {
+        ParagraphParams {
+            width,
+            wrap: self.wrap && width.is_some(),
+            align,
+            line_height: Some(self.line_height),
+        }
+    }
+
+    fn measure(
+        &mut self,
+        engine: &mut TextEngine,
+        known: taffy::Size<Option<f32>>,
+        avail: taffy::Size<AvailableSpace>,
+    ) -> taffy::Size<f32> {
+        if let (Some(width), Some(height)) = (known.width, known.height) {
+            return taffy::Size { width, height };
+        }
+        let limit = if !self.wrap {
+            None
+        } else {
+            match (known.width, avail.width) {
+                (Some(w), _) | (None, AvailableSpace::Definite(w)) => Some(w),
+                (None, AvailableSpace::MinContent) => Some(self.min_content(engine)),
+                (None, AvailableSpace::MaxContent) => None,
+            }
+        };
+        let key = limit.map(f32::to_bits);
+        let (w, h) = match self.cache.iter().find(|c| c.0 == key) {
+            Some(&(_, w, h)) => (w, h),
+            None => {
+                let p = engine.layout(
+                    &self.text,
+                    &self.runs,
+                    &self.params(limit, sprig_text::TextAlign::Start),
+                );
+                let w = limit.map_or(p.content_width, |l| p.content_width.min(l));
+                if self.cache.len() >= 4 {
+                    self.cache.remove(0);
+                }
+                self.cache.push((key, w, p.height));
+                (w, p.height)
+            }
+        };
+        taffy::Size {
+            width: known.width.unwrap_or(w),
+            height: known.height.unwrap_or(h),
+        }
+    }
+
+    fn min_content(&mut self, engine: &mut TextEngine) -> f32 {
+        if let Some(w) = self.min_content {
+            return w;
+        }
+        let w = engine.min_content_width(&self.text, &self.runs, Some(self.line_height));
+        self.min_content = Some(w);
+        w
+    }
+}
+
+struct Builder<'a> {
+    tree: &'a Tree,
+    styles: &'a Styles,
+    engine: &'a mut TextEngine,
+    viewport: Viewport,
+    br: Option<Atom>,
+    taffy: TaffyTree<Kind>,
+    leaves: Vec<Leaf>,
+}
+
+/// Lays out a styled document.
+pub fn layout(
+    tree: &Tree,
+    atoms: &Atoms,
+    styles: &Styles,
+    engine: &mut TextEngine,
+    viewport: Viewport,
+) -> LayoutResult {
+    let mut b = Builder {
+        tree,
+        styles,
+        engine,
+        viewport,
+        br: atoms.get("br"),
+        taffy: TaffyTree::new(),
+        leaves: Vec::new(),
+    };
+    b.taffy.disable_rounding();
+
+    // The document node is the initial containing block.
+    let mut children = Vec::new();
+    for child in tree.children(tree.root()) {
+        if let Some(n) = b.element(child) {
+            children.push(n);
+        }
+    }
+    let doc_style = taffy::Style {
+        display: taffy::Display::Block,
+        size: taffy::Size {
+            width: taffy::Dimension::length(viewport.width),
+            height: if viewport.auto_height {
+                taffy::Dimension::auto()
+            } else {
+                taffy::Dimension::length(viewport.height)
+            },
+        },
+        ..Default::default()
+    };
+    let doc = b.taffy.new_with_children(doc_style, &children).expect("taffy node");
+
+    let Builder {
+        mut taffy,
+        mut leaves,
+        engine,
+        ..
+    } = b;
+    let avail = taffy::Size {
+        width: AvailableSpace::Definite(viewport.width),
+        height: if viewport.auto_height {
+            AvailableSpace::MaxContent
+        } else {
+            AvailableSpace::Definite(viewport.height)
+        },
+    };
+    taffy
+        .compute_layout_with_measure(doc, avail, |inputs, _, ctx, style| {
+            taffy::compute_leaf_layout(
+                inputs,
+                style,
+                |_, _| 0.0,
+                |known, avail| match ctx {
+                    Some(&mut Kind::Text(leaf)) => leaves[leaf].measure(engine, known, avail),
+                    _ => taffy::Size::ZERO,
+                },
+            )
+        })
+        .expect("taffy layout");
+
+    let mut out = LayoutResult {
+        by_node: vec![None; tree.capacity()],
+        ..Default::default()
+    };
+    let mut walk = Walk {
+        taffy: &taffy,
+        leaves: &mut leaves,
+        engine,
+        styles,
+        out: &mut out,
+        bottom: 0.0,
+    };
+    let root = walk.collect(doc, (0.0, 0.0));
+    let bottom = walk.bottom;
+    out.root = root;
+    let doc_height = taffy.layout(doc).expect("doc layout").size.height;
+    out.size = (
+        viewport.width,
+        if viewport.auto_height {
+            doc_height.max(bottom).ceil()
+        } else {
+            viewport.height
+        },
+    );
+    out
+}
+
+/// Reads the computed taffy tree back out into page coordinates.
+struct Walk<'a> {
+    taffy: &'a TaffyTree<Kind>,
+    leaves: &'a mut [Leaf],
+    engine: &'a mut TextEngine,
+    styles: &'a Styles,
+    out: &'a mut LayoutResult,
+    /// The lowest margin edge seen, for automatic page heights.
+    bottom: f32,
+}
+
+impl Walk<'_> {
+    /// Records `node`'s descendants and returns its children in paint order.
+    fn collect(&mut self, node: taffy::NodeId, origin: (f32, f32)) -> Vec<Item> {
+        let mut flow = Vec::new();
+        let mut positioned = Vec::new();
+        for child in self.taffy.children(node).expect("children") {
+            let l = self.taffy.layout(child).expect("layout");
+            let rect = Rect::new(
+                origin.0 + l.location.x,
+                origin.1 + l.location.y,
+                l.size.width,
+                l.size.height,
+            );
+            self.bottom = self.bottom.max(rect.bottom() + l.margin.bottom.max(0.0));
+            match self.taffy.get_node_context(child).copied().unwrap_or(Kind::Document) {
+                Kind::Document => {}
+                Kind::Text(i) => {
+                    let leaf = &mut self.leaves[i];
+                    let params = leaf.params(Some(rect.w + 1e-3), leaf.align);
+                    let paragraph = self.engine.layout(&leaf.text, &leaf.runs, &params);
+                    self.out.texts.push(TextLayout {
+                        owner: leaf.owner,
+                        rect,
+                        text: std::mem::take(&mut leaf.text),
+                        runs: std::mem::take(&mut leaf.runs),
+                        run_styles: std::mem::take(&mut leaf.run_styles),
+                        spans: std::mem::take(&mut leaf.spans),
+                        paragraph,
+                    });
+                    flow.push(Item::Text(self.out.texts.len() - 1));
+                }
+                Kind::Element(dom) => {
+                    let index = self.out.boxes.len();
+                    self.out.boxes.push(BoxLayout {
+                        node: dom,
+                        rect,
+                        border: [l.border.top, l.border.right, l.border.bottom, l.border.left],
+                        padding: [l.padding.top, l.padding.right, l.padding.bottom, l.padding.left],
+                        children: Vec::new(),
+                    });
+                    if let Some(slot) = self.out.by_node.get_mut(dom.index()) {
+                        *slot = Some(index as u32);
+                    }
+                    let items = self.collect(child, (rect.x, rect.y));
+                    self.out.boxes[index].children = items;
+                    if self.styles.get(dom).is_some_and(|s| s.position == Position::Absolute) {
+                        positioned.push(Item::Box(index));
+                    } else {
+                        flow.push(Item::Box(index));
+                    }
+                }
+            }
+        }
+        flow.extend(positioned);
+        flow
+    }
+}
+
+impl Builder<'_> {
+    /// Builds the taffy node for a rendered element, or `None` for text and `display: none`. Inline elements
+    /// that get here (at the root, or as flex and grid items) are block-level.
+    fn element(&mut self, node: NodeId) -> Option<taffy::NodeId> {
+        self.tree.element(node)?;
+        let style = self.styles.get(node)?;
+        if style.display == Display::None {
+            return None;
+        }
+        let inline_runs = matches!(style.display, Display::Block | Display::Inline);
+        let mut children = Vec::new();
+        let mut run: Vec<NodeId> = Vec::new();
+        for child in self.tree.children(node) {
+            let child_style = self.styles.get(child);
+            let is_text = matches!(&self.tree.node(child).kind, NodeKind::Text(_));
+            let is_inline = child_style.is_some_and(|s| s.display == Display::Inline);
+            if is_text || (is_inline && inline_runs) {
+                run.push(child);
+                continue;
+            }
+            if child_style.is_none_or(|s| s.display == Display::None) {
+                continue;
+            }
+            self.flush(node, &mut run, &mut children);
+            if let Some(n) = self.element(child) {
+                children.push(n);
+            }
+        }
+        self.flush(node, &mut run, &mut children);
+
+        let ctx = style.length_ctx(self.styles.root_font_size, (self.viewport.width, self.viewport.height));
+        let n = self
+            .taffy
+            .new_with_children(to_taffy(style, &ctx), &children)
+            .expect("taffy node");
+        self.taffy
+            .set_node_context(n, Some(Kind::Element(node)))
+            .expect("taffy node");
+        Some(n)
+    }
+
+    /// Turns a run of inline content into an anonymous text leaf, unless it is only collapsible whitespace.
+    fn flush(&mut self, owner: NodeId, run: &mut Vec<NodeId>, children: &mut Vec<taffy::NodeId>) {
+        if run.is_empty() {
+            return;
+        }
+        let style = self.styles.get(owner).expect("owner style");
+        let mut b = InlineBuilder::default();
+        for &n in run.iter() {
+            self.inline(n, owner, &mut b);
+        }
+        run.clear();
+        let (text, runs) = b.finish();
+        if text.trim_matches(' ').is_empty() {
+            return;
+        }
+        let choice = self.engine.choose(
+            &style.font_family,
+            style.font_weight,
+            style.font_style == FontStyle::Italic,
+        );
+        let font_line_height = self.engine.metrics(choice.font).2;
+        self.leaves.push(Leaf {
+            owner,
+            text,
+            runs,
+            run_styles: b.styles,
+            spans: b.spans,
+            wrap: matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreWrap),
+            align: match style.text_align {
+                TextAlign::Start | TextAlign::Left => sprig_text::TextAlign::Start,
+                TextAlign::End | TextAlign::Right => sprig_text::TextAlign::End,
+                TextAlign::Center => sprig_text::TextAlign::Center,
+            },
+            line_height: style.line_height_px(font_line_height),
+            min_content: None,
+            cache: Vec::new(),
+        });
+        let leaf = self.leaves.len() - 1;
+        let n = self
+            .taffy
+            .new_leaf_with_context(taffy::Style::default(), Kind::Text(leaf))
+            .expect("taffy leaf");
+        children.push(n);
+    }
+
+    /// Appends one inline-level node (text or an inline element) to the leaf being built.
+    fn inline(&mut self, node: NodeId, parent: NodeId, b: &mut InlineBuilder) {
+        match &self.tree.node(node).kind {
+            NodeKind::Text(t) => {
+                let style = self.styles.get(parent).expect("parent style");
+                let s = self.run_style(parent, style);
+                b.text(t, style.white_space, s);
+            }
+            NodeKind::Element(e) => {
+                let Some(style) = self.styles.get(node) else { return };
+                if style.display == Display::None {
+                    return;
+                }
+                if Some(e.tag) == self.br {
+                    let parent_style = self.styles.get(parent).expect("parent style");
+                    let s = self.run_style(parent, parent_style);
+                    b.line_break(s);
+                    return;
+                }
+                let start = b.text.len();
+                for child in self.tree.children(node) {
+                    self.inline(child, node, b);
+                }
+                b.spans.push(InlineSpan {
+                    node,
+                    range: start..b.text.len(),
+                });
+            }
+            NodeKind::Document => {}
+        }
+    }
+
+    fn run_style(&mut self, node: NodeId, style: &ComputedStyle) -> (RunStyle, f32) {
+        let choice = self.engine.choose(
+            &style.font_family,
+            style.font_weight,
+            style.font_style == FontStyle::Italic,
+        );
+        let run = RunStyle {
+            node,
+            font: choice.font,
+            synthetic_italic: choice.synthetic_italic,
+        };
+        (run, style.font_size)
+    }
+}
+
+/// Collects the text of an inline run, collapsing whitespace the way `white-space` asks.
+#[derive(Default)]
+struct InlineBuilder {
+    text: String,
+    /// Run starts: byte offset, style index and font size.
+    starts: Vec<(usize, u32, f32)>,
+    styles: Vec<RunStyle>,
+    spans: Vec<InlineSpan>,
+}
+
+impl InlineBuilder {
+    fn begin(&mut self, (s, size): (RunStyle, f32)) {
+        let i = match self.styles.iter().position(|x| *x == s) {
+            Some(i) => i,
+            None => {
+                self.styles.push(s);
+                self.styles.len() - 1
+            }
+        } as u32;
+        let at = self.text.len();
+        match self.starts.last_mut() {
+            Some(last) if last.1 == i && last.2 == size => {}
+            Some(last) if last.0 == at => *last = (at, i, size),
+            _ => self.starts.push((at, i, size)),
+        }
+    }
+
+    fn text(&mut self, t: &str, ws: WhiteSpace, style: (RunStyle, f32)) {
+        self.begin(style);
+        match ws {
+            WhiteSpace::Normal | WhiteSpace::NoWrap => {
+                for c in t.chars() {
+                    if c.is_ascii_whitespace() {
+                        if !self.text.is_empty() && !self.text.ends_with([' ', '\n']) {
+                            self.text.push(' ');
+                        }
+                    } else {
+                        self.text.push(c);
+                    }
+                }
+            }
+            WhiteSpace::Pre | WhiteSpace::PreWrap => {
+                for c in t.chars() {
+                    match c {
+                        '\r' => {}
+                        '\t' => self.text.push_str("        "),
+                        c => self.text.push(c),
+                    }
+                }
+            }
+        }
+    }
+
+    fn line_break(&mut self, style: (RunStyle, f32)) {
+        if self.text.ends_with(' ') {
+            self.text.pop();
+        }
+        self.begin(style);
+        self.text.push('\n');
+    }
+
+    fn finish(&mut self) -> (String, Vec<TextRun>) {
+        while self.text.ends_with(' ') {
+            self.text.pop();
+        }
+        let len = self.text.len();
+        let mut runs: Vec<TextRun> = Vec::with_capacity(self.starts.len());
+        for (k, &(start, style, size)) in self.starts.iter().enumerate() {
+            let start = start.min(len);
+            let end = self.starts.get(k + 1).map_or(len, |n| n.0.min(len));
+            if start < end {
+                runs.push(TextRun {
+                    range: start..end,
+                    font: self.styles[style as usize].font,
+                    size,
+                    style,
+                });
+            }
+        }
+        for s in &mut self.spans {
+            s.range = s.range.start.min(len)..s.range.end.min(len);
+        }
+        (std::mem::take(&mut self.text), runs)
+    }
+}
+
+fn lp(l: Length, ctx: &LengthCtx) -> taffy::LengthPercentage {
+    match l {
+        Length::Percent(p) => taffy::LengthPercentage::percent(p / 100.0),
+        l => taffy::LengthPercentage::length(l.to_px(ctx).unwrap_or(0.0)),
+    }
+}
+
+fn lpa(l: LengthAuto, ctx: &LengthCtx) -> taffy::LengthPercentageAuto {
+    match l {
+        LengthAuto::Auto => taffy::LengthPercentageAuto::auto(),
+        LengthAuto::Length(Length::Percent(p)) => taffy::LengthPercentageAuto::percent(p / 100.0),
+        LengthAuto::Length(l) => taffy::LengthPercentageAuto::length(l.to_px(ctx).unwrap_or(0.0)),
+    }
+}
+
+fn dimension(s: Size, ctx: &LengthCtx) -> taffy::Dimension {
+    match s {
+        Size::Auto | Size::None => taffy::Dimension::auto(),
+        Size::Length(Length::Percent(p)) => taffy::Dimension::percent(p / 100.0),
+        Size::Length(l) => taffy::Dimension::length(l.to_px(ctx).unwrap_or(0.0)),
+        Size::MinContent => taffy::Dimension::min_content(),
+        Size::MaxContent => taffy::Dimension::max_content(),
+        Size::FitContent => taffy::Dimension::fit_content(),
+    }
+}
+
+/// Min and max sizes take only lengths in taffy; the content keywords act as `auto` there.
+fn limit(s: Size, ctx: &LengthCtx) -> taffy::LengthPercentageAuto {
+    match s {
+        Size::Length(l) => lpa(LengthAuto::Length(l), ctx),
+        _ => taffy::LengthPercentageAuto::auto(),
+    }
+}
+
+fn sides<T: Copy, U>(s: [T; 4], f: impl Fn(T) -> U) -> taffy::Rect<U> {
+    taffy::Rect {
+        top: f(s[0]),
+        right: f(s[1]),
+        bottom: f(s[2]),
+        left: f(s[3]),
+    }
+}
+
+fn content_align(a: ContentAlign) -> taffy::AlignContent {
+    use taffy::AlignContent as A;
+    match a {
+        ContentAlign::Start => A::START,
+        ContentAlign::End => A::END,
+        ContentAlign::FlexStart => A::FLEX_START,
+        ContentAlign::FlexEnd => A::FLEX_END,
+        ContentAlign::Center => A::CENTER,
+        ContentAlign::Stretch => A::STRETCH,
+        ContentAlign::SpaceBetween => A::SPACE_BETWEEN,
+        ContentAlign::SpaceAround => A::SPACE_AROUND,
+        ContentAlign::SpaceEvenly => A::SPACE_EVENLY,
+    }
+}
+
+fn item_align(a: ItemAlign) -> taffy::AlignItems {
+    use taffy::AlignItems as A;
+    match a {
+        ItemAlign::Start => A::START,
+        ItemAlign::End => A::END,
+        ItemAlign::FlexStart => A::FLEX_START,
+        ItemAlign::FlexEnd => A::FLEX_END,
+        ItemAlign::Center => A::CENTER,
+        ItemAlign::Baseline => A::BASELINE,
+        ItemAlign::Stretch => A::STRETCH,
+    }
+}
+
+fn overflow(o: Overflow) -> taffy::Overflow {
+    match o {
+        Overflow::Visible => taffy::Overflow::Visible,
+        Overflow::Hidden => taffy::Overflow::Hidden,
+        Overflow::Scroll => taffy::Overflow::Scroll,
+    }
+}
+
+fn min_breadth(b: Breadth, ctx: &LengthCtx) -> taffy::MinTrackSizingFunction {
+    use taffy::MinTrackSizingFunction as M;
+    match b {
+        Breadth::Length(Length::Percent(p)) => M::percent(p / 100.0),
+        Breadth::Length(l) => M::length(l.to_px(ctx).unwrap_or(0.0)),
+        Breadth::Fr(_) | Breadth::Auto => M::auto(),
+        Breadth::MinContent => M::min_content(),
+        Breadth::MaxContent => M::max_content(),
+    }
+}
+
+fn max_breadth(b: Breadth, ctx: &LengthCtx) -> taffy::MaxTrackSizingFunction {
+    use taffy::MaxTrackSizingFunction as M;
+    match b {
+        Breadth::Length(Length::Percent(p)) => M::percent(p / 100.0),
+        Breadth::Length(l) => M::length(l.to_px(ctx).unwrap_or(0.0)),
+        Breadth::Fr(f) => M::fr(f),
+        Breadth::Auto => M::auto(),
+        Breadth::MinContent => M::min_content(),
+        Breadth::MaxContent => M::max_content(),
+    }
+}
+
+fn track_size(t: TrackSize, ctx: &LengthCtx) -> taffy::TrackSizingFunction {
+    match t {
+        TrackSize::MinMax(a, b) => taffy::MinMax {
+            min: min_breadth(a, ctx),
+            max: max_breadth(b, ctx),
+        },
+        TrackSize::FitContent(l) => taffy::MinMax {
+            min: taffy::MinTrackSizingFunction::auto(),
+            max: match l {
+                Length::Percent(p) => taffy::MaxTrackSizingFunction::fit_content_percent(p / 100.0),
+                l => taffy::MaxTrackSizingFunction::fit_content_px(l.to_px(ctx).unwrap_or(0.0)),
+            },
+        },
+    }
+}
+
+fn tracks<S: CheapCloneStr>(list: &[Track], ctx: &LengthCtx) -> Vec<taffy::GridTemplateComponent<S>> {
+    list.iter()
+        .map(|t| match t {
+            Track::Single(s) => taffy::GridTemplateComponent::Single(track_size(*s, ctx)),
+            Track::Repeat(r, sizes) => taffy::GridTemplateComponent::Repeat(taffy::GridTemplateRepetition {
+                count: match *r {
+                    Repeat::Count(n) => taffy::RepetitionCount::Count(n),
+                    Repeat::AutoFill => taffy::RepetitionCount::AutoFill,
+                    Repeat::AutoFit => taffy::RepetitionCount::AutoFit,
+                },
+                tracks: sizes.iter().map(|s| track_size(*s, ctx)).collect(),
+                line_names: Vec::new(),
+            }),
+        })
+        .collect()
+}
+
+fn placement<S: CheapCloneStr>(l: GridLine) -> taffy::GridPlacement<S> {
+    match l {
+        GridLine::Auto => taffy::GridPlacement::Auto,
+        GridLine::Line(n) => taffy::GridPlacement::Line(n.into()),
+        GridLine::Span(n) => taffy::GridPlacement::Span(n),
+    }
+}
+
+/// Converts a computed style to taffy's, resolving relative lengths through `ctx`. An inline element that
+/// gets a box of its own (at the root, or as a flex or grid item) is block-level.
+pub fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
+    taffy::Style {
+        display: match s.display {
+            Display::None => taffy::Display::None,
+            Display::Block | Display::Inline => taffy::Display::Block,
+            Display::Flex => taffy::Display::Flex,
+            Display::Grid => taffy::Display::Grid,
+        },
+        box_sizing: match s.box_sizing {
+            BoxSizing::ContentBox => taffy::BoxSizing::ContentBox,
+            BoxSizing::BorderBox => taffy::BoxSizing::BorderBox,
+        },
+        overflow: taffy::Point {
+            x: overflow(s.overflow_x),
+            y: overflow(s.overflow_y),
+        },
+        scrollbar_width: 0.0,
+        position: match s.position {
+            Position::Relative => taffy::Position::Relative,
+            Position::Absolute => taffy::Position::Absolute,
+        },
+        inset: sides(s.inset, |l| lpa(l, ctx)),
+        size: taffy::Size {
+            width: dimension(s.width, ctx),
+            height: dimension(s.height, ctx),
+        },
+        min_size: taffy::Size {
+            width: limit(s.min_width, ctx),
+            height: limit(s.min_height, ctx),
+        },
+        max_size: taffy::Size {
+            width: limit(s.max_width, ctx),
+            height: limit(s.max_height, ctx),
+        },
+        aspect_ratio: s.aspect_ratio,
+        margin: sides(s.margin, |l| lpa(l, ctx)),
+        padding: sides(s.padding, |l| lp(l, ctx)),
+        border: sides([0, 1, 2, 3], |side| {
+            taffy::LengthPercentage::length(s.border_px(side, ctx))
+        }),
+        align_items: s.align_items.map_or(taffy::AlignItems::NORMAL, item_align),
+        align_self: s.align_self.map(item_align),
+        justify_items: s.justify_items.map_or(taffy::AlignItems::NORMAL, item_align),
+        justify_self: s.justify_self.map(item_align),
+        align_content: s.align_content.map_or(taffy::AlignContent::NORMAL, content_align),
+        justify_content: s.justify_content.map_or(taffy::AlignContent::NORMAL, content_align),
+        gap: taffy::Size {
+            width: lp(s.column_gap, ctx),
+            height: lp(s.row_gap, ctx),
+        },
+        flex_direction: match s.flex_direction {
+            FlexDirection::Row => taffy::FlexDirection::Row,
+            FlexDirection::RowReverse => taffy::FlexDirection::RowReverse,
+            FlexDirection::Column => taffy::FlexDirection::Column,
+            FlexDirection::ColumnReverse => taffy::FlexDirection::ColumnReverse,
+        },
+        flex_wrap: match s.flex_wrap {
+            FlexWrap::NoWrap => taffy::FlexWrap::NoWrap,
+            FlexWrap::Wrap => taffy::FlexWrap::Wrap,
+            FlexWrap::WrapReverse => taffy::FlexWrap::WrapReverse,
+        },
+        flex_basis: dimension(s.flex_basis, ctx),
+        flex_grow: s.flex_grow,
+        flex_shrink: s.flex_shrink,
+        grid_template_columns: tracks(&s.grid_template_columns, ctx),
+        grid_template_rows: tracks(&s.grid_template_rows, ctx),
+        grid_auto_flow: match s.grid_auto_flow {
+            GridAutoFlow::Row => taffy::GridAutoFlow::Row,
+            GridAutoFlow::Column => taffy::GridAutoFlow::Column,
+            GridAutoFlow::RowDense => taffy::GridAutoFlow::RowDense,
+            GridAutoFlow::ColumnDense => taffy::GridAutoFlow::ColumnDense,
+        },
+        grid_column: taffy::Line {
+            start: placement(s.grid_column.0),
+            end: placement(s.grid_column.1),
+        },
+        grid_row: taffy::Line {
+            start: placement(s.grid_row.0),
+            end: placement(s.grid_row.1),
+        },
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sprig_dom::{Diagnostic, SourceId, parse};
+    use sprig_style::{CascadeInput, Origin, RuleIndex, USER_AGENT_CSS, compute, parse_sheet};
+
+    struct Page {
+        tree: Tree,
+        atoms: Atoms,
+        result: LayoutResult,
+    }
+
+    fn page(html: &str, css: &str, viewport: Viewport) -> Page {
+        let mut atoms = Atoms::default();
+        let html = format!("<html><body>{html}</body></html>");
+        let m = parse(SourceId(0), &html, &mut atoms);
+        let mut diags: Vec<Diagnostic> = m.diagnostics.clone();
+        let ua = parse_sheet(
+            USER_AGENT_CSS,
+            SourceId(1),
+            0,
+            Origin::UserAgent,
+            &mut atoms,
+            &mut diags,
+        );
+        let author = parse_sheet(css, SourceId(2), 0, Origin::Author, &mut atoms, &mut diags);
+        let sheets = vec![ua, author];
+        let index = RuleIndex::new(&sheets);
+        let styles = compute(
+            CascadeInput {
+                tree: &m.tree,
+                atoms: &mut atoms,
+                sheets: &sheets,
+                index: &index,
+                source: SourceId(0),
+                viewport: (viewport.width, viewport.height),
+            },
+            &mut diags,
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let mut engine = TextEngine::new();
+        let result = layout(&m.tree, &atoms, &styles, &mut engine, viewport);
+        Page {
+            tree: m.tree,
+            atoms,
+            result,
+        }
+    }
+
+    fn fixed(w: f32, h: f32) -> Viewport {
+        Viewport {
+            width: w,
+            height: h,
+            auto_height: false,
+        }
+    }
+
+    impl Page {
+        fn by_id(&self, id: &str) -> &BoxLayout {
+            let a = self.atoms.get(id).unwrap();
+            let n = self
+                .tree
+                .descendants(self.tree.root())
+                .find(|&n| self.tree.element(n).is_some_and(|e| e.id == Some(a)))
+                .unwrap();
+            self.result.box_of(n).unwrap()
+        }
+    }
+
+    #[test]
+    fn blocks_stack_inside_body_margin() {
+        let p = page(
+            r#"<div id="a"></div><div id="b"></div>"#,
+            "div { height: 20px } #b { margin-top: 10px }",
+            fixed(400.0, 300.0),
+        );
+        assert_eq!(p.by_id("a").rect, Rect::new(8.0, 8.0, 384.0, 20.0));
+        assert_eq!(p.by_id("b").rect, Rect::new(8.0, 38.0, 384.0, 20.0));
+        assert_eq!(p.result.size, (400.0, 300.0));
+    }
+
+    #[test]
+    fn flex_row_with_gap_and_grow() {
+        let p = page(
+            r#"<div id="row"><div id="a"></div><div id="b"></div></div>"#,
+            "body { margin: 0 } #row { display: flex; gap: 10px; height: 50px; padding: 5px }
+             #a { width: 100px } #b { flex: 1 }",
+            fixed(400.0, 300.0),
+        );
+        assert_eq!(p.by_id("a").rect, Rect::new(5.0, 5.0, 100.0, 50.0));
+        assert_eq!(p.by_id("b").rect, Rect::new(115.0, 5.0, 280.0, 50.0));
+        assert_eq!(p.by_id("row").content_box(), Rect::new(5.0, 5.0, 390.0, 50.0));
+    }
+
+    #[test]
+    fn grid_columns_share_free_space() {
+        let p = page(
+            r#"<div id="g"><div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div></div>"#,
+            "body { margin: 0 } #g { display: grid; grid-template-columns: repeat(3, 1fr); column-gap: 6px }
+             #g > div { height: 10px } #d { grid-column: span 2 }",
+            fixed(306.0, 300.0),
+        );
+        assert_eq!(p.by_id("b").rect.x, 104.0);
+        assert_eq!(p.by_id("c").rect.w, 98.0);
+        assert_eq!(p.by_id("d").rect, Rect::new(0.0, 10.0, 202.0, 10.0));
+    }
+
+    #[test]
+    fn text_wraps_and_sizes_its_container() {
+        let words = "word ".repeat(40);
+        let p = page(
+            &format!(r#"<div id="t">{words}</div>"#),
+            "body { margin: 0 } #t { width: 120px; font-size: 16px; line-height: 20px }",
+            fixed(400.0, 300.0),
+        );
+        let t = &p.result.texts[0];
+        assert!(t.paragraph.lines.len() > 5, "{} lines", t.paragraph.lines.len());
+        assert!(t.paragraph.lines.iter().all(|l| l.width <= 120.0 + 0.01));
+        let h = p.by_id("t").rect.h;
+        assert!((h - 20.0 * t.paragraph.lines.len() as f32).abs() < 0.5, "height {h}");
+    }
+
+    #[test]
+    fn whitespace_collapses_across_inline_elements() {
+        let p = page(
+            "<p id=\"p\">\n   Hello   <b> big </b>\n  world <br>  next  </p>",
+            "",
+            fixed(400.0, 300.0),
+        );
+        let t = &p.result.texts[0];
+        assert_eq!(t.text, "Hello big world\nnext");
+        assert_eq!(t.spans.len(), 1);
+        assert_eq!(&t.text[t.spans[0].range.clone()], "big ");
+        assert_eq!(t.runs.len(), 3, "{:?}", t.runs);
+        assert_eq!(t.paragraph.lines.len(), 2);
+    }
+
+    #[test]
+    fn whitespace_between_blocks_makes_no_leaves() {
+        let p = page("<div>\n  <div>a</div>\n  <div>b</div>\n</div>", "", fixed(400.0, 300.0));
+        assert_eq!(p.result.texts.len(), 2);
+    }
+
+    #[test]
+    fn pre_keeps_spaces_and_newlines() {
+        let p = page(
+            "<div id=\"x\">a  b\nc</div>",
+            "#x { white-space: pre }",
+            fixed(400.0, 300.0),
+        );
+        assert_eq!(p.result.texts[0].text, "a  b\nc");
+        assert_eq!(p.result.texts[0].paragraph.lines.len(), 2);
+    }
+
+    #[test]
+    fn buttons_fit_their_label() {
+        let p = page(r#"<button id="b">OK</button>"#, "", fixed(400.0, 300.0));
+        let b = p.by_id("b");
+        assert!(b.rect.w > 20.0 && b.rect.w < 60.0, "{:?}", b.rect);
+        let label = &p.result.texts[0];
+        // Centered in the content box.
+        let c = b.content_box();
+        assert!((label.rect.x - c.x - (c.w - label.rect.w) / 2.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn automatic_height_fits_content() {
+        let p = page(
+            r#"<div id="a"></div>"#,
+            "div { height: 1000px }",
+            Viewport {
+                width: 300.0,
+                height: 200.0,
+                auto_height: true,
+            },
+        );
+        assert_eq!(p.result.size, (300.0, 1016.0));
+    }
+
+    #[test]
+    fn absolute_boxes_paint_after_flow() {
+        let p = page(
+            r#"<div id="w"><div id="abs"></div><div id="flow"></div></div>"#,
+            "#w { position: relative; height: 100px } #abs { position: absolute; left: 10px; top: 20px;
+             width: 5px; height: 5px } #flow { height: 10px }",
+            fixed(400.0, 300.0),
+        );
+        let w = p.by_id("w");
+        assert_eq!(p.by_id("abs").rect, Rect::new(18.0, 28.0, 5.0, 5.0));
+        let last = *w.children.last().unwrap();
+        assert_eq!(
+            last,
+            Item::Box(p.result.boxes.iter().position(|b| b.rect.w == 5.0).unwrap())
+        );
+    }
+
+    #[test]
+    fn relative_units_resolve() {
+        let p = page(
+            r#"<div id="a"></div>"#,
+            "html { font-size: 20px } body { margin: 0 } #a { width: 50vw; height: 2rem; padding-left: 1em }",
+            fixed(400.0, 300.0),
+        );
+        assert_eq!(p.by_id("a").rect.h, 40.0);
+        assert_eq!(p.by_id("a").rect.w, 220.0);
+    }
+}

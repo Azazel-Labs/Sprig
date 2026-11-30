@@ -1,0 +1,457 @@
+//! Style sheets: rules of selectors and declarations, parsed once, with a diagnostic for everything left out.
+
+use std::sync::Arc;
+
+use sprig_dom::{Atoms, Diagnostic, SourceId, Span};
+
+use crate::props::{self, Decl, DeclError};
+use crate::selector::{self, Selector};
+use crate::token::{Tok, Token, tokenize};
+
+/// Where a sheet comes from; author sheets win over the user-agent sheet whatever the specificity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Origin {
+    UserAgent,
+    Author,
+}
+
+/// A declaration and where it was written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declaration {
+    pub decl: Decl,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Rule {
+    pub selectors: Vec<Selector>,
+    pub declarations: Vec<Declaration>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct StyleSheet {
+    pub origin: Origin,
+    pub source: SourceId,
+    pub rules: Vec<Rule>,
+}
+
+/// Parses a sheet. `base` is the byte offset of `text` in its source (for a `<style>` block inside a page).
+pub fn parse_sheet(
+    text: &str,
+    source: SourceId,
+    base: u32,
+    origin: Origin,
+    atoms: &mut Atoms,
+    diags: &mut Vec<Diagnostic>,
+) -> StyleSheet {
+    let toks = tokenize(text);
+    let mut rules = Vec::new();
+    let mut i = 0;
+    let at = |span: Span| span.offset(base);
+    while i < toks.len() {
+        match toks[i].tok {
+            Tok::Whitespace | Tok::Semicolon => {
+                i += 1;
+            }
+            Tok::AtKeyword(name) => {
+                let span = toks[i].span;
+                let end = skip_statement(&toks, i);
+                let lower = name.to_ascii_lowercase();
+                let (code, help) = match lower.as_str() {
+                    "media" | "container" => (
+                        "planned-at-rule",
+                        "width queries are planned; until then style one size",
+                    ),
+                    "import" => (
+                        "unsupported-at-rule",
+                        "load sheets with <link rel=\"stylesheet\" href=\"...\"> instead",
+                    ),
+                    "font-face" => (
+                        "planned-at-rule",
+                        "register fonts with the host API (`Document::add_font`) for now",
+                    ),
+                    "keyframes" => (
+                        "unsupported-at-rule",
+                        "keyframe animations aren't supported; transitions are planned for M3",
+                    ),
+                    _ => ("unsupported-at-rule", "Sprig's style sheets hold style rules only"),
+                };
+                diags.push(
+                    Diagnostic::warning(
+                        code,
+                        source,
+                        at(span),
+                        format!("`@{name}` isn't supported; its rules are ignored"),
+                    )
+                    .with_help(help),
+                );
+                i = end;
+            }
+            Tok::RBrace => {
+                diags.push(
+                    Diagnostic::error("stray-brace", source, at(toks[i].span), "`}` without a matching `{`")
+                        .with_help("remove it"),
+                );
+                i += 1;
+            }
+            _ => {
+                let start = i;
+                let Some(open) = (i..toks.len()).find(|&k| toks[k].tok == Tok::LBrace) else {
+                    diags.push(Diagnostic::error(
+                        "expected-block",
+                        source,
+                        at(toks[i].span),
+                        "selector without a `{ ... }` block",
+                    ));
+                    break;
+                };
+                let close = matching_brace(&toks, open);
+                let span = Span {
+                    start: toks[start].span.start,
+                    end: toks.get(close).map_or(text.len() as u32, |t| t.span.end),
+                };
+                if close >= toks.len() {
+                    diags.push(
+                        Diagnostic::error("unclosed-block", source, at(toks[open].span), "`{` is never closed")
+                            .with_help("add `}` where the rule ends"),
+                    );
+                }
+                let body = &toks[open + 1..close.min(toks.len())];
+                match selector::parse_list(&toks[start..open], atoms) {
+                    Ok(selectors) => {
+                        let declarations = parse_block(text, body, source, base, diags);
+                        rules.push(Rule {
+                            selectors,
+                            declarations,
+                            span: at(span),
+                        });
+                    }
+                    Err(e) => {
+                        let espan = if e.span == Span::default() {
+                            toks[start].span
+                        } else {
+                            e.span
+                        };
+                        let mut d = Diagnostic::error(
+                            "unsupported-selector",
+                            source,
+                            at(espan),
+                            format!("{}; the rule is ignored", e.message),
+                        );
+                        d.help = e.help;
+                        diags.push(d);
+                    }
+                }
+                i = close + 1;
+            }
+        }
+    }
+    StyleSheet { origin, source, rules }
+}
+
+/// Parses a `style` attribute's declarations; `base` is the offset of the value in the page.
+pub fn parse_inline(text: &str, source: SourceId, base: u32, diags: &mut Vec<Diagnostic>) -> Vec<Declaration> {
+    let toks = tokenize(text);
+    parse_block(text, &toks, source, base, diags)
+}
+
+fn matching_brace(toks: &[Token<'_>], open: usize) -> usize {
+    let mut depth = 0;
+    for (k, t) in toks.iter().enumerate().skip(open) {
+        match t.tok {
+            Tok::LBrace => depth += 1,
+            Tok::RBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    return k;
+                }
+            }
+            _ => {}
+        }
+    }
+    toks.len()
+}
+
+/// The index after an at-rule: past its `;` or its block.
+fn skip_statement(toks: &[Token<'_>], start: usize) -> usize {
+    for k in start..toks.len() {
+        match toks[k].tok {
+            Tok::Semicolon => return k + 1,
+            Tok::LBrace => return matching_brace(toks, k) + 1,
+            _ => {}
+        }
+    }
+    toks.len()
+}
+
+fn parse_block(
+    text: &str,
+    toks: &[Token<'_>],
+    source: SourceId,
+    base: u32,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<Declaration> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        // One declaration: up to the next top-level `;`.
+        let mut depth = 0i32;
+        let mut end = i;
+        while end < toks.len() {
+            match toks[end].tok {
+                Tok::LParen | Tok::Function(_) | Tok::LBrace | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBrace | Tok::RBracket => depth -= 1,
+                Tok::Semicolon if depth <= 0 => break,
+                _ => {}
+            }
+            end += 1;
+        }
+        declaration(text, &toks[i..end], source, base, diags, &mut out);
+        i = end + 1;
+    }
+    out
+}
+
+fn declaration(
+    text: &str,
+    toks: &[Token<'_>],
+    source: SourceId,
+    base: u32,
+    diags: &mut Vec<Diagnostic>,
+    out: &mut Vec<Declaration>,
+) {
+    let toks = {
+        let mut t = toks;
+        while t.first().is_some_and(|t| t.tok == Tok::Whitespace) {
+            t = &t[1..];
+        }
+        while t.last().is_some_and(|t| t.tok == Tok::Whitespace) {
+            t = &t[..t.len() - 1];
+        }
+        t
+    };
+    let Some(first) = toks.first() else { return };
+    let decl_span = Span {
+        start: first.span.start,
+        end: toks.last().unwrap().span.end,
+    };
+    let at = |s: Span| s.offset(base);
+    let Tok::Ident(raw_name) = first.tok else {
+        diags.push(
+            Diagnostic::error(
+                "expected-declaration",
+                source,
+                at(decl_span),
+                "expected `property: value`",
+            )
+            .with_help("declarations are separated by `;`"),
+        );
+        return;
+    };
+    let name_span = first.span;
+    let mut k = 1;
+    while toks.get(k).is_some_and(|t| t.tok == Tok::Whitespace) {
+        k += 1;
+    }
+    if toks.get(k).map(|t| t.tok) != Some(Tok::Colon) {
+        diags.push(
+            Diagnostic::error(
+                "expected-colon",
+                source,
+                at(decl_span),
+                format!("`{raw_name}` must be followed by `:`"),
+            )
+            .with_help(format!("write `{raw_name}: value;`")),
+        );
+        return;
+    }
+    let mut value = &toks[k + 1..];
+    while value.first().is_some_and(|t| t.tok == Tok::Whitespace) {
+        value = &value[1..];
+    }
+    // `!important` is read and ignored, with a warning.
+    let n = value.len();
+    if n >= 2
+        && value[n - 2].tok == Tok::Delim('!')
+        && matches!(value[n - 1].tok, Tok::Ident(s) if s.eq_ignore_ascii_case("important"))
+    {
+        diags.push(
+            Diagnostic::warning(
+                "unsupported-important",
+                source,
+                at(Span {
+                    start: value[n - 2].span.start,
+                    end: value[n - 1].span.end,
+                }),
+                "`!important` isn't supported and is ignored",
+            )
+            .with_help("raise the selector's specificity instead"),
+        );
+        value = &value[..n - 2];
+        while value.last().is_some_and(|t| t.tok == Tok::Whitespace) {
+            value = &value[..value.len() - 1];
+        }
+    }
+    let raw_value = match (value.first(), value.last()) {
+        (Some(a), Some(b)) => &text[a.span.start as usize..b.span.end as usize],
+        _ => "",
+    };
+    if raw_name.starts_with("--") {
+        out.push(Declaration {
+            decl: Decl::Custom(Arc::from(raw_name), Arc::from(raw_value.trim())),
+            span: at(decl_span),
+        });
+        return;
+    }
+    let name = raw_name.to_ascii_lowercase();
+    if value.is_empty() {
+        diags.push(Diagnostic::error(
+            "empty-value",
+            source,
+            at(decl_span),
+            format!("`{name}` has no value"),
+        ));
+        return;
+    }
+    let uses_var = value
+        .iter()
+        .any(|t| matches!(t.tok, Tok::Function(f) if f.eq_ignore_ascii_case("var")));
+    let result = if uses_var {
+        props::lookup(&name).map(|spec| {
+            vec![Decl::Pending {
+                name: spec.name,
+                value: Arc::from(raw_value),
+            }]
+        })
+    } else {
+        props::parse(&name, value)
+    };
+    match result {
+        Ok(decls) => out.extend(decls.into_iter().map(|decl| Declaration {
+            decl,
+            span: at(decl_span),
+        })),
+        Err(e) => {
+            let value_span = Span {
+                start: value[0].span.start,
+                end: value.last().unwrap().span.end,
+            };
+            diags.push(decl_error(&name, raw_value, e, source, at(name_span), at(value_span)));
+        }
+    }
+}
+
+/// The diagnostic for a declaration Sprig can't use.
+pub fn decl_error(
+    name: &str,
+    value: &str,
+    e: DeclError,
+    source: SourceId,
+    name_span: Span,
+    value_span: Span,
+) -> Diagnostic {
+    match e {
+        DeclError::Unknown { suggestion } => Diagnostic::error(
+            "unknown-property",
+            source,
+            name_span,
+            format!("`{name}` isn't a property Sprig knows"),
+        )
+        .with_help(match suggestion {
+            Some(s) => format!("did you mean `{s}`?"),
+            None => "`sprig spec` lists the supported properties".into(),
+        }),
+        DeclError::Unsupported { reason } => Diagnostic::warning(
+            "unsupported-property",
+            source,
+            name_span,
+            format!("`{name}` isn't supported and is ignored"),
+        )
+        .with_help(reason),
+        DeclError::Planned { milestone } => Diagnostic::warning(
+            "planned-property",
+            source,
+            name_span,
+            format!("`{name}` is planned for {milestone} and ignored until then"),
+        ),
+        DeclError::Invalid { syntax } => Diagnostic::error(
+            "invalid-value",
+            source,
+            value_span,
+            format!("`{value}` isn't a valid value for `{name}`"),
+        )
+        .with_help(format!("`{name}` takes {syntax}")),
+        DeclError::UnsupportedValue { reason } => Diagnostic::warning(
+            "unsupported-value",
+            source,
+            value_span,
+            format!("`{name}: {value}` isn't supported and is ignored"),
+        )
+        .with_help(reason),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::values::{ColorValue, Length};
+
+    fn sheet(css: &str) -> (StyleSheet, Vec<Diagnostic>) {
+        let mut atoms = Atoms::default();
+        let mut diags = Vec::new();
+        let s = parse_sheet(css, SourceId(0), 0, Origin::Author, &mut atoms, &mut diags);
+        (s, diags)
+    }
+
+    fn codes(d: &[Diagnostic]) -> Vec<&'static str> {
+        d.iter().map(|d| d.code).collect()
+    }
+
+    #[test]
+    fn parses_rules_and_declarations() {
+        let (s, d) = sheet(":root { --accent: #f00 } .a, b > i { color: red; padding: 1px 2px; color: var(--accent) }");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(s.rules.len(), 2);
+        let r = &s.rules[1];
+        assert_eq!(r.selectors.len(), 2);
+        assert_eq!(r.declarations.len(), 6);
+        assert!(matches!(&r.declarations[0].decl, Decl::Color(ColorValue::Color(_))));
+        assert!(matches!(&r.declarations[5].decl, Decl::Pending { name: "color", .. }));
+        assert!(matches!(&s.rules[0].declarations[0].decl, Decl::Custom(n, v) if &**n == "--accent" && &**v == "#f00"));
+    }
+
+    #[test]
+    fn keeps_going_past_mistakes() {
+        let css = "@media (x) { a { color: red } }\na { colr: red; width: banana; float: left; color: blue !important }\np + q { color: red }\nb { margin: 0 }";
+        let (s, d) = sheet(css);
+        assert_eq!(
+            codes(&d),
+            [
+                "planned-at-rule",
+                "unknown-property",
+                "invalid-value",
+                "unsupported-property",
+                "unsupported-important",
+                "unsupported-selector"
+            ]
+        );
+        assert_eq!(s.rules.len(), 2);
+        assert_eq!(s.rules[0].declarations.len(), 1);
+        assert_eq!(s.rules[1].declarations.len(), 4);
+        // The invalid value's span covers the value.
+        let inv = &d[2];
+        assert_eq!(&css[inv.span.start as usize..inv.span.end as usize], "banana");
+    }
+
+    #[test]
+    fn inline_style_spans_point_into_the_page() {
+        let mut diags = Vec::new();
+        let decls = parse_inline("width: 10px; heigth: 2px", SourceId(0), 100, &mut diags);
+        assert_eq!(
+            decls[0].decl,
+            Decl::Width(crate::values::Size::Length(Length::Px(10.0)))
+        );
+        assert_eq!(diags[0].span, Span::new(113, 119));
+    }
+}

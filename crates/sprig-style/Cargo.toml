@@ -1,0 +1,14 @@
+[package]
+name = "sprig-style"
+description = "Sprig's CSS subset: tokenizer, style sheets, selectors, the cascade and computed styles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+sprig-dom.workspace = true
+
+[lints]
+workspace = true

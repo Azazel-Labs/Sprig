@@ -1,0 +1,752 @@
+//! The markup parser: HTML-shaped, but strict.
+//!
+//! Tags and attribute names are lowercase, every element that isn't void is closed, attribute values are quoted.
+//! Where HTML would repair a mistake into a different tree, Sprig reports it at the place it happened and keeps
+//! going with the most likely reading, so one typo yields one diagnostic.
+
+use crate::atom::Atoms;
+use crate::diag::{Diagnostic, SourceId, Span, suggest};
+use crate::tree::{Attr, Element, NodeId, NodeKind, Tree};
+
+/// Whether Sprig does what a name means yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Supported,
+    /// Accepted and kept in the tree, but without its behavior until the named milestone.
+    Planned(&'static str),
+}
+
+pub struct ElementSpec {
+    pub name: &'static str,
+    pub meaning: &'static str,
+    pub status: Status,
+}
+
+const fn el(name: &'static str, meaning: &'static str) -> ElementSpec {
+    ElementSpec {
+        name,
+        meaning,
+        status: Status::Supported,
+    }
+}
+
+const fn planned(name: &'static str, meaning: &'static str, milestone: &'static str) -> ElementSpec {
+    ElementSpec {
+        name,
+        meaning,
+        status: Status::Planned(milestone),
+    }
+}
+
+/// Every element Sprig knows.
+pub const ELEMENTS: &[ElementSpec] = &[
+    el("html", "Document element"),
+    el("head", "Metadata; not rendered"),
+    el("body", "The page's content"),
+    el("title", "Document title; not rendered"),
+    el("meta", "Metadata; ignored"),
+    el("link", "`rel=\"stylesheet\" href=\"...\"` loads a style sheet"),
+    el("style", "An embedded style sheet"),
+    el("div", "Block container"),
+    el("section", "Block container"),
+    el("header", "Block container"),
+    el("footer", "Block container"),
+    el("nav", "Block container"),
+    el("main", "Block container"),
+    el("aside", "Block container"),
+    el("article", "Block container"),
+    el("form", "Block container"),
+    el("ul", "Block container (no list markers yet)"),
+    el("ol", "Block container (no list markers yet)"),
+    el("li", "Block container"),
+    el("p", "Paragraph"),
+    el("h1", "Heading"),
+    el("h2", "Heading"),
+    el("h3", "Heading"),
+    el("h4", "Heading"),
+    el("h5", "Heading"),
+    el("h6", "Heading"),
+    el("span", "Inline text run"),
+    el("a", "Inline text run (links navigate through scripts, M2)"),
+    el("b", "Inline text run, bold"),
+    el("strong", "Inline text run, bold"),
+    el("i", "Inline text run, italic"),
+    el("em", "Inline text run, italic"),
+    el("small", "Inline text run, smaller"),
+    el("code", "Inline text run, monospace"),
+    el("label", "Inline text run"),
+    el("br", "Line break"),
+    el("hr", "Horizontal rule"),
+    el("button", "A clickable container that shrinks to its content"),
+    planned("img", "An image (`src`)", "M1"),
+    planned("input", "Single-line text entry", "M3"),
+    planned("textarea", "Multi-line text entry", "M3"),
+    planned("scene", "A Speedline .pvs scene (`src`)", "M5"),
+    planned(
+        "script",
+        "Behavior; Sprig's script protocol replaces inline scripts",
+        "M2",
+    ),
+];
+
+/// Elements without content or an end tag.
+const VOID: &[&str] = &["br", "hr", "img", "input", "link", "meta"];
+
+/// Attributes Sprig knows, besides `data-*` and `on*`.
+pub const ATTRIBUTES: &[(&str, &str)] = &[
+    (
+        "id",
+        "Unique name, for `#id` selectors, scripts and live-reload matching",
+    ),
+    ("class", "Space-separated classes, for `.class` selectors"),
+    ("style", "Declarations for this element alone"),
+    ("src", "Resource of an img or scene"),
+    ("alt", "Text alternative of an img"),
+    ("href", "Target of a link or a stylesheet link"),
+    ("rel", "Relation of a link element (`stylesheet`)"),
+    ("value", "Value of an input"),
+    ("placeholder", "Hint text of an empty input"),
+    ("disabled", "Disables a control; matches `:disabled`"),
+    ("hidden", "Removes the element from rendering, like `display: none`"),
+    ("title", "Tooltip text"),
+    ("type", "Kind of an input or button"),
+    ("name", "Name of a control or meta element"),
+    ("lang", "Language of the content"),
+    ("charset", "Encoding of a meta element (always UTF-8)"),
+    ("content", "Value of a meta element"),
+];
+
+/// A `<style>` element's text, parsed as a style sheet by the caller.
+#[derive(Clone, Debug)]
+pub struct StyleBlock {
+    pub text: String,
+    /// Byte offset of the text in the page, so the sheet's diagnostics point into the page.
+    pub offset: u32,
+}
+
+/// A `<link rel="stylesheet" href="...">`.
+#[derive(Clone, Debug)]
+pub struct StyleLink {
+    pub href: String,
+    pub span: Span,
+}
+
+/// What [`parse`] makes of a page.
+#[derive(Clone, Debug)]
+pub struct Markup {
+    pub tree: Tree,
+    pub style_blocks: Vec<StyleBlock>,
+    pub style_links: Vec<StyleLink>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn element_spec(name: &str) -> Option<&'static ElementSpec> {
+    ELEMENTS.iter().find(|e| e.name == name)
+}
+
+/// Parses a page into a tree under a [`NodeKind::Document`] root.
+pub fn parse(source: SourceId, text: &str, atoms: &mut Atoms) -> Markup {
+    let mut p = Parser {
+        src: source,
+        text,
+        bytes: text.as_bytes(),
+        pos: 0,
+        atoms,
+        tree: Tree::new(),
+        stack: Vec::new(),
+        out_styles: Vec::new(),
+        out_links: Vec::new(),
+        diags: Vec::new(),
+    };
+    p.run();
+    Markup {
+        tree: p.tree,
+        style_blocks: p.out_styles,
+        style_links: p.out_links,
+        diagnostics: p.diags,
+    }
+}
+
+struct Open {
+    node: NodeId,
+    name: String,
+    span: Span,
+}
+
+struct Parser<'a> {
+    src: SourceId,
+    text: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    atoms: &'a mut Atoms,
+    tree: Tree,
+    stack: Vec<Open>,
+    out_styles: Vec<StyleBlock>,
+    out_links: Vec<StyleLink>,
+    diags: Vec<Diagnostic>,
+}
+
+impl Parser<'_> {
+    fn parent(&self) -> NodeId {
+        self.stack.last().map_or(self.tree.root(), |o| o.node)
+    }
+
+    fn error(&mut self, code: &'static str, span: Span, msg: impl Into<String>) -> &mut Diagnostic {
+        self.diags.push(Diagnostic::error(code, self.src, span, msg));
+        self.diags.last_mut().unwrap()
+    }
+
+    fn warn(&mut self, code: &'static str, span: Span, msg: impl Into<String>) -> &mut Diagnostic {
+        self.diags.push(Diagnostic::warning(code, self.src, span, msg));
+        self.diags.last_mut().unwrap()
+    }
+
+    fn starts_with(&self, s: &str) -> bool {
+        self.bytes[self.pos..].starts_with(s.as_bytes())
+    }
+
+    fn run(&mut self) {
+        while self.pos < self.bytes.len() {
+            if self.bytes[self.pos] == b'<' {
+                if self.starts_with("<!--") {
+                    self.comment();
+                } else if self.starts_with("</") {
+                    self.end_tag();
+                } else if self.starts_with("<!") {
+                    // <!doctype html> and the like.
+                    match self.text[self.pos..].find('>') {
+                        Some(i) => self.pos += i + 1,
+                        None => self.pos = self.bytes.len(),
+                    }
+                } else if self.bytes.get(self.pos + 1).is_some_and(|b| b.is_ascii_alphabetic()) {
+                    self.start_tag();
+                } else {
+                    let span = Span::new(self.pos, self.pos + 1);
+                    self.error("stray-less-than", span, "`<` that doesn't start a tag").help =
+                        Some("write `&lt;` for a literal `<`".into());
+                    self.text_run(self.pos + 1);
+                }
+            } else {
+                let end = self.text[self.pos..]
+                    .find('<')
+                    .map_or(self.bytes.len(), |i| self.pos + i);
+                self.text_run(end);
+            }
+        }
+        while let Some(open) = self.stack.pop() {
+            let name = open.name.clone();
+            self.error("unclosed-element", open.span, format!("`<{name}>` is never closed"))
+                .help = Some(format!("add `</{name}>` where its content ends"));
+        }
+    }
+
+    fn comment(&mut self) {
+        let start = self.pos;
+        match self.text[self.pos + 4..].find("-->") {
+            Some(i) => self.pos += 4 + i + 3,
+            None => {
+                self.pos = self.bytes.len();
+                self.error(
+                    "unclosed-comment",
+                    Span::new(start, start + 4),
+                    "comment is never closed",
+                )
+                .help = Some("end it with `-->`".into());
+            }
+        }
+    }
+
+    /// Text from `pos` to `end`, with character references decoded.
+    fn text_run(&mut self, end: usize) {
+        let start = self.pos;
+        let raw = &self.text[start..end];
+        self.pos = end;
+        let decoded = self.decode(raw, start);
+        let parent = self.parent();
+        // Merge with a preceding text node (a stray `<` splits runs).
+        if let Some(last) = self.tree.node(parent).last_child()
+            && let NodeKind::Text(t) = &mut self.tree.get_mut(last).unwrap().kind
+        {
+            t.push_str(&decoded);
+            return;
+        }
+        let node = self.tree.create(NodeKind::Text(decoded), Span::new(start, end));
+        self.tree.append(parent, node);
+    }
+
+    fn decode(&mut self, raw: &str, base: usize) -> String {
+        if !raw.contains('&') {
+            return raw.to_string();
+        }
+        let mut out = String::with_capacity(raw.len());
+        let mut rest = raw;
+        let mut off = base;
+        while let Some(i) = rest.find('&') {
+            out.push_str(&rest[..i]);
+            off += i;
+            rest = &rest[i..];
+            let end = rest[1..]
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '#'))
+                .map(|e| e + 1)
+                .unwrap_or(rest.len());
+            let name = &rest[1..end];
+            let has_semi = rest[end..].starts_with(';');
+            let decoded = if has_semi { decode_entity(name) } else { None };
+            match decoded {
+                Some(c) => {
+                    out.push(c);
+                    rest = &rest[end + 1..];
+                    off += end + 1;
+                }
+                None => {
+                    if !name.is_empty() {
+                        let span = Span::new(off, off + end + usize::from(has_semi));
+                        let msg = if has_semi {
+                            format!("unknown character reference `&{name};`")
+                        } else {
+                            format!("character reference `&{name}` without a `;`")
+                        };
+                        self.warn("bad-character-reference", span, msg).help =
+                            Some("write `&amp;` for a literal `&`".into());
+                    }
+                    out.push('&');
+                    rest = &rest[1..];
+                    off += 1;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn name_at(&self, mut i: usize) -> usize {
+        while i < self.bytes.len()
+            && matches!(self.bytes[i], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b':' | b'.' | b'@')
+        {
+            i += 1;
+        }
+        i
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn lowercase_name(&mut self, start: usize, end: usize, what: &str) -> String {
+        let raw = &self.text[start..end];
+        if raw.bytes().any(|b| b.is_ascii_uppercase()) {
+            let lower = raw.to_ascii_lowercase();
+            self.warn(
+                "uppercase-name",
+                Span::new(start, end),
+                format!("{what} `{raw}` isn't lowercase"),
+            )
+            .help = Some(format!("write `{lower}`"));
+            lower
+        } else {
+            raw.to_string()
+        }
+    }
+
+    fn start_tag(&mut self) {
+        let tag_start = self.pos;
+        let name_end = self.name_at(self.pos + 1);
+        let name = self.lowercase_name(self.pos + 1, name_end, "tag name");
+        let name_span = Span::new(self.pos + 1, name_end);
+        self.pos = name_end;
+
+        match element_spec(&name) {
+            None => {
+                let help = suggest(&name, ELEMENTS.iter().map(|e| e.name)).map_or_else(
+                    || "it renders as an inline text run; `sprig spec` lists the elements Sprig knows".to_string(),
+                    |s| format!("did you mean `<{s}>`?"),
+                );
+                self.warn(
+                    "unknown-element",
+                    name_span,
+                    format!("`<{name}>` isn't an element Sprig knows"),
+                )
+                .help = Some(help);
+            }
+            Some(ElementSpec {
+                status: Status::Planned(m),
+                ..
+            }) => {
+                let m = *m;
+                self.warn("planned-element", name_span, format!("`<{name}>` is planned for {m}"))
+                    .help = Some("it's kept in the tree but renders nothing yet".into());
+            }
+            Some(_) => {}
+        }
+
+        let tag = self.atoms.intern(&name);
+        let mut element = Element::new(tag);
+        let mut self_closing = false;
+        loop {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                self.error(
+                    "unclosed-tag",
+                    Span::new(tag_start, name_end),
+                    format!("`<{name}` has no `>`"),
+                );
+                return;
+            }
+            match self.bytes[self.pos] {
+                b'>' => {
+                    self.pos += 1;
+                    break;
+                }
+                b'/' if self.bytes.get(self.pos + 1) == Some(&b'>') => {
+                    self.pos += 2;
+                    self_closing = true;
+                    break;
+                }
+                _ => {}
+            }
+            if !self.attribute(&name, &mut element) {
+                // Not an attribute: skip a character so we always make progress.
+                let span = Span::new(self.pos, self.pos + 1);
+                let c = self.text[self.pos..].chars().next().unwrap();
+                self.error("bad-attribute", span, format!("unexpected `{c}` in a tag"));
+                self.pos += c.len_utf8();
+            }
+        }
+
+        let span = Span::new(tag_start, self.pos);
+        if name == "link" {
+            self.link(&element, span);
+        }
+        let node = self.tree.create(NodeKind::Element(element), span);
+        let parent = self.parent();
+        self.tree.append(parent, node);
+
+        if VOID.contains(&name.as_str()) || self_closing {
+            return;
+        }
+        if name == "style" || name == "script" {
+            self.raw_text(&name, span);
+            return;
+        }
+        self.stack.push(Open { node, name, span });
+    }
+
+    fn link(&mut self, element: &Element, span: Span) {
+        let rel = self.atoms.intern("rel");
+        let href = self.atoms.intern("href");
+        if element
+            .attr(rel)
+            .is_some_and(|a| a.value.split_ascii_whitespace().any(|v| v == "stylesheet"))
+            && let Some(h) = element.attr(href)
+        {
+            self.out_links.push(StyleLink {
+                href: h.value.clone(),
+                span,
+            });
+        }
+    }
+
+    /// The content of `<style>` or `<script>`: text up to the end tag, unparsed.
+    fn raw_text(&mut self, name: &str, span: Span) {
+        let close = format!("</{name}");
+        let start = self.pos;
+        let end = self.text[start..].find(&close).map_or(self.bytes.len(), |i| start + i);
+        if name == "style" {
+            self.out_styles.push(StyleBlock {
+                text: self.text[start..end].to_string(),
+                offset: start as u32,
+            });
+        }
+        self.pos = end;
+        if end == self.bytes.len() {
+            self.error("unclosed-element", span, format!("`<{name}>` is never closed"))
+                .help = Some(format!("add `</{name}>`"));
+            return;
+        }
+        match self.text[self.pos..].find('>') {
+            Some(i) => self.pos += i + 1,
+            None => self.pos = self.bytes.len(),
+        }
+    }
+
+    /// One attribute at `pos`; false if there isn't one.
+    fn attribute(&mut self, tag: &str, element: &mut Element) -> bool {
+        let start = self.pos;
+        let end = self.name_at(start);
+        if end == start {
+            return false;
+        }
+        let name = self.lowercase_name(start, end, "attribute name");
+        let name_span = Span::new(start, end);
+        self.pos = end;
+        self.skip_ws();
+        let (value, value_span) = if self.bytes.get(self.pos) == Some(&b'=') {
+            self.pos += 1;
+            self.skip_ws();
+            match self.bytes.get(self.pos) {
+                Some(&q @ (b'"' | b'\'')) => {
+                    let vstart = self.pos + 1;
+                    match self.text[vstart..].find(q as char) {
+                        Some(i) => {
+                            self.pos = vstart + i + 1;
+                            let raw = &self.text[vstart..vstart + i];
+                            (self.decode(raw, vstart), Span::new(vstart, vstart + i))
+                        }
+                        None => {
+                            self.error(
+                                "unclosed-attribute",
+                                Span::new(self.pos, self.pos + 1),
+                                "attribute value is never closed",
+                            );
+                            self.pos = self.bytes.len();
+                            return true;
+                        }
+                    }
+                }
+                _ => {
+                    let vstart = self.pos;
+                    while self.pos < self.bytes.len()
+                        && !self.bytes[self.pos].is_ascii_whitespace()
+                        && self.bytes[self.pos] != b'>'
+                    {
+                        self.pos += 1;
+                    }
+                    let raw = self.text[vstart..self.pos].to_string();
+                    self.warn(
+                        "unquoted-attribute",
+                        Span::new(vstart, self.pos),
+                        "attribute value isn't quoted",
+                    )
+                    .help = Some(format!("write {name}=\"{raw}\""));
+                    (raw, Span::new(vstart, self.pos))
+                }
+            }
+        } else {
+            (String::new(), Span::new(end, end))
+        };
+
+        let known = ATTRIBUTES.iter().any(|(n, _)| *n == name) || name.starts_with("data-") || name.starts_with("on");
+        if !known {
+            let help = suggest(&name, ATTRIBUTES.iter().map(|(n, _)| *n)).map_or_else(
+                || "use a `data-` attribute for your own data".to_string(),
+                |s| format!("did you mean `{s}`?"),
+            );
+            self.warn(
+                "unknown-attribute",
+                name_span,
+                format!("`{name}` isn't an attribute Sprig knows on `<{tag}>`"),
+            )
+            .help = Some(help);
+        }
+        let atom = self.atoms.intern(&name);
+        if element.attr(atom).is_some() {
+            self.warn("duplicate-attribute", name_span, format!("`{name}` is given twice"))
+                .help = Some("the first one counts".into());
+            return true;
+        }
+        match name.as_str() {
+            "id" => element.id = Some(self.atoms.intern(value.trim())),
+            "class" => element.classes = value.split_ascii_whitespace().map(|c| self.atoms.intern(c)).collect(),
+            _ => {}
+        }
+        element.attrs.push(Attr {
+            name: atom,
+            value,
+            value_span,
+        });
+        true
+    }
+
+    fn end_tag(&mut self) {
+        let start = self.pos;
+        let name_end = self.name_at(self.pos + 2);
+        let name = self.lowercase_name(self.pos + 2, name_end, "tag name");
+        self.pos = name_end;
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b'>') {
+            self.pos += 1;
+        } else {
+            self.error(
+                "unclosed-tag",
+                Span::new(start, name_end),
+                format!("`</{name}` has no `>`"),
+            );
+        }
+        let span = Span::new(start, self.pos);
+        if VOID.contains(&name.as_str()) {
+            self.warn("void-end-tag", span, format!("`<{name}>` has no end tag"))
+                .help = Some(format!("remove `</{name}>`"));
+            return;
+        }
+        let Some(depth) = self.stack.iter().rposition(|o| o.name == name) else {
+            self.error("stray-end-tag", span, format!("`</{name}>` doesn't close anything"))
+                .help = Some("remove it, or add the start tag it was meant to close".into());
+            return;
+        };
+        // Elements opened after the one this closes were left open.
+        while self.stack.len() > depth + 1 {
+            let open = self.stack.pop().unwrap();
+            let msg = format!("`<{}>` is never closed before `</{name}>`", open.name);
+            let help = format!("add `</{}>` before `</{name}>`", open.name);
+            self.error("unclosed-element", open.span, msg).help = Some(help);
+        }
+        self.stack.pop();
+    }
+}
+
+fn decode_entity(name: &str) -> Option<char> {
+    if let Some(num) = name.strip_prefix('#') {
+        let code = match num.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => num.parse().ok()?,
+        };
+        return char::from_u32(code);
+    }
+    Some(match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => '\u{a0}',
+        "copy" => '©',
+        "reg" => '®',
+        "trade" => '™',
+        "mdash" => '—',
+        "ndash" => '–',
+        "hellip" => '…',
+        "middot" => '·',
+        "bull" => '•',
+        "times" => '×',
+        "divide" => '÷',
+        "larr" => '←',
+        "rarr" => '→',
+        "uarr" => '↑',
+        "darr" => '↓',
+        "laquo" => '«',
+        "raquo" => '»',
+        "lsquo" => '‘',
+        "rsquo" => '’',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "deg" => '°',
+        "plusmn" => '±',
+        "check" => '✓',
+        "euro" => '€',
+        "pound" => '£',
+        "yen" => '¥',
+        "cent" => '¢',
+        "sect" => '§',
+        "para" => '¶',
+        "zwj" => '\u{200d}',
+        "zwnj" => '\u{200c}',
+        "shy" => '\u{ad}',
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_str(s: &str) -> (Markup, Atoms) {
+        let mut atoms = Atoms::default();
+        let m = parse(SourceId(0), s, &mut atoms);
+        (m, atoms)
+    }
+
+    /// The tree as `tag(children)` and quoted text, for compact assertions.
+    fn shape(m: &Markup, atoms: &Atoms) -> String {
+        fn walk(t: &Tree, atoms: &Atoms, id: NodeId, out: &mut String) {
+            match &t.node(id).kind {
+                NodeKind::Document => {}
+                NodeKind::Text(s) => {
+                    out.push_str(&format!("{s:?}"));
+                    return;
+                }
+                NodeKind::Element(e) => out.push_str(atoms.name(e.tag)),
+            }
+            let kids: Vec<_> = t.children(id).collect();
+            if !kids.is_empty() {
+                out.push('(');
+                for (i, k) in kids.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    walk(t, atoms, k, out);
+                }
+                out.push(')');
+            }
+        }
+        let mut s = String::new();
+        walk(&m.tree, atoms, m.tree.root(), &mut s);
+        s
+    }
+
+    fn codes(m: &Markup) -> Vec<&'static str> {
+        m.diagnostics.iter().map(|d| d.code).collect()
+    }
+
+    #[test]
+    fn parses_elements_attributes_and_text() {
+        let (m, atoms) = parse_str(
+            r#"<!doctype html><div id="a" class="x  y"><p>Hi &amp; <b>bye</b></p><br><img src="i.png"/></div>"#,
+        );
+        assert_eq!(shape(&m, &atoms), r#"(div(p("Hi & " b("bye")) br img))"#);
+        let div = m.tree.children(m.tree.root()).next().unwrap();
+        let e = m.tree.element(div).unwrap();
+        assert_eq!(e.id.map(|a| atoms.name(a)), Some("a"));
+        assert_eq!(e.classes.iter().map(|&c| atoms.name(c)).collect::<Vec<_>>(), ["x", "y"]);
+        assert_eq!(codes(&m), ["planned-element"]);
+    }
+
+    #[test]
+    fn collects_style_blocks_and_links() {
+        let src = "<head><link rel=\"stylesheet\" href=\"a.css\"><style>p { color: red }</style></head>";
+        let (m, _) = parse_str(src);
+        assert_eq!(m.style_links.len(), 1);
+        assert_eq!(m.style_links[0].href, "a.css");
+        assert_eq!(m.style_blocks.len(), 1);
+        let b = &m.style_blocks[0];
+        assert_eq!(b.text, "p { color: red }");
+        assert_eq!(&src[b.offset as usize..][..1], "p");
+        assert!(m.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn reports_unclosed_and_stray_tags_where_they_are() {
+        let (m, atoms) = parse_str("<div><span>a</div></p>");
+        assert_eq!(shape(&m, &atoms), r#"(div(span("a")))"#);
+        assert_eq!(codes(&m), ["unclosed-element", "stray-end-tag"]);
+        assert_eq!(m.diagnostics[0].span, Span::new(5, 11));
+        let (m, _) = parse_str("<section><p>x</p>");
+        assert_eq!(codes(&m), ["unclosed-element"]);
+    }
+
+    #[test]
+    fn suggests_known_names() {
+        let (m, _) = parse_str(r#"<dvi clas="a"></dvi>"#);
+        let help: Vec<_> = m.diagnostics.iter().map(|d| d.help.clone().unwrap()).collect();
+        assert_eq!(codes(&m), ["unknown-element", "unknown-attribute"]);
+        assert_eq!(help[0], "did you mean `<div>`?");
+        assert_eq!(help[1], "did you mean `class`?");
+    }
+
+    #[test]
+    fn warns_but_reads_sloppy_markup() {
+        let (m, atoms) = parse_str("<DIV class=a>x &foo; &amp</DIV>");
+        assert_eq!(shape(&m, &atoms), r#"(div("x &foo; &amp"))"#);
+        assert_eq!(
+            codes(&m),
+            [
+                "uppercase-name",
+                "unquoted-attribute",
+                "bad-character-reference",
+                "bad-character-reference",
+                "uppercase-name"
+            ]
+        );
+    }
+}

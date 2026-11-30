@@ -1,0 +1,21 @@
+[package]
+name = "sprig-cli"
+description = "The sprig command: render pages to PNG, check them, dump their layout, and print the supported subset"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+sprig-ui.workspace = true
+png.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sprig"
+path = "src/main.rs"
+# Shares its name with no library, but there's nothing to document.
+doc = false

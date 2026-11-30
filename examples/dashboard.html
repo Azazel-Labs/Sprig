@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+<head>
+  <title>Sprig dashboard</title>
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+  <header class="bar">
+    <h1>Sprig</h1>
+    <span class="tag">M0 · headless</span>
+    <nav>
+      <a class="active">Overview</a>
+      <a>Frames</a>
+      <a>Diagnostics</a>
+    </nav>
+  </header>
+  <main class="grid">
+    <section class="card stat">
+      <p class="label">Frame time</p>
+      <p class="value">0.42<small>ms</small></p>
+      <p class="delta up">▲ 12% faster</p>
+    </section>
+    <section class="card stat">
+      <p class="label">Nodes</p>
+      <p class="value">1,284</p>
+      <p class="delta">styled, laid out, painted</p>
+    </section>
+    <section class="card stat accent">
+      <p class="label">Diagnostics</p>
+      <p class="value">0</p>
+      <p class="delta">every problem has a code and a fix</p>
+    </section>
+    <section class="card wide">
+      <h2>Built for agents</h2>
+      <p>Write <code>HTML</code> and <code>CSS</code> the way you already know. Sprig supports the subset it can
+        run fast, and says exactly what it refuses: <b>unknown properties</b> are errors with a suggestion,
+        <i>planned features</i> are warnings with a milestone.</p>
+      <div class="buttons">
+        <button class="primary">Render</button>
+        <button>Check</button>
+        <button disabled>Ship</button>
+      </div>
+    </section>
+    <section class="card list">
+      <h2>Pipeline</h2>
+      <ul>
+        <li><span class="dot"></span>Markup</li>
+        <li><span class="dot"></span>Cascade</li>
+        <li><span class="dot"></span>Layout</li>
+        <li><span class="dot"></span>Paint</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

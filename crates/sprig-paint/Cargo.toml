@@ -1,0 +1,17 @@
+[package]
+name = "sprig-paint"
+description = "Sprig's paint: the display list and the CPU reference renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+sprig-dom.workspace = true
+sprig-style.workspace = true
+sprig-text.workspace = true
+sprig-layout.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,817 @@
+//! Sprig's paint: the display list and the CPU reference renderer.
+//!
+//! [`build`] walks a [`LayoutResult`] in paint order and emits a flat [`DisplayList`]: rounded-rect fills
+//! (solid or gradient), borders, box shadows, glyph runs, clips and opacity layers. Every renderer draws the
+//! same list; [`cpu::render`] is the reference the GPU renderer is checked against.
+
+pub mod cpu;
+
+use std::sync::Arc;
+
+use sprig_dom::{Atoms, NodeId, Tree};
+use sprig_layout::{BoxLayout, Item, LayoutResult, Rect, TextLayout};
+use sprig_style::Styles;
+use sprig_style::computed::{BorderStyle, ComputedStyle, Overflow, Visibility};
+use sprig_style::values::{Color, Gradient, GradientKind, Length, LengthCtx, RadialSize};
+use sprig_text::{FontId, TextEngine};
+
+/// A rectangle with circular corner radii, `[top-left, top-right, bottom-right, bottom-left]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RRect {
+    pub rect: Rect,
+    pub radii: [f32; 4],
+}
+
+impl RRect {
+    pub fn new(rect: Rect, radii: [f32; 4]) -> RRect {
+        RRect { rect, radii }
+    }
+
+    pub fn is_rect(&self) -> bool {
+        self.radii.iter().all(|&r| r <= 0.0)
+    }
+
+    /// Shrinks by `[top, right, bottom, left]`, shrinking each radius by its larger neighboring side.
+    pub fn inset(&self, s: [f32; 4]) -> RRect {
+        let r = self.radii;
+        RRect {
+            rect: self.rect.inset(s),
+            radii: [
+                (r[0] - s[3].max(s[0])).max(0.0),
+                (r[1] - s[1].max(s[0])).max(0.0),
+                (r[2] - s[1].max(s[2])).max(0.0),
+                (r[3] - s[3].max(s[2])).max(0.0),
+            ],
+        }
+    }
+
+    /// Grows by `d` on every side (shrinks for negative `d`), keeping square corners square.
+    pub fn outset(&self, d: f32) -> RRect {
+        let rect = Rect::new(
+            self.rect.x - d,
+            self.rect.y - d,
+            (self.rect.w + 2.0 * d).max(0.0),
+            (self.rect.h + 2.0 * d).max(0.0),
+        );
+        let radii = self.radii.map(|r| if r > 0.0 { (r + d).max(0.0) } else { 0.0 });
+        RRect { rect, radii }
+    }
+
+    pub fn translate(&self, dx: f32, dy: f32) -> RRect {
+        RRect {
+            rect: Rect::new(self.rect.x + dx, self.rect.y + dy, self.rect.w, self.rect.h),
+            radii: self.radii,
+        }
+    }
+}
+
+/// A gradient color stop: offset along the gradient (0 to 1) and color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stop {
+    pub offset: f32,
+    pub color: Color,
+}
+
+/// What a fill is painted with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paint {
+    Solid(Color),
+    Linear {
+        start: [f32; 2],
+        end: [f32; 2],
+        stops: Arc<[Stop]>,
+    },
+    Radial {
+        center: [f32; 2],
+        radius: [f32; 2],
+        stops: Arc<[Stop]>,
+    },
+}
+
+/// A positioned glyph of a [`Cmd::Glyphs`] run: its origin on the baseline, in page pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphPos {
+    pub glyph: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// One drawing command.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    Fill {
+        shape: RRect,
+        paint: Paint,
+    },
+    /// The ring between `outer` and `outer` inset by `widths`, each side in its own color.
+    Border {
+        outer: RRect,
+        widths: [f32; 4],
+        colors: [Color; 4],
+        dashed: [bool; 4],
+    },
+    /// An outer box shadow: `shape` blurred by a gaussian of `sigma`, not drawn inside `clip_out`.
+    Shadow {
+        shape: RRect,
+        color: Color,
+        sigma: f32,
+        clip_out: RRect,
+    },
+    /// An inset box shadow: inside `shape`, everywhere outside the blurred `hole`.
+    InsetShadow {
+        shape: RRect,
+        hole: RRect,
+        color: Color,
+        sigma: f32,
+    },
+    Glyphs {
+        font: FontId,
+        size: f32,
+        color: Color,
+        /// Horizontal shear for synthetic italics: x offset per pixel above the baseline.
+        skew: f32,
+        glyphs: Vec<GlyphPos>,
+    },
+    PushClip(RRect),
+    PopClip,
+    PushLayer {
+        opacity: f32,
+    },
+    PopLayer,
+}
+
+/// A page's drawing commands, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayList {
+    pub size: (f32, f32),
+    /// The canvas color under everything: the root's background, or the body's, or white.
+    pub canvas: Color,
+    pub cmds: Vec<Cmd>,
+}
+
+impl DisplayList {
+    /// The same page at `s` device pixels per CSS pixel.
+    pub fn scaled(&self, s: f32) -> DisplayList {
+        let r = |r: Rect| Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
+        let rr = |q: RRect| RRect::new(r(q.rect), q.radii.map(|v| v * s));
+        let p = |v: [f32; 2]| [v[0] * s, v[1] * s];
+        let cmds = self
+            .cmds
+            .iter()
+            .map(|c| match c {
+                Cmd::Fill { shape, paint } => Cmd::Fill {
+                    shape: rr(*shape),
+                    paint: match paint {
+                        Paint::Solid(c) => Paint::Solid(*c),
+                        Paint::Linear { start, end, stops } => Paint::Linear {
+                            start: p(*start),
+                            end: p(*end),
+                            stops: stops.clone(),
+                        },
+                        Paint::Radial { center, radius, stops } => Paint::Radial {
+                            center: p(*center),
+                            radius: p(*radius),
+                            stops: stops.clone(),
+                        },
+                    },
+                },
+                Cmd::Border {
+                    outer,
+                    widths,
+                    colors,
+                    dashed,
+                } => Cmd::Border {
+                    outer: rr(*outer),
+                    widths: widths.map(|w| w * s),
+                    colors: *colors,
+                    dashed: *dashed,
+                },
+                Cmd::Shadow {
+                    shape,
+                    color,
+                    sigma,
+                    clip_out,
+                } => Cmd::Shadow {
+                    shape: rr(*shape),
+                    color: *color,
+                    sigma: sigma * s,
+                    clip_out: rr(*clip_out),
+                },
+                Cmd::InsetShadow {
+                    shape,
+                    hole,
+                    color,
+                    sigma,
+                } => Cmd::InsetShadow {
+                    shape: rr(*shape),
+                    hole: rr(*hole),
+                    color: *color,
+                    sigma: sigma * s,
+                },
+                Cmd::Glyphs {
+                    font,
+                    size,
+                    color,
+                    skew,
+                    glyphs,
+                } => Cmd::Glyphs {
+                    font: *font,
+                    size: size * s,
+                    color: *color,
+                    skew: *skew,
+                    glyphs: glyphs
+                        .iter()
+                        .map(|g| GlyphPos {
+                            glyph: g.glyph,
+                            x: g.x * s,
+                            y: g.y * s,
+                        })
+                        .collect(),
+                },
+                Cmd::PushClip(q) => Cmd::PushClip(rr(*q)),
+                other => other.clone(),
+            })
+            .collect();
+        DisplayList {
+            size: (self.size.0 * s, self.size.1 * s),
+            canvas: self.canvas,
+            cmds,
+        }
+    }
+}
+
+/// The shear of synthetic italics.
+const ITALIC_SKEW: f32 = 0.2;
+
+struct Builder<'a> {
+    styles: &'a Styles,
+    layout: &'a LayoutResult,
+    engine: &'a TextEngine,
+    viewport: (f32, f32),
+    /// The element whose background became the canvas, so it is not painted twice.
+    propagated: Option<NodeId>,
+    cmds: Vec<Cmd>,
+}
+
+/// Builds the display list of a laid-out page.
+pub fn build(
+    tree: &Tree,
+    atoms: &Atoms,
+    styles: &Styles,
+    layout: &LayoutResult,
+    engine: &TextEngine,
+    viewport: (f32, f32),
+) -> DisplayList {
+    let (canvas, propagated) = canvas_background(tree, atoms, styles);
+    let mut b = Builder {
+        styles,
+        layout,
+        engine,
+        viewport,
+        propagated,
+        cmds: Vec::new(),
+    };
+    for &item in &layout.root {
+        b.item(item);
+    }
+    DisplayList {
+        size: layout.size,
+        canvas,
+        cmds: b.cmds,
+    }
+}
+
+/// CSS propagates the root's background to the canvas, or the body's when the root has none.
+fn canvas_background(tree: &Tree, atoms: &Atoms, styles: &Styles) -> (Color, Option<NodeId>) {
+    let tag = |n: NodeId, name: &str| tree.element(n).is_some_and(|e| Some(e.tag) == atoms.get(name));
+    let Some(html) = tree.children(tree.root()).find(|&n| tag(n, "html")) else {
+        return (Color::WHITE, None);
+    };
+    let bg = |n: NodeId| {
+        styles
+            .get(n)
+            .map(|s| s.background_color.resolve(s.color))
+            .filter(|c| !c.is_transparent())
+    };
+    if let Some(c) = bg(html) {
+        return (over_white(c), Some(html));
+    }
+    if let Some(body) = tree.children(html).find(|&n| tag(n, "body"))
+        && let Some(c) = bg(body)
+    {
+        return (over_white(c), Some(body));
+    }
+    (Color::WHITE, None)
+}
+
+fn over_white(c: Color) -> Color {
+    let a = c.a;
+    Color::rgba(c.r * a + (1.0 - a), c.g * a + (1.0 - a), c.b * a + (1.0 - a), 1.0)
+}
+
+impl Builder<'_> {
+    fn ctx(&self, style: &ComputedStyle) -> LengthCtx {
+        style.length_ctx(self.styles.root_font_size, self.viewport)
+    }
+
+    fn item(&mut self, item: Item) {
+        match item {
+            Item::Box(i) => self.boxed(&self.layout.boxes[i]),
+            Item::Text(i) => self.text(&self.layout.texts[i]),
+        }
+    }
+
+    fn boxed(&mut self, b: &BoxLayout) {
+        let Some(style) = self.styles.get(b.node) else { return };
+        if style.opacity <= 0.0 {
+            return;
+        }
+        let layer = style.opacity < 1.0;
+        if layer {
+            self.cmds.push(Cmd::PushLayer { opacity: style.opacity });
+        }
+        let ctx = self.ctx(style);
+        let shape = RRect::new(b.rect, radii(style, b.rect, &ctx));
+        let padding_shape = shape.inset(b.border);
+        if style.visibility == Visibility::Visible {
+            self.decorate(b.node, style, &ctx, shape, padding_shape, b.border);
+        }
+        let clip = style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible;
+        if clip {
+            self.cmds.push(Cmd::PushClip(padding_shape));
+        }
+        for &child in &b.children {
+            self.item(child);
+        }
+        if clip {
+            self.cmds.push(Cmd::PopClip);
+        }
+        if layer {
+            self.cmds.push(Cmd::PopLayer);
+        }
+    }
+
+    /// Shadows, background and border of one box (or one line fragment of an inline element).
+    fn decorate(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        ctx: &LengthCtx,
+        shape: RRect,
+        padding_shape: RRect,
+        border: [f32; 4],
+    ) {
+        let current = style.color;
+        // The first shadow is on top, so they paint last to first.
+        for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
+            let color = s.color.resolve(current);
+            if color.is_transparent() {
+                continue;
+            }
+            let (x, y) = (px(s.x, ctx), px(s.y, ctx));
+            let spread = px(s.spread, ctx);
+            self.cmds.push(Cmd::Shadow {
+                shape: shape.outset(spread).translate(x, y),
+                color,
+                sigma: px(s.blur, ctx).max(0.0) / 2.0,
+                clip_out: shape,
+            });
+        }
+        let bg = style.background_color.resolve(current);
+        if !bg.is_transparent() && self.propagated != Some(node) {
+            self.cmds.push(Cmd::Fill {
+                shape,
+                paint: Paint::Solid(bg),
+            });
+        }
+        if let Some(g) = &style.background_image {
+            self.cmds.push(Cmd::Fill {
+                shape,
+                paint: gradient(g, padding_shape.rect, current, ctx),
+            });
+        }
+        for s in style.box_shadow.iter().rev().filter(|s| s.inset) {
+            let color = s.color.resolve(current);
+            if color.is_transparent() {
+                continue;
+            }
+            let (x, y) = (px(s.x, ctx), px(s.y, ctx));
+            let spread = px(s.spread, ctx);
+            self.cmds.push(Cmd::InsetShadow {
+                shape: padding_shape,
+                hole: padding_shape.outset(-spread).translate(x, y),
+                color,
+                sigma: px(s.blur, ctx).max(0.0) / 2.0,
+            });
+        }
+        if border.iter().any(|&w| w > 0.0) {
+            let colors = [0, 1, 2, 3].map(|i| style.border_color[i].resolve(current));
+            if colors.iter().zip(border).any(|(c, w)| w > 0.0 && !c.is_transparent()) {
+                self.cmds.push(Cmd::Border {
+                    outer: shape,
+                    widths: border,
+                    colors,
+                    dashed: style.border_style.map(|s| s == BorderStyle::Dashed),
+                });
+            }
+        }
+    }
+
+    fn text(&mut self, t: &TextLayout) {
+        let (ox, oy) = (t.rect.x, t.rect.y);
+        let p = &t.paragraph;
+
+        // Inline elements' backgrounds and borders, one fragment per line they touch.
+        for span in &t.spans {
+            let Some(style) = self.styles.get(span.node) else {
+                continue;
+            };
+            let decorated = !style.background_color.resolve(style.color).is_transparent()
+                || style.background_image.is_some()
+                || !style.box_shadow.is_empty()
+                || style.border_style.iter().any(|&s| s != BorderStyle::None);
+            if !decorated || style.visibility != Visibility::Visible || span.range.is_empty() {
+                continue;
+            }
+            let ctx = self.ctx(style);
+            let font = p
+                .glyphs
+                .iter()
+                .find(|g| span.range.contains(&g.cluster))
+                .map(|g| g.font);
+            let (ascent, descent) = font.map_or((0.8, 0.2), |f| {
+                let (a, d, _) = self.engine.metrics(f);
+                (a, d)
+            });
+            let padding = [0, 1, 2, 3].map(|i| style.padding[i].resolve(0.0, &ctx));
+            let border = [0, 1, 2, 3].map(|i| style.border_px(i, &ctx));
+            for line in &p.lines {
+                let mut x0 = f32::INFINITY;
+                let mut x1 = f32::NEG_INFINITY;
+                for g in &p.glyphs[line.glyphs.clone()] {
+                    if span.range.contains(&g.cluster) {
+                        x0 = x0.min(g.x);
+                        x1 = x1.max(g.x + g.advance);
+                    }
+                }
+                if x0 >= x1 {
+                    continue;
+                }
+                let content = Rect::new(
+                    ox + x0,
+                    oy + line.baseline - ascent * style.font_size,
+                    x1 - x0,
+                    (ascent + descent) * style.font_size,
+                );
+                let outer = [0, 1, 2, 3].map(|i| padding[i] + border[i]);
+                let rect = Rect::new(
+                    content.x - outer[3],
+                    content.y - outer[0],
+                    content.w + outer[1] + outer[3],
+                    content.h + outer[0] + outer[2],
+                );
+                let shape = RRect::new(rect, radii(style, rect, &ctx));
+                self.decorate(span.node, style, &ctx, shape, shape.inset(border), border);
+            }
+        }
+
+        // Glyph runs: consecutive glyphs of one font, size and style.
+        let mut i = 0;
+        while i < p.glyphs.len() {
+            let first = p.glyphs[i];
+            let mut j = i + 1;
+            while j < p.glyphs.len() {
+                let g = &p.glyphs[j];
+                if g.font != first.font || g.size != first.size || g.style != first.style {
+                    break;
+                }
+                j += 1;
+            }
+            let run = t.run_styles.get(first.style as usize);
+            let style = run.and_then(|r| self.styles.get(r.node));
+            if let Some(style) = style
+                && style.visibility == Visibility::Visible
+                && !style.color.is_transparent()
+            {
+                self.cmds.push(Cmd::Glyphs {
+                    font: first.font,
+                    size: first.size,
+                    color: style.color,
+                    skew: if run.is_some_and(|r| r.synthetic_italic) {
+                        ITALIC_SKEW
+                    } else {
+                        0.0
+                    },
+                    glyphs: p.glyphs[i..j]
+                        .iter()
+                        .map(|g| GlyphPos {
+                            glyph: g.glyph,
+                            x: ox + g.x,
+                            y: oy + g.y,
+                        })
+                        .collect(),
+                });
+            }
+            i = j;
+        }
+    }
+}
+
+fn px(l: Length, ctx: &LengthCtx) -> f32 {
+    l.to_px(ctx).unwrap_or(0.0)
+}
+
+/// Used corner radii: percentages of the width, scaled down together when neighbors would overlap.
+fn radii(style: &ComputedStyle, rect: Rect, ctx: &LengthCtx) -> [f32; 4] {
+    let r = style.border_radius.map(|l| l.resolve(rect.w, ctx).max(0.0));
+    let mut f: f32 = 1.0;
+    for (sum, side) in [
+        (r[0] + r[1], rect.w),
+        (r[1] + r[2], rect.h),
+        (r[2] + r[3], rect.w),
+        (r[3] + r[0], rect.h),
+    ] {
+        if sum > side && sum > 0.0 {
+            f = f.min(side / sum);
+        }
+    }
+    r.map(|v| v * f)
+}
+
+/// Resolves a gradient against the box it fills.
+fn gradient(g: &Gradient, rect: Rect, current: Color, ctx: &LengthCtx) -> Paint {
+    let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    match &g.kind {
+        GradientKind::Linear { angle } => {
+            let a = angle.to_radians();
+            let (dx, dy) = (a.sin(), -a.cos());
+            let len = (rect.w * a.sin()).abs() + (rect.h * a.cos()).abs();
+            let half = len / 2.0;
+            Paint::Linear {
+                start: [cx - dx * half, cy - dy * half],
+                end: [cx + dx * half, cy + dy * half],
+                stops: stops(g, len, current, ctx),
+            }
+        }
+        GradientKind::Radial { circle, size, center } => {
+            let c = [
+                rect.x + center.0.resolve(rect.w, ctx),
+                rect.y + center.1.resolve(rect.h, ctx),
+            ];
+            let (l, r, t, b) = (c[0] - rect.x, rect.right() - c[0], c[1] - rect.y, rect.bottom() - c[1]);
+            let (sx, sy) = match size {
+                RadialSize::ClosestSide | RadialSize::ClosestCorner => (l.min(r), t.min(b)),
+                RadialSize::FarthestSide | RadialSize::FarthestCorner => (l.max(r), t.max(b)),
+            };
+            let corner = matches!(size, RadialSize::ClosestCorner | RadialSize::FarthestCorner);
+            let radius = if *circle {
+                let r = if corner {
+                    sx.hypot(sy)
+                } else if matches!(size, RadialSize::ClosestSide) {
+                    sx.min(sy)
+                } else {
+                    sx.max(sy)
+                };
+                [r, r]
+            } else if corner {
+                // An ellipse through the corner with the side ratio kept.
+                [sx * std::f32::consts::SQRT_2, sy * std::f32::consts::SQRT_2]
+            } else {
+                [sx, sy]
+            };
+            Paint::Radial {
+                center: c,
+                radius: [radius[0].max(1e-3), radius[1].max(1e-3)],
+                stops: stops(g, radius[0].max(1e-3), current, ctx),
+            }
+        }
+    }
+}
+
+/// Color stop offsets, per CSS: missing first and last stops at the ends, missing middles spread evenly,
+/// and no stop before the one ahead of it.
+fn stops(g: &Gradient, len: f32, current: Color, ctx: &LengthCtx) -> Arc<[Stop]> {
+    let n = g.stops.len();
+    let mut offs: Vec<Option<f32>> = g
+        .stops
+        .iter()
+        .map(|s| {
+            s.position
+                .map(|p| if len > 0.0 { p.resolve(len, ctx) / len } else { 0.0 })
+        })
+        .collect();
+    if n > 0 {
+        offs[0].get_or_insert(0.0);
+        offs[n - 1].get_or_insert(1.0);
+    }
+    let mut prev = f32::NEG_INFINITY;
+    for o in offs.iter_mut().flatten() {
+        *o = o.max(prev);
+        prev = *o;
+    }
+    let mut i = 0;
+    while i < n {
+        if offs[i].is_some() {
+            i += 1;
+            continue;
+        }
+        let start = i - 1;
+        let mut end = i;
+        while offs[end].is_none() {
+            end += 1;
+        }
+        let (a, b) = (offs[start].unwrap_or(0.0), offs[end].unwrap_or(1.0));
+        for (k, o) in offs.iter_mut().enumerate().take(end).skip(i) {
+            *o = Some(a + (b - a) * (k - start) as f32 / (end - start) as f32);
+        }
+        i = end;
+    }
+    g.stops
+        .iter()
+        .zip(offs)
+        .map(|(s, o)| Stop {
+            offset: o.unwrap_or(0.0),
+            color: s.color.resolve(current),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sprig_dom::{SourceId, parse};
+    use sprig_layout::Viewport;
+    use sprig_style::{CascadeInput, Origin, RuleIndex, USER_AGENT_CSS, compute, parse_sheet};
+
+    fn draw(body: &str, css: &str, w: f32, h: f32) -> (DisplayList, cpu::Image) {
+        let mut atoms = Atoms::default();
+        let html = format!("<html><body>{body}</body></html>");
+        let m = parse(SourceId(0), &html, &mut atoms);
+        let mut diags = m.diagnostics.clone();
+        let ua = parse_sheet(
+            USER_AGENT_CSS,
+            SourceId(1),
+            0,
+            Origin::UserAgent,
+            &mut atoms,
+            &mut diags,
+        );
+        let author = parse_sheet(css, SourceId(2), 0, Origin::Author, &mut atoms, &mut diags);
+        let sheets = vec![ua, author];
+        let index = RuleIndex::new(&sheets);
+        let styles = compute(
+            CascadeInput {
+                tree: &m.tree,
+                atoms: &mut atoms,
+                sheets: &sheets,
+                index: &index,
+                source: SourceId(0),
+                viewport: (w, h),
+            },
+            &mut diags,
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let mut engine = TextEngine::new();
+        let viewport = Viewport {
+            width: w,
+            height: h,
+            auto_height: false,
+        };
+        let layout = sprig_layout::layout(&m.tree, &atoms, &styles, &mut engine, viewport);
+        let list = build(&m.tree, &atoms, &styles, &layout, &engine, (w, h));
+        let image = cpu::render(&list, &mut engine);
+        (list, image)
+    }
+
+    const BASE: &str = "body { margin: 0 } ";
+
+    #[test]
+    fn fills_boxes_over_a_white_canvas() {
+        let (_, img) = draw(
+            "<div></div>",
+            &format!("{BASE} div {{ width: 10px; height: 10px; background: #ff0000 }}"),
+            20.0,
+            20.0,
+        );
+        assert_eq!(img.pixel(5, 5), [255, 0, 0, 255]);
+        assert_eq!(img.pixel(15, 15), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn rounded_corners_leave_the_corner_out() {
+        let css = format!("{BASE} div {{ width: 40px; height: 40px; background: #000; border-radius: 20px }}");
+        let (_, img) = draw("<div></div>", &css, 40.0, 40.0);
+        assert_eq!(img.pixel(1, 1), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(20, 20), [0, 0, 0, 255]);
+        // The edge of the circle is antialiased.
+        let edge = img.pixel(20, 0)[0];
+        assert!(edge > 0 && edge < 255, "{edge}");
+    }
+
+    #[test]
+    fn opacity_composites_a_layer() {
+        let css = format!("{BASE} div {{ width: 10px; height: 10px; background: #000; opacity: 0.5 }}");
+        let (list, img) = draw("<div></div>", &css, 10.0, 10.0);
+        assert!(matches!(list.cmds[0], Cmd::PushLayer { opacity: 0.5 }));
+        let v = img.pixel(5, 5)[0];
+        assert!((126..=129).contains(&v), "{v}");
+    }
+
+    #[test]
+    fn overflow_hidden_clips_children() {
+        let css = format!(
+            "{BASE} #o {{ width: 10px; height: 10px; overflow: hidden }} #i {{ width: 30px; height: 30px; background: #00f }}"
+        );
+        let (_, img) = draw(r#"<div id="o"><div id="i"></div></div>"#, &css, 30.0, 30.0);
+        assert_eq!(img.pixel(5, 5), [0, 0, 255, 255]);
+        assert_eq!(img.pixel(20, 5), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn body_background_becomes_the_canvas() {
+        let (list, img) = draw("", "body { background: #102030; height: 5px }", 20.0, 20.0);
+        assert_eq!(list.canvas.to_hex(), "#102030");
+        assert!(list.cmds.is_empty(), "{:?}", list.cmds);
+        assert_eq!(img.pixel(19, 19), [0x10, 0x20, 0x30, 255]);
+    }
+
+    #[test]
+    fn borders_take_their_side_colors() {
+        let css =
+            format!("{BASE} div {{ width: 20px; height: 20px; border: 4px solid #f00; border-left-color: #0f0 }}");
+        let (_, img) = draw("<div></div>", &css, 40.0, 40.0);
+        assert_eq!(img.pixel(14, 1), [255, 0, 0, 255]);
+        assert_eq!(img.pixel(1, 14), [0, 255, 0, 255]);
+        assert_eq!(img.pixel(14, 14), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn text_puts_ink_inside_its_box() {
+        let css = format!("{BASE} p {{ margin: 0; font-size: 20px; color: #000 }}");
+        let (list, img) = draw("<p>Hello</p>", &css, 80.0, 30.0);
+        assert!(
+            list.cmds
+                .iter()
+                .any(|c| matches!(c, Cmd::Glyphs { glyphs, .. } if glyphs.len() == 5))
+        );
+        let dark = (0..30)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .filter(|&(x, y)| img.pixel(x, y)[0] < 100)
+            .count();
+        assert!(dark > 40, "{dark} dark pixels");
+        assert!(
+            (60..80).all(|x| (0..30).all(|y| img.pixel(x, y)[0] > 200)),
+            "ink past the word"
+        );
+    }
+
+    #[test]
+    fn shadows_darken_outside_the_box() {
+        let css = format!(
+            "{BASE} div {{ margin: 20px; width: 20px; height: 20px; background: #fff; box-shadow: 0 0 8px #000 }}"
+        );
+        let (_, img) = draw("<div></div>", &css, 60.0, 60.0);
+        assert_eq!(img.pixel(30, 30), [255, 255, 255, 255]);
+        let near = img.pixel(18, 30)[0];
+        let far = img.pixel(5, 30)[0];
+        assert!(near < far && far > 240 && near < 200, "near {near} far {far}");
+    }
+
+    #[test]
+    fn scaling_doubles_geometry() {
+        let css = format!("{BASE} div {{ width: 10px; height: 10px; background: #f00 }}");
+        let (list, _) = draw("<div></div>", &css, 20.0, 20.0);
+        let s = list.scaled(2.0);
+        assert_eq!(s.size, (40.0, 40.0));
+        let Cmd::Fill { shape, .. } = &s.cmds[0] else { panic!() };
+        assert_eq!(shape.rect, Rect::new(0.0, 0.0, 20.0, 20.0));
+    }
+
+    #[test]
+    fn gradient_stops_spread_evenly() {
+        let ctx = LengthCtx {
+            font_size: 16.0,
+            root_font_size: 16.0,
+            viewport: (100.0, 100.0),
+        };
+        let g = Gradient {
+            kind: GradientKind::Linear { angle: 90.0 },
+            stops: vec![
+                sprig_style::values::GradientStop {
+                    color: sprig_style::values::ColorValue::Color(Color::BLACK),
+                    position: None,
+                },
+                sprig_style::values::GradientStop {
+                    color: sprig_style::values::ColorValue::Color(Color::WHITE),
+                    position: None,
+                },
+                sprig_style::values::GradientStop {
+                    color: sprig_style::values::ColorValue::Color(Color::BLACK),
+                    position: None,
+                },
+            ],
+        };
+        let s = stops(&g, 100.0, Color::BLACK, &ctx);
+        assert_eq!(s.iter().map(|s| s.offset).collect::<Vec<_>>(), [0.0, 0.5, 1.0]);
+    }
+}

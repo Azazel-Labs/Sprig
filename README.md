@@ -1,0 +1,97 @@
+<img alt="A dark dashboard rendered by Sprig: a header with a gradient and pill tabs, three stat cards with shadows and a radial glow, a text card with inline code and buttons, and a pipeline list with dashed dividers" src="docs/readme/hero.png" width="100%">
+
+# Sprig
+
+**A fast UI system written in HTML and CSS, built for agents to author.** Sprig reads markup and style sheets that
+look like the web's, supports the parts of CSS it can run fast, and reports everything else as a diagnostic with a
+line, a column and a fix, so an agent learns the subset by being told instead of guessing.
+
+The page above is [`examples/dashboard.html`](examples/dashboard.html), rendered by Sprig itself:
+
+```sh
+cargo run --release -p sprig-cli -- render examples/dashboard.html --size 1000xauto --scale 2
+```
+
+Sprig is at milestone M0, a headless pipeline: markup and CSS parsing, the cascade, block, flex and grid layout
+(through [taffy](https://github.com/DioxusLabs/taffy)), shaped text (through Glyphux), a display list, and a CPU
+reference renderer. The GPU renderer, live reload, input and scripting come next; see
+[`docs/design.md`](docs/design.md) for the plan and for what differs from a browser today. Rust 1.93 or later.
+
+## The `sprig` command
+
+```
+sprig render page.html [-o page.png] [--size WxH|Wxauto] [--scale N]   draw the page to a PNG
+sprig check  page.html [--json]                                        report every problem; exit 1 on errors
+sprig dump   page.html [--json]                                        the laid-out boxes and text
+sprig spec                                                             the supported subset, as JSON
+```
+
+`check` is made for the edit loop:
+
+```
+card.css:4:3: error[unknown-property]: `colr` isn't a property Sprig knows
+  4 |   colr: #333;
+    |   ^^^^
+  help: did you mean `color`?
+card.css:5:3: warning[unsupported-property]: `float` isn't supported and is ignored
+  5 |   float: left;
+    |   ^^^^^
+  help: use display: flex or grid
+card.css:9:3: warning[planned-property]: `transition` is planned for M3 and ignored until then
+  9 |   transition: background 0.2s;
+    |   ^^^^^^^^^^
+card.html: 1 error, 2 warnings
+```
+
+Unknown properties, invalid values and malformed markup are errors. CSS that Sprig will support but hasn't built yet
+is a warning naming its milestone; CSS it won't support is a warning saying what to use instead.
+
+## What it supports
+
+- **Markup:** an HTML-shaped document with lowercase tags, closed elements and quoted attributes. It's stricter than
+  HTML so that a mistake is reported where it is. Block containers (`div`, `section`, `header`, `nav`, `main`, …),
+  text (`p`, `h1`–`h6`, `span`, `b`, `i`, `code`, `a`, `br`, …), lists, `button`, `<style>`,
+  `<link rel="stylesheet">` and `style` attributes.
+- **Selectors:** type, class, id, universal and attribute selectors, compounds, descendant and child combinators,
+  and `:hover`, `:active`, `:focus`, `:disabled`, `:enabled`, `:first-child`, `:last-child`, `:only-child`, `:root`.
+- **Layout:** `display: block | flex | grid | none`, sizes and limits, `box-sizing`, margins, padding, gaps, every
+  flex and alignment property, grid templates with `repeat()`, `minmax()` and `fr`, line placement and spans,
+  `position: relative | absolute`, `overflow`.
+- **Paint:** colors (hex, `rgb()`, `hsl()`, named), `linear-gradient()` and `radial-gradient()`, borders per side
+  (solid, dashed), radii per corner, outer and inset `box-shadow`, `opacity`, `visibility`.
+- **Text:** `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`.
+  Inter (variable weight, upright and italic) is built in, so a page renders the same on every machine.
+- **Values:** `px`, `%`, `em`, `rem`, `vw`, `vh`, and custom properties with `var(--name, fallback)`.
+
+`sprig spec` lists all of it, with each planned feature's milestone.
+
+## From Rust
+
+```rust
+use sprig_ui::{Document, Viewport};
+
+let mut doc = Document::open("examples/dashboard.html")?;
+for d in doc.diagnostics() {
+    eprintln!("{}: {}", d.code, d.message);
+}
+let frame = doc.frame(Viewport { width: 1000.0, height: 800.0, auto_height: true });
+let image = doc.render(&frame, 2.0); // RGBA8, 2 device pixels per CSS pixel
+
+// Live update: replace a style sheet, then take a new frame.
+doc.set_stylesheet("theme.css", "body { background: #fff }");
+```
+
+| Crate | |
+|---|---|
+| `sprig-dom` | The node arena, the markup parser, diagnostics |
+| `sprig-style` | CSS tokens, values, selectors, sheets and the cascade |
+| `sprig-text` | Fonts, shaping and paragraph layout through Glyphux |
+| `sprig-layout` | Boxes and text through taffy |
+| `sprig-paint` | The display list and the CPU reference renderer |
+| `sprig-ui` | `Document` and `Frame`: the whole pipeline |
+| `sprig-cli` | The `sprig` command |
+
+## License
+
+[MIT-0](LICENSE). The built-in Inter font is under the SIL Open Font License
+([`crates/sprig-text/fonts/Inter-OFL.txt`](crates/sprig-text/fonts/Inter-OFL.txt)).

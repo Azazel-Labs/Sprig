@@ -1,0 +1,323 @@
+//! Computed styles: one compact struct per element, every property a typed field.
+
+use std::sync::Arc;
+
+use crate::values::{Color, ColorValue, Gradient, GridLine, Length, LengthAuto, LengthCtx, Shadow, Size, Track};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Display {
+    None,
+    Block,
+    Flex,
+    Grid,
+    /// Text run: contributes its text and text styles to the paragraph it's in.
+    Inline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    Relative,
+    Absolute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxSizing {
+    ContentBox,
+    BorderBox,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    Visible,
+    Hidden,
+    Scroll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexWrap {
+    NoWrap,
+    Wrap,
+    WrapReverse,
+}
+
+/// `justify-content` and `align-content`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentAlign {
+    Start,
+    End,
+    FlexStart,
+    FlexEnd,
+    Center,
+    Stretch,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// `align-items` and `align-self`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemAlign {
+    Start,
+    End,
+    FlexStart,
+    FlexEnd,
+    Center,
+    Baseline,
+    Stretch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridAutoFlow {
+    Row,
+    Column,
+    RowDense,
+    ColumnDense,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderStyle {
+    None,
+    Solid,
+    Dashed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontStyle {
+    Normal,
+    Italic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineHeight {
+    Normal,
+    /// A multiple of the font size; children inherit the number, not the result.
+    Number(f32),
+    /// Pixels (lengths are resolved where they're declared).
+    Px(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    Start,
+    End,
+    Left,
+    Right,
+    Center,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhiteSpace {
+    Normal,
+    NoWrap,
+    Pre,
+    PreWrap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Visible,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerEvents {
+    Auto,
+    None,
+}
+
+/// Top, right, bottom, left.
+pub type Sides<T> = [T; 4];
+/// Top-left, top-right, bottom-right, bottom-left.
+pub type Corners<T> = [T; 4];
+
+/// An element's computed style.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComputedStyle {
+    // Box.
+    pub display: Display,
+    pub position: Position,
+    pub inset: Sides<LengthAuto>,
+    pub width: Size,
+    pub height: Size,
+    pub min_width: Size,
+    pub min_height: Size,
+    pub max_width: Size,
+    pub max_height: Size,
+    pub aspect_ratio: Option<f32>,
+    pub box_sizing: BoxSizing,
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
+    pub margin: Sides<LengthAuto>,
+    pub padding: Sides<Length>,
+    pub row_gap: Length,
+    pub column_gap: Length,
+    // Flex.
+    pub flex_direction: FlexDirection,
+    pub flex_wrap: FlexWrap,
+    pub flex_grow: f32,
+    pub flex_shrink: f32,
+    pub flex_basis: Size,
+    pub justify_content: Option<ContentAlign>,
+    pub align_content: Option<ContentAlign>,
+    pub align_items: Option<ItemAlign>,
+    pub align_self: Option<ItemAlign>,
+    // Grid.
+    pub justify_items: Option<ItemAlign>,
+    pub justify_self: Option<ItemAlign>,
+    pub grid_template_columns: Arc<[Track]>,
+    pub grid_template_rows: Arc<[Track]>,
+    pub grid_column: (GridLine, GridLine),
+    pub grid_row: (GridLine, GridLine),
+    pub grid_auto_flow: GridAutoFlow,
+    // Paint.
+    pub background_color: ColorValue,
+    pub background_image: Option<Arc<Gradient>>,
+    pub border_width: Sides<Length>,
+    pub border_style: Sides<BorderStyle>,
+    pub border_color: Sides<ColorValue>,
+    pub border_radius: Corners<Length>,
+    pub box_shadow: Arc<[Shadow]>,
+    pub opacity: f32,
+    // Text (inherited).
+    pub color: Color,
+    pub font_family: Arc<[Arc<str>]>,
+    /// Pixels.
+    pub font_size: f32,
+    pub font_weight: u16,
+    pub font_style: FontStyle,
+    pub line_height: LineHeight,
+    pub text_align: TextAlign,
+    pub white_space: WhiteSpace,
+    // Interaction.
+    pub visibility: Visibility,
+    pub cursor: Arc<str>,
+    pub pointer_events: PointerEvents,
+    /// Custom properties (`--name`), inherited.
+    pub custom: Arc<[(Arc<str>, Arc<str>)]>,
+}
+
+impl Default for ComputedStyle {
+    fn default() -> Self {
+        ComputedStyle::initial()
+    }
+}
+
+impl ComputedStyle {
+    /// Every property at its initial value.
+    pub fn initial() -> ComputedStyle {
+        let zero = Length::ZERO;
+        ComputedStyle {
+            display: Display::Inline,
+            position: Position::Relative,
+            inset: [LengthAuto::Auto; 4],
+            width: Size::Auto,
+            height: Size::Auto,
+            min_width: Size::Auto,
+            min_height: Size::Auto,
+            max_width: Size::None,
+            max_height: Size::None,
+            aspect_ratio: None,
+            box_sizing: BoxSizing::ContentBox,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
+            margin: [LengthAuto::Length(zero); 4],
+            padding: [zero; 4],
+            row_gap: zero,
+            column_gap: zero,
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: Size::Auto,
+            justify_content: None,
+            align_content: None,
+            align_items: None,
+            align_self: None,
+            justify_items: None,
+            justify_self: None,
+            grid_template_columns: Arc::from([]),
+            grid_template_rows: Arc::from([]),
+            grid_column: (GridLine::Auto, GridLine::Auto),
+            grid_row: (GridLine::Auto, GridLine::Auto),
+            grid_auto_flow: GridAutoFlow::Row,
+            background_color: ColorValue::Color(Color::TRANSPARENT),
+            background_image: None,
+            border_width: [Length::Px(3.0); 4],
+            border_style: [BorderStyle::None; 4],
+            border_color: [ColorValue::CurrentColor; 4],
+            border_radius: [zero; 4],
+            box_shadow: Arc::from([]),
+            opacity: 1.0,
+            color: Color::BLACK,
+            font_family: Arc::from([Arc::from("sans-serif")]),
+            font_size: 16.0,
+            font_weight: 400,
+            font_style: FontStyle::Normal,
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Start,
+            white_space: WhiteSpace::Normal,
+            visibility: Visibility::Visible,
+            cursor: Arc::from("auto"),
+            pointer_events: PointerEvents::Auto,
+            custom: Arc::from([]),
+        }
+    }
+
+    /// A child's starting point: the inherited properties from `parent`, the rest initial.
+    pub fn inherit(parent: &ComputedStyle) -> ComputedStyle {
+        ComputedStyle {
+            color: parent.color,
+            font_family: parent.font_family.clone(),
+            font_size: parent.font_size,
+            font_weight: parent.font_weight,
+            font_style: parent.font_style,
+            line_height: parent.line_height,
+            text_align: parent.text_align,
+            white_space: parent.white_space,
+            visibility: parent.visibility,
+            cursor: parent.cursor.clone(),
+            pointer_events: parent.pointer_events,
+            custom: parent.custom.clone(),
+            ..ComputedStyle::initial()
+        }
+    }
+
+    /// The used border width of a side: zero when its style is `none`.
+    pub fn border_px(&self, side: usize, ctx: &LengthCtx) -> f32 {
+        if self.border_style[side] == BorderStyle::None {
+            0.0
+        } else {
+            self.border_width[side].to_px(ctx).unwrap_or(0.0).max(0.0)
+        }
+    }
+
+    /// The line height in pixels, given the font's own line height (in em) for `normal`.
+    pub fn line_height_px(&self, font_line_height_em: f32) -> f32 {
+        match self.line_height {
+            LineHeight::Normal => font_line_height_em * self.font_size,
+            LineHeight::Number(n) => n * self.font_size,
+            LineHeight::Px(px) => px,
+        }
+    }
+
+    /// The relative-length context of this element.
+    pub fn length_ctx(&self, root_font_size: f32, viewport: (f32, f32)) -> LengthCtx {
+        LengthCtx {
+            font_size: self.font_size,
+            root_font_size,
+            viewport,
+        }
+    }
+
+    pub fn custom_property(&self, name: &str) -> Option<&str> {
+        self.custom.iter().rev().find(|(n, _)| &**n == name).map(|(_, v)| &**v)
+    }
+}
