@@ -960,19 +960,31 @@ pub fn snap_path(t: &Transform) -> (f32, f32, [u8; 2]) {
 
 /// The key of a clip path's mask, shifted by `sub` quarter pixels.
 pub fn clip_key(clip: &ClipPath, sub: [u8; 2]) -> vector::MaskKey {
-    vector::clip_key(clip.parts.iter().map(|(p, r)| (&**p, *r)), &clip.transform, sub)
+    vector::clip_key(&clip.parts, &clip.transform, sub)
 }
 
-/// A clip path's mask: what any of its shapes covers, drawn through its transform's linear part shifted by `sub`
-/// quarter pixels, positioned as [`path_mask`]'s.
+/// A clip path's mask: its parts' coverage combined in order, over the union of their bounds, drawn through its
+/// transform's linear part shifted by `sub` quarter pixels, positioned as [`path_mask`]'s.
 pub fn clip_mask(clip: &ClipPath, sub: [u8; 2]) -> GlyphMask {
     let t = &clip.transform;
-    let mut masks = clip
+    let mut masks: Vec<GlyphMask> = clip
         .parts
         .iter()
-        .map(|(p, rule)| path_mask(p, t, &PathStyle::Fill(*rule), sub))
-        .filter(|m| m.w > 0 && m.h > 0);
-    let Some(first) = masks.next() else {
+        .map(|p| path_mask(&p.path, t, &PathStyle::Fill(p.rule), sub))
+        .collect();
+    let empty = |m: &GlyphMask| m.w == 0 || m.h == 0;
+    if let ([part], [m]) = (&clip.parts[..], &masks[..])
+        && part.is_plain()
+        && !empty(m)
+    {
+        return masks.pop().expect("one mask");
+    }
+    let bounds = masks
+        .iter()
+        .filter(|m| !empty(m))
+        .map(|m| (m.x, m.y, m.x + m.w as i32, m.y + m.h as i32))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+    let Some((x0, y0, x1, y1)) = bounds else {
         return GlyphMask {
             x: 0,
             y: 0,
@@ -981,24 +993,20 @@ pub fn clip_mask(clip: &ClipPath, sub: [u8; 2]) -> GlyphMask {
             cov: Vec::new(),
         };
     };
-    let rest: Vec<GlyphMask> = masks.collect();
-    if rest.is_empty() {
-        return first;
-    }
-    // The union: each pixel as covered as the most any shape covers it.
-    let all = || std::iter::once(&first).chain(&rest);
-    let x0 = all().map(|m| m.x).min().expect("masks");
-    let y0 = all().map(|m| m.y).min().expect("masks");
-    let x1 = all().map(|m| m.x + m.w as i32).max().expect("masks");
-    let y1 = all().map(|m| m.y + m.h as i32).max().expect("masks");
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let mut cov = vec![0.0f32; w * h];
-    for m in all() {
+    for (part, m) in clip.parts.iter().zip(&masks) {
         let (dx, dy) = ((m.x - x0) as usize, (m.y - y0) as usize);
-        for row in 0..m.h {
-            let to = &mut cov[(dy + row) * w + dx..][..m.w];
-            for (c, &v) in to.iter_mut().zip(&m.cov[row * m.w..][..m.w]) {
-                *c = c.max(v);
+        for row in 0..h {
+            let inside = row >= dy && row < dy + m.h;
+            for (col, c) in cov[row * w..][..w].iter_mut().enumerate() {
+                let v = if inside && col >= dx && col < dx + m.w {
+                    m.cov[(row - dy) * m.w + col - dx]
+                } else {
+                    0.0
+                };
+                let v = if part.inverted { 1.0 - v } else { v };
+                *c = part.op.apply(*c, v * part.alpha);
             }
         }
     }

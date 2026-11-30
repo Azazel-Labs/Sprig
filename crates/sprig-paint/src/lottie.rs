@@ -3,9 +3,10 @@
 //!
 //! Drawn: shape layers (groups, paths, rectangles, ellipses, stars and polygons; fills, strokes with dashes,
 //! linear and radial gradient fills and strokes; trim paths), solid layers, null layers, precompositions with time
-//! remapping, parenting, and every transform property, with Bézier easing, holds and curved motion paths. What a
-//! file uses beyond that is listed in [`Animation::warnings`] and left out: masks, track mattes (the matte layer
-//! is hidden, the matted one drawn whole), effects, images, text, expressions, and some shape modifiers.
+//! remapping, parenting, layer masks (every mode, inverted, with opacity), and every transform property, with
+//! Bézier easing, holds and curved motion paths. What a file uses beyond that is listed in
+//! [`Animation::warnings`] and left out: track mattes (the matte layer is hidden, the matted one drawn whole),
+//! mask expansion and feathering, effects, images, text, expressions, and some shape modifiers.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use crate::vector::{
     self, Dash, FillRule, IDENTITY, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Polylines, Seg, Stroke,
     Transform,
 };
-use crate::{Brush, Cmd, PathGradient, Spread, Stop};
+use crate::{Brush, ClipOp, ClipPart, ClipPath, Cmd, PathGradient, Spread, Stop};
 
 /// How deep precompositions may nest, and parent chains run, before the rest is dropped (a file that loops).
 const MAX_DEPTH: u32 = 16;
@@ -102,6 +103,8 @@ impl Animation {
 
     /// [`Animation::draw`] with working memory kept from earlier frames, so drawing allocates little or nothing.
     pub fn draw_with(&self, frame: f32, to_page: &Transform, out: &mut Vec<Cmd>, scratch: &mut Scratch) {
+        let (w, h) = (self.width, self.height);
+        scratch.frame = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|p| vector::apply(to_page, p));
         self.draw_comp(&self.layers, frame, to_page, 1.0, 0, out, scratch);
     }
 
@@ -133,6 +136,7 @@ impl Animation {
                 continue;
             }
             let world = vector::concat(base, &world(layers, i, f, &mut sc.worlds[at..], 0));
+            let masked = !layer.masks.is_empty() && push_masks(&layer.masks, lf, &world, out, sc);
             match &layer.content {
                 Content::Shapes(items) => draw_shapes(items, lf, &world, o, out, sc),
                 Content::Precomp { id, remap } => {
@@ -154,6 +158,9 @@ impl Animation {
                 }
                 Content::Null => {}
             }
+            if masked {
+                out.push(Cmd::PopClip);
+            }
         }
         sc.worlds.truncate(at);
     }
@@ -163,6 +170,8 @@ impl Animation {
 /// nothing holds any more ([`Scratch::recycle`]) are filled again for the next frame's.
 #[derive(Clone, Debug, Default)]
 pub struct Scratch {
+    /// The composition's corners on the page: what a mask that starts full, or is inverted, reaches to.
+    frame: [Point; 4],
     worlds: Vec<Option<Transform>>,
     geoms: Vec<Geom>,
     /// Always empty between frames: its memory is reused for each frame's paints, which borrow the animation.
@@ -218,6 +227,41 @@ fn reuse<'a, 'b>(mut v: Vec<Paint<'a>>) -> Vec<Paint<'b>> {
     v.clear();
     // Collecting from a vector's own iterator into a vector of the same layout reuses its memory.
     v.into_iter().map(|_| unreachable!("the vector is empty")).collect()
+}
+
+/// Opens the clip a layer's masks make at its frame `f`, with `world` its transform to the page. Masks combine in
+/// order, from nothing when the first adds and from everything (the composition's frame) otherwise.
+fn push_masks(masks: &[Mask], f: f32, world: &Transform, out: &mut Vec<Cmd>, sc: &mut Scratch) -> bool {
+    let full = masks[0].op != ClipOp::Union;
+    let mut parts = Vec::with_capacity(masks.len() + 1);
+    if full || masks.iter().any(|m| m.inverted) {
+        // The frame, in the layer's coordinates. Under a first mask that adds, it only marks how far an inverted
+        // one reaches.
+        let Some(inv) = vector::invert(world) else {
+            return false;
+        };
+        let corners = sc.frame.map(|p| vector::apply(&inv, p));
+        let path = new_path(&mut sc.work.paths, |b| b.polyline(&corners, true));
+        parts.push(ClipPart {
+            alpha: if full { 1.0 } else { 0.0 },
+            ..ClipPart::new(path, FillRule::NonZero)
+        });
+    }
+    for m in masks {
+        let path = new_path(&mut sc.work.paths, |b| m.shape.build(f, false, b));
+        parts.push(ClipPart {
+            path,
+            rule: FillRule::NonZero,
+            op: m.op,
+            inverted: m.inverted,
+            alpha: (opt(&m.opacity, f, 100.0) / 100.0).clamp(0.0, 1.0),
+        });
+    }
+    out.push(Cmd::PushClipPath(ClipPath {
+        parts: parts.into(),
+        transform: *world,
+    }));
+    true
 }
 
 /// Layer `i`'s transform to its composition at comp frame `f`, through its parents.
@@ -862,7 +906,51 @@ struct Layer {
     hidden: bool,
     /// A track matte's source, which isn't drawn itself.
     matte: bool,
+    /// Its masks, in order.
+    masks: Vec<Mask>,
     content: Content,
+}
+
+/// A layer mask: a path in the layer's coordinates, combined with the masks before it.
+#[derive(Clone, Debug)]
+struct Mask {
+    op: ClipOp,
+    inverted: bool,
+    shape: ShapeProp,
+    opacity: Option<Prop>,
+}
+
+/// A layer's masks, leaving out those whose mode is none.
+fn masks(v: &Value, w: &mut Warnings) -> Vec<Mask> {
+    let mut out = Vec::new();
+    for m in v.items() {
+        let op = match m.at("mode").as_str().unwrap_or("a") {
+            "a" | "l" => ClipOp::Union,
+            "s" => ClipOp::Subtract,
+            "i" | "d" => ClipOp::Intersect,
+            "f" => ClipOp::Difference,
+            _ => continue,
+        };
+        let Some(shape) = ShapeProp::parse(m.at("pt")) else {
+            continue;
+        };
+        let expands = Prop::parse(m.at("x"), w).is_some_and(|x| matches!(x, Prop::Keys(_)) || x.get(0.0, 0.0) != 0.0);
+        if expands {
+            w.add("mask expansion isn't drawn");
+        }
+        if m.get("f")
+            .is_some_and(|f| Prop::parse(f, w).is_some_and(|p| p.get(0.0, 0.0) != 0.0))
+        {
+            w.add("mask feathering isn't drawn");
+        }
+        out.push(Mask {
+            op,
+            inverted: m.at("inv").as_bool() == Some(true),
+            shape,
+            opacity: Prop::parse(m.at("o"), w),
+        });
+    }
+    out
 }
 
 impl Layer {
@@ -879,9 +967,6 @@ fn layers(v: &Value, w: &mut Warnings) -> Vec<Layer> {
 fn layer(v: &Value, w: &mut Warnings) -> Option<Layer> {
     let ty = v.at("ty").as_f64()? as i64;
     let int = |k: &str| v.at(k).as_f64().map(|n| n as i64);
-    if v.at("hasMask").as_bool() == Some(true) || !v.at("masksProperties").items().is_empty() {
-        w.add("masks aren't drawn");
-    }
     if v.get("tt").is_some() {
         w.add("track mattes aren't drawn");
     }
@@ -927,6 +1012,7 @@ fn layer(v: &Value, w: &mut Warnings) -> Option<Layer> {
         ks: Xform::parse(v.at("ks"), w),
         hidden: v.at("hd").as_bool() == Some(true),
         matte: v.at("td").as_f64().is_some_and(|n| n != 0.0),
+        masks: masks(v.at("masksProperties"), w),
         content,
     })
 }
@@ -1680,6 +1766,54 @@ mod tests {
     }
 
     #[test]
+    fn masks_clip_their_layers() {
+        let square = r#"{"a":0,"k":{"c":true,"v":[[10,10],[30,10],[30,30],[10,30]],
+            "i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}"#;
+        let solid = |masks: &str| {
+            format!(
+                r##"{{"ty":1,"ind":1,"ip":0,"op":10,"st":0,"ks":{{}},"sc":"#ff0000","sw":100,"sh":100,
+                "hasMask":true,"masksProperties":[{masks}]}}"##
+            )
+        };
+        // One that adds: the square, and nothing else.
+        let a = anim(&solid(&format!(
+            r#"{{"mode":"a","pt":{square},"o":{{"a":0,"k":100}}}}"#
+        )));
+        assert!(a.warnings.is_empty(), "{:?}", a.warnings);
+        let cmds = paths(&a, 0.0);
+        assert_eq!(cmds.len(), 3);
+        let Cmd::PushClipPath(c) = &cmds[0] else {
+            panic!("{:?}", cmds[0])
+        };
+        assert_eq!(c.parts.len(), 1);
+        assert!(c.parts[0].is_plain());
+        assert!(matches!(cmds[1], Cmd::Path { .. }) && cmds[2] == Cmd::PopClip);
+        // One that subtracts, at half opacity, starts from the whole frame.
+        let a = anim(&solid(&format!(r#"{{"mode":"s","pt":{square},"o":{{"a":0,"k":50}}}}"#)));
+        let Cmd::PushClipPath(c) = &paths(&a, 0.0)[0] else {
+            panic!()
+        };
+        assert_eq!(c.parts.len(), 2);
+        assert!(c.parts[0].is_plain(), "the frame");
+        assert_eq!((c.parts[1].op, c.parts[1].alpha), (ClipOp::Subtract, 0.5));
+        // An inverted one that adds marks the frame, at no coverage, for how far it reaches.
+        let a = anim(&solid(&format!(r#"{{"mode":"a","inv":true,"pt":{square}}}"#)));
+        let Cmd::PushClipPath(c) = &paths(&a, 0.0)[0] else {
+            panic!()
+        };
+        assert_eq!(c.parts.len(), 2);
+        assert_eq!(c.parts[0].alpha, 0.0);
+        assert!(c.parts[1].inverted);
+        // Its coverage: inside the frame but outside the square.
+        let m = crate::cpu::clip_mask(c, [0, 0]);
+        let at = |x: i32, y: i32| m.cov[((y - m.y) as usize) * m.w + (x - m.x) as usize];
+        assert_eq!((at(20, 20), at(5, 5), at(50, 50)), (0.0, 1.0, 1.0));
+        // Masks whose mode is none don't clip.
+        let a = anim(&solid(&format!(r#"{{"mode":"n","pt":{square}}}"#)));
+        assert_eq!(paths(&a, 0.0).len(), 1);
+    }
+
+    #[test]
     fn parents_precomps_and_trims() {
         let text = r#"{"fr":10,"ip":0,"op":20,"w":100,"h":100,
             "assets":[{"id":"inner","layers":[
@@ -1694,7 +1828,7 @@ mod tests {
                  "w":100,"h":100},
                 {"ty":4,"ind":3,"ip":0,"op":20,"st":0,"ks":{},"tt":1,"hasMask":true,"shapes":[]}]}"#;
         let a = Animation::parse(text).unwrap();
-        assert_eq!(a.warnings, ["masks aren't drawn", "track mattes aren't drawn"]);
+        assert_eq!(a.warnings, ["track mattes aren't drawn"]);
         // The precomp starts at frame 5, so its trim is empty before then.
         assert!(paths(&a, 4.0).is_empty());
         let cmds = paths(&a, 10.0);

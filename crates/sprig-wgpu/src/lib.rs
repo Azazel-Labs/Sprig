@@ -159,6 +159,24 @@ struct CmdRecord {
 
 const EVERYWHERE: Bounds = [-1e9, -1e9, 1e9, 1e9];
 
+/// The `PopClip` that closes the clip `cmds[start]` opens.
+fn clip_end(cmds: &[Cmd], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in cmds.iter().enumerate().skip(start) {
+        match c {
+            Cmd::PushClip(_) | Cmd::PushClipPath(_) => depth += 1,
+            Cmd::PopClip => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn intersect(a: Bounds, b: Bounds) -> Bounds {
     [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
 }
@@ -492,6 +510,10 @@ pub struct Renderer {
     /// A patch's rebuilt instances and the instance ranges it writes, kept for the next.
     patch_instances: Vec<(Instance, Bounds)>,
     patch_writes: Vec<Range<u32>>,
+    /// A patch's commands to build again (its ranges, widened to whole mask clips) and the clip records it
+    /// rewrites, kept for the next.
+    patch_visit: Vec<Range<usize>>,
+    patch_clips: Vec<usize>,
     /// The root target's size and the page pixel at its top-left corner, when set with
     /// [`Renderer::set_view`]; otherwise the target is the page's size, at the origin.
     view: Option<((u32, u32), (f32, f32))>,
@@ -646,6 +668,8 @@ impl Renderer {
             uploaded: 0,
             patch_instances: Vec::new(),
             patch_writes: Vec::new(),
+            patch_visit: Vec::new(),
+            patch_clips: Vec::new(),
             view: None,
         }
     }
@@ -772,15 +796,76 @@ impl Renderer {
         };
         let mut writes = std::mem::take(&mut self.patch_writes);
         writes.clear();
+        // A mask clip that changed is rewritten in place, and everything inside it is built again, so what its
+        // new bounds show or hide is culled again.
+        let mut visit = std::mem::take(&mut self.patch_visit);
+        visit.clear();
+        let mut clip_writes = std::mem::take(&mut self.patch_clips);
+        clip_writes.clear();
+        for r in ranges {
+            let mut end = r.end;
+            for i in r.clone() {
+                if let Some(Cmd::PushClipPath(_)) = list.cmds.get(i) {
+                    end = end.max(clip_end(&list.cmds, i).map_or(usize::MAX, |e| e + 1));
+                }
+            }
+            match visit.last_mut() {
+                Some(last) if last.end >= r.start => last.end = last.end.max(end),
+                _ => visit.push(r.start..end),
+            }
+        }
+        // The `PopClip` that closes the mask clip being patched.
+        let mut closes = None;
         // The first transform record a changed transform altered: it and every one after it are composed again.
         let mut xforms_from = usize::MAX;
         let mut ok = true;
-        'cmds: for i in ranges.iter().flat_map(|r| r.clone()) {
+        'cmds: for i in visit.iter().flat_map(|r| r.clone()) {
             let (Some(cmd), Some(&rec)) = (list.cmds.get(i), self.records.get(i)) else {
                 ok = false;
                 break;
             };
             match cmd {
+                Cmd::PushClipPath(c) if closes.is_none() => {
+                    let Some(end) = clip_end(&list.cmds, i) else {
+                        ok = false;
+                        break;
+                    };
+                    // Only drawing inside: a clip, layer, transform or canvas there was built against the old one.
+                    let opens = list.cmds[i + 1..end].iter().any(|c| {
+                        matches!(
+                            c,
+                            Cmd::PushClip(_)
+                                | Cmd::PushClipPath(_)
+                                | Cmd::PushLayer { .. }
+                                | Cmd::PushTransform(_)
+                                | Cmd::Host { .. }
+                        )
+                    });
+                    if opens {
+                        ok = false;
+                        break;
+                    }
+                    closes = Some(end);
+                    // The clip's record is the one what's inside it was drawn in.
+                    if end == i + 1 {
+                        continue;
+                    }
+                    let index = self.records[i + 1].clip as usize;
+                    b.clip = rec.clip;
+                    b.xform = rec.xform;
+                    let record = b.mask_clip(c, &mut self.atlas, queue);
+                    if b.full || index >= b.clips.len() {
+                        ok = false;
+                        break;
+                    }
+                    b.clips[index] = record;
+                    clip_writes.push(index);
+                    continue;
+                }
+                Cmd::PopClip if closes == Some(i) => {
+                    closes = None;
+                    continue;
+                }
                 Cmd::PushLayer { opacity } => {
                     if rec.count == 1 {
                         self.cpu_instances[rec.first as usize].param = *opacity;
@@ -866,6 +951,19 @@ impl Renderer {
         self.cpu_stops = b.stops;
         self.cpu_xforms = b.xforms;
         self.xf_info = b.xf_info;
+        self.patch_visit = visit;
+        if ok {
+            for &k in &clip_writes {
+                let record = &self.cpu_clips[k];
+                queue.write_buffer(
+                    &self.clips.buffer,
+                    (k * size_of::<ClipRecord>()) as u64,
+                    bytemuck::bytes_of(record),
+                );
+            }
+        }
+        let clips_written = clip_writes.len() * size_of::<ClipRecord>();
+        self.patch_clips = clip_writes;
         if let Some(mut instances) = b.scratch {
             instances.clear();
             self.patch_instances = instances;
@@ -899,7 +997,7 @@ impl Renderer {
         }
         writes.truncate(n);
         let size = size_of::<Instance>() as u64;
-        self.uploaded = 0;
+        self.uploaded = clips_written as u64;
         for r in writes.iter().cloned() {
             let data = &self.cpu_instances[r.start as usize..r.end as usize];
             queue.write_buffer(
@@ -1379,6 +1477,35 @@ impl Build {
         self.clips[self.clip as usize].bounds
     }
 
+    /// The record of a mask clip inside the current clip and transform: its rect is where the mask lies in its
+    /// transform's coordinates, radii.xy its atlas corner, and radii.w is negative to mark it (`clip_mask` in
+    /// paint.wgsl). One that covers nothing is an empty rectangle; one the atlas has no room for sets `full`.
+    fn mask_clip(&mut self, c: &ClipPath, atlas: &mut Atlas, queue: &wgpu::Queue) -> ClipRecord {
+        let (ox, oy, sub) = snap_path(&c.transform);
+        let (rect, radii) = match atlas.clip(queue, c, sub) {
+            Ok(Some(s)) => (
+                [ox + s.x as f32, oy + s.y as f32, s.w as f32, s.h as f32],
+                [s.u as f32, s.v as f32, 0.0, -1.0],
+            ),
+            Ok(None) => ([0.0; 4], [0.0; 4]),
+            Err(()) => {
+                self.full = true;
+                ([0.0; 4], [0.0; 4])
+            }
+        };
+        let device = self
+            .xf()
+            .device_bounds([rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]);
+        ClipRecord {
+            rect,
+            radii,
+            bounds: intersect(self.clip_bounds(), device),
+            parent: self.clip,
+            xform: self.xform,
+            _pad: [0; 2],
+        }
+    }
+
     /// The open transform.
     fn xf(&self) -> Xf {
         self.xf_info[self.xform as usize].xf
@@ -1682,33 +1809,8 @@ impl Build {
                 self.bounds_through_transforms();
             }
             Cmd::PushClipPath(c) => {
-                // A mask clip: its rect is where the mask lies in its transform's coordinates, radii.xy its atlas
-                // corner, and radii.w is negative to mark it (`clip_mask` in paint.wgsl). One that covers nothing
-                // is an empty rectangle.
-                let (ox, oy, sub) = snap_path(&c.transform);
-                let (rect, radii) = match atlas.clip(queue, c, sub) {
-                    Ok(Some(s)) => (
-                        [ox + s.x as f32, oy + s.y as f32, s.w as f32, s.h as f32],
-                        [s.u as f32, s.v as f32, 0.0, -1.0],
-                    ),
-                    Ok(None) => ([0.0; 4], [0.0; 4]),
-                    Err(()) => {
-                        self.full = true;
-                        ([0.0; 4], [0.0; 4])
-                    }
-                };
-                let device = self
-                    .xf()
-                    .device_bounds([rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]);
-                let bounds = intersect(self.clip_bounds(), device);
-                self.clips.push(ClipRecord {
-                    rect,
-                    radii,
-                    bounds,
-                    parent: self.clip,
-                    xform: self.xform,
-                    _pad: [0; 2],
-                });
+                let record = self.mask_clip(c, atlas, queue);
+                self.clips.push(record);
                 self.clip = self.clips.len() as u32 - 1;
                 self.bounds_through_transforms();
             }

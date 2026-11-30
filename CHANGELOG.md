@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.1 — Lottie masks
+
+- **Lottie layer masks** clip their layers: add, subtract, intersect, lighten, darken and difference, inverted or
+  not, with animated paths and opacity. Expansion and feathering are reported and left out.
+- A clip path's parts combine in order: `ClipPart` holds a shape with its `ClipOp` (union, subtract, intersect,
+  difference), whether it's inverted, and its opacity.
+- The GPU renderer patches a mask clip that changed in place, rebuilding just what's inside it, so an animated
+  mask is a paint-only update there too.
+- `examples/clips.html` plays a masked animation, `reveal.json`.
+
 ## 0.9.0 — Clip paths and use
 
 - **`clip-path`** on boxes and svg elements: `inset()` and `circle()` (on a box, exact rounded-rectangle clips),

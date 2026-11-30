@@ -73,14 +73,14 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   even-odd), strokes with every join and cap and dashes, `linearGradient` and `radialGradient` (focal points,
   spread methods, `gradientTransform`, `href` chains) through `fill="url(#id)"`, `transform`, opacities and
   `currentColor`; `clipPath`, `symbol` and `use`, nested `svg` viewports, and group opacity as a layer; `fill`,
-  `stroke` and the rest are CSS properties too, so `.icon:hover path { stroke: red }` works.
+  `stroke` and the rest are CSS properties too, so `.icon:hover path { stroke: red }` works. The CPU and GPU
+  draw the same pixels, and a path costs the GPU what a glyph does.
 - **Clip paths:** `clip-path` on boxes and svg elements, with `inset()`, `circle()`, `ellipse()`, `polygon()`,
-  `path()` and `url(#id)` of an svg `clipPath`, rotated with whatever they clip. The CPU and GPU draw
-  the same pixels, and a path costs the GPU what a glyph does.
+  `path()` and `url(#id)` of an svg `clipPath`, rotated with whatever they clip.
 - **Lottie:** `<lottie src="spinner.json" loop>` plays a Lottie (Bodymovin) animation, fitted into its box:
   shape layers (paths, rectangles, ellipses, stars, groups), fills, strokes with dashes, linear and radial
-  gradients, trim paths, solids, precomps with time remapping, parenting, every transform property, Bézier
-  easing, holds and motion paths. It draws through the same vector paths as svg, between the page's own
+  gradients, trim paths, solids, precomps with time remapping, parenting, layer masks (every mode, inverted,
+  animated, with opacity), every transform property, Bézier easing, holds and motion paths. It draws through the same vector paths as svg, between the page's own
   boxes and text, and each clock tick repaints just its commands. `sprig check` names what a file uses that
   isn't drawn.
 - **Text:** `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`.

@@ -17,7 +17,7 @@ use crate::clip::{fill_rule, shape_path};
 use crate::vector::{
     self, Dash, FillRule, Fnv, IDENTITY, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Seg, Stroke, Transform,
 };
-use crate::{Brush, Builder, ClipPath, Cmd, PathGradient, Spread, Stop};
+use crate::{Brush, Builder, ClipPart, ClipPath, Cmd, PathGradient, Spread, Stop};
 
 /// How many gradients a `href` chain follows before it gives up (on a loop, say).
 const MAX_HREFS: usize = 8;
@@ -695,7 +695,7 @@ impl Builder<'_> {
         let mut b = PathBuilder::new();
         b.rect(rect.x, rect.y, rect.w, rect.h, 0.0, 0.0);
         self.cmds.push(Cmd::PushClipPath(ClipPath {
-            parts: Arc::from([(Arc::new(b.finish()), FillRule::NonZero)]),
+            parts: Arc::from([ClipPart::new(Arc::new(b.finish()), FillRule::NonZero)]),
             transform: *t,
         }));
         let inner = vector::concat(t, &viewport_transform(rect, view_box, fit));
@@ -724,7 +724,7 @@ impl Builder<'_> {
                 let Some([x0, y0, x1, y1]) = p.bbox else { return false };
                 let (path, rule) = shape_path(shape, Rect::new(x0, y0, x1 - x0, y1 - y0), &self.ctx(style));
                 ClipPath {
-                    parts: Arc::from([(Arc::new(path), rule)]),
+                    parts: Arc::from([ClipPart::new(Arc::new(path), rule)]),
                     transform: *t,
                 }
             }
@@ -797,7 +797,7 @@ impl Builder<'_> {
             } else {
                 Arc::new(path.transformed(&m))
             };
-            parts.push((path, fill_rule(style.svg.clip_rule)));
+            parts.push(ClipPart::new(path, fill_rule(style.svg.clip_rule)));
         }
         Some(ClipPath {
             parts: parts.into(),

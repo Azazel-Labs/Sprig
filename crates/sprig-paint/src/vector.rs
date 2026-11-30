@@ -828,15 +828,17 @@ pub fn mask_key(path: &Path, t: &Transform, sub: [u8; 2], style: &PathStyle) -> 
     )
 }
 
-/// The key of a clip path's mask ([`crate::ClipPath`]): its shapes and rules, drawn through `t` shifted by `sub`.
-pub fn clip_key<'a>(parts: impl IntoIterator<Item = (&'a Path, FillRule)>, t: &Transform, sub: [u8; 2]) -> MaskKey {
+/// The key of a clip path's mask ([`crate::ClipPath`]): its parts, drawn through `t` shifted by `sub`.
+pub fn clip_key(parts: &[crate::ClipPart], t: &Transform, sub: [u8; 2]) -> MaskKey {
     let mut h = Fnv::new();
-    for (path, rule) in parts {
-        h.bytes(&path.key().to_le_bytes());
-        h.u32(match rule {
+    for p in parts {
+        h.bytes(&p.path.key().to_le_bytes());
+        let rule = match p.rule {
             FillRule::NonZero => 0,
             FillRule::EvenOdd => 1,
-        });
+        };
+        h.u32(rule | (p.op as u32) << 1 | u32::from(p.inverted) << 3);
+        h.u32(p.alpha.to_bits());
     }
     // Apart from every path style's key.
     const CLIP: u64 = 0x636c_6970_5f6d_6b31;

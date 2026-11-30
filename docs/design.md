@@ -232,7 +232,11 @@ Trim paths cut the flattened shapes, one at a time or as one, at device resoluti
 `set_time` marks the lottie elements whose frame moved, and the next update repaints their commands in place, the
 same patch a hover makes (a frame that adds or drops a shape rebuilds the list). `is_animating` tells the host to
 keep drawing, and `sprig view` advances the clock every frame while it's true. Layer opacity multiplies into
-colors, as an svg group's does.
+colors, as on a single svg shape. A layer's masks are a `PushClipPath` around its commands: its mask paths in
+order, each adding, subtracting, intersecting or differencing (lighten and darken are union and intersection),
+inverted or not, at its opacity. They start from nothing when the first adds, and from the composition's frame
+otherwise; the frame also bounds an inverted mask. On the GPU, a tick that changes a mask rewrites its clip
+record in place and rebuilds the instances inside it, so an animated mask doesn't upload the page again.
 
 **Transforms.** A box with a `transform` wraps its commands (shadows to children) in `PushTransform` and
 `PopTransform`. The matrix maps the box's coordinates to its parent's, about `transform-origin`, and renderers
@@ -372,8 +376,8 @@ from a browser today:
   `fill-box` keywords). A group or a use has no bounds yet, so a basic shape or an `objectBoundingBox` clip
   path on one clips nothing. Not yet: patterns, `text`, masks, markers, and a mask larger than 2048 pixels on a side,
   which is cut off.
-- **Lottie leaves out** masks and track mattes (a matte's source layer is hidden, the matted layer drawn whole),
-  effects, image and text layers, expressions, 3D (drawn flat), round corners, merge paths, repeaters, offset,
+- **Lottie leaves out** track mattes (a matte's source layer is hidden, the matted layer drawn whole), mask
+  expansion and feathering, effects, image and text layers, expressions, 3D (drawn flat), round corners, merge paths, repeaters, offset,
   pucker, twist and zig-zag, and rounded star points; each is reported once per file. Every animation plays from
   the document's clock at 0, without per-element play, pause or speed yet.
 - **`sprig view` scrolls the whole page** with the mouse wheel; scroll containers come in M3.

@@ -10,7 +10,7 @@ use sprig_style::computed::{self, BasicShape, ClipPathValue, ComputedStyle, Shap
 use sprig_style::values::{Length, LengthCtx};
 
 use crate::vector::{self, FillRule, IDENTITY, Path, PathBuilder, Point};
-use crate::{Builder, ClipPath, Cmd, RRect};
+use crate::{Builder, ClipPart, ClipPath, Cmd, RRect};
 
 /// How far along each side a cubic's control points reach to draw a quarter circle, as a fraction of its radius.
 const KAPPA: f32 = 0.552_284_8;
@@ -154,7 +154,7 @@ impl Builder<'_> {
                     shape => {
                         let (path, rule) = shape_path(shape, r, &ctx);
                         Cmd::PushClipPath(ClipPath {
-                            parts: Arc::from([(Arc::new(path), rule)]),
+                            parts: Arc::from([ClipPart::new(Arc::new(path), rule)]),
                             transform: IDENTITY,
                         })
                     }

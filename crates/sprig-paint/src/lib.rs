@@ -228,13 +228,69 @@ pub struct GlyphPos {
     pub y: f32,
 }
 
-/// A clip to vector shapes, for [`Cmd::PushClipPath`]: what any of them covers is inside.
+/// A clip to vector shapes, for [`Cmd::PushClipPath`]: its parts' coverage, combined in order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipPath {
-    /// The shapes, in the clip's units, each filled by its rule.
-    pub parts: Arc<[(Arc<vector::Path>, vector::FillRule)]>,
+    /// The shapes, in the clip's units. The clip reaches as far as the union of their bounds.
+    pub parts: Arc<[ClipPart]>,
     /// From the clip's units to the page's, as a [`Cmd::Path`]'s.
     pub transform: vector::Transform,
+}
+
+/// One shape of a [`ClipPath`], and how its coverage combines with that of the parts before it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPart {
+    /// The shape, filled by `rule`.
+    pub path: Arc<vector::Path>,
+    pub rule: vector::FillRule,
+    pub op: ClipOp,
+    /// Whether it covers what the shape doesn't (within the clip's bounds).
+    pub inverted: bool,
+    /// Its coverage's scale, from 0 to 1. A part at 0 only widens the clip's bounds.
+    pub alpha: f32,
+}
+
+impl ClipPart {
+    /// A shape that adds what it covers.
+    pub fn new(path: Arc<vector::Path>, rule: vector::FillRule) -> ClipPart {
+        ClipPart {
+            path,
+            rule,
+            op: ClipOp::Union,
+            inverted: false,
+            alpha: 1.0,
+        }
+    }
+
+    /// Whether it simply adds what it covers.
+    pub fn is_plain(&self) -> bool {
+        self.op == ClipOp::Union && !self.inverted && self.alpha == 1.0
+    }
+}
+
+/// How a [`ClipPart`]'s coverage `m` combines with the coverage `c` so far (0 before the first part).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipOp {
+    /// The larger of the two: `max(c, m)`.
+    Union,
+    /// What it covers is taken away: `c * (1 - m)`.
+    Subtract,
+    /// The smaller of the two: `min(c, m)`.
+    Intersect,
+    /// `|c - m|`.
+    Difference,
+}
+
+impl ClipOp {
+    /// `c` combined with `m`.
+    pub fn apply(self, c: f32, m: f32) -> f32 {
+        match self {
+            ClipOp::Union => c.max(m),
+            ClipOp::Subtract => c * (1.0 - m),
+            ClipOp::Intersect => c.min(m),
+            ClipOp::Difference => (c - m).abs(),
+        }
+    }
 }
 
 /// One drawing command.
