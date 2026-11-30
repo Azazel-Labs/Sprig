@@ -23,6 +23,11 @@ has the plan, the subset and the milestones; read it before changing what Sprig 
   together. `sprig-wgpu`'s parity test renders every example and a page of every item kind both ways and fails
   when they differ by more than rounding (`SPRIG_PARITY_IMAGES=1` keeps the images).
 - The workspace lints forbid `unsafe`.
+- **Incremental paths match a fresh frame.** `sprig-ui`'s tests apply changes to a live document and compare
+  `Document::update`'s frame with `Document::frame`'s after each one; the GPU parity test does the same for
+  patched instances. A new mutation, cache or in-place update gets the same kind of test.
+- `bench/` is a workspace of its own: Dear ImGui and egui are its dependencies only, never the crates'. Its
+  `--smoke` run prints allocations and bytes, which don't depend on the machine, so it's fine to run locally.
 - Timing and profiling run on CI runners, never on a developer machine.
 
 ## Releases

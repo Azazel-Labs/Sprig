@@ -15,9 +15,11 @@ cargo run --release -p sprig-cli -- render examples/dashboard.html --size 1000xa
 Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (through
 [taffy](https://github.com/DioxusLabs/taffy)), shaped text (through Glyphux), a display list, a CPU reference
 renderer, and a GPU renderer on wgpu that draws the same pixels, checked against the reference in CI.
-`sprig view` opens a page in a window and reloads it as you edit. Incremental frames, input, scrolling,
-transitions and scripting come next; see [`docs/design.md`](docs/design.md) for the plan and for what differs
-from a browser today. Rust 1.93 or later.
+`sprig view` opens a page in a window, reloads it as you edit, and shows `:hover` and `:active` as you point and
+click. A live document updates incrementally: a change restyles only what it reaches, layout keeps its tree and
+its shaped text between frames, and a change that moves nothing rewrites only its own GPU instances. Focus and
+keyboard input, scroll containers, transitions and scripting come next; see [`docs/design.md`](docs/design.md)
+for the plan and for what differs from a browser today. Rust 1.93 or later.
 
 ## The `sprig` command
 
@@ -84,11 +86,23 @@ let image = doc.render(&frame, 2.0); // RGBA8, 2 device pixels per CSS pixel
 doc.set_stylesheet("theme.css", "body { background: #fff }");
 ```
 
+A live document keeps its frame and updates it in place. Change it (`set_class`, `set_attr`, `set_text`,
+`set_hovered`, `set_state`), then call `update`, which redoes only what the changes reach and says what changed
+in the display list:
+
+```rust
+let card = doc.element_by_id("card").unwrap();
+doc.set_class(card, "selected", true);
+let damage = doc.update(viewport); // Damage::None, Damage::Paint(command ranges) or Damage::Full
+let frame = doc.current().unwrap(); // the live frame
+```
+
 On the GPU, with your own wgpu device and a non-sRGB target:
 
 ```rust
 let mut renderer = sprig_wgpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
 renderer.prepare(&device, &queue, &frame.display_list.scaled(2.0), doc.engine_mut()); // when the page changed
+renderer.patch(&device, &queue, &list, &ranges, engine); // after Damage::Paint: only those commands' instances
 renderer.set_view(&queue, (width, height), (0.0, scroll_y)); // a resize or scroll: one small write
 renderer.render(&mut encoder, &target_view); // every frame you present
 ```
@@ -104,6 +118,12 @@ renderer.render(&mut encoder, &target_view); // every frame you present
 | `sprig-ui` | `Document` and `Frame`: the whole pipeline |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
+
+## Benchmarks
+
+[`bench/`](bench/README.md) builds the same scenes in Sprig, Dear ImGui and egui (an idle dashboard, hover, live
+numbers, a theme switch, a resize and a cold start) and measures each frame's CPU time, allocations and the bytes
+it hands the GPU. The numbers come from CI runners and go here once the repository is public, losses included.
 
 ## License
 

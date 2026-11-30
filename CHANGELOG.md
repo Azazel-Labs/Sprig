@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.0 — Incremental updates and the benchmark
+
+- **Live documents update in place.** `Document::update` brings the live frame up to date with what changed since
+  the last one and returns the `Damage`: `None`, `Paint` (the display list's command ranges that changed) or
+  `Full`. Changes restyle only the subtrees they can reach (a class or state tested from an ancestor restyles
+  below it), layout keeps its taffy tree and text leaves and updates only the nodes that changed, and a change
+  that moves nothing rewrites just its commands in place.
+- **Mutations:** `Document::set_class`, `set_attr`, `set_text`, `set_state`, `set_hovered`, and `hit_test`, which
+  finds the innermost box under a point (respecting `pointer-events` and `visibility`). `current`,
+  `current_with_engine` and `element_by_id` read the live document.
+- **The GPU renderer patches.** `Renderer::patch` rewrites only the instances of the commands a paint-only change
+  touched, falling back to `prepare` when their count changes; it matches the CPU reference pixel for pixel.
+  `Renderer::capture` reads a frame back and `Renderer::uploaded` reports the bytes the last upload wrote.
+- **Hover and active in `sprig view`**: the pointer hovers the element under it and its ancestors, and the left
+  button presses them. The dashboard example has hover styles to show it.
+- **Text is shaped once.** The text engine keeps every paragraph's layout and reuses it at any width it fits in,
+  aligned any way (`TextEngine::measure`, `layout_shared` and `trim`); `Paragraph` no longer has a `width`.
+- **Layout persists:** `sprig_layout::Layouter` keeps the tree between passes, and `TextLayout` shares its text and
+  styles (`InlineText`) and its paragraph through `Arc`s.
+- **The cascade allocates far less**: the initial style is shared, and a `var()` declaration is substituted and
+  parsed once per set of custom properties instead of once per element.
+- **The benchmark workspace (`bench/`)** runs the same scenes in Sprig, Dear ImGui and egui on CI runners: idle,
+  hover, live numbers, restyle, resize and cold start, with CPU time, allocations and bytes per frame. Since
+  0.2.0, allocations per frame on its 10,500-node dashboard fell from 694k to 23k for a resize, from 153k to 18k
+  for a theme switch, and from 872k to 334k for a cold start; 1,000 live numbers went from 157k to 46k.
+
 ## 0.2.0 — The GPU renderer and a live window
 
 - **GPU renderer (`sprig-wgpu`).** Display lists draw on wgpu, native or WebGPU, as one instanced quad per

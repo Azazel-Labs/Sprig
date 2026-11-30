@@ -114,8 +114,9 @@ Not in v0: `filter`, `backdrop-filter`, `mask`, `clip-path`, 3D transforms, `flo
   last frame or doesn't redraw at all.
 - **Computed style is a compact struct**, not a property map. Selector matching runs only on style-dirty nodes, with
   rules bucketed by their rightmost id, class and tag.
-- **Layout is incremental.** taffy caches per node; Sprig marks only dirty nodes, and text is measured from a
-  shaping cache keyed by (text, font, size, width).
+- **Layout is incremental.** The taffy tree lives between frames: an element whose style changes its geometry gets
+  its new taffy style, and only what it reaches is measured again. Text is shaped once and kept, keyed by its text,
+  runs and line height but not its width: it's reused at any width it fits in unbroken, aligned any way.
 - **Paint is retained on the GPU.** Each node owns a range of instance records in the GPU scene; repainting a node
   uploads its range and nothing else. Batching may reorder items that don't overlap, so boxes and text don't
   alternate draw calls.
@@ -254,10 +255,14 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 M0 works end to end: `sprig render examples/dashboard.html` draws the page through every stage. Where it differs
 from a browser today:
 
-- **Every change runs every stage.** The dirty bits exist in the tree but nothing reads them yet, so a reload
-  restyles, relayouts and repaints the whole page, and the GPU renderer uploads the whole display list. An
-  unchanged frame does no work, and scrolling `sprig view` is one uniform write. Incremental style, layout and
-  paint, with per-node instance ranges, are the rest of M1.
+- **Paint is incremental only when the geometry holds.** Changes restyle only the subtrees they can reach, and
+  layout updates its kept tree in place (a new `display`, or text appearing where there was only whitespace,
+  builds the tree again). A change that moves nothing patches the display list's commands and the GPU instances
+  of those commands, and nothing else; anything that moves a box rebuilds the display list and uploads all of it.
+  Per-node instance ranges for geometry changes are still to come, and so is the path that reshapes changing text
+  without layout when its box can't change size. Reloading a file restyles and lays out the whole page.
+- **Hover and active work in `sprig view`**, from M2's hit testing, which came early: the pointer sets `:hover` on
+  the element under it and its ancestors, and the left button `:active`. Focus and keyboard input are still M2.
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their
   backgrounds and borders line by line, but their padding, borders and margins don't move the text. `display:
   inline` on anything else makes it block-level.
