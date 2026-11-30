@@ -6,6 +6,8 @@
 
 pub mod cpu;
 
+use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use sprig_dom::{Atoms, NodeId, Tree};
@@ -152,90 +154,92 @@ pub struct DisplayList {
 impl DisplayList {
     /// The same page at `s` device pixels per CSS pixel.
     pub fn scaled(&self, s: f32) -> DisplayList {
-        let r = |r: Rect| Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
-        let rr = |q: RRect| RRect::new(r(q.rect), q.radii.map(|v| v * s));
-        let p = |v: [f32; 2]| [v[0] * s, v[1] * s];
-        let cmds = self
-            .cmds
-            .iter()
-            .map(|c| match c {
-                Cmd::Fill { shape, paint } => Cmd::Fill {
-                    shape: rr(*shape),
-                    paint: match paint {
-                        Paint::Solid(c) => Paint::Solid(*c),
-                        Paint::Linear { start, end, stops } => Paint::Linear {
-                            start: p(*start),
-                            end: p(*end),
-                            stops: stops.clone(),
-                        },
-                        Paint::Radial { center, radius, stops } => Paint::Radial {
-                            center: p(*center),
-                            radius: p(*radius),
-                            stops: stops.clone(),
-                        },
-                    },
-                },
-                Cmd::Border {
-                    outer,
-                    widths,
-                    colors,
-                    dashed,
-                } => Cmd::Border {
-                    outer: rr(*outer),
-                    widths: widths.map(|w| w * s),
-                    colors: *colors,
-                    dashed: *dashed,
-                },
-                Cmd::Shadow {
-                    shape,
-                    color,
-                    sigma,
-                    clip_out,
-                } => Cmd::Shadow {
-                    shape: rr(*shape),
-                    color: *color,
-                    sigma: sigma * s,
-                    clip_out: rr(*clip_out),
-                },
-                Cmd::InsetShadow {
-                    shape,
-                    hole,
-                    color,
-                    sigma,
-                } => Cmd::InsetShadow {
-                    shape: rr(*shape),
-                    hole: rr(*hole),
-                    color: *color,
-                    sigma: sigma * s,
-                },
-                Cmd::Glyphs {
-                    font,
-                    size,
-                    color,
-                    skew,
-                    glyphs,
-                } => Cmd::Glyphs {
-                    font: *font,
-                    size: size * s,
-                    color: *color,
-                    skew: *skew,
-                    glyphs: glyphs
-                        .iter()
-                        .map(|g| GlyphPos {
-                            glyph: g.glyph,
-                            x: g.x * s,
-                            y: g.y * s,
-                        })
-                        .collect(),
-                },
-                Cmd::PushClip(q) => Cmd::PushClip(rr(*q)),
-                other => other.clone(),
-            })
-            .collect();
         DisplayList {
             size: (self.size.0 * s, self.size.1 * s),
             canvas: self.canvas,
-            cmds,
+            cmds: self.cmds.iter().map(|c| c.scaled(s)).collect(),
+        }
+    }
+}
+
+impl Cmd {
+    /// The same command at `s` device pixels per CSS pixel.
+    pub fn scaled(&self, s: f32) -> Cmd {
+        let r = |r: Rect| Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
+        let rr = |q: RRect| RRect::new(r(q.rect), q.radii.map(|v| v * s));
+        let p = |v: [f32; 2]| [v[0] * s, v[1] * s];
+        match self {
+            Cmd::Fill { shape, paint } => Cmd::Fill {
+                shape: rr(*shape),
+                paint: match paint {
+                    Paint::Solid(c) => Paint::Solid(*c),
+                    Paint::Linear { start, end, stops } => Paint::Linear {
+                        start: p(*start),
+                        end: p(*end),
+                        stops: stops.clone(),
+                    },
+                    Paint::Radial { center, radius, stops } => Paint::Radial {
+                        center: p(*center),
+                        radius: p(*radius),
+                        stops: stops.clone(),
+                    },
+                },
+            },
+            Cmd::Border {
+                outer,
+                widths,
+                colors,
+                dashed,
+            } => Cmd::Border {
+                outer: rr(*outer),
+                widths: widths.map(|w| w * s),
+                colors: *colors,
+                dashed: *dashed,
+            },
+            Cmd::Shadow {
+                shape,
+                color,
+                sigma,
+                clip_out,
+            } => Cmd::Shadow {
+                shape: rr(*shape),
+                color: *color,
+                sigma: sigma * s,
+                clip_out: rr(*clip_out),
+            },
+            Cmd::InsetShadow {
+                shape,
+                hole,
+                color,
+                sigma,
+            } => Cmd::InsetShadow {
+                shape: rr(*shape),
+                hole: rr(*hole),
+                color: *color,
+                sigma: sigma * s,
+            },
+            Cmd::Glyphs {
+                font,
+                size,
+                color,
+                skew,
+                glyphs,
+            } => Cmd::Glyphs {
+                font: *font,
+                size: size * s,
+                color: *color,
+                skew: *skew,
+                glyphs: glyphs
+                    .iter()
+                    .map(|g| GlyphPos {
+                        glyph: g.glyph,
+                        x: g.x * s,
+                        y: g.y * s,
+                    })
+                    .collect(),
+            },
+            Cmd::PushClip(q) => Cmd::PushClip(rr(*q)),
+            other => other.clone(),
         }
     }
 }
@@ -251,6 +255,31 @@ struct Builder<'a> {
     /// The element whose background became the canvas, so it is not painted twice.
     propagated: Option<NodeId>,
     cmds: Vec<Cmd>,
+    /// Where each box's and text's commands went, when building a whole list.
+    index: Option<PaintIndex>,
+}
+
+/// Where each box's and each text's commands are in a display list, so that a change to an element that
+/// doesn't affect layout can repaint just its commands ([`patch`]).
+#[derive(Clone, Debug, Default)]
+pub struct PaintIndex {
+    /// Parallel to the layout's boxes.
+    boxes: Vec<BoxCmds>,
+    /// Parallel to the layout's texts: all of a text's commands (inline decorations, then glyph runs).
+    texts: Vec<Range<usize>>,
+    /// The texts whose runs or inline spans take their style from an element.
+    node_texts: HashMap<NodeId, Vec<u32>>,
+    propagated: Option<NodeId>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct BoxCmds {
+    /// Whether the box was painted at all (it isn't at `opacity: 0`).
+    painted: bool,
+    /// Its `PushLayer`, when its opacity made one.
+    layer: Option<usize>,
+    /// Its shadows, background and border.
+    decor: Range<usize>,
 }
 
 /// Builds the display list of a laid-out page.
@@ -262,6 +291,18 @@ pub fn build(
     engine: &TextEngine,
     viewport: (f32, f32),
 ) -> DisplayList {
+    build_indexed(tree, atoms, styles, layout, engine, viewport).0
+}
+
+/// Builds the display list of a laid-out page, and the index [`patch`] needs to change it in place.
+pub fn build_indexed(
+    tree: &Tree,
+    atoms: &Atoms,
+    styles: &Styles,
+    layout: &LayoutResult,
+    engine: &TextEngine,
+    viewport: (f32, f32),
+) -> (DisplayList, PaintIndex) {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
     let mut b = Builder {
         styles,
@@ -270,15 +311,109 @@ pub fn build(
         viewport,
         propagated,
         cmds: Vec::new(),
+        index: Some(PaintIndex {
+            boxes: vec![BoxCmds::default(); layout.boxes.len()],
+            texts: vec![0..0; layout.texts.len()],
+            node_texts: HashMap::new(),
+            propagated,
+        }),
     };
     for &item in &layout.root {
         b.item(item);
     }
-    DisplayList {
+    let list = DisplayList {
         size: layout.size,
         canvas,
         cmds: b.cmds,
+    };
+    (list, b.index.unwrap_or_default())
+}
+
+/// Repaints `nodes` in place after style changes that didn't affect layout ([`sprig_layout::affects_layout`]),
+/// and returns the ranges of commands that changed, merged and in order. `None` means the change altered the
+/// list's shape (a box gained or lost a shadow, a layer or its paint, say) and it must be built again; nothing
+/// is changed then.
+#[allow(clippy::too_many_arguments)]
+pub fn patch(
+    list: &mut DisplayList,
+    index: &PaintIndex,
+    nodes: &[NodeId],
+    tree: &Tree,
+    atoms: &Atoms,
+    styles: &Styles,
+    layout: &LayoutResult,
+    engine: &TextEngine,
+    viewport: (f32, f32),
+) -> Option<Vec<Range<usize>>> {
+    let (canvas, propagated) = canvas_background(tree, atoms, styles);
+    if propagated != index.propagated {
+        return None;
     }
+    let mut b = Builder {
+        styles,
+        layout,
+        engine,
+        viewport,
+        propagated,
+        cmds: Vec::new(),
+        index: None,
+    };
+    // Build every replacement first, so a change that can't be patched leaves the list as it was.
+    let mut edits: Vec<(Range<usize>, Vec<Cmd>)> = Vec::new();
+    let mut texts: Vec<u32> = Vec::new();
+    for &node in nodes {
+        texts.extend(index.node_texts.get(&node).into_iter().flatten());
+        let Some(i) = layout.box_index(node) else { continue };
+        let bc = &index.boxes[i];
+        let style = styles.get(node)?;
+        let (painted, layered) = (style.opacity > 0.0, style.opacity < 1.0);
+        if painted != bc.painted || (painted && layered != bc.layer.is_some()) {
+            return None;
+        }
+        if !painted {
+            continue;
+        }
+        if let Some(l) = bc.layer {
+            edits.push((l..l + 1, vec![Cmd::PushLayer { opacity: style.opacity }]));
+        }
+        b.cmds.clear();
+        b.box_decor(&layout.boxes[i], style);
+        if b.cmds.len() != bc.decor.len() {
+            return None;
+        }
+        edits.push((bc.decor.clone(), std::mem::take(&mut b.cmds)));
+    }
+    texts.sort_unstable();
+    texts.dedup();
+    for t in texts {
+        let range = index.texts[t as usize].clone();
+        b.cmds.clear();
+        b.text(t as usize);
+        if b.cmds.len() != range.len() {
+            return None;
+        }
+        edits.push((range, std::mem::take(&mut b.cmds)));
+    }
+    list.canvas = canvas;
+    let mut changed: Vec<Range<usize>> = Vec::new();
+    for (range, cmds) in edits {
+        for (k, cmd) in cmds.into_iter().enumerate() {
+            let at = range.start + k;
+            if list.cmds[at] != cmd {
+                list.cmds[at] = cmd;
+                changed.push(at..at + 1);
+            }
+        }
+    }
+    changed.sort_unstable_by_key(|r| r.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for r in changed {
+        match merged.last_mut() {
+            Some(m) if m.end >= r.start => m.end = m.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    Some(merged)
 }
 
 /// CSS propagates the root's background to the canvas, or the body's when the root has none.
@@ -316,12 +451,14 @@ impl Builder<'_> {
 
     fn item(&mut self, item: Item) {
         match item {
-            Item::Box(i) => self.boxed(&self.layout.boxes[i]),
-            Item::Text(i) => self.text(&self.layout.texts[i]),
+            Item::Box(i) => self.boxed(i),
+            Item::Text(i) => self.text(i),
         }
     }
 
-    fn boxed(&mut self, b: &BoxLayout) {
+    fn boxed(&mut self, i: usize) {
+        let layout = self.layout;
+        let b = &layout.boxes[i];
         let Some(style) = self.styles.get(b.node) else { return };
         if style.opacity <= 0.0 {
             return;
@@ -330,14 +467,20 @@ impl Builder<'_> {
         if layer {
             self.cmds.push(Cmd::PushLayer { opacity: style.opacity });
         }
-        let ctx = self.ctx(style);
-        let shape = RRect::new(b.rect, radii(style, b.rect, &ctx));
-        let padding_shape = shape.inset(b.border);
-        if style.visibility == Visibility::Visible {
-            self.decorate(b.node, style, &ctx, shape, padding_shape, b.border);
+        let start = self.cmds.len();
+        self.box_decor(b, style);
+        let end = self.cmds.len();
+        if let Some(index) = &mut self.index {
+            index.boxes[i] = BoxCmds {
+                painted: true,
+                layer: layer.then(|| start - 1),
+                decor: start..end,
+            };
         }
         let clip = style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible;
         if clip {
+            let ctx = self.ctx(style);
+            let padding_shape = RRect::new(b.rect, radii(style, b.rect, &ctx)).inset(b.border);
             self.cmds.push(Cmd::PushClip(padding_shape));
         }
         for &child in &b.children {
@@ -348,6 +491,15 @@ impl Builder<'_> {
         }
         if layer {
             self.cmds.push(Cmd::PopLayer);
+        }
+    }
+
+    /// A box's shadows, background and border, if it's visible.
+    fn box_decor(&mut self, b: &BoxLayout, style: &ComputedStyle) {
+        if style.visibility == Visibility::Visible {
+            let ctx = self.ctx(style);
+            let shape = RRect::new(b.rect, radii(style, b.rect, &ctx));
+            self.decorate(b.node, style, &ctx, shape, shape.inset(b.border), b.border);
         }
     }
 
@@ -417,7 +569,29 @@ impl Builder<'_> {
         }
     }
 
-    fn text(&mut self, t: &TextLayout) {
+    fn text(&mut self, i: usize) {
+        let layout = self.layout;
+        let t = &layout.texts[i];
+        let start = self.cmds.len();
+        self.text_cmds(t);
+        let end = self.cmds.len();
+        if let Some(index) = &mut self.index {
+            index.texts[i] = start..end;
+            let nodes = t
+                .run_styles
+                .iter()
+                .map(|r| r.node)
+                .chain(t.spans.iter().map(|s| s.node));
+            for node in nodes {
+                let v = index.node_texts.entry(node).or_default();
+                if v.last() != Some(&(i as u32)) {
+                    v.push(i as u32);
+                }
+            }
+        }
+    }
+
+    fn text_cmds(&mut self, t: &TextLayout) {
         let (ox, oy) = (t.rect.x, t.rect.y);
         let p = &t.paragraph;
 

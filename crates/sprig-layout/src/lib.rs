@@ -134,9 +134,13 @@ pub struct LayoutResult {
 impl LayoutResult {
     /// The box of an element, if it rendered.
     pub fn box_of(&self, node: NodeId) -> Option<&BoxLayout> {
-        let i = (*self.by_node.get(node.index())?)?;
-        let b = &self.boxes[i as usize];
-        (b.node == node).then_some(b)
+        Some(&self.boxes[self.box_index(node)?])
+    }
+
+    /// The index of an element's box in `boxes`, if it rendered.
+    pub fn box_index(&self, node: NodeId) -> Option<usize> {
+        let i = (*self.by_node.get(node.index())?)? as usize;
+        (self.boxes[i].node == node).then_some(i)
     }
 }
 
@@ -854,6 +858,54 @@ pub fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
         },
         ..Default::default()
     }
+}
+
+/// Whether a style change can move or resize anything, as opposed to only changing pixels: a box's geometry,
+/// how its children flow, or how its text shapes. A change that doesn't can skip layout.
+pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+    let borders = |s: &ComputedStyle| s.border_style.map(|b| b != sprig_style::computed::BorderStyle::None);
+    a.display != b.display
+        || a.position != b.position
+        || a.inset != b.inset
+        || a.width != b.width
+        || a.height != b.height
+        || a.min_width != b.min_width
+        || a.min_height != b.min_height
+        || a.max_width != b.max_width
+        || a.max_height != b.max_height
+        || a.aspect_ratio != b.aspect_ratio
+        || a.box_sizing != b.box_sizing
+        || a.overflow_x != b.overflow_x
+        || a.overflow_y != b.overflow_y
+        || a.margin != b.margin
+        || a.padding != b.padding
+        || a.row_gap != b.row_gap
+        || a.column_gap != b.column_gap
+        || a.flex_direction != b.flex_direction
+        || a.flex_wrap != b.flex_wrap
+        || a.flex_grow != b.flex_grow
+        || a.flex_shrink != b.flex_shrink
+        || a.flex_basis != b.flex_basis
+        || a.justify_content != b.justify_content
+        || a.align_content != b.align_content
+        || a.align_items != b.align_items
+        || a.align_self != b.align_self
+        || a.justify_items != b.justify_items
+        || a.justify_self != b.justify_self
+        || a.grid_template_columns != b.grid_template_columns
+        || a.grid_template_rows != b.grid_template_rows
+        || a.grid_column != b.grid_column
+        || a.grid_row != b.grid_row
+        || a.grid_auto_flow != b.grid_auto_flow
+        || a.border_width != b.border_width
+        || borders(a) != borders(b)
+        || a.font_family != b.font_family
+        || a.font_size != b.font_size
+        || a.font_weight != b.font_weight
+        || a.font_style != b.font_style
+        || a.line_height != b.line_height
+        || a.text_align != b.text_align
+        || a.white_space != b.white_space
 }
 
 #[cfg(test)]

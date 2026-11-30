@@ -4,6 +4,12 @@
 //! cascade then layout then paint, and returns a [`Frame`]: the computed styles, the boxes and the display
 //! list. Every problem along the way is a [`Diagnostic`] with a code, a source span and usually a fix.
 //!
+//! A live page keeps its frame. Changes go through the document ([`Document::set_class`],
+//! [`Document::set_state`], [`Document::set_attr`], [`Document::set_text`]) and [`Document::update`] brings
+//! the frame up to date doing only the work they need: it restyles the elements a change can reach, skips
+//! layout when no geometry changed, patches the display list in place, and returns the [`Damage`] a renderer
+//! needs to know about.
+//!
 //! ```
 //! use sprig_ui::{Document, Viewport};
 //!
@@ -15,17 +21,20 @@
 //! ```
 
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-pub use sprig_dom::{Diagnostic, NodeId, Severity, SourceId, Sources, Span};
+pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Rect, Viewport};
 pub use sprig_paint::cpu::Image;
 pub use sprig_paint::{Cmd, DisplayList};
 pub use sprig_style::{ComputedStyle, Styles, spec_json};
 pub use sprig_text::{FaceInfo, TextEngine};
 
-use sprig_dom::{Atoms, NodeKind, StyleLink, Tree, diag, json};
-use sprig_style::{CascadeInput, Origin, RuleIndex, StyleSheet, USER_AGENT_CSS, parse_sheet};
+use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
+use sprig_paint::PaintIndex;
+use sprig_style::computed::{PointerEvents, Visibility};
+use sprig_style::{CascadeInput, Feature, Origin, RestyleRoot, RuleIndex, StyleSheet, USER_AGENT_CSS, parse_sheet};
 
 /// A style sheet's name and the diagnostics parsing it produced.
 struct SheetInfo {
@@ -49,9 +58,28 @@ pub struct Document {
     /// Linked style sheets not loaded yet (see [`Document::load_links`]).
     pending_links: Vec<StyleLink>,
     linked: Vec<PathBuf>,
+    /// The live frame [`Document::update`] keeps up to date, and where its display list's commands came from.
+    current: Option<(Frame, PaintIndex)>,
+    /// Where to restyle from at the next update.
+    restyle: Vec<RestyleRoot>,
+    /// Whether text changed, so the next update must lay out again.
+    text_changed: bool,
+}
+
+/// What changed in the display list at an [`Document::update`], for a renderer to redraw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Damage {
+    /// Nothing: the last frame is still right.
+    None,
+    /// Only these commands changed, in place; the list kept its length and every other command (the canvas
+    /// color may have changed too).
+    Paint(Vec<Range<usize>>),
+    /// The whole list is new.
+    Full,
 }
 
 /// One run of the pipeline.
+#[derive(Clone, Debug)]
 pub struct Frame {
     pub viewport: Viewport,
     pub styles: Styles,
@@ -113,6 +141,9 @@ impl Document {
             engine: TextEngine::new(),
             pending_links: markup.style_links,
             linked: Vec::new(),
+            current: None,
+            restyle: Vec::new(),
+            text_changed: false,
         }
     }
 
@@ -174,6 +205,7 @@ impl Document {
 
     /// Adds a font face for `font-family: <family>`.
     pub fn add_font(&mut self, family: &str, data: Vec<u8>, info: FaceInfo) -> bool {
+        self.current = None;
         self.engine.add_face(family, data, info).is_some()
     }
 
@@ -213,8 +245,243 @@ impl Document {
         diag::render_json(diagnostics, &self.sources)
     }
 
-    /// Computes styles, lays out and paints.
+    /// Computes styles, lays out and paints, from scratch.
     pub fn frame(&mut self, viewport: Viewport) -> Frame {
+        self.run(viewport).0
+    }
+
+    /// Brings the live frame up to date with every change since the last update, for `viewport`, and returns
+    /// what changed in its display list. The first update, and any after a style sheet or font was added,
+    /// runs the whole pipeline.
+    pub fn update(&mut self, viewport: Viewport) -> Damage {
+        let roots = std::mem::take(&mut self.restyle);
+        let text_changed = std::mem::take(&mut self.text_changed);
+        let Some((frame, paint_index)) = self.current.as_mut().filter(|_| self.index.is_some()) else {
+            self.current = Some(self.run(viewport));
+            return Damage::Full;
+        };
+        let resized = frame.viewport != viewport;
+        if resized && frame.styles.viewport_dependent {
+            self.current = Some(self.run(viewport));
+            return Damage::Full;
+        }
+        let changes = if roots.is_empty() {
+            Vec::new()
+        } else {
+            sprig_style::restyle(
+                CascadeInput {
+                    tree: &self.tree,
+                    atoms: &mut self.atoms,
+                    sheets: &self.sheets,
+                    index: self.index.as_ref().expect("the rule index"),
+                    source: self.page,
+                    viewport: (viewport.width, viewport.height),
+                },
+                &mut frame.styles,
+                &roots,
+                &mut frame.diagnostics,
+            )
+        };
+        let relayout = resized
+            || text_changed
+            || changes.iter().any(|c| match (&c.old, &c.new) {
+                (Some(a), Some(b)) => sprig_layout::affects_layout(a, b),
+                _ => true,
+            });
+        let size = (viewport.width, viewport.height);
+        if relayout {
+            frame.viewport = viewport;
+            frame.layout = sprig_layout::layout(&self.tree, &self.atoms, &frame.styles, &mut self.engine, viewport);
+        } else if changes.is_empty() {
+            return Damage::None;
+        } else {
+            let nodes: Vec<NodeId> = changes.iter().map(|c| c.node).collect();
+            if let Some(ranges) = sprig_paint::patch(
+                &mut frame.display_list,
+                paint_index,
+                &nodes,
+                &self.tree,
+                &self.atoms,
+                &frame.styles,
+                &frame.layout,
+                &self.engine,
+                size,
+            ) {
+                return if ranges.is_empty() {
+                    Damage::None
+                } else {
+                    Damage::Paint(ranges)
+                };
+            }
+        }
+        (frame.display_list, *paint_index) = sprig_paint::build_indexed(
+            &self.tree,
+            &self.atoms,
+            &frame.styles,
+            &frame.layout,
+            &self.engine,
+            size,
+        );
+        Damage::Full
+    }
+
+    /// The live frame, as of the last [`Document::update`].
+    pub fn current(&self) -> Option<&Frame> {
+        self.current.as_ref().map(|c| &c.0)
+    }
+
+    /// The first element with `id`.
+    pub fn element_by_id(&self, id: &str) -> Option<NodeId> {
+        let id = self.atoms.get(id)?;
+        self.tree
+            .descendants(self.tree.root())
+            .find(|&n| self.tree.element(n).is_some_and(|e| e.id == Some(id)))
+    }
+
+    /// Adds or removes a class. Returns whether the element's classes changed.
+    pub fn set_class(&mut self, node: NodeId, class: &str, on: bool) -> bool {
+        let class = self.atoms.intern(class);
+        let Some(e) = self.tree.element_mut(node) else {
+            return false;
+        };
+        if e.has_class(class) == on {
+            return false;
+        }
+        if on {
+            e.classes.push(class);
+        } else {
+            e.classes.retain(|&c| c != class);
+        }
+        let value = e
+            .classes
+            .iter()
+            .map(|&c| self.atoms.name(c))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let name = self.atoms.intern("class");
+        set_attr_value(e, name, Some(&value));
+        self.restyle_from(node, &[Feature::Class(class)]);
+        true
+    }
+
+    /// Turns an interaction state (hover, active, focus) on or off for one element. A host hovering an element
+    /// also hovers its ancestors, as CSS does: see [`Document::set_hovered`].
+    pub fn set_state(&mut self, node: NodeId, state: ElementState, on: bool) -> bool {
+        let Some(n) = self.tree.get_mut(node) else { return false };
+        if !matches!(n.kind, NodeKind::Element(_)) || n.state.contains(state) == on {
+            return false;
+        }
+        n.state.set(state, on);
+        self.restyle_from(node, &[Feature::State]);
+        true
+    }
+
+    /// Moves the hover from one element to another (either can be `None`): the element and its ancestors are
+    /// hovered, and what's no longer under the pointer isn't.
+    pub fn set_hovered(&mut self, from: Option<NodeId>, to: Option<NodeId>) {
+        let chain = |n: Option<NodeId>| -> Vec<NodeId> {
+            n.map(|n| std::iter::once(n).chain(self.tree.ancestors(n)).collect())
+                .unwrap_or_default()
+        };
+        let (old, new) = (chain(from), chain(to));
+        for &n in old.iter().filter(|n| !new.contains(n)) {
+            self.set_state(n, ElementState::HOVER, false);
+        }
+        for &n in &new {
+            self.set_state(n, ElementState::HOVER, true);
+        }
+    }
+
+    /// Sets an attribute, or removes it with `None`. `class` and `id` set the element's classes and id too.
+    pub fn set_attr(&mut self, node: NodeId, name: &str, value: Option<&str>) -> bool {
+        let name_atom = self.atoms.intern(name);
+        let Some(e) = self.tree.element(node) else { return false };
+        if e.attr(name_atom).map(|a| a.value.as_str()) == value {
+            return false;
+        }
+        let mut features = vec![Feature::Attr(name_atom)];
+        match name {
+            "class" => {
+                let new: Vec<Atom> = value
+                    .unwrap_or("")
+                    .split_ascii_whitespace()
+                    .map(|c| self.atoms.intern(c))
+                    .collect();
+                let e = self.tree.element_mut(node).expect("an element");
+                features.extend(e.classes.iter().chain(&new).map(|&c| Feature::Class(c)));
+                e.classes = new;
+            }
+            "id" => {
+                let new = value.map(|v| self.atoms.intern(v));
+                let e = self.tree.element_mut(node).expect("an element");
+                features.extend(e.id.into_iter().chain(new).map(Feature::Id));
+                e.id = new;
+            }
+            // `:disabled` and `:enabled` read it.
+            "disabled" => features.push(Feature::State),
+            _ => {}
+        }
+        set_attr_value(self.tree.element_mut(node).expect("an element"), name_atom, value);
+        self.restyle_from(node, &features);
+        true
+    }
+
+    /// Replaces a text node's text. Returns whether it changed.
+    pub fn set_text(&mut self, node: NodeId, text: &str) -> bool {
+        let Some(n) = self.tree.get_mut(node) else { return false };
+        match &mut n.kind {
+            NodeKind::Text(t) if t != text => {
+                text.clone_into(t);
+                self.text_changed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The topmost element at a point of the live frame, in page pixels; `None` outside every box, or when
+    /// there's no frame yet. Elements with `pointer-events: none` or that aren't visible are passed over.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId> {
+        let (frame, _) = self.current.as_ref()?;
+        fn search(frame: &Frame, items: &[Item], x: f32, y: f32) -> Option<NodeId> {
+            for &item in items.iter().rev() {
+                let Item::Box(i) = item else { continue };
+                let b = &frame.layout.boxes[i];
+                if let Some(n) = search(frame, &b.children, x, y) {
+                    return Some(n);
+                }
+                let Some(style) = frame.styles.get(b.node) else {
+                    continue;
+                };
+                if b.rect.contains(x, y)
+                    && style.pointer_events != PointerEvents::None
+                    && style.visibility == Visibility::Visible
+                {
+                    return Some(b.node);
+                }
+            }
+            None
+        }
+        search(frame, &frame.layout.root, x, y)
+    }
+
+    /// Records that `node` must be restyled at the next update, with its whole subtree when selectors test any
+    /// of `features` from an ancestor's position.
+    fn restyle_from(&mut self, node: NodeId, features: &[Feature]) {
+        let deep = self
+            .index
+            .as_ref()
+            .is_some_and(|i| features.iter().any(|&f| i.affects_descendants(f)));
+        match self.restyle.iter_mut().find(|r| r.node == node) {
+            Some(r) => r.deep |= deep,
+            None => self.restyle.push(RestyleRoot { node, deep }),
+        }
+    }
+
+    /// Computes styles, lays out and paints, from scratch.
+    fn run(&mut self, viewport: Viewport) -> (Frame, PaintIndex) {
+        self.restyle.clear();
+        self.text_changed = false;
         let sheets = &self.sheets;
         let index = self.index.get_or_insert_with(|| RuleIndex::new(sheets));
         let mut diagnostics = Vec::new();
@@ -230,7 +497,7 @@ impl Document {
             &mut diagnostics,
         );
         let layout = sprig_layout::layout(&self.tree, &self.atoms, &styles, &mut self.engine, viewport);
-        let display_list = sprig_paint::build(
+        let (display_list, paint_index) = sprig_paint::build_indexed(
             &self.tree,
             &self.atoms,
             &styles,
@@ -238,13 +505,14 @@ impl Document {
             &self.engine,
             (viewport.width, viewport.height),
         );
-        Frame {
+        let frame = Frame {
             viewport,
             styles,
             layout,
             display_list,
             diagnostics,
-        }
+        };
+        (frame, paint_index)
     }
 
     /// Draws a frame with the CPU reference renderer at `scale` device pixels per CSS pixel.
@@ -393,6 +661,23 @@ impl Document {
     }
 }
 
+/// Sets or removes an attribute's value, keeping its place.
+fn set_attr_value(e: &mut sprig_dom::Element, name: Atom, value: Option<&str>) {
+    let at = e.attrs.iter().position(|a| a.name == name);
+    match (at, value) {
+        (Some(i), Some(v)) => v.clone_into(&mut e.attrs[i].value),
+        (Some(i), None) => {
+            e.attrs.remove(i);
+        }
+        (None, Some(v)) => e.attrs.push(Attr {
+            name,
+            value: v.to_string(),
+            value_span: Span::default(),
+        }),
+        (None, None) => {}
+    }
+}
+
 fn num(v: f32) -> String {
     let r = (v * 100.0).round() / 100.0;
     if r == r.trunc() {
@@ -459,6 +744,88 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, "unknown-property");
         assert_eq!(d[0].help.as_deref(), Some("did you mean `color`?"));
+    }
+
+    const LIVE: &str = r#"<html><head><style>
+        body { margin: 0; font-size: 14px }
+        .card { padding: 8px; background: #eee; border: 1px solid #ccc; border-radius: 4px }
+        .card:hover { background: #ddf; border-color: #88f }
+        .dark .title { color: white }
+        .wide { width: 300px }
+        .faded { opacity: 0.5 }
+        .shadow { box-shadow: 0 2px 4px rgba(0,0,0,0.3) }
+    </style></head><body>
+        <div class="card" id="a"><p class="title" id="t">Hello <b id="b">there</b></p></div>
+        <div class="card" id="c"><p id="p">Second</p></div>
+    </body></html>"#;
+
+    /// Applies a change, updates, and checks the live frame against one built from scratch.
+    fn step(doc: &mut Document, change: impl FnOnce(&mut Document)) -> Damage {
+        change(doc);
+        let damage = doc.update(viewport());
+        let live = doc.current().unwrap().display_list.clone();
+        let fresh = doc.frame(viewport()).display_list;
+        assert_eq!(live, fresh, "after {damage:?}");
+        damage
+    }
+
+    #[test]
+    fn updates_match_a_fresh_frame() {
+        let mut doc = Document::from_html("live.html", LIVE);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert_eq!(doc.update(viewport()), Damage::None);
+        let a = doc.element_by_id("a").unwrap();
+        let c = doc.element_by_id("c").unwrap();
+        let t = doc.element_by_id("t").unwrap();
+
+        // Hovering repaints the card's background and border, in place.
+        let d = step(&mut doc, |d| d.set_hovered(None, Some(a)));
+        assert!(
+            matches!(d, Damage::Paint(ref r) if r.len() == 1 && r[0].len() == 2),
+            "{d:?}"
+        );
+        let d = step(&mut doc, |d| d.set_hovered(Some(a), Some(c)));
+        assert!(matches!(d, Damage::Paint(ref r) if r.len() == 2), "{d:?}");
+        step(&mut doc, |d| d.set_hovered(Some(c), None));
+        // A class tested from an ancestor recolors the text inside: only its glyph runs.
+        let d = step(&mut doc, |d| assert!(d.set_class(a, "dark", true)));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        // Geometry, a new layer, a new shadow and new text each need more than a patch.
+        assert_eq!(step(&mut doc, |d| _ = d.set_class(c, "wide", true)), Damage::Full);
+        assert_eq!(step(&mut doc, |d| _ = d.set_class(c, "faded", true)), Damage::Full);
+        assert_eq!(step(&mut doc, |d| _ = d.set_class(a, "shadow", true)), Damage::Full);
+        let text = doc.tree().children(t).next().unwrap();
+        assert_eq!(step(&mut doc, |d| _ = d.set_text(text, "Goodbye ")), Damage::Full);
+        // Changes that cancel out cost nothing.
+        assert_eq!(
+            step(&mut doc, |d| {
+                d.set_class(c, "dark", true);
+                d.set_class(c, "dark", false);
+            }),
+            Damage::None
+        );
+        // Attributes: an id, and the class attribute as a whole.
+        step(&mut doc, |d| _ = d.set_attr(c, "class", Some("card dark wide")));
+        step(&mut doc, |d| _ = d.set_attr(a, "style", Some("background: teal")));
+        // A resize lays out again.
+        doc.update(Viewport {
+            width: 500.0,
+            ..viewport()
+        });
+        assert_eq!(doc.current().unwrap().viewport.width, 500.0);
+    }
+
+    #[test]
+    fn hit_testing_finds_the_innermost_box() {
+        let mut doc = Document::from_html("live.html", LIVE);
+        assert_eq!(doc.hit_test(10.0, 10.0), None);
+        doc.update(viewport());
+        let p = doc.element_by_id("t").unwrap();
+        let r = doc.current().unwrap().layout.box_of(p).unwrap().rect;
+        assert_eq!(doc.hit_test(r.x + 1.0, r.y + 1.0), Some(p));
+        let a = doc.element_by_id("a").unwrap();
+        let ra = doc.current().unwrap().layout.box_of(a).unwrap().rect;
+        assert_eq!(doc.hit_test(ra.x + 1.0, ra.y + 1.0), Some(a));
     }
 
     #[test]
