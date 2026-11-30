@@ -22,9 +22,11 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use sprig_paint::cpu::{GlyphMask, Image, Xf, glyph_mask, host_shape, path_mask, snap_glyph, snap_path};
+use sprig_paint::cpu::{
+    GlyphMask, Image, Xf, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph, snap_path,
+};
 use sprig_paint::vector::{self, MaskKey};
-use sprig_paint::{Brush, Cmd, DisplayList, NodeId, Paint, RRect, Spread, Stop};
+use sprig_paint::{Brush, ClipPath, Cmd, DisplayList, NodeId, Paint, RRect, Spread, Stop};
 use sprig_style::values::Color;
 use sprig_text::{FontId, TextEngine};
 
@@ -352,6 +354,17 @@ impl Atlas {
             return Ok(*slot);
         }
         let slot = self.upload(queue, &path_mask(path, t, style, sub))?;
+        self.paths.insert(key, slot);
+        Ok(slot)
+    }
+
+    /// The slot of a clip path's mask, as [`Atlas::path`].
+    fn clip(&mut self, queue: &wgpu::Queue, clip: &ClipPath, sub: [u8; 2]) -> Result<Option<AtlasSlot>, ()> {
+        let key = clip_key(clip, sub);
+        if let Some(slot) = self.paths.get(&key) {
+            return Ok(*slot);
+        }
+        let slot = self.upload(queue, &clip_mask(clip, sub))?;
         self.paths.insert(key, slot);
         Ok(slot)
     }
@@ -791,7 +804,7 @@ impl Renderer {
                     }
                     continue;
                 }
-                Cmd::PushClip(_) | Cmd::PopClip | Cmd::PopLayer | Cmd::PopTransform => {
+                Cmd::PushClip(_) | Cmd::PushClipPath(_) | Cmd::PopClip | Cmd::PopLayer | Cmd::PopTransform => {
                     ok = false;
                     break;
                 }
@@ -1660,6 +1673,37 @@ impl Build {
                 self.clips.push(ClipRecord {
                     rect: rect4(c),
                     radii: c.radii,
+                    bounds,
+                    parent: self.clip,
+                    xform: self.xform,
+                    _pad: [0; 2],
+                });
+                self.clip = self.clips.len() as u32 - 1;
+                self.bounds_through_transforms();
+            }
+            Cmd::PushClipPath(c) => {
+                // A mask clip: its rect is where the mask lies in its transform's coordinates, radii.xy its atlas
+                // corner, and radii.w is negative to mark it (`clip_mask` in paint.wgsl). One that covers nothing
+                // is an empty rectangle.
+                let (ox, oy, sub) = snap_path(&c.transform);
+                let (rect, radii) = match atlas.clip(queue, c, sub) {
+                    Ok(Some(s)) => (
+                        [ox + s.x as f32, oy + s.y as f32, s.w as f32, s.h as f32],
+                        [s.u as f32, s.v as f32, 0.0, -1.0],
+                    ),
+                    Ok(None) => ([0.0; 4], [0.0; 4]),
+                    Err(()) => {
+                        self.full = true;
+                        ([0.0; 4], [0.0; 4])
+                    }
+                };
+                let device = self
+                    .xf()
+                    .device_bounds([rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]);
+                let bounds = intersect(self.clip_bounds(), device);
+                self.clips.push(ClipRecord {
+                    rect,
+                    radii,
                     bounds,
                     parent: self.clip,
                     xform: self.xform,

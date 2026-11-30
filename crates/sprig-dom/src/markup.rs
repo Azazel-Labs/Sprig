@@ -97,7 +97,22 @@ pub const ELEMENTS: &[ElementSpec] = &[
     el("line", "An svg line (`x1`, `y1`, `x2`, `y2`)"),
     el("polyline", "An svg polyline (`points`)"),
     el("polygon", "An svg polygon (`points`)"),
-    el("defs", "Holds svg definitions (gradients) that aren't drawn themselves"),
+    el(
+        "defs",
+        "Holds svg definitions (gradients, clip paths, symbols) that aren't drawn themselves",
+    ),
+    el(
+        "clippath",
+        "An svg clip path: what its shapes cover, for `clip-path=\"url(#id)\"` (`clipPathUnits`, `transform`)",
+    ),
+    el(
+        "symbol",
+        "An svg drawing drawn only where a `use` names it, in a viewport of the use's size (`viewBox`)",
+    ),
+    el(
+        "use",
+        "Draws the svg element its `href` names, moved by `x` and `y`, inheriting the use's paint",
+    ),
     el(
         "lineargradient",
         "An svg gradient along a line (`x1`, `y1`, `x2`, `y2`), painted with `fill=\"url(#id)\"`",
@@ -139,7 +154,10 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("src", "Resource of a lottie, img or scene"),
     ("loop", "Repeats a lottie's animation instead of holding its last frame"),
     ("alt", "Text alternative of an img"),
-    ("href", "Target of a link or a stylesheet link"),
+    (
+        "href",
+        "Target of a link or a stylesheet link; the svg element a use draws, or the gradient one starts from",
+    ),
     ("rel", "Relation of a link element (`stylesheet`)"),
     ("value", "Value of an input"),
     ("placeholder", "Hint text of an empty input"),
@@ -163,17 +181,29 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ),
     (
         "width",
-        "Width of an svg or lottie (when CSS leaves it auto) or an svg rect",
+        "Width of an svg or lottie (when CSS leaves it auto), an svg rect, a nested svg, or a use's symbol viewport",
     ),
     (
         "height",
-        "Height of an svg or lottie (when CSS leaves it auto) or an svg rect",
+        "Height of an svg or lottie (when CSS leaves it auto), an svg rect, a nested svg, or a use's symbol viewport",
     ),
     (
         "fill",
         "Paint inside an svg shape: a color, `currentColor` or `none`; inherited",
     ),
     ("fill-rule", "`nonzero` or `evenodd`; inherited"),
+    (
+        "clip-rule",
+        "How a clip path's shape decides what's inside: `nonzero` or `evenodd`; inherited",
+    ),
+    (
+        "clip-path",
+        "Clips an svg element: `url(#id)` of a `clipPath`, or a basic shape",
+    ),
+    (
+        "clippathunits",
+        "`userSpaceOnUse` (the default) or `objectBoundingBox`: a clip path's coordinates",
+    ),
     ("fill-opacity", "Opacity of the fill; inherited"),
     (
         "stroke",
@@ -193,8 +223,8 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
         "Transform of an svg shape or group (`translate`, `scale`, `rotate`, `skewX`, `skewY`, `matrix`)",
     ),
     ("d", "Path data of an svg path"),
-    ("x", "Left of an svg rect"),
-    ("y", "Top of an svg rect"),
+    ("x", "Left of an svg rect, a nested svg, or how far a use moves right"),
+    ("y", "Top of an svg rect, a nested svg, or how far a use moves down"),
     ("rx", "Horizontal radius of an svg ellipse or rect corner"),
     ("ry", "Vertical radius of an svg ellipse or rect corner"),
     ("cx", "Center x of an svg circle or ellipse"),
@@ -242,6 +272,8 @@ const SVG_CASE: &[&str] = &[
     "gradientUnits",
     "gradientTransform",
     "spreadMethod",
+    "clipPath",
+    "clipPathUnits",
 ];
 
 /// A `<style>` element's text, parsed as a style sheet by the caller.

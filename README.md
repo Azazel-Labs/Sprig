@@ -72,8 +72,10 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   `ellipse`, `line`, `polyline`, `polygon` and `g`; `viewBox` and `preserveAspectRatio`; fills (nonzero and
   even-odd), strokes with every join and cap and dashes, `linearGradient` and `radialGradient` (focal points,
   spread methods, `gradientTransform`, `href` chains) through `fill="url(#id)"`, `transform`, opacities and
-  `currentColor`; `fill`, `stroke` and the rest are CSS properties too, so `.icon:hover path { stroke: red }`
-  works. The CPU and GPU draw
+  `currentColor`; `clipPath`, `symbol` and `use`, nested `svg` viewports, and group opacity as a layer; `fill`,
+  `stroke` and the rest are CSS properties too, so `.icon:hover path { stroke: red }` works.
+- **Clip paths:** `clip-path` on boxes and svg elements, with `inset()`, `circle()`, `ellipse()`, `polygon()`,
+  `path()` and `url(#id)` of an svg `clipPath`, rotated with whatever they clip. The CPU and GPU draw
   the same pixels, and a path costs the GPU what a glyph does.
 - **Lottie:** `<lottie src="spinner.json" loop>` plays a Lottie (Bodymovin) animation, fitted into its box:
   shape layers (paths, rectangles, ellipses, stars, groups), fills, strokes with dashes, linear and radial

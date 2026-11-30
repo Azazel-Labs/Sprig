@@ -8,6 +8,7 @@
 //! What a page draws from outside its markup (the Lottie animations of its `lottie` elements, and the clock they
 //! play by) comes in as [`Media`].
 
+mod clip;
 pub mod cpu;
 pub mod lottie;
 mod svg;
@@ -227,6 +228,15 @@ pub struct GlyphPos {
     pub y: f32,
 }
 
+/// A clip to vector shapes, for [`Cmd::PushClipPath`]: what any of them covers is inside.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPath {
+    /// The shapes, in the clip's units, each filled by its rule.
+    pub parts: Arc<[(Arc<vector::Path>, vector::FillRule)]>,
+    /// From the clip's units to the page's, as a [`Cmd::Path`]'s.
+    pub transform: vector::Transform,
+}
+
 /// One drawing command.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
@@ -264,6 +274,8 @@ pub enum Cmd {
         glyphs: Vec<GlyphPos>,
     },
     PushClip(RRect),
+    /// Clips what comes until the matching [`Cmd::PopClip`] to vector shapes, inside the clips around it.
+    PushClipPath(ClipPath),
     PopClip,
     PushLayer {
         opacity: f32,
@@ -387,6 +399,10 @@ impl Cmd {
                     .collect(),
             },
             Cmd::PushClip(q) => Cmd::PushClip(rr(*q)),
+            Cmd::PushClipPath(c) => Cmd::PushClipPath(ClipPath {
+                parts: c.parts.clone(),
+                transform: c.transform.map(|v| v * s),
+            }),
             // Device pixels are page pixels times `s` on both sides, so only the offset scales.
             Cmd::PushTransform(t) => Cmd::PushTransform([t[0], t[1], t[2], t[3], t[4] * s, t[5] * s]),
             Cmd::Path {
@@ -461,6 +477,10 @@ struct Builder<'a> {
     index: Option<PaintIndex>,
     /// Emptied glyph runs to fill again.
     pool: Vec<Vec<GlyphPos>>,
+    /// The boxes whose drawing reads an element outside their own svg (a used symbol, a clip path, a gradient).
+    readers: Vec<NodeId>,
+    /// Set when an svg lookup found its element outside the svg it searched first.
+    read_outside: std::cell::Cell<bool>,
 }
 
 /// How many emptied glyph runs a [`PaintIndex`] keeps.
@@ -502,6 +522,16 @@ pub struct PaintIndex {
     lottie: lottie::Scratch,
     /// A patch's lists, kept for the next.
     work: PatchWork,
+    /// The boxes whose drawing reads an element outside their own svg.
+    readers: Vec<NodeId>,
+}
+
+impl PaintIndex {
+    /// The boxes whose drawing reads an element outside their own svg: a `use` of a symbol in another svg, a
+    /// `clip-path: url(#id)`, a gradient defined elsewhere. A change in any svg repaints them.
+    pub fn readers(&self) -> &[NodeId] {
+        &self.readers
+    }
 }
 
 /// The lists [`patch`] fills: the edits it makes (the range of the list each replaces, and where its commands
@@ -521,6 +551,8 @@ struct BoxCmds {
     transform: Option<usize>,
     /// Its `PushLayer`, when its opacity made one.
     layer: Option<usize>,
+    /// The clip its `clip-path` makes.
+    clip_path: Option<usize>,
     /// Its shadows, background and border.
     decor: Range<usize>,
     /// Its `PushClip`, when its overflow clips.
@@ -593,6 +625,8 @@ pub fn rebuild(
     index_now.propagated = propagated;
     let svg_cache = std::mem::take(&mut index_now.svg);
     let svg_gen = index_now.svg_gen.wrapping_add(1);
+    let mut readers = std::mem::take(&mut index_now.readers);
+    readers.clear();
     let mut b = Builder {
         tree,
         atoms,
@@ -611,6 +645,8 @@ pub fn rebuild(
         index: Some(index_now),
         pool,
         lottie,
+        readers,
+        read_outside: std::cell::Cell::new(false),
     };
     for &item in layout.root() {
         b.item(item);
@@ -619,6 +655,7 @@ pub fn rebuild(
     index.node_texts.retain(|_, v| !v.is_empty());
     index.glyphs = b.pool;
     index.lottie = b.lottie;
+    index.readers = b.readers;
     b.svg.retain(|_, p| p.seen == svg_gen);
     (index.svg, index.svg_gen) = (b.svg, svg_gen);
     *list = DisplayList {
@@ -672,6 +709,8 @@ pub fn patch(
         index: None,
         pool: std::mem::take(&mut index.glyphs),
         lottie: std::mem::take(&mut index.lottie),
+        readers: std::mem::take(&mut index.readers),
+        read_outside: std::cell::Cell::new(false),
     };
     let mut work = std::mem::take(&mut index.work);
     let result = patch_with(&mut b, &mut work, list, index, nodes, texts, canvas);
@@ -679,6 +718,7 @@ pub fn patch(
     // Whatever happened, the builder's memory goes back for the next patch.
     recycle_glyphs(&mut b.pool, &mut b.lottie, b.cmds.drain(..));
     (index.glyphs, index.scratch, index.svg, index.lottie) = (b.pool, b.cmds, b.svg, b.lottie);
+    index.readers = b.readers;
     result
 }
 
@@ -731,6 +771,11 @@ fn patch_with(
             b.cmds.push(Cmd::PushLayer { opacity: style.opacity });
         }
         // Clips aren't patched (on the GPU, everything inside refers to them): one that changed is a rebuild.
+        match (bc.clip_path, b.box_clip(&layout.boxes[i], style)) {
+            (None, None) => {}
+            (Some(at), Some(c)) if list.cmds.get(at) == Some(&c) => {}
+            _ => return None,
+        }
         if let Some(c) = bc.clip
             && list.cmds.get(c) != Some(&Cmd::PushClip(b.clip_shape(&layout.boxes[i], style)))
         {
@@ -863,9 +908,14 @@ impl Builder<'_> {
             self.cmds.push(Cmd::PushTransform(t));
         }
         let layer = style.opacity < 1.0;
+        let layer_at = self.cmds.len();
         if layer {
             self.cmds.push(Cmd::PushLayer { opacity: style.opacity });
         }
+        let clip_path_at = self.cmds.len();
+        let clip_path = self.box_clip(b, style);
+        let clipped = clip_path.is_some();
+        self.cmds.extend(clip_path);
         let start = self.cmds.len();
         self.box_decor(b, style);
         let end = self.cmds.len();
@@ -873,7 +923,8 @@ impl Builder<'_> {
             index.boxes[i] = BoxCmds {
                 painted: true,
                 transform: transform.map(|_| transform_at),
-                layer: layer.then(|| start - 1),
+                layer: layer.then_some(layer_at),
+                clip_path: clipped.then_some(clip_path_at),
                 decor: start..end,
                 clip: None,
                 content: 0..0,
@@ -897,6 +948,9 @@ impl Builder<'_> {
             self.item(child);
         }
         if clip {
+            self.cmds.push(Cmd::PopClip);
+        }
+        if clipped {
             self.cmds.push(Cmd::PopClip);
         }
         if layer {

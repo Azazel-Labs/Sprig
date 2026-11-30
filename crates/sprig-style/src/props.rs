@@ -173,6 +173,11 @@ pub const PROPERTIES: &[PropSpec] = &[
         "paint",
         "[left | center | right | <length>] [top | center | bottom | <length>]?",
     ),
+    p(
+        "clip-path",
+        "paint",
+        "none | url(#id) | inset() | circle() | ellipse() | polygon() | path()",
+    ),
     // Text.
     inh("color", "text", "<color>"),
     inh(
@@ -205,6 +210,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     // Svg: also presentation attributes of svg elements.
     inh("fill", "svg", "none | <color> | url(#id) [none | <color>]?"),
     inh("fill-rule", "svg", "nonzero | evenodd"),
+    inh("clip-rule", "svg", "nonzero | evenodd"),
     inh("fill-opacity", "svg", "<number> | <percentage>"),
     inh("stroke", "svg", "none | <color>"),
     inh("stroke-width", "svg", "<number> | <length> | <percentage>"),
@@ -259,10 +265,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
         "backdrop filters need an offscreen pass per element; not in Sprig",
     ),
     ("mask", "masks aren't supported; use border-radius and overflow: hidden"),
-    (
-        "clip-path",
-        "clip paths aren't supported; use border-radius and overflow: hidden",
-    ),
     (
         "animation",
         "keyframe animations aren't supported; transitions are planned for M3",
@@ -397,6 +399,8 @@ pub enum Decl {
     StrokeLinecap(LineCap),
     StrokeLinejoin(LineJoin),
     StrokeMiterlimit(f32),
+    ClipRule(FillRule),
+    ClipPath(ClipPathValue),
     StrokeDasharray(Arc<[Length]>),
     StrokeDashoffset(Length),
     StrokeOpacity(f32),
@@ -906,6 +910,11 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             out,
             Decl::FillRule(kw!("nonzero" => FillRule::NonZero, "evenodd" => FillRule::EvenOdd)),
         ),
+        "clip-rule" => push(
+            out,
+            Decl::ClipRule(kw!("nonzero" => FillRule::NonZero, "evenodd" => FillRule::EvenOdd)),
+        ),
+        "clip-path" => push(out, Decl::ClipPath(clip_path(i).ok_or(None)?)),
         // A bare number is user units, as SVG allows.
         "stroke-width" => match i.peek() {
             Some(Tok::Number(v)) if v >= 0.0 => {
@@ -1048,6 +1057,159 @@ fn side(name: &str) -> usize {
         "bottom" => 2,
         _ => 3,
     }
+}
+
+/// A `clip-path` value.
+fn clip_path(i: &mut Input<'_, '_>) -> Option<ClipPathValue> {
+    if i.eat_ident("none") {
+        return Some(ClipPathValue::None);
+    }
+    let Some(Tok::Function(f)) = i.next() else {
+        return None;
+    };
+    let mut a = i.args()?;
+    let shape = match f.to_ascii_lowercase().as_str() {
+        "url" => {
+            let id = match a.next()? {
+                Tok::Hash(id) => id,
+                Tok::Str(s) => s.strip_prefix('#')?,
+                _ => return None,
+            };
+            return a.at_end().then(|| ClipPathValue::Url(id.into()));
+        }
+        "inset" => {
+            let lengths = |a: &mut Input<'_, '_>| {
+                let mut v = Vec::with_capacity(4);
+                while v.len() < 4
+                    && let Some(l) = a.length()
+                {
+                    v.push(l);
+                }
+                Some(match v[..] {
+                    [a] => [a, a, a, a],
+                    [a, b] => [a, b, a, b],
+                    [a, b, c] => [a, b, c, b],
+                    [a, b, c, d] => [a, b, c, d],
+                    _ => return None,
+                })
+            };
+            let insets = lengths(&mut a)?;
+            let radii = if a.eat_ident("round") {
+                lengths(&mut a)?
+            } else {
+                [Length::ZERO; 4]
+            };
+            BasicShape::Inset { insets, radii }
+        }
+        "circle" => BasicShape::Circle {
+            radius: shape_radius(&mut a).unwrap_or(ShapeRadius::ClosestSide),
+            at: at_position(&mut a)?,
+        },
+        "ellipse" => {
+            let (rx, ry) = match shape_radius(&mut a) {
+                Some(rx) => (rx, shape_radius(&mut a)?),
+                None => (ShapeRadius::ClosestSide, ShapeRadius::ClosestSide),
+            };
+            BasicShape::Ellipse {
+                rx,
+                ry,
+                at: at_position(&mut a)?,
+            }
+        }
+        "polygon" => {
+            let rule = shape_rule(&mut a)?;
+            let mut points = Vec::new();
+            loop {
+                points.push((a.length()?, a.length()?));
+                if !a.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            BasicShape::Polygon {
+                rule,
+                points: points.into(),
+            }
+        }
+        "path" => {
+            let rule = shape_rule(&mut a)?;
+            let Some(Tok::Str(d)) = a.next() else {
+                return None;
+            };
+            BasicShape::Path { rule, d: d.into() }
+        }
+        _ => return None,
+    };
+    a.at_end().then(|| ClipPathValue::Shape(Arc::new(shape)))
+}
+
+/// A basic shape's radius, if one is next.
+fn shape_radius(i: &mut Input<'_, '_>) -> Option<ShapeRadius> {
+    if i.eat_ident("closest-side") {
+        return Some(ShapeRadius::ClosestSide);
+    }
+    if i.eat_ident("farthest-side") {
+        return Some(ShapeRadius::FarthestSide);
+    }
+    if matches!(i.peek(), Some(Tok::Dimension(v, _) | Tok::Percentage(v) | Tok::Number(v)) if v < 0.0) {
+        return None;
+    }
+    i.length().map(ShapeRadius::Length)
+}
+
+/// A basic shape's `at <position>`, centered without one; `None` when what follows `at` isn't a position.
+fn at_position(i: &mut Input<'_, '_>) -> Option<(Length, Length)> {
+    let center = (Length::Percent(50.0), Length::Percent(50.0));
+    if !i.eat_ident("at") {
+        return Some(center);
+    }
+    // Each value a length or a keyword; a keyword says which axis it's on.
+    let mut x = None;
+    let mut y = None;
+    let mut either = Vec::new();
+    for _ in 0..2 {
+        if let Some(l) = i.length() {
+            either.push(l);
+            continue;
+        }
+        let Some(Tok::Ident(k)) = i.peek() else { break };
+        let v = match k.to_ascii_lowercase().as_str() {
+            "left" => (Some(0.0), None),
+            "right" => (Some(100.0), None),
+            "top" => (None, Some(0.0)),
+            "bottom" => (None, Some(100.0)),
+            "center" => (None, None),
+            _ => break,
+        };
+        i.next();
+        match v {
+            (Some(p), _) => x = Some(Length::Percent(p)),
+            (_, Some(p)) => y = Some(Length::Percent(p)),
+            _ => either.push(Length::Percent(50.0)),
+        }
+    }
+    // Lengths and `center` fill x first, then y.
+    for l in either {
+        if x.is_none() {
+            x = Some(l);
+        } else if y.is_none() {
+            y = Some(l);
+        } else {
+            return None;
+        }
+    }
+    Some((x.unwrap_or(center.0), y.unwrap_or(center.1)))
+}
+
+/// A polygon's or path's leading `nonzero,` or `evenodd,`.
+fn shape_rule(i: &mut Input<'_, '_>) -> Option<FillRule> {
+    let rule = if i.eat_ident("evenodd") {
+        FillRule::EvenOdd
+    } else if i.eat_ident("nonzero") {
+        FillRule::NonZero
+    } else {
+        return Some(FillRule::NonZero);
+    };
+    i.eat(Tok::Comma).then_some(rule)
 }
 
 /// One to four values expanded to top, right, bottom, left.
@@ -1281,6 +1443,8 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_
         Decl::Stroke(v) => Arc::make_mut(&mut s.svg).stroke = v.clone(),
         Decl::StopColor(v) => Arc::make_mut(&mut s.svg).stop_color = *v,
         Decl::StopOpacity(v) => Arc::make_mut(&mut s.svg).stop_opacity = *v,
+        Decl::ClipRule(v) => Arc::make_mut(&mut s.svg).clip_rule = *v,
+        Decl::ClipPath(v) => s.clip_path = v.clone(),
         Decl::StrokeWidth(v) => Arc::make_mut(&mut s.svg).stroke_width = *v,
         Decl::StrokeLinecap(v) => Arc::make_mut(&mut s.svg).stroke_linecap = *v,
         Decl::StrokeLinejoin(v) => Arc::make_mut(&mut s.svg).stroke_linejoin = *v,
@@ -1340,6 +1504,8 @@ mod tests {
             ("white-space", "nowrap"),
             ("visibility", "hidden"),
             ("fill-rule", "evenodd"),
+            ("clip-rule", "evenodd"),
+            ("clip-path", "circle(50%)"),
             ("stroke-linecap", "round"),
             ("stroke-linejoin", "bevel"),
             ("transform", "rotate(45deg)"),
@@ -1434,6 +1600,76 @@ mod tests {
             parse_str("stop-color", "currentColor").unwrap(),
             [Decl::StopColor(ColorValue::CurrentColor)]
         );
+    }
+
+    #[test]
+    fn clip_paths_take_urls_and_shapes() {
+        let shape = |v: &str| match &parse_str("clip-path", v).unwrap()[..] {
+            [Decl::ClipPath(ClipPathValue::Shape(s))] => (**s).clone(),
+            other => panic!("{v}: {other:?}"),
+        };
+        assert_eq!(
+            parse_str("clip-path", "url(#round)").unwrap(),
+            [Decl::ClipPath(ClipPathValue::Url("round".into()))]
+        );
+        assert_eq!(
+            parse_str("clip-path", "none").unwrap(),
+            [Decl::ClipPath(ClipPathValue::None)]
+        );
+        let (px, pc) = (Length::Px, Length::Percent);
+        assert_eq!(
+            shape("inset(10px 20% round 4px)"),
+            BasicShape::Inset {
+                insets: [px(10.0), pc(20.0), px(10.0), pc(20.0)],
+                radii: [px(4.0); 4]
+            }
+        );
+        assert_eq!(
+            shape("circle()"),
+            BasicShape::Circle {
+                radius: ShapeRadius::ClosestSide,
+                at: (pc(50.0), pc(50.0))
+            }
+        );
+        assert_eq!(
+            shape("circle(40px at right 10px)"),
+            BasicShape::Circle {
+                radius: ShapeRadius::Length(px(40.0)),
+                at: (pc(100.0), px(10.0))
+            }
+        );
+        assert_eq!(
+            shape("ellipse(farthest-side 30% at top)"),
+            BasicShape::Ellipse {
+                rx: ShapeRadius::FarthestSide,
+                ry: ShapeRadius::Length(pc(30.0)),
+                at: (pc(50.0), pc(0.0))
+            }
+        );
+        assert_eq!(
+            shape("polygon(evenodd, 0 0, 100% 0, 50% 100%)"),
+            BasicShape::Polygon {
+                rule: FillRule::EvenOdd,
+                points: Arc::from([(px(0.0), px(0.0)), (pc(100.0), px(0.0)), (pc(50.0), pc(100.0))])
+            }
+        );
+        assert_eq!(
+            shape("path('M0 0 L10 0 L5 10 Z')"),
+            BasicShape::Path {
+                rule: FillRule::NonZero,
+                d: "M0 0 L10 0 L5 10 Z".into()
+            }
+        );
+        for bad in [
+            "circle(-1px)",
+            "polygon(0 0,)",
+            "inset()",
+            "url(round)",
+            "star(5)",
+            "circle(1px at nowhere)",
+        ] {
+            assert!(parse_str("clip-path", bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -451,8 +451,17 @@ impl Document {
         // What paint has to redo: the restyled elements, and what moved.
         nodes.extend(changes.iter().map(|c| c.node));
         // What's drawn in an svg is painted with the svg's box.
-        if self.atoms.get("svg").is_some() {
+        if let Some(svg) = self.atoms.get("svg") {
             svgs_changed.extend(nodes.iter().filter_map(|&n| svg_root(&self.tree, &self.atoms, n)));
+            // What reads from an svg (a use, a clip path, a gradient) is repainted when any svg changes.
+            let readers = paint_index.readers();
+            if !readers.is_empty()
+                && svgs_changed
+                    .iter()
+                    .any(|&n| self.tree.element(n).is_some_and(|e| e.tag == svg))
+            {
+                nodes.extend_from_slice(readers);
+            }
         }
         let restyled = !changes.is_empty() || !svgs_changed.is_empty();
         nodes.append(svgs_changed);
@@ -1497,6 +1506,82 @@ mod tests {
         <div id="d"> </div>
         <button id="btn">Save</button>
     </body></html>"#;
+
+    const CLIPS: &str = r##"<html><head><style>
+        body { margin: 0 }
+        .box { width: 40px; height: 40px; background: #ff0000 }
+        .round { clip-path: circle(50%) }
+        .corner { clip-path: polygon(0 0, 100% 0, 0 100%) }
+        .cut { clip-path: url(#c) }
+        .pic { display: block; width: 60px; height: 40px; color: #0000ff }
+        .hot { fill: #ff8800 }
+    </style></head><body>
+        <svg width="0" height="0"><defs>
+            <clipPath id="c"><rect id="cr" width="20" height="40"/><rect x="30" width="10" height="40"/></clipPath>
+            <symbol id="s" viewBox="0 0 10 10"><rect id="sr" width="10" height="10" fill="currentColor"/></symbol>
+            <rect id="p" width="20" height="20"/>
+            <rect id="q" width="10" height="10" fill="#ff00ff"/>
+        </defs></svg>
+        <div class="box round" id="a"></div>
+        <div class="box cut" id="b"></div>
+        <svg class="pic" id="u" viewBox="0 0 60 40">
+            <use href="#s" width="20" height="20"/>
+            <use href="#p" x="20" fill="#00ff00"/>
+            <use href="#q" x="45" y="5" fill="#00ff00"/>
+            <use id="self" href="#self"/>
+            <g opacity="0.5">
+                <rect y="20" width="30" height="20" fill="#000"/>
+                <rect x="10" y="20" width="30" height="20" fill="#000"/>
+            </g>
+        </svg>
+    </body></html>"##;
+
+    #[test]
+    fn clip_paths_and_uses_paint_and_patch() {
+        let mut doc = Document::from_html("clips.html", CLIPS);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let frame = doc.frame(viewport());
+        let image = doc.render(&frame, 1.0);
+        let white = [255, 255, 255, 255];
+        // `circle(50%)` of a 40 pixel square is the circle in it.
+        assert_eq!(image.pixel(20, 20), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(2, 2), white, "outside the circle");
+        // `url(#c)` is both its rects, in the box's pixels.
+        assert_eq!(image.pixel(10, 60), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(25, 60), white, "between the clip's rects");
+        assert_eq!(image.pixel(35, 60), [255, 0, 0, 255]);
+        // A used symbol fills its viewport with the use's `currentColor`; a used rect takes the use's fill unless
+        // it sets its own.
+        assert_eq!(image.pixel(10, 90), [0, 0, 255, 255]);
+        assert_eq!(image.pixel(30, 90), [0, 255, 0, 255]);
+        assert_eq!(image.pixel(50, 90), [255, 0, 255, 255]);
+        // A half-opaque group is one layer: where its rects overlap is no darker.
+        let gray = image.pixel(5, 110);
+        assert!(gray[0] > 100 && gray[0] < 160, "{gray:?}");
+        assert_eq!(image.pixel(20, 110), gray);
+
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (a, c, cr, sr, p) = (
+            id(&doc, "a"),
+            id(&doc, "c"),
+            id(&doc, "cr"),
+            id(&doc, "sr"),
+            id(&doc, "p"),
+        );
+        // Changes in the svg of definitions repaint what uses them in other svgs and boxes.
+        step(&mut doc, |d| _ = d.set_attr(cr, "width", Some("30")));
+        let d = step(&mut doc, |d| _ = d.set_attr(sr, "fill", Some("#ffff00")));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        step(&mut doc, |d| _ = d.set_class(p, "hot", true));
+        step(&mut doc, |d| _ = d.set_attr(c, "id", Some("gone")));
+        step(&mut doc, |d| _ = d.set_attr(c, "id", Some("c")));
+        // A box's clip changes kind, and goes.
+        step(&mut doc, |d| _ = d.set_class(a, "corner", true));
+        step(&mut doc, |d| _ = d.set_class(a, "round", false));
+        step(&mut doc, |d| _ = d.set_class(a, "corner", false));
+        step(&mut doc, |d| _ = d.set_class(a, "round", true));
+    }
 
     #[test]
     fn layout_updates_match_a_fresh_frame() {

@@ -260,6 +260,9 @@ const SVG_ELEMENTS: &[&str] = &[
     "lineargradient",
     "radialgradient",
     "stop",
+    "clippath",
+    "symbol",
+    "use",
 ];
 
 /// SVG's presentation attributes Sprig reads: each sets the CSS property of the same name, below every author
@@ -267,6 +270,8 @@ const SVG_ELEMENTS: &[&str] = &[
 const PRESENTATION: &[&str] = &[
     "fill",
     "fill-rule",
+    "clip-rule",
+    "clip-path",
     "fill-opacity",
     "stroke",
     "stroke-width",

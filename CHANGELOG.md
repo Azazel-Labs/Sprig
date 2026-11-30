@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.0 — Clip paths and use
+
+- **`clip-path`** on boxes and svg elements: `inset()` and `circle()` (on a box, exact rounded-rectangle clips),
+  `ellipse()`, `polygon()` and `path()` with their fill rules, and `url(#id)` of an svg `clipPath`
+  (`clipPathUnits`, `transform`, `clip-rule`, the union of its shapes and of the shapes its uses draw). A clip
+  turns and scales with what it clips; the CPU and GPU sample the same coverage mask (`Cmd::PushClipPath`).
+- **`use` and `symbol`:** a use draws the element its `href` names, moved by `x` and `y`, and what that element
+  doesn't set itself it inherits from the use, `currentColor` included; a symbol draws in a viewport the use's
+  size, fitted by its `viewBox`. Uses nest up to eight deep.
+- **Nested `svg` viewports** draw in their own `x`, `y`, `width` and `height`, through their `viewBox`, clipped.
+- **Group opacity is a layer** when the group draws more than one shape, so where they overlap isn't darker.
+- Fixed: changing something in one svg (a gradient's stops, a symbol, a clip path) didn't repaint other svgs and
+  boxes that draw it. The paint index notes those boxes (`PaintIndex::readers`) and a change in any svg repaints
+  them.
+- `Path::transformed`, `vector::clip_key`, and `cpu::clip_mask` for a clip's coverage.
+- A new example, `clips.html`.
+
 ## 0.8.1 — Pooled animation frames
 
 - **Animation frames reuse their memory.** Drawing a Lottie frame keeps its working lists, spare paths and

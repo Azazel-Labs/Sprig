@@ -74,7 +74,7 @@ instead of being repaired into a different tree.
 | `p`, `h1`–`h6`, `label` | Text blocks |
 | `button` | A focusable, clickable container |
 | `canvas` | Where the host draws (see Drawing with the host); its children are fallback and aren't rendered |
-| `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `defs`, `linearGradient`, `radialGradient`, `stop` | Vector drawing (see Vector drawing) |
+| `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `defs`, `linearGradient`, `radialGradient`, `stop`, `clipPath`, `symbol`, `use` | Vector drawing (see Vector drawing) |
 | `lottie` | A Lottie animation (`src`, `loop`), sized like an svg (see Lottie); its children are fallback and aren't rendered |
 | `img` | An image (`src`) |
 | `input`, `textarea` | Text entry (M3) |
@@ -83,8 +83,9 @@ instead of being repaired into a different tree.
 Attributes: `id`, `class`, `style` (declarations), `src`, `alt`, `value`, `placeholder`, `disabled`, `hidden`,
 `data-*` (for scripts and selectors), and `on<event>` naming a script handler. In an `svg`: `viewBox`,
 `preserveAspectRatio`, `width`, `height`, shape geometry (`d`, `x`, `y`, `rx`, `ry`, `cx`, `cy`, `r`, `x1`–`y2`,
-`points`), `transform`, and the presentation attributes `opacity`, `fill`, `fill-rule`, `fill-opacity`, `stroke`,
-`stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit` and `stroke-opacity`. Those are CSS
+`points`), `transform`, `href` (a use's target), `clipPathUnits`, and the presentation attributes `opacity`,
+`fill`, `fill-rule`, `fill-opacity`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`,
+`stroke-miterlimit`, `stroke-opacity`, `clip-path` and `clip-rule`. Those are CSS
 properties too (inherited), and an attribute is a declaration below every author rule, as in SVG.
 
 ### Selectors
@@ -102,7 +103,7 @@ nodes.
 | Spacing | `margin`, `padding`, and their sides; `gap`, `row-gap`, `column-gap` |
 | Flex | `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content` |
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
-| Paint | `background` / `background-color`, `linear-gradient()`, `radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `opacity`, `color` |
+| Paint | `background` / `background-color`, `linear-gradient()`, `radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
 | Text | `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis` |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
@@ -111,7 +112,7 @@ Values: `px`, `%`, `em`, `rem`, `vw`/`vh`, `fr` (grid), `auto`, numbers; colors 
 `rgba()`, `hsl()` and named colors; `var(--name, fallback)` and custom properties for theme tokens. `calc()` comes
 later, if layout can do it without a slow path.
 
-Not in v0: `filter`, `backdrop-filter`, `mask`, `clip-path`, 3D transforms, `float`, `display: inline-block` /
+Not in v0: `filter`, `backdrop-filter`, `mask`, 3D transforms, `float`, `display: inline-block` /
 `table`, `@media` (except a later `width` query), `@keyframes` (transitions first; keyframes reuse the same tracks),
 `!important`.
 
@@ -203,6 +204,20 @@ as one instance, so a path costs what a glyph does and the CPU and GPU agree to 
 reuses its masks; scaling or rotating it rasterizes new ones. `currentColor` is the shape's CSS `color`, so a
 hover rule recolors an icon with a paint-only patch, and so does one that sets `fill` or `stroke`. Each element's parsed attributes are kept, keyed by a hash
 of the attributes, so a repaint doesn't parse again. This is the base Lottie animation builds on.
+
+**Clip paths and reuse.** `clip-path` clips a box, or an svg element, to a shape. On a box, `inset()` and
+`circle()` are rounded-rectangle clips, exact and as cheap as `overflow: hidden`. `ellipse()`, `polygon()`,
+`path()` and `url(#id)` are a `PushClipPath`: the union of a few paths, each with its fill rule, and a transform
+to the page. The CPU rasterizes them into one coverage mask, cached by content like a shape's, and multiplies it
+into everything inside; the GPU puts the same mask in the atlas, and a clip record that points at it, sampled the
+way the CPU samples it. A `clipPath`'s shapes are in the user space of what it clips (a box's is its border box,
+in pixels from its corner), or in its bounds with `clipPathUnits="objectBoundingBox"`. `use` draws the element
+its `href` names, moved by `x` and `y`, inheriting the use's paint where the target doesn't set its own; a
+`symbol` draws in a viewport the use's size, and a nested `svg` in its own `x`, `y`, `width` and `height`, both
+clipped to it. Uses nest up to eight deep, so one that names itself stops. A group's `opacity` is a layer when it
+draws more than one shape, and multiplies into the colors of one that doesn't. A box that draws something from
+another svg (a use, a `url()` clip, a gradient) is noted in the paint index, and a change in any svg repaints
+those boxes too.
 
 **Lottie.** A `lottie` element is a box like an svg's: sized by CSS, then its `width` and `height` attributes,
 then 300 by 150, with the animation fitted into its content box and centered (as web players do, it has no size
@@ -350,11 +365,13 @@ from a browser today:
 - **A canvas under a transform that turns or stretches it fills its box's bounds** there, unrotated; the host
   draws into a rectangle. A transformed glyph is filtered from its upright mask, so large scales look soft.
   Changing a transform with a clip, layer or canvas inside it uploads everything again.
-- **An svg is a block too,** not inline. A group's `opacity` multiplies into each shape's color instead of
-  compositing the group, which differs where its shapes overlap. A focal point outside a radial gradient's
-  circle is pulled just inside it, as SVG 1.1 does (SVG 2 draws a cone), and `fr` isn't read. Not yet: patterns,
-  `text`, `use`, `clipPath` and masks, markers, nested viewports (a nested `svg` is a `g`), and a mask
-  larger than 2048 pixels on a side, which is cut off.
+- **An svg is a block too,** not inline. A focal point outside a radial gradient's circle is pulled just
+  inside it, as SVG 1.1 does (SVG 2 draws a cone), and `fr` isn't read. A clip path's `clip-path` of its own,
+  and a use inside a `clipPath` that names anything but a shape, are ignored; a `clip-path` basic shape's
+  reference box is the border box on a box and the bounds on an svg shape (no `margin-box` or
+  `fill-box` keywords). A group or a use has no bounds yet, so a basic shape or an `objectBoundingBox` clip
+  path on one clips nothing. Not yet: patterns, `text`, masks, markers, and a mask larger than 2048 pixels on a side,
+  which is cut off.
 - **Lottie leaves out** masks and track mattes (a matte's source layer is hidden, the matted layer drawn whole),
   effects, image and text layers, expressions, 3D (drawn flat), round corners, merge paths, repeaters, offset,
   pucker, twist and zig-zag, and rounded star points; each is reported once per file. Every animation plays from

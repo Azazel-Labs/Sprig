@@ -1,31 +1,45 @@
 //! Painting an `svg` element: its shapes, painted by their computed `fill` and `stroke` (presentation attributes
-//! cascade as CSS) in colors or gradients, as [`Cmd::Path`]s in its content box.
+//! cascade as CSS) in colors or gradients, as [`Cmd::Path`]s in its content box; `use` and `symbol`, nested
+//! viewports, clip paths, and group opacity as a layer.
 //!
 //! Each element's geometry is parsed once and kept, keyed by a hash of its attributes, so a repaint (a hover
 //! that changes `fill`, say) only walks the tree and emits commands.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use sprig_dom::{Atoms, NodeId, Tree};
 use sprig_layout::{BoxLayout, Rect};
-use sprig_style::computed::{self, ComputedStyle, Display, SvgFill, Visibility};
+use sprig_style::computed::{self, ClipPathValue, ComputedStyle, Display, SvgFill, SvgPaint, Visibility};
 use sprig_style::values::{Color, ColorValue, Length};
 
+use crate::clip::{fill_rule, shape_path};
 use crate::vector::{
     self, Dash, FillRule, Fnv, IDENTITY, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Seg, Stroke, Transform,
 };
-use crate::{Brush, Builder, Cmd, PathGradient, Spread, Stop};
+use crate::{Brush, Builder, ClipPath, Cmd, PathGradient, Spread, Stop};
 
 /// How many gradients a `href` chain follows before it gives up (on a loop, say).
 const MAX_HREFS: usize = 8;
 
+/// How many `use` elements deep a drawing goes before it stops (on one that draws itself, say).
+const MAX_USES: u32 = 8;
+
 /// What an element of an svg is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
-    /// An `svg` or a `g`: its children draw.
+    /// A `g`: its children draw.
     Group,
+    /// An `svg`: its children draw in its viewport.
+    Viewport,
     /// A shape: it draws.
     Shape,
+    /// A `use`: the element its `href` names draws.
+    Use,
+    /// A `symbol`: its children draw where a `use` names it.
+    Symbol,
+    /// A `clipPath`: its shapes clip what names it.
+    ClipPath,
     /// Anything else: neither it nor its children draw.
     Other,
 }
@@ -49,6 +63,13 @@ pub(crate) struct Parsed {
     gradient: Option<GradientDef>,
     /// A gradient `stop`'s offset, 0 to 1.
     offset: Option<f32>,
+    /// The id a `use` draws.
+    href: Option<Arc<str>>,
+    /// `x` and `y` of a `use` or a nested `svg`, and its `width` and `height` where it sets them.
+    at: [f32; 2],
+    size: [Option<f32>; 2],
+    /// Whether a `clipPath`'s coordinates are fractions of the clipped element's bounds (`objectBoundingBox`).
+    bbox_units: bool,
     /// When it was last used, so a rebuild can drop what's gone.
     pub(crate) seen: u32,
 }
@@ -155,6 +176,9 @@ fn fit(v: &str) -> Option<Option<([f32; 2], bool)>> {
     Some(Some(([ax, ay], slice)))
 }
 
+/// A viewBox, and how it fits (`preserveAspectRatio`'s alignment and whether it slices).
+type ViewFit = (Option<[f32; 4]>, Option<([f32; 2], bool)>);
+
 /// The transform from an svg's user units to the page: its viewBox fitted to its content box.
 fn viewport_transform(content: Rect, view_box: Option<[f32; 4]>, fit: Option<([f32; 2], bool)>) -> Transform {
     let Some([vx, vy, vw, vh]) = view_box else {
@@ -175,8 +199,12 @@ fn viewport_transform(content: Rect, view_box: Option<[f32; 4]>, fit: Option<([f
 /// Parses an element of an svg. `basis` is the size of the viewport its percentages are of.
 fn parse(tag: &str, attrs: &[(&str, &str)], hash: u64, basis: [f32; 2]) -> Parsed {
     let role = match tag {
-        "svg" | "g" => Role::Group,
+        "g" => Role::Group,
+        "svg" => Role::Viewport,
         "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => Role::Shape,
+        "use" => Role::Use,
+        "symbol" => Role::Symbol,
+        "clippath" => Role::ClipPath,
         _ => Role::Other,
     };
     let get = |name: &str| attrs.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
@@ -255,11 +283,14 @@ fn parse(tag: &str, attrs: &[(&str, &str)], hash: u64, basis: [f32; 2]) -> Parse
         }
     });
     let offset = (tag == "stop").then(|| get("offset").and_then(coord).map_or(0.0, |(v, _)| v.clamp(0.0, 1.0)));
-    let view_box = (tag == "svg").then(|| get("viewbox")).flatten().and_then(|v| {
-        let mut n = Vec::new();
-        vector::parse_numbers(v, &mut n)?;
-        (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then(|| [n[0], n[1], n[2], n[3]])
-    });
+    let view_box = matches!(tag, "svg" | "symbol")
+        .then(|| get("viewbox"))
+        .flatten()
+        .and_then(|v| {
+            let mut n = Vec::new();
+            vector::parse_numbers(v, &mut n)?;
+            (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then(|| [n[0], n[1], n[2], n[3]])
+        });
     Parsed {
         hash,
         role,
@@ -268,6 +299,14 @@ fn parse(tag: &str, attrs: &[(&str, &str)], hash: u64, basis: [f32; 2]) -> Parse
         offset,
         path,
         transform: get("transform").and_then(vector::parse_transform),
+        href: (role == Role::Use)
+            .then(|| get("href").or_else(|| get("xlink:href")))
+            .flatten()
+            .and_then(|v| v.trim().strip_prefix('#'))
+            .map(Arc::from),
+        at: [x("x"), y("y")],
+        size: [len("width", basis[0]), len("height", basis[1])],
+        bbox_units: role == Role::ClipPath && get("clippathunits").is_some_and(|v| v.trim() == "objectBoundingBox"),
         view_box,
         fit: get("preserveaspectratio")
             .and_then(fit)
@@ -296,7 +335,18 @@ impl Builder<'_> {
         let basis = view_box.map_or([content.w, content.h], |v| [v[2], v[3]]);
         let t = viewport_transform(content, view_box, fit);
         // The svg's own opacity is its box's layer.
-        self.svg_element(b.node, b.node, t, 1.0, basis);
+        self.read_outside.set(false);
+        self.svg_element(b.node, b.node, t, 1.0, basis, None, 0);
+        if self.read_outside.get() {
+            self.note_reader(b.node);
+        }
+    }
+
+    /// Notes that the box of `node` draws what's in another svg, so a change there repaints it.
+    pub(crate) fn note_reader(&mut self, node: NodeId) {
+        if !self.readers.contains(&node) {
+            self.readers.push(node);
+        }
     }
 
     /// The parsed attributes of `node`, from the cache when they haven't changed.
@@ -332,9 +382,10 @@ impl Builder<'_> {
         let atom = self.atoms.get(id)?;
         let tree = self.tree;
         let is = |n: &NodeId| tree.element(*n).is_some_and(|e| e.id == Some(atom));
-        tree.descendants(root)
-            .find(is)
-            .or_else(|| tree.descendants(tree.root()).find(is))
+        tree.descendants(root).find(is).or_else(|| {
+            self.read_outside.set(true);
+            tree.descendants(tree.root()).find(is)
+        })
     }
 
     /// What a shape's `fill` or `stroke` paints with: `None` for nothing. `alpha` multiplies every color (the
@@ -496,10 +547,22 @@ impl Builder<'_> {
         out
     }
 
-    /// Draws `node` and what's in it, in the svg `root`. `opacity` is the product of the group opacities above it
-    /// (applied to each shape's color: an approximation of group opacity).
-    fn svg_element(&mut self, root: NodeId, node: NodeId, outer: Transform, opacity: f32, basis: [f32; 2]) {
-        let Some(style) = self.styles.get(node) else { return };
+    /// Draws `node` and what's in it, in the svg `root`. `opacity` is the product of the opacities above it that
+    /// didn't make a layer, applied to each shape's colors; `via` is the `use` it's drawn through, and `depth` how
+    /// many uses deep it is.
+    #[allow(clippy::too_many_arguments)]
+    fn svg_element(
+        &mut self,
+        root: NodeId,
+        node: NodeId,
+        outer: Transform,
+        opacity: f32,
+        basis: [f32; 2],
+        via: Option<&Through>,
+        depth: u32,
+    ) {
+        let styles = self.styles;
+        let Some(style) = styles.get(node) else { return };
         if style.display == Display::None {
             return;
         }
@@ -508,94 +571,373 @@ impl Builder<'_> {
             Some(m) => vector::concat(&outer, m),
             None => outer,
         };
-        let opacity = if node == root { opacity } else { opacity * style.opacity };
-        match p.role {
-            Role::Other => {}
-            Role::Group => {
+        let is_root = node == root;
+        let target = p.href.as_deref().and_then(|id| self.svg_by_id(root, id));
+        // Its clip path, around everything it draws, in its user space.
+        let clipped = !is_root && self.svg_clip_path(root, style, &p, &t, basis);
+        // Opacity on what draws more than one shape is a layer; on a shape, it's in its colors.
+        let own = if is_root { 1.0 } else { style.opacity };
+        let many = match p.role {
+            Role::Group | Role::Viewport => {
                 let tree = self.tree;
-                for child in tree.children(node) {
-                    if tree.element(child).is_some() {
-                        self.svg_element(root, child, t, opacity, basis);
+                tree.children(node)
+                    .filter(|&c| tree.element(c).is_some())
+                    .take(2)
+                    .count()
+                    > 1
+            }
+            Role::Use => target.is_some_and(|t| self.svg_parsed(t, basis).is_some_and(|tp| tp.role != Role::Shape)),
+            _ => false,
+        };
+        let layered = own < 1.0 && many;
+        if layered {
+            self.cmds.push(Cmd::PushLayer { opacity: own });
+        }
+        let inner = if layered { opacity } else { opacity * own };
+        match p.role {
+            Role::Other | Role::ClipPath | Role::Symbol => {}
+            Role::Group => self.svg_children(root, node, t, inner, basis, via, depth),
+            Role::Viewport if is_root => self.svg_children(root, node, t, inner, basis, via, depth),
+            Role::Viewport => {
+                let size = [p.size[0].unwrap_or(basis[0]), p.size[1].unwrap_or(basis[1])];
+                let rect = Rect::new(p.at[0], p.at[1], size[0], size[1]);
+                self.svg_viewport(root, node, &t, rect, (p.view_box, p.fit), inner, via, depth);
+            }
+            Role::Use => {
+                let Some(target) = target.filter(|_| depth < MAX_USES) else {
+                    return self.svg_close(layered, clipped);
+                };
+                let t = vector::concat(&t, &[1.0, 0.0, 0.0, 1.0, p.at[0], p.at[1]]);
+                // What the used element inherits comes from the use, where it doesn't set it itself.
+                let (color, svg) = paint_through(style, via);
+                let outside = self.tree.node(target).parent().and_then(|q| styles.get(q));
+                let through = Through {
+                    outside_color: outside.map_or(Color::BLACK, |s| s.color),
+                    outside: outside.map_or_else(|| ComputedStyle::initial().svg, |s| s.svg.clone()),
+                    color,
+                    svg: svg.into_owned(),
+                };
+                match self.svg_parsed(target, basis).map(|tp| (tp.role, tp.view_box, tp.fit)) {
+                    Some((Role::Symbol, view_box, fit)) => {
+                        // A symbol draws in a viewport the use's size.
+                        let size = [p.size[0].unwrap_or(basis[0]), p.size[1].unwrap_or(basis[1])];
+                        let rect = Rect::new(0.0, 0.0, size[0], size[1]);
+                        self.svg_viewport(
+                            root,
+                            target,
+                            &t,
+                            rect,
+                            (view_box, fit),
+                            inner,
+                            Some(&through),
+                            depth + 1,
+                        );
                     }
+                    Some(_) => self.svg_element(root, target, t, inner, basis, Some(&through), depth + 1),
+                    None => {}
                 }
             }
             Role::Shape => {
-                let Some(path) = p.path.filter(|p| !p.is_empty()) else {
-                    return;
-                };
-                if style.visibility != Visibility::Visible {
-                    return;
-                }
-                let (current, svg) = (style.color, &style.svg);
-                if let Some(brush) =
-                    self.svg_brush(&svg.fill, current, svg.fill_opacity * opacity, root, p.bbox, &t, basis)
-                {
-                    let rule = match svg.fill_rule {
-                        computed::FillRule::NonZero => FillRule::NonZero,
-                        computed::FillRule::EvenOdd => FillRule::EvenOdd,
-                    };
-                    self.cmds.push(Cmd::Path {
-                        path: path.clone(),
-                        transform: t,
-                        style: PathStyle::Fill(rule),
-                        brush,
-                    });
-                }
-                let ctx = self.ctx(style);
-                // A percentage is of the viewport's diagonal over the square root of 2.
-                let user = |l: Length| match l {
-                    Length::Percent(p) => p / 100.0 * basis[0].hypot(basis[1]) / std::f32::consts::SQRT_2,
-                    l => l.to_px(&ctx).unwrap_or(0.0),
-                };
-                let width = user(svg.stroke_width);
-                let brush = if width > 0.0 {
-                    self.svg_brush(
-                        &svg.stroke,
-                        current,
-                        svg.stroke_opacity * opacity,
-                        root,
-                        p.bbox,
-                        &t,
-                        basis,
-                    )
-                } else {
-                    None
-                };
-                if let Some(brush) = brush {
-                    let line = Stroke {
-                        width,
-                        cap: match svg.stroke_linecap {
-                            computed::LineCap::Butt => LineCap::Butt,
-                            computed::LineCap::Round => LineCap::Round,
-                            computed::LineCap::Square => LineCap::Square,
-                        },
-                        join: match svg.stroke_linejoin {
-                            computed::LineJoin::Miter => LineJoin::Miter,
-                            computed::LineJoin::Round => LineJoin::Round,
-                            computed::LineJoin::Bevel => LineJoin::Bevel,
-                        },
-                        miter_limit: svg.stroke_miterlimit,
-                        dash: if svg.stroke_dasharray.is_empty() {
-                            None
-                        } else {
-                            let mut lengths = [0.0; 2 * vector::MAX_DASHES];
-                            let n = svg.stroke_dasharray.len().min(lengths.len());
-                            for (d, &l) in lengths.iter_mut().zip(svg.stroke_dasharray.iter()) {
-                                *d = user(l);
-                            }
-                            Dash::new(&lengths[..n], user(svg.stroke_dashoffset))
-                        },
-                    };
-                    self.cmds.push(Cmd::Path {
-                        path,
-                        transform: t,
-                        style: PathStyle::Stroke(line),
-                        brush,
-                    });
-                }
+                let (color, svg) = paint_through(style, via);
+                self.svg_shape(root, style, p.path, p.bbox, color, &svg, &t, inner, basis);
+            }
+        }
+        self.svg_close(layered, clipped);
+    }
+
+    /// Closes the layer and the clip [`Builder::svg_element`] opened.
+    fn svg_close(&mut self, layered: bool, clipped: bool) {
+        if layered {
+            self.cmds.push(Cmd::PopLayer);
+        }
+        if clipped {
+            self.cmds.push(Cmd::PopClip);
+        }
+    }
+
+    /// Draws the element children of `node`.
+    #[allow(clippy::too_many_arguments)]
+    fn svg_children(
+        &mut self,
+        root: NodeId,
+        node: NodeId,
+        t: Transform,
+        opacity: f32,
+        basis: [f32; 2],
+        via: Option<&Through>,
+        depth: u32,
+    ) {
+        let tree = self.tree;
+        for child in tree.children(node) {
+            if tree.element(child).is_some() {
+                self.svg_element(root, child, t, opacity, basis, via, depth);
             }
         }
     }
+
+    /// Draws the children of `node` (a nested svg or a used symbol) in a viewport: `rect` in user units, which
+    /// its viewBox and its fit map onto, and which clips them, as `overflow: hidden` does.
+    #[allow(clippy::too_many_arguments)]
+    fn svg_viewport(
+        &mut self,
+        root: NodeId,
+        node: NodeId,
+        t: &Transform,
+        rect: Rect,
+        (view_box, fit): ViewFit,
+        opacity: f32,
+        via: Option<&Through>,
+        depth: u32,
+    ) {
+        if rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        let mut b = PathBuilder::new();
+        b.rect(rect.x, rect.y, rect.w, rect.h, 0.0, 0.0);
+        self.cmds.push(Cmd::PushClipPath(ClipPath {
+            parts: Arc::from([(Arc::new(b.finish()), FillRule::NonZero)]),
+            transform: *t,
+        }));
+        let inner = vector::concat(t, &viewport_transform(rect, view_box, fit));
+        let basis = view_box.map_or([rect.w, rect.h], |v| [v[2], v[3]]);
+        self.svg_children(root, node, inner, opacity, basis, via, depth);
+        self.cmds.push(Cmd::PopClip);
+    }
+
+    /// Opens the clip an svg element's `clip-path` makes, if it has one that clips: `t` is its user space, and a
+    /// basic shape's reference box is its bounds.
+    fn svg_clip_path(
+        &mut self,
+        root: NodeId,
+        style: &ComputedStyle,
+        p: &Parsed,
+        t: &Transform,
+        basis: [f32; 2],
+    ) -> bool {
+        let clip = match &style.clip_path {
+            ClipPathValue::None => return false,
+            ClipPathValue::Url(id) => match self.svg_clip(root, id, *t, p.bbox, basis) {
+                Some(c) => c,
+                None => return false,
+            },
+            ClipPathValue::Shape(shape) => {
+                let Some([x0, y0, x1, y1]) = p.bbox else { return false };
+                let (path, rule) = shape_path(shape, Rect::new(x0, y0, x1 - x0, y1 - y0), &self.ctx(style));
+                ClipPath {
+                    parts: Arc::from([(Arc::new(path), rule)]),
+                    transform: *t,
+                }
+            }
+        };
+        self.cmds.push(Cmd::PushClipPath(clip));
+        true
+    }
+
+    /// The clip the `clipPath` `id` makes for an element whose user space goes to the page through `user` and
+    /// whose bounds in it are `bbox`: what its visible shapes (and the shapes its uses draw) cover, each by its
+    /// `clip-rule`. `None` when there's no such clip path, which clips nothing; one without shapes clips everything.
+    pub(crate) fn svg_clip(
+        &mut self,
+        root: NodeId,
+        id: &str,
+        user: Transform,
+        bbox: Option<[f32; 4]>,
+        basis: [f32; 2],
+    ) -> Option<ClipPath> {
+        let node = self.svg_by_id(root, id)?;
+        let p = self.svg_parsed(node, basis)?;
+        if p.role != Role::ClipPath {
+            return None;
+        }
+        let mut base = user;
+        if p.bbox_units {
+            let [x0, y0, x1, y1] = bbox?;
+            base = vector::concat(&base, &[x1 - x0, 0.0, 0.0, y1 - y0, x0, y0]);
+        }
+        if let Some(m) = &p.transform {
+            base = vector::concat(&base, m);
+        }
+        let (tree, styles) = (self.tree, self.styles);
+        let mut parts = Vec::new();
+        for child in tree.children(node) {
+            let Some(style) = styles.get(child) else { continue };
+            if style.display == Display::None || style.visibility != Visibility::Visible {
+                continue;
+            }
+            let Some(cp) = self.svg_parsed(child, basis) else {
+                continue;
+            };
+            // A use draws a shape in the clip, moved.
+            let (shape, m) = match cp.role {
+                Role::Shape => (cp, IDENTITY),
+                Role::Use => {
+                    let Some(tp) = cp
+                        .href
+                        .as_deref()
+                        .and_then(|h| self.svg_by_id(root, h))
+                        .and_then(|n| self.svg_parsed(n, basis))
+                        .filter(|tp| tp.role == Role::Shape)
+                    else {
+                        continue;
+                    };
+                    let m = vector::concat(
+                        &cp.transform.unwrap_or(IDENTITY),
+                        &[1.0, 0.0, 0.0, 1.0, cp.at[0], cp.at[1]],
+                    );
+                    (tp, m)
+                }
+                _ => continue,
+            };
+            let m = vector::concat(&m, &shape.transform.unwrap_or(IDENTITY));
+            let Some(path) = shape.path.filter(|p| !p.is_empty()) else {
+                continue;
+            };
+            let path = if m == IDENTITY {
+                path
+            } else {
+                Arc::new(path.transformed(&m))
+            };
+            parts.push((path, fill_rule(style.svg.clip_rule)));
+        }
+        Some(ClipPath {
+            parts: parts.into(),
+            transform: base,
+        })
+    }
+
+    /// Fills and strokes a shape's `path` (whose bounds are `bbox`) through `t`, with `color` and `svg` its
+    /// inherited color and paint.
+    #[allow(clippy::too_many_arguments)]
+    fn svg_shape(
+        &mut self,
+        root: NodeId,
+        style: &ComputedStyle,
+        path: Option<Arc<Path>>,
+        bbox: Option<[f32; 4]>,
+        color: Color,
+        svg: &SvgPaint,
+        t: &Transform,
+        opacity: f32,
+        basis: [f32; 2],
+    ) {
+        let t = *t;
+        let Some(path) = path.filter(|p| !p.is_empty()) else {
+            return;
+        };
+        if style.visibility != Visibility::Visible {
+            return;
+        }
+        let current = color;
+        if let Some(brush) = self.svg_brush(&svg.fill, current, svg.fill_opacity * opacity, root, bbox, &t, basis) {
+            let rule = match svg.fill_rule {
+                computed::FillRule::NonZero => FillRule::NonZero,
+                computed::FillRule::EvenOdd => FillRule::EvenOdd,
+            };
+            self.cmds.push(Cmd::Path {
+                path: path.clone(),
+                transform: t,
+                style: PathStyle::Fill(rule),
+                brush,
+            });
+        }
+        let ctx = self.ctx(style);
+        // A percentage is of the viewport's diagonal over the square root of 2.
+        let user = |l: Length| match l {
+            Length::Percent(p) => p / 100.0 * basis[0].hypot(basis[1]) / std::f32::consts::SQRT_2,
+            l => l.to_px(&ctx).unwrap_or(0.0),
+        };
+        let width = user(svg.stroke_width);
+        let brush = if width > 0.0 {
+            self.svg_brush(
+                &svg.stroke,
+                current,
+                svg.stroke_opacity * opacity,
+                root,
+                bbox,
+                &t,
+                basis,
+            )
+        } else {
+            None
+        };
+        if let Some(brush) = brush {
+            let line = Stroke {
+                width,
+                cap: match svg.stroke_linecap {
+                    computed::LineCap::Butt => LineCap::Butt,
+                    computed::LineCap::Round => LineCap::Round,
+                    computed::LineCap::Square => LineCap::Square,
+                },
+                join: match svg.stroke_linejoin {
+                    computed::LineJoin::Miter => LineJoin::Miter,
+                    computed::LineJoin::Round => LineJoin::Round,
+                    computed::LineJoin::Bevel => LineJoin::Bevel,
+                },
+                miter_limit: svg.stroke_miterlimit,
+                dash: if svg.stroke_dasharray.is_empty() {
+                    None
+                } else {
+                    let mut lengths = [0.0; 2 * vector::MAX_DASHES];
+                    let n = svg.stroke_dasharray.len().min(lengths.len());
+                    for (d, &l) in lengths.iter_mut().zip(svg.stroke_dasharray.iter()) {
+                        *d = user(l);
+                    }
+                    Dash::new(&lengths[..n], user(svg.stroke_dashoffset))
+                },
+            };
+            self.cmds.push(Cmd::Path {
+                path,
+                transform: t,
+                style: PathStyle::Stroke(line),
+                brush,
+            });
+        }
+    }
+}
+
+/// What a `use` passes the element it draws: the color and svg paint it inherits from the use, and those it would
+/// inherit where it is, to tell what it inherits from what it sets.
+pub(crate) struct Through {
+    outside_color: Color,
+    outside: Arc<SvgPaint>,
+    color: Color,
+    svg: SvgPaint,
+}
+
+/// The color and svg paint `style` draws with: its own, but through a use, each that's what it would inherit where
+/// it is comes from the use instead.
+fn paint_through<'s>(style: &'s ComputedStyle, via: Option<&Through>) -> (Color, Cow<'s, SvgPaint>) {
+    let Some(v) = via else {
+        return (style.color, Cow::Borrowed(&*style.svg));
+    };
+    let color = if style.color == v.outside_color {
+        v.color
+    } else {
+        style.color
+    };
+    let (own, out, from) = (&*style.svg, &*v.outside, &v.svg);
+    macro_rules! pick {
+        ($($f:ident),* $(,)?) => {
+            SvgPaint { $($f: if own.$f == out.$f { from.$f.clone() } else { own.$f.clone() }),* }
+        };
+    }
+    let svg = pick!(
+        fill,
+        fill_rule,
+        clip_rule,
+        fill_opacity,
+        stroke,
+        stroke_width,
+        stroke_linecap,
+        stroke_linejoin,
+        stroke_miterlimit,
+        stroke_opacity,
+        stroke_dasharray,
+        stroke_dashoffset,
+        stop_color,
+        stop_opacity,
+    );
+    (color, Cow::Owned(svg))
 }
 
 #[cfg(test)]

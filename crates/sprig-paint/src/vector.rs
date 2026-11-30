@@ -89,6 +89,23 @@ impl Path {
         &self.segs
     }
 
+    /// The path with every point moved through `t`.
+    pub fn transformed(&self, t: &Transform) -> Path {
+        let p = |q: &Point| apply(t, *q);
+        let segs: Vec<Seg> = self
+            .segs
+            .iter()
+            .map(|s| match s {
+                Seg::Move(a) => Seg::Move(p(a)),
+                Seg::Line(a) => Seg::Line(p(a)),
+                Seg::Quad(c, a) => Seg::Quad(p(c), p(a)),
+                Seg::Cubic(c1, c2, a) => Seg::Cubic(p(c1), p(c2), p(a)),
+                Seg::Close => Seg::Close,
+            })
+            .collect();
+        Path { key: key(&segs), segs }
+    }
+
     /// A hash of the segments: equal paths have equal keys.
     pub fn key(&self) -> u64 {
         self.key
@@ -811,11 +828,29 @@ pub fn mask_key(path: &Path, t: &Transform, sub: [u8; 2], style: &PathStyle) -> 
     )
 }
 
+/// The key of a clip path's mask ([`crate::ClipPath`]): its shapes and rules, drawn through `t` shifted by `sub`.
+pub fn clip_key<'a>(parts: impl IntoIterator<Item = (&'a Path, FillRule)>, t: &Transform, sub: [u8; 2]) -> MaskKey {
+    let mut h = Fnv::new();
+    for (path, rule) in parts {
+        h.bytes(&path.key().to_le_bytes());
+        h.u32(match rule {
+            FillRule::NonZero => 0,
+            FillRule::EvenOdd => 1,
+        });
+    }
+    // Apart from every path style's key.
+    const CLIP: u64 = 0x636c_6970_5f6d_6b31;
+    (
+        h.0,
+        [t[0].to_bits(), t[1].to_bits(), t[2].to_bits(), t[3].to_bits()],
+        sub,
+        CLIP,
+    )
+}
+
 /// The largest distance, in device pixels, a flattened curve strays from the curve.
 const TOLERANCE: f32 = 0.1;
 
-/// Flattens `path` into polylines: points through `out_t`, with as many as the curves need to stay within
-/// [`TOLERANCE`] once drawn through `device`. Each polyline comes with whether its subpath was closed.
 /// Polylines in one buffer: each is a run of points and whether it's closed. Cleared and filled again, it keeps
 /// its memory.
 #[derive(Clone, Debug, Default)]
@@ -914,6 +949,9 @@ impl Polylines {
     }
 }
 
+/// Flattens `path` into polylines: points through `out_t`, with as many as the curves need to stay within
+/// [`TOLERANCE`] once drawn through `device`. Each polyline comes with whether its subpath was closed; they go after
+/// what `out` holds.
 pub fn flatten(path: &Path, device: &Transform, out_t: &Transform, out: &mut Polylines) {
     let cur = out;
     let mut at = [0.0, 0.0];

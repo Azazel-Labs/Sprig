@@ -11,7 +11,7 @@ use sprig_style::values::Color;
 use sprig_text::{FontId, OutlineSegment, TextEngine};
 
 use crate::vector::{self, FillRule, Path, PathStyle, Polylines, Transform, flatten, max_scale, signed_area, stroke};
-use crate::{Brush, Cmd, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Stop};
+use crate::{Brush, ClipPath, Cmd, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Stop};
 
 /// An image in straight-alpha RGBA8, rows top to bottom.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,11 +182,29 @@ impl Xf {
 }
 
 /// A clip as pushed: its shape in its transform's coordinates, and the device bounds of it and the clips around it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Clip {
-    shape: RRect,
+    shape: ClipShape,
     xf: Xf,
     bounds: [f32; 4],
+}
+
+#[derive(Clone, Debug)]
+enum ClipShape {
+    Rect(RRect),
+    /// A clip path's mask, its top-left texel at `at`, and its key in the path cache it goes back to.
+    Mask {
+        mask: GlyphMask,
+        at: [f32; 2],
+        key: vector::MaskKey,
+    },
+}
+
+impl ClipShape {
+    /// Whether it's a plain rectangle.
+    fn is_rect(&self) -> bool {
+        matches!(self, ClipShape::Rect(r) if r.is_rect())
+    }
 }
 
 struct Raster {
@@ -218,7 +236,7 @@ impl Raster {
         if self.xf().scale <= 0.0 && !matches!(cmd, Cmd::PopTransform | Cmd::PushTransform(_)) {
             // A transform that flattens everything: nothing inside shows (clips and layers still pair up).
             match cmd {
-                Cmd::PushClip(_) | Cmd::PopClip | Cmd::PushLayer { .. } | Cmd::PopLayer => {}
+                Cmd::PushClip(_) | Cmd::PushClipPath(_) | Cmd::PopClip | Cmd::PushLayer { .. } | Cmd::PopLayer => {}
                 _ => return,
             }
         }
@@ -256,22 +274,25 @@ impl Raster {
                 brush,
             } => self.path(path, transform, style, brush),
             Cmd::PushClip(c) => {
-                let xf = self.xf();
                 let r = c.rect;
-                let mut bounds = xf.device_bounds([r.x, r.y, r.right(), r.bottom()]);
-                if let Some(outer) = self.clips.last() {
-                    let o = outer.bounds;
-                    bounds = [
-                        bounds[0].max(o[0]),
-                        bounds[1].max(o[1]),
-                        bounds[2].min(o[2]),
-                        bounds[3].min(o[3]),
-                    ];
-                }
-                self.clips.push(Clip { shape: *c, xf, bounds });
+                self.push_clip(ClipShape::Rect(*c), [r.x, r.y, r.right(), r.bottom()]);
+            }
+            Cmd::PushClipPath(c) => {
+                let (ox, oy, sub) = snap_path(&c.transform);
+                let key = clip_key(c, sub);
+                let mask = self.paths.remove(&key).unwrap_or_else(|| clip_mask(c, sub));
+                let at = [ox + mask.x as f32, oy + mask.y as f32];
+                let r = [at[0], at[1], at[0] + mask.w as f32, at[1] + mask.h as f32];
+                self.push_clip(ClipShape::Mask { mask, at, key }, r);
             }
             Cmd::PopClip => {
-                self.clips.pop();
+                if let Some(Clip {
+                    shape: ClipShape::Mask { mask, key, .. },
+                    ..
+                }) = self.clips.pop()
+                {
+                    self.paths.insert(key, mask);
+                }
             }
             Cmd::PushLayer { opacity } => self.layers.push(Layer {
                 px: vec![[0.0; 4]; self.w * self.h],
@@ -294,6 +315,22 @@ impl Raster {
             // `render_with` draws canvases.
             Cmd::Host { .. } => {}
         }
+    }
+
+    /// Opens a clip whose local bounds are `r` (x0, y0, x1, y1).
+    fn push_clip(&mut self, shape: ClipShape, r: [f32; 4]) {
+        let xf = self.xf();
+        let mut bounds = xf.device_bounds(r);
+        if let Some(outer) = self.clips.last() {
+            let o = outer.bounds;
+            bounds = [
+                bounds[0].max(o[0]),
+                bounds[1].max(o[1]),
+                bounds[2].min(o[2]),
+                bounds[3].min(o[3]),
+            ];
+        }
+        self.clips.push(Clip { shape, xf, bounds });
     }
 
     /// A canvas: the host's image over its region. Through a transform that turns or stretches it, a canvas fills
@@ -362,7 +399,13 @@ impl Raster {
     fn clip_coverage(&self, x: usize, y: usize) -> f32 {
         let mut c = 1.0;
         for clip in &self.clips {
-            c *= coverage(&clip.shape, &clip.xf, x, y);
+            c *= match &clip.shape {
+                ClipShape::Rect(r) => coverage(r, &clip.xf, x, y),
+                ClipShape::Mask { mask, at, .. } => {
+                    let [lx, ly] = local(&clip.xf, x, y);
+                    bilinear(mask, lx - at[0] - 0.5, ly - at[1] - 0.5)
+                }
+            };
             if c <= 0.0 {
                 break;
             }
@@ -913,6 +956,59 @@ pub fn snap_path(t: &Transform) -> (f32, f32, [u8; 2]) {
     let (ox, sx) = snap(t[4]);
     let (oy, sy) = snap(t[5]);
     (ox, oy, [sx, sy])
+}
+
+/// The key of a clip path's mask, shifted by `sub` quarter pixels.
+pub fn clip_key(clip: &ClipPath, sub: [u8; 2]) -> vector::MaskKey {
+    vector::clip_key(clip.parts.iter().map(|(p, r)| (&**p, *r)), &clip.transform, sub)
+}
+
+/// A clip path's mask: what any of its shapes covers, drawn through its transform's linear part shifted by `sub`
+/// quarter pixels, positioned as [`path_mask`]'s.
+pub fn clip_mask(clip: &ClipPath, sub: [u8; 2]) -> GlyphMask {
+    let t = &clip.transform;
+    let mut masks = clip
+        .parts
+        .iter()
+        .map(|(p, rule)| path_mask(p, t, &PathStyle::Fill(*rule), sub))
+        .filter(|m| m.w > 0 && m.h > 0);
+    let Some(first) = masks.next() else {
+        return GlyphMask {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            cov: Vec::new(),
+        };
+    };
+    let rest: Vec<GlyphMask> = masks.collect();
+    if rest.is_empty() {
+        return first;
+    }
+    // The union: each pixel as covered as the most any shape covers it.
+    let all = || std::iter::once(&first).chain(&rest);
+    let x0 = all().map(|m| m.x).min().expect("masks");
+    let y0 = all().map(|m| m.y).min().expect("masks");
+    let x1 = all().map(|m| m.x + m.w as i32).max().expect("masks");
+    let y1 = all().map(|m| m.y + m.h as i32).max().expect("masks");
+    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let mut cov = vec![0.0f32; w * h];
+    for m in all() {
+        let (dx, dy) = ((m.x - x0) as usize, (m.y - y0) as usize);
+        for row in 0..m.h {
+            let to = &mut cov[(dy + row) * w + dx..][..m.w];
+            for (c, &v) in to.iter_mut().zip(&m.cov[row * m.w..][..m.w]) {
+                *c = c.max(v);
+            }
+        }
+    }
+    GlyphMask {
+        x: x0,
+        y: y0,
+        w,
+        h,
+        cov,
+    }
 }
 
 /// Fills or strokes `path` drawn through `t`'s linear part, shifted by `sub` quarter pixels, into a mask

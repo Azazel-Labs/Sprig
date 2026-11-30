@@ -1,0 +1,83 @@
+<!doctype html>
+<html>
+<head>
+<title>Clips and symbols</title>
+<style>
+body { margin: 0; padding: 24px; background: #f2efe8; font-family: inter; color: #223 }
+h1 { font-size: 20px; margin: 0 0 16px }
+h2 { font-size: 14px; margin: 0 0 8px; font-weight: 600 }
+.row { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px }
+.tile { width: 120px; height: 120px; padding: 10px; color: #fff; font-size: 13px;
+        background: linear-gradient(135deg, #4a7bd0, #d04a8a) }
+.inset { clip-path: inset(12px 8px round 18px) }
+.circle { clip-path: circle(48% at 50% 50%) }
+.ellipse { clip-path: ellipse(64px 40px) }
+.polygon { clip-path: polygon(50% 0, 100% 38%, 82% 100%, 18% 100%, 0 38%) }
+.path { clip-path: path(evenodd, 'M10 10 H130 V130 H10 Z M45 45 H95 V95 H45 Z') }
+.url { clip-path: url(#blob) }
+.turned { transform: rotate(-10deg) }
+.card { padding: 12px; background: #fff; border-radius: 10px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2) }
+.card:hover { background: #fff8e8 }
+.icons { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 8px; width: 220px }
+.icons h2 { width: 100% }
+.icons svg { width: 48px; height: 48px; color: #2a6 }
+.icons .warn { color: #d83 }
+.scene { width: 360px; height: 180px }
+</style>
+</head>
+<body>
+<h1>Clip paths, symbols and nested drawings</h1>
+<div class="row">
+  <div class="tile inset">inset()</div>
+  <div class="tile circle">circle()</div>
+  <div class="tile ellipse">ellipse()</div>
+  <div class="tile polygon">polygon()</div>
+  <div class="tile path">path()</div>
+  <div class="tile url">url(#blob)</div>
+  <div class="tile circle turned">turned</div>
+  <div class="tile polygon turned">turned</div>
+</div>
+<svg width="0" height="0">
+  <defs>
+    <clipPath id="blob" clipPathUnits="objectBoundingBox">
+      <circle cx="0.36" cy="0.4" r="0.32"/>
+      <circle cx="0.64" cy="0.6" r="0.32"/>
+    </clipPath>
+    <symbol id="check" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/>
+      <path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="currentColor" stroke-width="2.4"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <path id="star" d="M12 2l2.9 6.6 7.1.6-5.4 4.7 1.6 7L12 17.3 5.8 20.9l1.6-7L2 9.2l7.1-.6z"/>
+  </defs>
+</svg>
+<div class="row">
+  <div class="card icons">
+    <h2>One symbol, used four times</h2>
+    <svg viewBox="0 0 48 48"><use href="#check" width="48" height="48"/></svg>
+    <svg viewBox="0 0 48 48" class="warn"><use href="#check" x="6" y="6" width="36" height="36"/></svg>
+    <svg viewBox="0 0 24 24"><use href="#star" fill="#e5b400" stroke="#865" stroke-width="1"/></svg>
+    <svg viewBox="0 0 24 24"><use href="#star" fill="#4a7bd0" transform="rotate(20 12 12) scale(0.9)"/></svg>
+  </div>
+  <div class="card">
+    <h2>Nested viewports, group opacity, clip paths</h2>
+    <svg class="scene" viewBox="0 0 120 60">
+      <clipPath id="window"><rect x="64" y="38" width="50" height="16" rx="8"/></clipPath>
+      <rect width="120" height="60" rx="6" fill="#123"/>
+      <svg x="8" y="8" width="44" height="44" viewBox="0 0 10 10">
+        <circle cx="5" cy="5" r="7" fill="#f7a"/>
+        <circle cx="5" cy="5" r="3" fill="#123"/>
+      </svg>
+      <g opacity="0.5">
+        <rect x="60" y="6" width="28" height="26" fill="#4cf"/>
+        <rect x="76" y="12" width="28" height="22" fill="#fc4"/>
+      </g>
+      <g clip-path="url(#window)">
+        <rect x="60" y="34" width="60" height="24" fill="#8f8"/>
+        <circle cx="92" cy="46" r="9" fill="#080"/>
+      </g>
+    </svg>
+  </div>
+</div>
+</body>
+</html>

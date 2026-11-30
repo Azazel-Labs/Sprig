@@ -169,10 +169,60 @@ pub enum SvgFill {
     },
 }
 
+/// `clip-path`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ClipPathValue {
+    #[default]
+    None,
+    /// `url(#id)`: the `clipPath` element with that id.
+    Url(Arc<str>),
+    /// A basic shape, in the element's border box (an svg shape's bounding box).
+    Shape(Arc<BasicShape>),
+}
+
+/// A CSS basic shape. Percentages are of the reference box: x of its width, y of its height, and a circle's radius
+/// of its diagonal over the square root of 2.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BasicShape {
+    /// Insets from the top, right, bottom and left, and the corner radii from the top left on.
+    Inset {
+        insets: [Length; 4],
+        radii: [Length; 4],
+    },
+    Circle {
+        radius: ShapeRadius,
+        at: (Length, Length),
+    },
+    Ellipse {
+        rx: ShapeRadius,
+        ry: ShapeRadius,
+        at: (Length, Length),
+    },
+    Polygon {
+        rule: FillRule,
+        points: Arc<[(Length, Length)]>,
+    },
+    /// SVG path data, in pixels from the reference box's corner.
+    Path {
+        rule: FillRule,
+        d: Arc<str>,
+    },
+}
+
+/// A circle's or ellipse's radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShapeRadius {
+    Length(Length),
+    ClosestSide,
+    FarthestSide,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SvgPaint {
     pub fill: SvgFill,
     pub fill_rule: FillRule,
+    /// How a `clipPath`'s shape decides what's inside.
+    pub clip_rule: FillRule,
     pub fill_opacity: f32,
     pub stroke: SvgFill,
     /// In user units; a percentage is of the viewport's diagonal over the square root of 2.
@@ -195,6 +245,7 @@ impl SvgPaint {
         SvgPaint {
             fill: SvgFill::Color(ColorValue::Color(Color::BLACK)),
             fill_rule: FillRule::NonZero,
+            clip_rule: FillRule::NonZero,
             fill_opacity: 1.0,
             stroke: SvgFill::None,
             stroke_width: Length::Px(1.0),
@@ -266,6 +317,7 @@ pub struct ComputedStyle {
     /// Empty for `none`.
     pub transform: Arc<[TransformFn]>,
     pub transform_origin: (Length, Length),
+    pub clip_path: ClipPathValue,
     // Text (inherited).
     pub color: Color,
     pub font_family: Arc<[Arc<str>]>,
@@ -346,6 +398,7 @@ impl ComputedStyle {
             opacity: 1.0,
             transform: Arc::from([]),
             transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),
+            clip_path: ClipPathValue::None,
             color: Color::BLACK,
             font_family: Arc::from([Arc::from("sans-serif")]),
             font_size: 16.0,

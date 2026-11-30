@@ -184,10 +184,28 @@ fn clip_coverage(clip: u32, p: vec2<f32>) -> f32 {
     var c = 1.0;
     var i = clip;
     while i != 0u && c > 0.0 {
-        c *= coverage_x(clips[i].rect, clips[i].radii, clips[i].xform, p);
-        i = clips[i].parent;
+        let k = clips[i];
+        if k.radii.w < 0.0 {
+            c *= clip_mask(k, p);
+        } else {
+            c *= coverage_x(k.rect, k.radii, k.xform, p);
+        }
+        i = k.parent;
     }
     return c;
+}
+
+// A clip path's coverage (cpu.rs `ClipShape::Mask`): its mask lies at rect in its transform's coordinates, with its
+// atlas corner in radii.xy, filtered bilinearly (cpu.rs `bilinear`).
+fn clip_mask(k: Clip, p: vec2<f32>) -> f32 {
+    let u = local(k.xform, p + 0.5) - k.rect.xy - 0.5;
+    let i = floor(u);
+    let f = u - i;
+    let base = k.radii.xy;
+    let size = k.rect.zw;
+    let top = mix(mask_texel(base, size, i), mask_texel(base, size, i + vec2(1.0, 0.0)), f.x);
+    let bottom = mix(mask_texel(base, size, i + vec2(0.0, 1.0)), mask_texel(base, size, i + 1.0), f.x);
+    return mix(top, bottom, f.y);
 }
 
 // Shrinks by [top, right, bottom, left], shrinking each radius by its larger neighboring side.
