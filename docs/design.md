@@ -73,6 +73,7 @@ instead of being repaired into a different tree.
 | `span`, `b`, `i`, `strong`, `em` | Inline text runs |
 | `p`, `h1`–`h6`, `label` | Text blocks |
 | `button` | A focusable, clickable container |
+| `canvas` | Where the host draws (see Drawing with the host); its children are fallback and aren't rendered |
 | `img` | An image (`src`) |
 | `input`, `textarea` | Text entry (M3) |
 | `scene` | A Speedline `.pvs` scene (M5) |
@@ -160,6 +161,18 @@ with transform, clip and track indices from the start.
 **What doesn't carry over from game scenes:** there's no level of detail for a UI, and no depth-tested visibility
 buffer, because UI drawing is ordered translucent compositing: tiles keep a painter's-order list instead of a
 nearest-surface winner.
+
+**Drawing with the host.** A game or app draws its own content in a `canvas` element's box, between Sprig's
+drawing: UI, then a forward-rendered model, then more UI over it. The canvas paints a `Host` command at its content
+box, in paint order with everything else, and the GPU renderer's `render_with` stops there and hands the host the
+command encoder, the target, the content box (its viewport) and a scissor; the host records its own passes, with
+its own pipelines and depth buffer, and Sprig draws the rest of the page on top. A rectangular canvas is drawn
+straight into the pass it's in, so it costs one render pass break and no copy, and moving it costs no upload. A
+rounded canvas, or one in a rounded clip, gets a texture of its own, which Sprig composites with the canvas's
+corners and clips at full antialiasing, as it does an opacity layer; in an opacity layer, the host draws into the
+layer's texture, so the layer's opacity applies to it too. Every texture the host sees has the renderer's format.
+The CPU reference asks the host for an image of each canvas's pixels and draws it the same way, so host content
+is image-compared too.
 
 **Hit testing stays on the CPU,** from the laid-out boxes and a spatial index. When the pointer is over something
 that's animating, the CPU evaluates that element's tracks at the event's time (see Animation). There's no GPU
@@ -274,4 +287,6 @@ from a browser today:
 - **Glyphs are rasterized on the CPU**, by the reference renderer's rasterizer, with no hinting or gamma
   adjustment, so small text is a little lighter than a browser's. The GPU renderer draws the same masks from an
   atlas, so the two agree; Glyphux MSDF glyphs, for large and transformed text, aren't in yet.
+- **A canvas is a block, 300 by 150 pixels unless styled,** not an inline replaced element, and has no `width`
+  and `height` attributes: size it with CSS.
 - **`sprig view` scrolls the whole page** with the mouse wheel; scroll containers come in M3.

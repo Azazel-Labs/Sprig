@@ -377,6 +377,7 @@ impl Built {
             engine,
             viewport,
             br: atoms.get("br"),
+            canvas: atoms.get("canvas"),
             built: &mut built,
             kids: Vec::new(),
             scratch: InlineBuilder::default(),
@@ -449,6 +450,7 @@ impl Built {
             engine,
             viewport,
             br: atoms.get("br"),
+            canvas: atoms.get("canvas"),
             built: self,
             kids: Vec::new(),
             scratch: InlineBuilder::default(),
@@ -529,6 +531,8 @@ struct Builder<'a> {
     engine: &'a mut TextEngine,
     viewport: Viewport,
     br: Option<Atom>,
+    /// `canvas`, whose children are fallback content and aren't laid out.
+    canvas: Option<Atom>,
     built: &'a mut Built,
     /// Children of the elements being built, innermost last: each element's are on top while it's built.
     kids: Vec<taffy::NodeId>,
@@ -629,7 +633,7 @@ impl Builder<'_> {
     /// Builds the taffy node for a rendered element, or `None` for text and `display: none`. Inline elements
     /// that get here (at the root, or as flex and grid items) are block-level.
     fn element(&mut self, node: NodeId) -> Option<taffy::NodeId> {
-        self.tree.element(node)?;
+        let canvas = Some(self.tree.element(node)?.tag) == self.canvas;
         let style = self.styles.get(node)?;
         if style.display == Display::None {
             return None;
@@ -640,9 +644,14 @@ impl Builder<'_> {
         let mut run: Option<(NodeId, NodeId)> = None;
         let mut blocks = false;
         for child in self.tree.children(node) {
+            if canvas {
+                break;
+            }
             let child_style = self.styles.get(child);
             let is_text = matches!(&self.tree.node(child).kind, NodeKind::Text(_));
-            let is_inline = child_style.is_some_and(|s| s.display == Display::Inline);
+            // A canvas is never part of a text run: the host draws into its box.
+            let is_inline = child_style.is_some_and(|s| s.display == Display::Inline)
+                && self.tree.element(child).is_none_or(|e| Some(e.tag) != self.canvas);
             if is_text || (is_inline && inline_runs) {
                 run = Some((run.map_or(child, |r| r.0), child));
                 continue;

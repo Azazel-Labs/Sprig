@@ -55,8 +55,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
 
 - **Markup:** an HTML-shaped document with lowercase tags, closed elements and quoted attributes. It's stricter than
   HTML so that a mistake is reported where it is. Block containers (`div`, `section`, `header`, `nav`, `main`, …),
-  text (`p`, `h1`–`h6`, `span`, `b`, `i`, `code`, `a`, `br`, …), lists, `button`, `<style>`,
-  `<link rel="stylesheet">` and `style` attributes.
+  text (`p`, `h1`–`h6`, `span`, `b`, `i`, `code`, `a`, `br`, …), lists, `button`, `canvas` (where your engine
+  draws, see below), `<style>`, `<link rel="stylesheet">` and `style` attributes.
 - **Selectors:** type, class, id, universal and attribute selectors, compounds, descendant and child combinators,
   and `:hover`, `:active`, `:focus`, `:disabled`, `:enabled`, `:first-child`, `:last-child`, `:only-child`, `:root`.
 - **Layout:** `display: block | flex | grid | none`, sizes and limits, `box-sizing`, margins, padding, gaps, every
@@ -106,6 +106,24 @@ renderer.patch(&device, &queue, &list, &ranges, engine); // after Damage::Paint:
 renderer.set_view(&queue, (width, height), (0.0, scroll_y)); // a resize or scroll: one small write
 renderer.render(&mut encoder, &target_view); // every frame you present
 ```
+
+A `<canvas>` is where your engine draws: a game view, a forward-rendered model, video. Sprig draws what's under
+it, calls you to record your own passes (your pipelines, your depth buffer) into its box, then draws what's over
+it, such as a HUD:
+
+```rust
+renderer.render_with(&mut encoder, &target_view, |draw, encoder| {
+    // draw.node is the canvas; draw.target, draw.rect (viewport) and draw.scissor say where to draw.
+    let mut pass = encoder.begin_render_pass(/* draw.target, LoadOp::Load */);
+    pass.set_viewport(draw.rect[0], draw.rect[1], draw.rect[2], draw.rect[3], 0.0, 1.0);
+    pass.set_scissor_rect(draw.scissor[0], draw.scissor[1], draw.scissor[2], draw.scissor[3]);
+    // ... your scene
+});
+```
+
+A rectangular canvas is drawn straight into the target; a rounded one, or one inside a rounded clip or an opacity
+layer, is drawn into a texture that Sprig composites with antialiased corners. See
+[`engine_canvas.rs`](crates/sprig-wgpu/examples/engine_canvas.rs).
 
 | Crate | |
 |---|---|

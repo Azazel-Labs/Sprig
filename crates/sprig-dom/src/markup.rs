@@ -78,6 +78,10 @@ pub const ELEMENTS: &[ElementSpec] = &[
     el("br", "Line break"),
     el("hr", "Horizontal rule"),
     el("button", "A clickable container that shrinks to its content"),
+    el(
+        "canvas",
+        "A box the host draws into between Sprig's own drawing (a game view, a 3D model, video); its children are fallback content and aren't rendered",
+    ),
     planned("img", "An image (`src`)", "M1"),
     planned("input", "Single-line text entry", "M3"),
     planned("textarea", "Multi-line text entry", "M3"),

@@ -28,7 +28,7 @@ use std::sync::Arc;
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
 pub use sprig_paint::cpu::Image;
-pub use sprig_paint::{Cmd, DisplayList};
+pub use sprig_paint::{Cmd, DisplayList, RRect};
 pub use sprig_style::{ComputedStyle, Styles, spec_json};
 pub use sprig_text::{FaceInfo, TextEngine};
 
@@ -936,6 +936,48 @@ mod tests {
         // One near the top moves most of the page: that's a rebuild.
         let row = doc.tree().node(doc.element_by_id("v1").unwrap()).parent().unwrap();
         assert_eq!(step(&mut doc, |d| _ = d.set_class(row, "pad", true)), Damage::Full);
+    }
+
+    #[test]
+    fn a_canvas_is_a_host_slot() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 14px }
+            .game { width: 200px; height: 100px; border: 2px solid black; padding: 3px; border-radius: 10px }
+            .shift { margin-left: 30px }
+        </style></head><body>
+            <canvas id="plain">fallback</canvas><canvas class="game" id="game"><p>fallback</p></canvas>
+            <p id="p">After</p>
+        </body></html>"#;
+        let mut doc = Document::from_html("canvas.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let (plain, game) = (doc.element_by_id("plain").unwrap(), doc.element_by_id("game").unwrap());
+        let frame = doc.current().unwrap();
+        // A canvas is a block, 300 by 150 unless styled, and its children are fallback that isn't laid out.
+        let rect = |n| frame.layout.box_of(n).unwrap().rect;
+        assert_eq!(rect(plain), Rect::new(0.0, 0.0, 300.0, 150.0));
+        assert_eq!(rect(game), Rect::new(0.0, 150.0, 210.0, 110.0));
+        assert_eq!(frame.layout.texts.len(), 1, "only the paragraph after has text");
+        // The host draws in the content box, with the padding edge's corners continued inward.
+        let hosts: Vec<_> = frame
+            .display_list
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                Cmd::Host { node, shape } => Some((*node, *shape)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            hosts,
+            [
+                (plain, RRect::new(Rect::new(0.0, 0.0, 300.0, 150.0), [0.0; 4])),
+                (game, RRect::new(Rect::new(5.0, 155.0, 200.0, 100.0), [5.0; 4])),
+            ]
+        );
+        // A canvas that moves is patched in place.
+        let d = step(&mut doc, |d| _ = d.set_class(game, "shift", true));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
     }
 
     const LAYOUT: &str = r#"<html><head><style>

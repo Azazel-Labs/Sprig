@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use sprig_style::values::Color;
 use sprig_text::{FontId, OutlineSegment, TextEngine};
 
-use crate::{Cmd, DisplayList, GlyphPos, Paint, RRect, Stop};
+use crate::{Cmd, DisplayList, GlyphPos, NodeId, Paint, RRect, Stop};
 
 /// An image in straight-alpha RGBA8, rows top to bottom.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,8 +32,31 @@ impl Image {
     }
 }
 
-/// Renders a display list; its size is in device pixels (see [`DisplayList::scaled`]).
+/// A `canvas`, as [`render_with`] asks the host to fill it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostSlot {
+    pub node: NodeId,
+    /// The canvas's content box, in the list's pixels.
+    pub shape: RRect,
+    /// The whole pixels the host's image covers, inside the clips and the page: x, y, width, height.
+    pub region: (u32, u32, u32, u32),
+}
+
+/// Renders a display list; its size is in device pixels (see [`DisplayList::scaled`]). Canvases show what's
+/// under them.
 pub fn render(list: &DisplayList, engine: &mut TextEngine) -> Image {
+    render_with(list, engine, &mut |_| None)
+}
+
+/// Renders a display list as [`render`] does, asking `host` for each canvas's content: an image the size of
+/// the slot's region, drawn over what's under the canvas and under what comes after it. A rectangular canvas's
+/// image covers its region whole, as a GPU host's drawing fills its scissor; a rounded one, or one in a
+/// rounded clip, is masked by its corners and clips, as the GPU renderer composites it.
+pub fn render_with(
+    list: &DisplayList,
+    engine: &mut TextEngine,
+    host: &mut dyn FnMut(&HostSlot) -> Option<Image>,
+) -> Image {
     let w = list.size.0.ceil().max(1.0) as usize;
     let h = list.size.1.ceil().max(1.0) as usize;
     let mut r = Raster {
@@ -47,7 +70,10 @@ pub fn render(list: &DisplayList, engine: &mut TextEngine) -> Image {
         glyphs: HashMap::new(),
     };
     for cmd in &list.cmds {
-        r.cmd(cmd, engine);
+        match cmd {
+            Cmd::Host { node, shape } => r.host(*node, shape, host),
+            _ => r.cmd(cmd, engine),
+        }
     }
     while r.layers.len() > 1 {
         r.pop_layer();
@@ -156,6 +182,41 @@ impl Raster {
             Cmd::PopLayer => {
                 if self.layers.len() > 1 {
                     self.pop_layer();
+                }
+            }
+            // `render_with` draws canvases.
+            Cmd::Host { .. } => {}
+        }
+    }
+
+    /// A canvas: the host's image over its region.
+    fn host(&mut self, node: NodeId, shape: &RRect, host: &mut dyn FnMut(&HostSlot) -> Option<Image>) {
+        let r = shape.rect;
+        let Some(reg) = self.region(r.x, r.y, r.right(), r.bottom()) else {
+            return;
+        };
+        let (w, h) = (reg.x1 - reg.x0, reg.y1 - reg.y0);
+        let slot = HostSlot {
+            node,
+            shape: *shape,
+            region: (reg.x0 as u32, reg.y0 as u32, w as u32, h as u32),
+        };
+        let Some(image) = host(&slot) else { return };
+        if image.width as usize != w || image.height as usize != h {
+            return;
+        }
+        let masked = !shape.is_rect() || self.clips.iter().any(|c| !c.is_rect());
+        for y in reg.y0..reg.y1 {
+            for x in reg.x0..reg.x1 {
+                let p = image.pixel((x - reg.x0) as u32, (y - reg.y0) as u32);
+                let a = f32::from(p[3]) / 255.0;
+                let c = [0, 1, 2].map(|i| f32::from(p[i]) / 255.0 * a);
+                let color = [c[0], c[1], c[2], a];
+                if masked {
+                    self.put(x, y, color, coverage(shape, x, y));
+                } else {
+                    let w = self.w;
+                    blend(&mut self.layers.last_mut().expect("layer").px[y * w + x], color, 1.0);
                 }
             }
         }

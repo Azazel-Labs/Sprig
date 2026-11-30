@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 — Your engine draws between Sprig's UI
+
+- **`<canvas>` is where the host draws.** A canvas paints a new `Cmd::Host` at its content box, in paint order, and
+  `Renderer::render_with` calls the host there with the command encoder, the target, the canvas's viewport and a
+  scissor (`HostDraw`), then draws the rest of the page over it. A game draws its UI, then its forward-rendered
+  scene, then a HUD on top, in one frame, with its own pipelines and depth buffer.
+- A rectangular canvas is drawn straight into the target (one render pass break, no copy) and moves with no
+  upload. A rounded one, or one in a rounded clip, gets a texture that Sprig composites with antialiased corners,
+  and one in an opacity layer is drawn into the layer, so the opacity applies.
+- **The CPU reference draws canvases too:** `sprig_paint::cpu::render_with` asks the host for an image of each
+  canvas's pixels. The GPU parity test checks a host's drawing in plain, rounded, clipped, faded and moved
+  canvases.
+- A canvas is a block, 300 by 150 unless styled, and its children are fallback content that isn't rendered.
+- Layer textures now use the renderer's target format, so a host sees one format everywhere.
+- `Renderer::capture_with` captures with a host; the `engine_canvas` example draws a scene between a menu and a
+  HUD.
+
 ## 0.4.2 — A box of text is its text
 
 - **A block whose only content is one run of inline text** (a label, a `<span>` in a flex row, a grid cell, a

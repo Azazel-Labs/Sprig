@@ -6,6 +6,12 @@
 //! an atlas texture, so text matches it pixel for pixel. Opacity layers render into textures sized to their
 //! content and composite back.
 //!
+//! A `canvas` element is where the host draws its own content, such as a game view or a forward-rendered
+//! model, between Sprig's: [`Renderer::render_with`] stops at each one and hands the host the command encoder
+//! and the target, then draws the rest of the page on top. A rectangular canvas is drawn straight into the
+//! target, inside a scissor; a rounded one (or one in a rounded clip) gets a texture of its own, which Sprig
+//! composites with antialiased corners.
+//!
 //! Upload happens in [`Renderer::prepare`], which a host calls only when the display list changed; drawing an
 //! unchanged frame again is [`Renderer::render`] alone. When only some commands changed in place (a hover, a
 //! color), [`Renderer::patch`] rewrites just their instances.
@@ -17,7 +23,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use sprig_paint::cpu::{GlyphMask, Image, glyph_mask, snap_glyph};
-use sprig_paint::{Cmd, DisplayList, Paint, RRect, Stop};
+use sprig_paint::{Cmd, DisplayList, NodeId, Paint, RRect, Stop};
 use sprig_style::values::Color;
 use sprig_text::{FontId, TextEngine};
 
@@ -33,9 +39,7 @@ const SHADOW: u32 = 4;
 const INSET: u32 = 5;
 const GLYPH: u32 = 6;
 const LAYER: u32 = 7;
-
-/// The texture format of opacity layers.
-const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const HOST: u32 = 8;
 /// Side of the glyph atlas texture.
 const ATLAS_SIZE: u32 = 2048;
 /// Stride of the per-pass uniforms (the minimum uniform offset alignment WebGPU guarantees).
@@ -119,7 +123,7 @@ fn is_empty(b: Bounds) -> bool {
     b[2] <= b[0] || b[3] <= b[1]
 }
 
-/// One drawing pass: the root target, or an opacity layer's texture.
+/// One drawing pass: the root target, an opacity layer's texture, or a masked canvas's texture.
 #[derive(Debug)]
 struct Pass {
     /// The page pixels this pass covers, whole: x0, y0, x1, y1.
@@ -135,8 +139,50 @@ struct Pass {
 #[derive(Debug)]
 enum PassItem {
     Instances(Range<u32>),
-    /// The composite of a child layer: its pass index, and its compositing instance.
+    /// The composite of a child layer or masked canvas: its pass index, and its compositing instance.
     Layer(usize, u32),
+    /// Where the host draws: an index into the hosts.
+    Host(usize),
+}
+
+/// A `canvas` element's slot, where the host draws.
+#[derive(Clone, Debug)]
+struct HostSlot {
+    node: NodeId,
+    shape: RRect,
+    /// The whole page pixels it may draw: x0, y0, x1, y1.
+    bounds: [i32; 4],
+    /// The pass it draws in: its own when masked, else the one it's in.
+    pass: usize,
+    /// Its display-list command.
+    cmd: usize,
+    /// Whether it draws into a texture of its own, composited with its rounded shape and clips.
+    masked: bool,
+}
+
+/// What [`Renderer::render_with`] calls to draw a canvas.
+type HostFn<'a> = dyn FnMut(&HostDraw<'_>, &mut wgpu::CommandEncoder) + 'a;
+
+/// Where the host draws one `canvas`, handed to the callback of [`Renderer::render_with`].
+#[derive(Debug)]
+pub struct HostDraw<'a> {
+    /// The canvas element.
+    pub node: NodeId,
+    /// What to draw into: the frame's target, an opacity layer's texture, or the canvas's own texture. Its
+    /// format is the renderer's, and its contents are premultiplied, so draw with premultiplied alpha.
+    pub target: &'a wgpu::TextureView,
+    /// The target's size in pixels.
+    pub target_size: (u32, u32),
+    /// The page pixel at the target's top-left corner.
+    pub origin: (f32, f32),
+    /// The canvas's content box in target pixels: x, y, width, height. Set it as the viewport.
+    pub rect: [f32; 4],
+    /// Its corner radii, `[top-left, top-right, bottom-right, bottom-left]`. Sprig rounds the corners when it
+    /// composites a canvas's own texture, so the host can ignore them.
+    pub radii: [f32; 4],
+    /// The target pixels the host may change: x, y, width, height. Set it as the scissor: outside it is the
+    /// rest of the page.
+    pub scissor: [u32; 4],
 }
 
 /// A layer texture, reused across frames.
@@ -331,8 +377,9 @@ impl GpuBuffer {
 
 /// Draws Sprig display lists with wgpu.
 pub struct Renderer {
-    target: wgpu::RenderPipeline,
-    layer: wgpu::RenderPipeline,
+    pipeline: wgpu::RenderPipeline,
+    /// The target format, which layers and canvas textures share.
+    format: wgpu::TextureFormat,
     layout0: wgpu::BindGroupLayout,
     layout1: wgpu::BindGroupLayout,
     instances: GpuBuffer,
@@ -345,6 +392,7 @@ pub struct Renderer {
     atlas: Atlas,
     pool: Vec<PoolTexture>,
     passes: Vec<Pass>,
+    hosts: Vec<HostSlot>,
     canvas: Color,
     /// The page size of the display list uploaded last.
     page: (f32, f32),
@@ -457,8 +505,7 @@ impl Renderer {
                 cache: None,
             })
         };
-        let target = pipeline(format);
-        let layer = pipeline(LAYER_FORMAT);
+        let pipeline = pipeline(format);
         let empty = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sprig no layer"),
             size: wgpu::Extent3d {
@@ -469,7 +516,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: LAYER_FORMAT,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -484,8 +531,8 @@ impl Renderer {
             }],
         });
         Renderer {
-            target,
-            layer,
+            pipeline,
+            format,
             instances: GpuBuffer::new(device, "sprig instances", wgpu::BufferUsages::VERTEX, 64 * 1024),
             clips: GpuBuffer::new(device, "sprig clips", wgpu::BufferUsages::STORAGE, 4 * 1024),
             stops: GpuBuffer::new(device, "sprig stops", wgpu::BufferUsages::STORAGE, 1024),
@@ -497,6 +544,7 @@ impl Renderer {
             atlas: Atlas::new(device),
             pool: Vec::new(),
             passes: Vec::new(),
+            hosts: Vec::new(),
             canvas: Color::WHITE,
             page: (0.0, 0.0),
             cpu_instances: Vec::new(),
@@ -525,6 +573,7 @@ impl Renderer {
             stops,
             mut passes,
             records,
+            hosts,
             ..
         } = built;
 
@@ -565,6 +614,7 @@ impl Renderer {
             + size_of_val(stops.as_slice())
             + globals.len()) as u64;
         self.passes = passes;
+        self.hosts = hosts;
         self.canvas = list.canvas;
         self.page = list.size;
         self.prepared_stops = stops.len();
@@ -611,6 +661,7 @@ impl Renderer {
             clips: std::mem::take(&mut self.cpu_clips),
             stops: std::mem::take(&mut self.cpu_stops),
             passes: Vec::new(),
+            hosts: Vec::new(),
             open: Vec::new(),
             clip: 0,
             full: false,
@@ -635,6 +686,30 @@ impl Renderer {
                 Cmd::PushClip(_) | Cmd::PopClip | Cmd::PopLayer => {
                     ok = false;
                     break;
+                }
+                Cmd::Host { node, shape } => {
+                    // A canvas drawn straight into its pass moves with no upload. One with a texture of its
+                    // own, or one coming into or out of view, needs a new texture or pass.
+                    let page = self.passes[rec.pass as usize].bounds;
+                    let bounds = host_bounds(shape, b.clips[rec.clip as usize].bounds, page);
+                    let Some(h) = self.hosts.iter_mut().find(|h| h.cmd == i) else {
+                        ok = false;
+                        break;
+                    };
+                    if h.shape == *shape && h.node == *node {
+                        continue;
+                    }
+                    match bounds {
+                        Some(b) if !h.masked && shape.is_rect() && h.node == *node => {
+                            h.shape = *shape;
+                            h.bounds = b;
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    continue;
                 }
                 _ => {}
             }
@@ -702,6 +777,11 @@ impl Renderer {
         if list.size != self.page {
             self.page = list.size;
             self.passes[0].bounds = [0, 0, list.size.0.ceil() as i32, list.size.1.ceil() as i32];
+            // A canvas drawn straight into the root target stays inside the page.
+            let page = self.passes[0].bounds;
+            for h in self.hosts.iter_mut().filter(|h| h.pass == 0) {
+                h.bounds = intersect_px(h.bounds, page);
+            }
             if self.view.is_none() {
                 let g = self.root_globals(list);
                 queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&g));
@@ -792,8 +872,11 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: LAYER_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            format: self.format,
+            // Copies too, so a host can fill a canvas with a copy.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -814,15 +897,54 @@ impl Renderer {
         self.pool.len() - 1
     }
 
-    /// Draws the prepared list into `target`, whose top-left corner shows page pixel (0, 0). The target is
-    /// cleared to the page's canvas color first.
+    /// Draws the prepared list into `target`, whose top-left corner shows page pixel (0, 0) unless
+    /// [`Renderer::set_view`] moved it. The target is cleared to the page's canvas color first. Canvases show
+    /// what's under them; [`Renderer::render_with`] lets the host draw into them.
     pub fn render(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        self.draw(encoder, target, None);
+    }
+
+    /// Draws the prepared list into `target` as [`Renderer::render`] does, calling `host` once for each
+    /// visible `canvas` to draw its content with the same encoder: what's under the canvas is drawn by then,
+    /// and what's over it is drawn after. The host records its own passes (with its own depth buffer, say) and
+    /// keeps to [`HostDraw::scissor`]. A rectangular canvas costs a render pass break; a rounded one, a pass
+    /// into its own texture (those are called first, before the passes they're composited into).
+    pub fn render_with(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        mut host: impl FnMut(&HostDraw<'_>, &mut wgpu::CommandEncoder),
+    ) {
+        self.draw(encoder, target, Some(&mut host));
+    }
+
+    /// The page pixel at the top-left corner of pass `i`'s target, and the target's size.
+    fn pass_frame(&self, i: usize) -> ((f32, f32), (u32, u32)) {
+        let [x0, y0, x1, y1] = self.passes[i].bounds;
+        if i > 0 {
+            return (
+                (x0 as f32, y0 as f32),
+                ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32),
+            );
+        }
+        match self.view {
+            Some((size, origin)) => (origin, (size.0.max(1), size.1.max(1))),
+            None => ((0.0, 0.0), (x1.max(1) as u32, y1.max(1) as u32)),
+        }
+    }
+
+    fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        mut host: Option<&mut HostFn<'_>>,
+    ) {
         let Some(bind0) = &self.bind0 else { return };
         // Children have higher indices than their parents, so drawing from the last pass to the first
         // finishes every layer before the pass that composites it.
         for (i, pass) in self.passes.iter().enumerate().rev() {
-            let (view, clear, pipeline) = match pass.texture {
-                Some(t) => (&self.pool[t].view, wgpu::Color::TRANSPARENT, &self.layer),
+            let (view, clear) = match pass.texture {
+                Some(t) => (&self.pool[t].view, wgpu::Color::TRANSPARENT),
                 None if i > 0 => continue,
                 None => {
                     let c = self.canvas;
@@ -832,39 +954,74 @@ impl Renderer {
                         b: f64::from(c.b * c.a),
                         a: f64::from(c.a),
                     };
-                    (target, clear, &self.target)
+                    (target, clear)
                 }
             };
-            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("sprig paint"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            if pass.items.is_empty() {
-                continue;
-            }
-            rp.set_pipeline(pipeline);
-            rp.set_bind_group(0, bind0, &[(i as u64 * GLOBALS_STRIDE) as u32]);
-            rp.set_bind_group(1, &self.no_layer, &[]);
-            rp.set_vertex_buffer(0, self.instances.buffer.slice(..));
+            let begin = |encoder: &mut wgpu::CommandEncoder, load| {
+                let mut rp = encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("sprig paint"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    })
+                    .forget_lifetime();
+                rp.set_pipeline(&self.pipeline);
+                rp.set_bind_group(0, bind0, &[(i as u64 * GLOBALS_STRIDE) as u32]);
+                rp.set_bind_group(1, &self.no_layer, &[]);
+                rp.set_vertex_buffer(0, self.instances.buffer.slice(..));
+                rp
+            };
+            let mut rp = Some(begin(encoder, wgpu::LoadOp::Clear(clear)));
             for item in &pass.items {
                 match item {
-                    PassItem::Instances(range) => rp.draw(0..4, range.clone()),
+                    PassItem::Instances(range) => {
+                        let rp = rp.get_or_insert_with(|| begin(encoder, wgpu::LoadOp::Load));
+                        rp.draw(0..4, range.clone());
+                    }
                     PassItem::Layer(child, instance) => {
                         let Some(t) = self.passes[*child].texture else { continue };
+                        let rp = rp.get_or_insert_with(|| begin(encoder, wgpu::LoadOp::Load));
                         rp.set_bind_group(1, &self.pool[t].bind_group, &[]);
                         rp.draw(0..4, *instance..*instance + 1);
+                        rp.set_bind_group(1, &self.no_layer, &[]);
+                    }
+                    PassItem::Host(h) => {
+                        let Some(host) = host.as_mut() else { continue };
+                        let slot = &self.hosts[*h];
+                        let (origin, size) = self.pass_frame(i);
+                        let to = |x: i32, o: f32, max: u32| ((x as f32 - o).max(0.0) as u32).min(max);
+                        let [x0, y0, x1, y1] = slot.bounds;
+                        let (sx0, sy0) = (to(x0, origin.0, size.0), to(y0, origin.1, size.1));
+                        let (sx1, sy1) = (to(x1, origin.0, size.0), to(y1, origin.1, size.1));
+                        if sx1 <= sx0 || sy1 <= sy0 {
+                            continue;
+                        }
+                        // The host's passes go between Sprig's.
+                        drop(rp.take());
+                        let r = slot.shape.rect;
+                        host(
+                            &HostDraw {
+                                node: slot.node,
+                                target: view,
+                                target_size: size,
+                                origin,
+                                rect: [r.x - origin.0, r.y - origin.1, r.w, r.h],
+                                radii: slot.shape.radii,
+                                scissor: [sx0, sy0, sx1 - sx0, sy1 - sy0],
+                            },
+                            encoder,
+                        );
                     }
                 }
             }
@@ -890,6 +1047,18 @@ impl Renderer {
     /// Renders what was last prepared or patched into a new RGBA8 image of `size`, from the page's top left
     /// unless [`Renderer::set_view`] moved it. The renderer must have been made for `Rgba8Unorm`.
     pub fn capture(&self, device: &wgpu::Device, queue: &wgpu::Queue, size: (u32, u32)) -> Image {
+        self.capture_with(device, queue, size, |_, _| {})
+    }
+
+    /// [`Renderer::capture`] with a host drawing into the canvases, as in [`Renderer::render_with`]. Targets
+    /// can be copied into.
+    pub fn capture_with(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: (u32, u32),
+        host: impl FnMut(&HostDraw<'_>, &mut wgpu::CommandEncoder),
+    ) -> Image {
         let (w, h) = (size.0.max(1), size.1.max(1));
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sprig image"),
@@ -902,12 +1071,14 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.render(&mut encoder, &view);
+        self.render_with(&mut encoder, &view, host);
         let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sprig readback"),
@@ -972,6 +1143,7 @@ struct Build {
     clips: Vec<ClipRecord>,
     stops: Vec<StopRecord>,
     passes: Vec<Pass>,
+    hosts: Vec<HostSlot>,
     /// The open passes, innermost last, with each one's opacity, the union of what it drew, and the command
     /// that opened it.
     open: Vec<(usize, f32, Bounds, usize)>,
@@ -1003,6 +1175,7 @@ impl Build {
                 texture: None,
                 composited: true,
             }],
+            hosts: Vec::new(),
             open: vec![(0, 1.0, [0.0; 4], 0)],
             clip: 0,
             full: false,
@@ -1049,6 +1222,16 @@ impl Build {
         }
         let index = self.instances.len() as u32;
         self.instances.push(inst);
+        let pass = self.grow_drawn(visible);
+        let items = &mut self.passes[pass].items;
+        match items.last_mut() {
+            Some(PassItem::Instances(r)) if r.end == index => r.end += 1,
+            _ => items.push(PassItem::Instances(index..index + 1)),
+        }
+    }
+
+    /// Grows what the innermost open pass drew by `visible`, and returns the pass.
+    fn grow_drawn(&mut self, visible: Bounds) -> usize {
         let (pass, _, drawn, _) = self.open.last_mut().expect("the root pass is open");
         *drawn = if is_empty(*drawn) {
             visible
@@ -1060,11 +1243,19 @@ impl Build {
                 drawn[3].max(visible[3]),
             ]
         };
-        let items = &mut self.passes[*pass].items;
-        match items.last_mut() {
-            Some(PassItem::Instances(r)) if r.end == index => r.end += 1,
-            _ => items.push(PassItem::Instances(index..index + 1)),
+        *pass
+    }
+
+    /// Whether the current clip, or one it's inside, has rounded corners.
+    fn clip_rounded(&self) -> bool {
+        let mut i = self.clip as usize;
+        while i != 0 {
+            if self.clips[i].radii.iter().any(|&r| r > 0.0) {
+                return true;
+            }
+            i = self.clips[i].parent as usize;
         }
+        false
     }
 
     /// Reserves `n` empty instances (a zero-sized rectangle draws nothing) after the last one, for the command
@@ -1256,7 +1447,82 @@ impl Build {
                     self.pop_layer();
                 }
             }
+            Cmd::Host { node, shape } => self.host(*node, shape),
         }
+    }
+
+    /// A canvas: drawn straight into the pass it's in, or into a texture of its own that's composited with its
+    /// rounded corners and clips.
+    fn host(&mut self, node: NodeId, shape: &RRect) {
+        if self.scratch.is_some() {
+            return;
+        }
+        let parent = self.open.last().expect("the root pass is open").0;
+        let Some(bounds) = host_bounds(shape, self.clip_bounds(), self.passes[parent].bounds) else {
+            return;
+        };
+        let masked = !shape.is_rect() || self.clip_rounded();
+        let index = self.hosts.len();
+        let cmd = self.records.len();
+        if !masked {
+            self.grow_drawn(bounds.map(|v| v as f32));
+            self.hosts.push(HostSlot {
+                node,
+                shape: *shape,
+                bounds,
+                pass: parent,
+                cmd,
+                masked,
+            });
+            self.passes[parent].items.push(PassItem::Host(index));
+            return;
+        }
+        let pass = self.passes.len();
+        self.passes.push(Pass {
+            bounds,
+            items: vec![PassItem::Host(index)],
+            texture: None,
+            composited: true,
+        });
+        self.hosts.push(HostSlot {
+            node,
+            shape: *shape,
+            bounds,
+            pass,
+            cmd,
+            masked,
+        });
+        let instance = self.instances.len() as u32;
+        let r = shape.rect;
+        self.push(
+            Instance {
+                kind: HOST,
+                rect: rect4(shape),
+                radii: shape.radii,
+                aux0: [bounds[0] as f32, bounds[1] as f32, 0.0, 0.0],
+                ..Instance::default()
+            },
+            [r.x, r.y, r.right(), r.bottom()],
+        );
+        self.composite(pass, instance);
+    }
+
+    /// Draws instance `instance`, which `push` just appended to the current pass's instance run, on its own,
+    /// with pass `child`'s texture bound. Returns whether it was drawn at all.
+    fn composite(&mut self, child: usize, instance: u32) -> bool {
+        let parent = self.open.last().expect("the root pass is open").0;
+        let items = &mut self.passes[parent].items;
+        match items.last_mut() {
+            Some(PassItem::Instances(r)) if r.end == instance + 1 => {
+                r.end -= 1;
+                if r.start == r.end {
+                    items.pop();
+                }
+            }
+            _ => return false,
+        }
+        items.push(PassItem::Layer(child, instance));
+        true
     }
 
     /// Closes the innermost layer and composites it into its parent.
@@ -1292,24 +1558,35 @@ impl Build {
             [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]],
         );
         self.clip = saved;
-        // `push` appended the composite to the parent's instance run; draw it on its own, with the layer bound.
-        let parent = self.open.last().expect("the root pass is open").0;
-        let items = &mut self.passes[parent].items;
-        match items.last_mut() {
-            Some(PassItem::Instances(r)) if r.end == instance + 1 => {
-                r.end -= 1;
-                if r.start == r.end {
-                    items.pop();
-                }
-            }
-            _ => return,
+        if !self.composite(index, instance) {
+            return;
         }
-        items.push(PassItem::Layer(index, instance));
         if let Some(r) = self.records.get_mut(cmd) {
             r.first = instance;
             r.count = 1;
         }
     }
+}
+
+/// The whole page pixels a canvas of `shape` may draw, inside `clip` and the pass's `page`, or `None` when
+/// that's nothing.
+fn host_bounds(shape: &RRect, clip: Bounds, page: [i32; 4]) -> Option<[i32; 4]> {
+    let r = shape.rect;
+    let v = intersect([r.x, r.y, r.right(), r.bottom()], clip);
+    let b = intersect_px(
+        [
+            v[0].floor() as i32,
+            v[1].floor() as i32,
+            v[2].ceil() as i32,
+            v[3].ceil() as i32,
+        ],
+        page,
+    );
+    (b[2] > b[0] && b[3] > b[1]).then_some(b)
+}
+
+fn intersect_px(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
+    [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
 }
 
 /// A device for headless rendering (tests, `sprig render --gpu`): the default adapter, or `None` when there's

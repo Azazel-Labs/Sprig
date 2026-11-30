@@ -1,16 +1,19 @@
 //! Sprig's paint: the display list and the CPU reference renderer.
 //!
 //! [`build`] walks a [`LayoutResult`] in paint order and emits a flat [`DisplayList`]: rounded-rect fills
-//! (solid or gradient), borders, box shadows, glyph runs, clips and opacity layers. Every renderer draws the
-//! same list; [`cpu::render`] is the reference the GPU renderer is checked against.
+//! (solid or gradient), borders, box shadows, glyph runs, clips, opacity layers, and the slots of `canvas`
+//! elements, where the host draws its own content between Sprig's. Every renderer draws the same list;
+//! [`cpu::render`] is the reference the GPU renderer is checked against.
 
 pub mod cpu;
+
+pub use sprig_dom::NodeId;
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use sprig_dom::{Atoms, NodeId, Tree};
+use sprig_dom::{Atom, Atoms, Tree};
 use sprig_layout::{BoxLayout, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{BorderStyle, ComputedStyle, Overflow, Visibility};
@@ -140,6 +143,12 @@ pub enum Cmd {
         opacity: f32,
     },
     PopLayer,
+    /// A `canvas` element's content box, where the host draws (a game view, a 3D model, video) after what came
+    /// before and under what comes after, inside the clips and layers that are open.
+    Host {
+        node: NodeId,
+        shape: RRect,
+    },
 }
 
 /// A page's drawing commands, in order.
@@ -239,6 +248,10 @@ impl Cmd {
                     .collect(),
             },
             Cmd::PushClip(q) => Cmd::PushClip(rr(*q)),
+            Cmd::Host { node, shape } => Cmd::Host {
+                node: *node,
+                shape: rr(*shape),
+            },
             other => other.clone(),
         }
     }
@@ -248,6 +261,9 @@ impl Cmd {
 const ITALIC_SKEW: f32 = 0.2;
 
 struct Builder<'a> {
+    tree: &'a Tree,
+    /// The `canvas` tag.
+    canvas_tag: Option<Atom>,
     styles: &'a Styles,
     layout: &'a LayoutResult,
     engine: &'a TextEngine,
@@ -307,6 +323,8 @@ pub fn build_indexed(
 ) -> (DisplayList, PaintIndex) {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
     let mut b = Builder {
+        tree,
+        canvas_tag: atoms.get("canvas"),
         styles,
         layout,
         engine,
@@ -357,6 +375,8 @@ pub fn patch(
         return None;
     }
     let mut b = Builder {
+        tree,
+        canvas_tag: atoms.get("canvas"),
         styles,
         layout,
         engine,
@@ -519,12 +539,22 @@ impl Builder<'_> {
         RRect::new(b.rect, radii(style, b.rect, &ctx)).inset(b.border)
     }
 
-    /// A box's shadows, background and border, if it's visible.
+    /// A box's shadows, background and border, if it's visible, and a canvas's host slot.
     fn box_decor(&mut self, b: &BoxLayout, style: &ComputedStyle) {
         if style.visibility == Visibility::Visible {
             let ctx = self.ctx(style);
             let shape = RRect::new(b.rect, radii(style, b.rect, &ctx));
             self.decorate(b.node, style, &ctx, shape, shape.inset(b.border), b.border);
+            if self.canvas_tag.is_some() && self.tree.element(b.node).map(|e| e.tag) == self.canvas_tag {
+                // The host draws in the content box, rounded as the padding edge's corners continue inward.
+                let content = shape.inset(b.border).inset(b.padding);
+                if content.rect.w > 0.0 && content.rect.h > 0.0 {
+                    self.cmds.push(Cmd::Host {
+                        node: b.node,
+                        shape: content,
+                    });
+                }
+            }
         }
     }
 

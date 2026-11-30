@@ -12,6 +12,7 @@ const SHADOW: u32 = 4u;
 const INSET: u32 = 5u;
 const GLYPH: u32 = 6u;
 const LAYER: u32 = 7u;
+const HOST: u32 = 8u;
 
 struct Globals {
     // The target's size in pixels, and the page pixel at its top-left corner.
@@ -284,6 +285,12 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
         case LAYER: {
             let texel = vec2<i32>(p - v.rect.xy);
             cov = param;
+            src = textureLoad(layer, texel, 0);
+        }
+        case HOST: {
+            // A canvas the host drew into a texture whose top-left corner is page pixel aux0.xy.
+            let texel = vec2<i32>(p - v.aux0.xy);
+            cov = coverage(v.rect, v.radii, p);
             src = textureLoad(layer, texel, 0);
         }
         default: {}
