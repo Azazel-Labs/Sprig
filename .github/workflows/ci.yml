@@ -58,12 +58,18 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # The runners have no GPU: lavapipe (Linux) and WARP (Windows, built in) rasterize in software, so the
+      # GPU renderer's comparison against the CPU reference runs too.
+      - name: Install lavapipe
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - run: cargo test --workspace --locked
       - name: Render the example pages
         shell: bash
         run: |
           for page in examples/*.html; do
             cargo run --quiet --locked -p sprig-cli -- render "$page" -o "$RUNNER_TEMP/$(basename "$page" .html).png"
+            cargo run --quiet --locked -p sprig-cli -- render "$page" --gpu -o "$RUNNER_TEMP/$(basename "$page" .html)-gpu.png"
           done
 
   msrv:

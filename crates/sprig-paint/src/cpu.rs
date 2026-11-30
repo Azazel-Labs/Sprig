@@ -79,13 +79,24 @@ struct Layer {
     opacity: f32,
 }
 
-/// A glyph's coverage, positioned relative to its origin.
-struct Mask {
-    x: i32,
-    y: i32,
-    w: usize,
-    h: usize,
-    cov: Vec<f32>,
+/// A glyph's coverage, positioned relative to its origin: `cov` is `w` by `h`, row by row, and its top-left
+/// pixel is at (`x`, `y`) from the snapped origin (see [`snap_glyph`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlyphMask {
+    pub x: i32,
+    pub y: i32,
+    pub w: usize,
+    pub h: usize,
+    pub cov: Vec<f32>,
+}
+
+/// Where a glyph whose origin is at (`x`, `y`) is drawn: a whole-pixel origin and a quarter-pixel horizontal
+/// offset (0 to 3) to rasterize it at. Every renderer snaps glyphs the same way, so their pixels agree.
+pub fn snap_glyph(x: f32, y: f32) -> (f32, f32, u8) {
+    let ox = x.floor();
+    let sub = ((x - ox) * 4.0).round() as u8;
+    let (ox, sub) = if sub == 4 { (ox + 1.0, 0) } else { (ox, sub) };
+    (ox, y.round(), sub)
 }
 
 struct Raster {
@@ -93,7 +104,7 @@ struct Raster {
     h: usize,
     layers: Vec<Layer>,
     clips: Vec<RRect>,
-    glyphs: HashMap<(FontId, u32, u32, u8, u32), Mask>,
+    glyphs: HashMap<(FontId, u32, u32, u8, u32), GlyphMask>,
 }
 
 /// An integer pixel region: x0..x1, y0..y1.
@@ -324,15 +335,12 @@ impl Raster {
     ) {
         let c = premul(color);
         for g in glyphs {
-            let ox = g.x.floor();
-            let sub = ((g.x - ox) * 4.0).round() as u8;
-            let (ox, sub) = if sub == 4 { (ox + 1.0, 0) } else { (ox, sub) };
-            let oy = g.y.round();
+            let (ox, oy, sub) = snap_glyph(g.x, g.y);
             let key = (font, g.glyph, size.to_bits(), sub, skew.to_bits());
             // Out of the cache while drawing, so blending can borrow the raster.
             let mask = match self.glyphs.remove(&key) {
                 Some(m) => m,
-                None => rasterize(engine, font, g.glyph, size, skew, sub as f32 / 4.0),
+                None => glyph_mask(engine, font, g.glyph, size, skew, sub),
             };
             let (mx, my) = (ox as i32 + mask.x, oy as i32 + mask.y);
             let region = self.region(
@@ -489,8 +497,9 @@ fn sample(stops: &[Stop], t: f32) -> [f32; 4] {
     premul(stops.last().expect("stops").color)
 }
 
-/// Fills a glyph outline at `size` pixels per em, shifted right by `sub` pixels.
-fn rasterize(engine: &mut TextEngine, font: FontId, glyph: u32, size: f32, skew: f32, sub: f32) -> Mask {
+/// Fills a glyph outline at `size` pixels per em, sheared by `skew`, shifted right by `sub` quarter pixels.
+pub fn glyph_mask(engine: &mut TextEngine, font: FontId, glyph: u32, size: f32, skew: f32, sub: u8) -> GlyphMask {
+    let sub = f32::from(sub) / 4.0;
     let outline = engine.outline(font, glyph);
     let tf = |p: [f32; 2]| [p[0] * size + skew * p[1] * size + sub, -p[1] * size];
     let mut lines: Vec<([f32; 2], [f32; 2])> = Vec::new();
@@ -545,7 +554,7 @@ fn rasterize(engine: &mut TextEngine, font: FontId, glyph: u32, size: f32, skew:
         }
     }
     if lines.is_empty() {
-        return Mask {
+        return GlyphMask {
             x: 0,
             y: 0,
             w: 0,
@@ -579,7 +588,7 @@ fn rasterize(engine: &mut TextEngine, font: FontId, glyph: u32, size: f32, skew:
             sum.abs().min(1.0)
         })
         .collect();
-    Mask {
+    GlyphMask {
         x: mx,
         y: my,
         w,

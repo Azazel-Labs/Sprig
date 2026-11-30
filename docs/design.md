@@ -254,13 +254,17 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 M0 works end to end: `sprig render examples/dashboard.html` draws the page through every stage. Where it differs
 from a browser today:
 
-- **Every frame runs every stage.** The dirty bits exist in the tree but nothing reads them yet; incremental style,
-  layout and paint come with the live host in M1.
+- **Every change runs every stage.** The dirty bits exist in the tree but nothing reads them yet, so a reload
+  restyles, relayouts and repaints the whole page, and the GPU renderer uploads the whole display list. An
+  unchanged frame does no work, and scrolling `sprig view` is one uniform write. Incremental style, layout and
+  paint, with per-node instance ranges, are the rest of M1.
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their
   backgrounds and borders line by line, but their padding, borders and margins don't move the text. `display:
   inline` on anything else makes it block-level.
 - **Absolute positioning is relative to the parent box**, not the nearest positioned ancestor (taffy's model).
 - **No `<body>`, no body margin.** A fragment without `<html>` and `<body>` is laid out as written, so the UA's
   `body { margin: 8px }` doesn't apply to it.
-- **Text is painted by the CPU rasterizer** with no hinting or gamma adjustment, so small text is a little lighter
-  than a browser's.
+- **Glyphs are rasterized on the CPU**, by the reference renderer's rasterizer, with no hinting or gamma
+  adjustment, so small text is a little lighter than a browser's. The GPU renderer draws the same masks from an
+  atlas, so the two agree; Glyphux MSDF glyphs, for large and transformed text, aren't in yet.
+- **`sprig view` scrolls the whole page** with the mouse wheel; scroll containers come in M3.

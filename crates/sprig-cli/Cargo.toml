@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 sprig-ui.workspace = true
+sprig-wgpu.workspace = true
+sprig-host.workspace = true
 png.workspace = true
 
 [lints]

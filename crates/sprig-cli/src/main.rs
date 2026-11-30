@@ -9,19 +9,22 @@ const USAGE: &str = "\
 sprig: render, check and inspect Sprig pages
 
 usage:
-  sprig render <page.html> [-o out.png] [--size WxH|Wxauto] [--scale N]
+  sprig render <page.html> [-o out.png] [--size WxH|Wxauto] [--scale N] [--gpu]
+  sprig view   <page.html> [--size WxH]
   sprig check  <page.html> [--json] [--size WxH|Wxauto]
   sprig dump   <page.html> [--json] [--size WxH|Wxauto]
   sprig spec
   sprig --version
 
 render   draws the page with the CPU reference renderer and writes a PNG (default: next to the page)
+view     opens the page in a window, drawn on the GPU, and reloads it when its files change
 check    reports every problem in the markup and styles; exits 1 if any is an error
 dump     prints the laid-out boxes and text with their positions
 spec     prints the supported HTML and CSS subset as JSON
 
 --size   viewport in CSS pixels; `auto` height grows the page to fit (default 800xauto)
 --scale  device pixels per CSS pixel (default 1)
+--gpu    render with the GPU renderer instead (the same pixels, to within rounding)
 ";
 
 struct Args {
@@ -31,6 +34,8 @@ struct Args {
     viewport: Viewport,
     scale: f32,
     json: bool,
+    gpu: bool,
+    size_given: bool,
 }
 
 fn parse_size(s: &str) -> Option<Viewport> {
@@ -61,6 +66,8 @@ fn parse_args() -> Result<Args, String> {
         viewport: parse_size("800xauto").expect("default size"),
         scale: 1.0,
         json: false,
+        gpu: false,
+        size_given: false,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -68,6 +75,7 @@ fn parse_args() -> Result<Args, String> {
             "--size" => {
                 let v = it.next().ok_or("--size needs WxH or Wxauto")?;
                 args.viewport = parse_size(&v).ok_or_else(|| format!("bad --size `{v}`: expected WxH or Wxauto"))?;
+                args.size_given = true;
             }
             "--scale" => {
                 let v = it.next().ok_or("--scale needs a number")?;
@@ -78,6 +86,7 @@ fn parse_args() -> Result<Args, String> {
                     .ok_or_else(|| format!("bad --scale `{v}`: expected a number from 0 to 8"))?;
             }
             "--json" => args.json = true,
+            "--gpu" => args.gpu = true,
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`\n\n{USAGE}")),
             _ if args.page.is_none() => args.page = Some(a.into()),
             _ => return Err(format!("unexpected argument `{a}`\n\n{USAGE}")),
@@ -115,6 +124,21 @@ fn run(args: Args) -> Result<ExitCode, String> {
         }
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        "view" => {
+            let page = args.page.clone().ok_or_else(|| {
+                format!(
+                    "view needs a page
+
+{USAGE}"
+                )
+            })?;
+            let mut options = sprig_host::Options::default();
+            if args.size_given {
+                options.size = (args.viewport.width, args.viewport.height);
+            }
+            sprig_host::run(&page, options)?;
             Ok(ExitCode::SUCCESS)
         }
         "render" | "check" | "dump" => {
@@ -157,7 +181,15 @@ fn run(args: Args) -> Result<ExitCode, String> {
                 }
                 _ => {
                     eprint!("{}", doc.render_diagnostics(&diagnostics));
-                    let image = doc.render(&frame, args.scale);
+                    let image = if args.gpu {
+                        let (device, queue) = sprig_wgpu::headless_device().ok_or("no GPU adapter for --gpu")?;
+                        let mut renderer =
+                            sprig_wgpu::Renderer::new(&device, sprig_wgpu::wgpu::TextureFormat::Rgba8Unorm);
+                        let list = frame.display_list.scaled(args.scale);
+                        renderer.render_image(&device, &queue, &list, doc.engine_mut())
+                    } else {
+                        doc.render(&frame, args.scale)
+                    };
                     let out = args.out.clone().unwrap_or_else(|| page.with_extension("png"));
                     write_png(&out, image.width, image.height, &image.pixels)?;
                     eprintln!("wrote {} ({}x{})", out.display(), image.width, image.height);

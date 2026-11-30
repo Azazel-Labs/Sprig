@@ -1,0 +1,22 @@
+[package]
+name = "sprig-wgpu"
+description = "Sprig's GPU renderer on wgpu: display lists drawn with analytic coverage, checked against the CPU reference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+sprig-paint.workspace = true
+sprig-style.workspace = true
+sprig-text.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+sprig-ui.workspace = true
+png.workspace = true
+
+[lints]
+workspace = true

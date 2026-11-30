@@ -1,0 +1,193 @@
+//! The GPU renderer draws what the CPU reference draws: every example page, and a page exercising every kind of
+//! display-list item, rendered both ways and compared pixel by pixel.
+//!
+//! Without a GPU (or a software rasterizer such as lavapipe or WARP) the tests say so and pass.
+
+use std::path::{Path, PathBuf};
+
+use sprig_ui::{Document, Image, Viewport};
+use sprig_wgpu::{Renderer, headless_device, wgpu};
+
+/// Channel differences up to this are rounding: the GPU blends in 8 bits per draw, the CPU in `f32`.
+const ROUNDING: u8 = 3;
+/// The share of pixels allowed to differ by more than rounding (edge pixels where `f32` math lands on the
+/// other side of a coverage threshold).
+const MAX_OFF: f64 = 0.001;
+
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+}
+
+fn gpu() -> Option<Gpu> {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("no GPU adapter: skipping the GPU comparison");
+        return None;
+    };
+    let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+    Some(Gpu {
+        device,
+        queue,
+        renderer,
+    })
+}
+
+fn out_dir() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("parity");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn compare(name: &str, doc: &mut Document, gpu: &mut Gpu, viewport: Viewport, scale: f32) {
+    let frame = doc.frame(viewport);
+    let cpu = doc.render(&frame, scale);
+    let list = frame.display_list.scaled(scale);
+    let gpu_image = gpu
+        .renderer
+        .render_image(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    assert_eq!(
+        (cpu.width, cpu.height),
+        (gpu_image.width, gpu_image.height),
+        "{name}: size"
+    );
+    let mut off = 0usize;
+    let mut worst = 0u8;
+    let mut diff = vec![0u8; cpu.pixels.len()];
+    for (i, (a, b)) in cpu.pixels.chunks(4).zip(gpu_image.pixels.chunks(4)).enumerate() {
+        let d = (0..4).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+        worst = worst.max(d);
+        if d > ROUNDING {
+            off += 1;
+        }
+        let v = (u32::from(d) * 16).min(255) as u8;
+        diff[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+    }
+    let total = (cpu.width * cpu.height) as usize;
+    let share = off as f64 / total as f64;
+    eprintln!(
+        "{name} @{scale}x: {}x{}, {off} of {total} pixels off by more than {ROUNDING} ({:.4}%), worst {worst}",
+        cpu.width,
+        cpu.height,
+        share * 100.0
+    );
+    // SPRIG_PARITY_IMAGES=1 keeps the images of passing pages too.
+    if share > MAX_OFF || std::env::var_os("SPRIG_PARITY_IMAGES").is_some() {
+        let dir = out_dir();
+        save(&dir.join(format!("{name}-{scale}x-cpu.png")), &cpu);
+        save(&dir.join(format!("{name}-{scale}x-gpu.png")), &gpu_image);
+        save(
+            &dir.join(format!("{name}-{scale}x-diff.png")),
+            &Image {
+                width: cpu.width,
+                height: cpu.height,
+                pixels: diff,
+            },
+        );
+    }
+    if share > MAX_OFF {
+        panic!(
+            "{name}: {:.3}% of pixels differ from the CPU reference (images in {})",
+            share * 100.0,
+            out_dir().display()
+        );
+    }
+}
+
+fn save(path: &Path, image: &Image) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut enc = png_encoder(file, image);
+    enc.write_image_data(&image.pixels).unwrap();
+}
+
+fn png_encoder(file: std::fs::File, image: &Image) -> png::Writer<std::io::BufWriter<std::fs::File>> {
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), image.width, image.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().unwrap()
+}
+
+#[test]
+fn examples_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut pages: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "html"))
+        .collect();
+    pages.sort();
+    assert!(!pages.is_empty());
+    for page in pages {
+        let name = page.file_stem().unwrap().to_string_lossy().into_owned();
+        let mut doc = Document::open(&page).unwrap();
+        let viewport = Viewport {
+            width: 1000.0,
+            height: 750.0,
+            auto_height: true,
+        };
+        compare(&name, &mut doc, &mut gpu, viewport, 1.0);
+        compare(&name, &mut doc, &mut gpu, viewport, 2.0);
+    }
+}
+
+const FEATURES: &str = r#"<html><head><style>
+body { margin: 0; padding: 16px; background: #f4f1ea; font-family: inter; display: grid;
+       grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.tile { height: 90px; border-radius: 12px; background: #fff; padding: 8px; font-size: 13px; }
+.round { border-radius: 30px 6px 18px 0; background: #3a6ea5; color: white; }
+.linear { background: linear-gradient(135deg, #ff7a59, #ffd166 60%, #06d6a0); }
+.radial { background: radial-gradient(circle at 30% 40%, #fff 0%, #8ecae6 40%, #023047 100%); }
+.border { border: 3px solid #222; border-left-color: #e63946; border-top-width: 7px; border-radius: 14px; }
+.dashed { border: 2px dashed #555; border-radius: 0; }
+.mixed { border-width: 4px 1px 6px 10px; border-style: solid dashed solid dashed;
+         border-color: #2a9d8f #e9c46a #f4a261 #264653; }
+.shadow { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35), 0 0 0 3px #ffb703; }
+.inset { box-shadow: inset 4px 6px 12px rgba(20, 40, 120, 0.6); background: #e0ecff; }
+.faded { opacity: 0.5; background: #6a4c93; color: #fff; }
+.nested { opacity: 0.7; background: #1d3557; padding: 10px; }
+.nested div { opacity: 0.6; background: #e63946; height: 40px; border-radius: 8px; }
+.clip { overflow: hidden; border-radius: 24px; background: #ccc; padding: 0; }
+.clip div { width: 200px; height: 200px; background: linear-gradient(45deg, #000, #fff); }
+.text { font-size: 15px; line-height: 1.3; }
+.big { font-size: 34px; font-weight: 800; letter-spacing: 0; }
+.serif { font-style: italic; font-weight: 300; }
+.tiny { font-size: 9px; }
+</style></head><body>
+<div class="tile round">Rounded <b>bold</b> corners</div>
+<div class="tile linear"></div>
+<div class="tile radial"></div>
+<div class="tile border">Borders per side</div>
+<div class="tile dashed">Dashed</div>
+<div class="tile mixed">Mixed sides</div>
+<div class="tile shadow">Shadow and ring</div>
+<div class="tile inset">Inset shadow</div>
+<div class="tile faded">Half <i>opacity</i></div>
+<div class="tile nested"><div></div></div>
+<div class="tile clip"><div></div></div>
+<div class="tile text">Body text wraps across lines, with <code>code</code> and <i>italic</i> runs.</div>
+<div class="tile big">Aa 42</div>
+<div class="tile serif">Light italic: the quick brown fox</div>
+<div class="tile tiny">Tiny text at nine pixels, which is hard to keep crisp.</div>
+<div class="tile">Plain</div>
+</body></html>"#;
+
+#[test]
+fn every_item_kind_matches_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut doc = Document::from_html("features.html", FEATURES);
+    let errors: Vec<_> = doc
+        .diagnostics()
+        .into_iter()
+        .filter(|d| d.severity == sprig_ui::Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{}", doc.render_diagnostics(&errors));
+    let viewport = Viewport {
+        width: 900.0,
+        height: 600.0,
+        auto_height: true,
+    };
+    compare("features", &mut doc, &mut gpu, viewport, 1.0);
+    compare("features", &mut doc, &mut gpu, viewport, 1.5);
+    compare("features", &mut doc, &mut gpu, viewport, 2.0);
+}

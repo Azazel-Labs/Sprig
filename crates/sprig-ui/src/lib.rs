@@ -48,6 +48,7 @@ pub struct Document {
     engine: TextEngine,
     /// Linked style sheets not loaded yet (see [`Document::load_links`]).
     pending_links: Vec<StyleLink>,
+    linked: Vec<PathBuf>,
 }
 
 /// One run of the pipeline.
@@ -111,6 +112,7 @@ impl Document {
             index: None,
             engine: TextEngine::new(),
             pending_links: markup.style_links,
+            linked: Vec::new(),
         }
     }
 
@@ -128,6 +130,7 @@ impl Document {
     pub fn load_links(&mut self, dir: &Path) {
         for link in std::mem::take(&mut self.pending_links) {
             let file: PathBuf = dir.join(&link.href);
+            self.linked.push(file.clone());
             match std::fs::read_to_string(&file) {
                 Ok(css) => self.set_stylesheet(&file.display().to_string(), &css),
                 Err(e) => self.parse_diagnostics.push(Diagnostic::error(
@@ -163,9 +166,20 @@ impl Document {
         self.index = None;
     }
 
+    /// The style sheet files the page links to, whether or not they could be read: what a live host watches,
+    /// along with the page.
+    pub fn linked_files(&self) -> &[PathBuf] {
+        &self.linked
+    }
+
     /// Adds a font face for `font-family: <family>`.
     pub fn add_font(&mut self, family: &str, data: Vec<u8>, info: FaceInfo) -> bool {
         self.engine.add_face(family, data, info).is_some()
+    }
+
+    /// The fonts and shaper, for a GPU renderer to rasterize glyphs with.
+    pub fn engine_mut(&mut self) -> &mut TextEngine {
+        &mut self.engine
     }
 
     /// Problems in the markup and style sheets.

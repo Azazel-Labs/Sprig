@@ -1,0 +1,1103 @@
+//! Sprig's GPU renderer, on wgpu (native and WebGPU).
+//!
+//! A [`Renderer`] turns a [`DisplayList`] into compact instance records, one per fill, border, shadow or glyph,
+//! and draws them as instanced quads whose fragment shader computes the same analytic coverage as the CPU
+//! reference renderer ([`sprig_paint::cpu`]). Glyphs are rasterized once by the CPU reference's rasterizer into
+//! an atlas texture, so text matches it pixel for pixel. Opacity layers render into textures sized to their
+//! content and composite back.
+//!
+//! Upload happens in [`Renderer::prepare`], which a host calls only when the display list changed; drawing an
+//! unchanged frame again is [`Renderer::render`] alone.
+//!
+//! The target must be a non-sRGB format (`Rgba8Unorm`, `Bgra8Unorm`): Sprig blends in sRGB, as browsers do, and
+//! an sRGB target would convert its colors.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use sprig_paint::cpu::{GlyphMask, Image, glyph_mask, snap_glyph};
+use sprig_paint::{Cmd, DisplayList, Paint, RRect, Stop};
+use sprig_style::values::Color;
+use sprig_text::{FontId, TextEngine};
+
+pub use wgpu;
+
+const SHADER: &str = include_str!("paint.wgsl");
+
+const FILL: u32 = 0;
+const LINEAR: u32 = 1;
+const RADIAL: u32 = 2;
+const BORDER: u32 = 3;
+const SHADOW: u32 = 4;
+const INSET: u32 = 5;
+const GLYPH: u32 = 6;
+const LAYER: u32 = 7;
+
+/// The texture format of opacity layers.
+const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Side of the glyph atlas texture.
+const ATLAS_SIZE: u32 = 2048;
+/// Stride of the per-pass uniforms (the minimum uniform offset alignment WebGPU guarantees).
+const GLOBALS_STRIDE: u64 = 256;
+
+/// One item to draw: 96 bytes. Which fields mean what depends on `kind` (see `paint.wgsl`). `transform` and
+/// `tracks` are reserved for transforms and GPU-evaluated animation, so the format won't change when they come.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct Instance {
+    rect: [f32; 4],
+    radii: [f32; 4],
+    aux0: [f32; 4],
+    aux1: [u32; 4],
+    color: u32,
+    kind: u32,
+    clip: u32,
+    transform: u32,
+    param: f32,
+    stops: u32,
+    tracks: u32,
+    flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct ClipRecord {
+    rect: [f32; 4],
+    radii: [f32; 4],
+    bounds: [f32; 4],
+    parent: u32,
+    _pad: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct StopRecord {
+    offset: f32,
+    color: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Globals {
+    size: [f32; 2],
+    origin: [f32; 2],
+}
+
+/// Straight-alpha RGBA8, red in the low byte (WGSL's `unpack4x8unorm`).
+fn pack(c: Color) -> u32 {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    b(c.r) | (b(c.g) << 8) | (b(c.b) << 16) | (b(c.a) << 24)
+}
+
+fn rect4(r: &RRect) -> [f32; 4] {
+    [r.rect.x, r.rect.y, r.rect.w, r.rect.h]
+}
+
+/// x0, y0, x1, y1.
+type Bounds = [f32; 4];
+
+const EVERYWHERE: Bounds = [-1e9, -1e9, 1e9, 1e9];
+
+fn intersect(a: Bounds, b: Bounds) -> Bounds {
+    [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
+}
+
+fn is_empty(b: Bounds) -> bool {
+    b[2] <= b[0] || b[3] <= b[1]
+}
+
+/// One drawing pass: the root target, or an opacity layer's texture.
+#[derive(Debug)]
+struct Pass {
+    /// The page pixels this pass covers, whole: x0, y0, x1, y1.
+    bounds: [i32; 4],
+    /// What it draws, in order.
+    items: Vec<PassItem>,
+    /// The pool texture a layer renders into.
+    texture: Option<usize>,
+    /// Whether anything draws this pass: false for a layer that turned out empty.
+    composited: bool,
+}
+
+#[derive(Debug)]
+enum PassItem {
+    Instances(Range<u32>),
+    /// The composite of a child layer: its pass index, and its compositing instance.
+    Layer(usize, u32),
+}
+
+/// A layer texture, reused across frames.
+struct PoolTexture {
+    size: (u32, u32),
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    in_use: bool,
+}
+
+/// Where a glyph's mask is in the atlas.
+#[derive(Clone, Copy)]
+struct AtlasSlot {
+    /// Top-left texel in the atlas.
+    u: u32,
+    v: u32,
+    /// The mask's offset from the snapped origin, and size.
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+struct Atlas {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    slots: HashMap<(FontId, u32, u32, u8, u32), Option<AtlasSlot>>,
+    /// The shelf being filled: its top, height, and the next free x.
+    shelf_y: u32,
+    shelf_h: u32,
+    next_x: u32,
+}
+
+impl Atlas {
+    fn new(device: &wgpu::Device) -> Atlas {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sprig glyph atlas"),
+            size: wgpu::Extent3d {
+                width: ATLAS_SIZE,
+                height: ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Atlas {
+            texture,
+            view,
+            slots: HashMap::new(),
+            shelf_y: 0,
+            shelf_h: 0,
+            next_x: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.shelf_y = 0;
+        self.shelf_h = 0;
+        self.next_x = 0;
+    }
+
+    /// Places a `w` by `h` mask with a texel of padding, or `None` when the atlas is full.
+    fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        let (pw, ph) = (w + 1, h + 1);
+        if pw > ATLAS_SIZE || ph > ATLAS_SIZE {
+            return None;
+        }
+        if self.next_x + pw > ATLAS_SIZE {
+            self.shelf_y += self.shelf_h;
+            self.shelf_h = 0;
+            self.next_x = 0;
+        }
+        if self.shelf_y + ph > ATLAS_SIZE {
+            return None;
+        }
+        let at = (self.next_x, self.shelf_y);
+        self.next_x += pw;
+        self.shelf_h = self.shelf_h.max(ph);
+        Some(at)
+    }
+
+    /// The glyph's slot, rasterizing and uploading it the first time. `Err` when the atlas is full.
+    #[allow(clippy::too_many_arguments)]
+    fn glyph(
+        &mut self,
+        queue: &wgpu::Queue,
+        engine: &mut TextEngine,
+        font: FontId,
+        glyph: u32,
+        size: f32,
+        skew: f32,
+        sub: u8,
+    ) -> Result<Option<AtlasSlot>, ()> {
+        let key = (font, glyph, size.to_bits(), sub, skew.to_bits());
+        if let Some(slot) = self.slots.get(&key) {
+            return Ok(*slot);
+        }
+        let mask: GlyphMask = glyph_mask(engine, font, glyph, size, skew, sub);
+        if mask.w == 0 || mask.h == 0 || mask.cov.iter().all(|&c| c <= 0.0) {
+            self.slots.insert(key, None);
+            return Ok(None);
+        }
+        let (w, h) = (mask.w as u32, mask.h as u32);
+        let (u, v) = self.allocate(w, h).ok_or(())?;
+        let bytes: Vec<u8> = mask
+            .cov
+            .iter()
+            .map(|&c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+            .collect();
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: u, y: v, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        let slot = Some(AtlasSlot {
+            u,
+            v,
+            x: mask.x,
+            y: mask.y,
+            w,
+            h,
+        });
+        self.slots.insert(key, slot);
+        Ok(slot)
+    }
+}
+
+/// A growable GPU buffer.
+struct GpuBuffer {
+    buffer: wgpu::Buffer,
+    capacity: u64,
+    usage: wgpu::BufferUsages,
+    label: &'static str,
+}
+
+impl GpuBuffer {
+    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, capacity: u64) -> GpuBuffer {
+        let usage = usage | wgpu::BufferUsages::COPY_DST;
+        GpuBuffer {
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: capacity,
+                usage,
+                mapped_at_creation: false,
+            }),
+            capacity,
+            usage,
+            label,
+        }
+    }
+
+    /// Writes `data` at the start, growing the buffer first if it's too small. Returns whether it was
+    /// replaced (so bind groups that use it must be made again).
+    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8]) -> bool {
+        let needed = (data.len() as u64).max(16);
+        let grew = needed > self.capacity;
+        if grew {
+            self.capacity = needed.next_power_of_two();
+            self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(self.label),
+                size: self.capacity,
+                usage: self.usage,
+                mapped_at_creation: false,
+            });
+        }
+        if !data.is_empty() {
+            queue.write_buffer(&self.buffer, 0, data);
+        }
+        grew
+    }
+}
+
+/// Draws Sprig display lists with wgpu.
+pub struct Renderer {
+    target: wgpu::RenderPipeline,
+    layer: wgpu::RenderPipeline,
+    layout0: wgpu::BindGroupLayout,
+    layout1: wgpu::BindGroupLayout,
+    instances: GpuBuffer,
+    clips: GpuBuffer,
+    stops: GpuBuffer,
+    globals: GpuBuffer,
+    bind0: Option<wgpu::BindGroup>,
+    /// Bound at group 1 when nothing samples a layer.
+    no_layer: wgpu::BindGroup,
+    atlas: Atlas,
+    pool: Vec<PoolTexture>,
+    passes: Vec<Pass>,
+    canvas: Color,
+    /// The root target's size and the page pixel at its top-left corner, when set with
+    /// [`Renderer::set_view`]; otherwise the target is the page's size, at the origin.
+    view: Option<((u32, u32), (f32, f32))>,
+}
+
+impl Renderer {
+    /// A renderer drawing into targets of `format`, which must not be an sRGB format.
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Renderer {
+        assert!(
+            !format.is_srgb(),
+            "Sprig blends in sRGB: use a non-sRGB target format or view"
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sprig paint"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout0 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sprig paint"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<Globals>() as u64),
+                    },
+                    count: None,
+                },
+                storage(1),
+                storage(2),
+                texture(3),
+            ],
+        });
+        let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sprig layer"),
+            entries: &[texture(0)],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sprig paint"),
+            bind_group_layouts: &[Some(&layout0), Some(&layout1)],
+            immediate_size: 0,
+        });
+        let attrs = wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Uint32x4, 4 => Uint32x4, 5 => Uint32x4
+        ];
+        let pipeline = |format| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("sprig paint"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Instance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &attrs,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let target = pipeline(format);
+        let layer = pipeline(LAYER_FORMAT);
+        let empty = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sprig no layer"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: LAYER_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let no_layer = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sprig no layer"),
+            layout: &layout1,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(
+                    &empty.create_view(&wgpu::TextureViewDescriptor::default()),
+                ),
+            }],
+        });
+        Renderer {
+            target,
+            layer,
+            instances: GpuBuffer::new(device, "sprig instances", wgpu::BufferUsages::VERTEX, 64 * 1024),
+            clips: GpuBuffer::new(device, "sprig clips", wgpu::BufferUsages::STORAGE, 4 * 1024),
+            stops: GpuBuffer::new(device, "sprig stops", wgpu::BufferUsages::STORAGE, 1024),
+            globals: GpuBuffer::new(device, "sprig globals", wgpu::BufferUsages::UNIFORM, 4 * GLOBALS_STRIDE),
+            layout0,
+            layout1,
+            bind0: None,
+            no_layer,
+            atlas: Atlas::new(device),
+            pool: Vec::new(),
+            passes: Vec::new(),
+            canvas: Color::WHITE,
+            view: None,
+        }
+    }
+
+    /// Uploads a display list (in device pixels: see [`DisplayList::scaled`]) to draw with [`Renderer::render`].
+    /// Glyphs not drawn before are rasterized into the atlas with `engine`.
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, list: &DisplayList, engine: &mut TextEngine) {
+        let mut built = Build::run(list, &mut self.atlas, queue, engine);
+        if built.full {
+            // The atlas filled up: start it again with only this list's glyphs. If they don't fit even then,
+            // the ones that don't are left out.
+            self.atlas.clear();
+            built = Build::run(list, &mut self.atlas, queue, engine);
+        }
+        let Build {
+            instances,
+            clips,
+            stops,
+            mut passes,
+            ..
+        } = built;
+
+        // Layer textures, sized to what each layer covers.
+        for t in &mut self.pool {
+            t.in_use = false;
+        }
+        for pass in passes.iter_mut().skip(1).filter(|p| p.composited) {
+            let [x0, y0, x1, y1] = pass.bounds;
+            let size = ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32);
+            pass.texture = Some(self.pool_texture(device, size));
+        }
+
+        // Per-pass uniforms: the pass's size and origin.
+        let mut globals = vec![0u8; passes.len() * GLOBALS_STRIDE as usize];
+        for (i, pass) in passes.iter().enumerate() {
+            let [x0, y0, x1, y1] = pass.bounds;
+            let g = if i == 0 {
+                self.root_globals(list)
+            } else {
+                Globals {
+                    size: [(x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32],
+                    origin: [x0 as f32, y0 as f32],
+                }
+            };
+            let at = i * GLOBALS_STRIDE as usize;
+            globals[at..at + size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(&g));
+        }
+        let mut rebind = self.instances.write(device, queue, bytemuck::cast_slice(&instances));
+        rebind |= self.clips.write(device, queue, bytemuck::cast_slice(&clips));
+        rebind |= self.stops.write(device, queue, bytemuck::cast_slice(&stops));
+        rebind |= self.globals.write(device, queue, &globals);
+        if rebind || self.bind0.is_none() {
+            self.bind0 = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("sprig paint"),
+                layout: &self.layout0,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &self.globals.buffer,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(size_of::<Globals>() as u64),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.clips.buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.stops.buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&self.atlas.view),
+                    },
+                ],
+            }));
+        }
+        self.passes = passes;
+        self.canvas = list.canvas;
+    }
+
+    /// Sets the size of the target [`Renderer::render`] draws into and the page pixel at its top-left corner.
+    /// It's one small write: scrolling and resizing the target don't need a new [`Renderer::prepare`].
+    pub fn set_view(&mut self, queue: &wgpu::Queue, size: (u32, u32), origin: (f32, f32)) {
+        self.view = Some((size, origin));
+        if self.bind0.is_some() {
+            let g = Globals {
+                size: [size.0.max(1) as f32, size.1.max(1) as f32],
+                origin: [origin.0, origin.1],
+            };
+            queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&g));
+        }
+    }
+
+    fn root_globals(&self, list: &DisplayList) -> Globals {
+        match self.view {
+            Some((size, origin)) => Globals {
+                size: [size.0.max(1) as f32, size.1.max(1) as f32],
+                origin: [origin.0, origin.1],
+            },
+            None => Globals {
+                size: [list.size.0.ceil().max(1.0), list.size.1.ceil().max(1.0)],
+                origin: [0.0, 0.0],
+            },
+        }
+    }
+
+    fn pool_texture(&mut self, device: &wgpu::Device, size: (u32, u32)) -> usize {
+        if let Some(i) = self.pool.iter().position(|t| !t.in_use && t.size == size) {
+            self.pool[i].in_use = true;
+            return i;
+        }
+        // Textures nothing used this frame make room for the new one.
+        self.pool.retain(|t| t.in_use);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sprig layer"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: LAYER_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sprig layer"),
+            layout: &self.layout1,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        self.pool.push(PoolTexture {
+            size,
+            view,
+            bind_group,
+            in_use: true,
+        });
+        self.pool.len() - 1
+    }
+
+    /// Draws the prepared list into `target`, whose top-left corner shows page pixel (0, 0). The target is
+    /// cleared to the page's canvas color first.
+    pub fn render(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        let Some(bind0) = &self.bind0 else { return };
+        // Children have higher indices than their parents, so drawing from the last pass to the first
+        // finishes every layer before the pass that composites it.
+        for (i, pass) in self.passes.iter().enumerate().rev() {
+            let (view, clear, pipeline) = match pass.texture {
+                Some(t) => (&self.pool[t].view, wgpu::Color::TRANSPARENT, &self.layer),
+                None if i > 0 => continue,
+                None => {
+                    let c = self.canvas;
+                    let clear = wgpu::Color {
+                        r: f64::from(c.r * c.a),
+                        g: f64::from(c.g * c.a),
+                        b: f64::from(c.b * c.a),
+                        a: f64::from(c.a),
+                    };
+                    (target, clear, &self.target)
+                }
+            };
+            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sprig paint"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if pass.items.is_empty() {
+                continue;
+            }
+            rp.set_pipeline(pipeline);
+            rp.set_bind_group(0, bind0, &[(i as u64 * GLOBALS_STRIDE) as u32]);
+            rp.set_bind_group(1, &self.no_layer, &[]);
+            rp.set_vertex_buffer(0, self.instances.buffer.slice(..));
+            for item in &pass.items {
+                match item {
+                    PassItem::Instances(range) => rp.draw(0..4, range.clone()),
+                    PassItem::Layer(child, instance) => {
+                        let Some(t) = self.passes[*child].texture else { continue };
+                        rp.set_bind_group(1, &self.pool[t].bind_group, &[]);
+                        rp.draw(0..4, *instance..*instance + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Renders a display list into a new RGBA8 image, as [`sprig_paint::cpu::render`] does. The renderer must
+    /// have been made for `Rgba8Unorm`.
+    pub fn render_image(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &DisplayList,
+        engine: &mut TextEngine,
+    ) -> Image {
+        let w = list.size.0.ceil().max(1.0) as u32;
+        let h = list.size.1.ceil().max(1.0) as u32;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sprig image"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let saved = self.view.take();
+        self.prepare(device, queue, list, engine);
+        self.view = saved;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.render(&mut encoder, &view);
+        let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sprig readback"),
+            size: u64::from(row) * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the readback finishes");
+        let data = slice.get_mapped_range().expect("the readback is mapped");
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for r in data.chunks(row as usize) {
+            for p in r[..(w * 4) as usize].chunks(4) {
+                // Premultiplied to straight alpha, as the CPU reference writes it.
+                let a = p[3];
+                if a == 0 || a == 255 {
+                    pixels.extend_from_slice(&[p[0], p[1], p[2], a]);
+                } else {
+                    let un = |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+                    pixels.extend_from_slice(&[un(p[0]), un(p[1]), un(p[2]), a]);
+                }
+            }
+        }
+        drop(data);
+        staging.unmap();
+        Image {
+            width: w,
+            height: h,
+            pixels,
+        }
+    }
+}
+
+/// Turns a display list into instances, clips, stops and passes.
+struct Build {
+    instances: Vec<Instance>,
+    clips: Vec<ClipRecord>,
+    stops: Vec<StopRecord>,
+    passes: Vec<Pass>,
+    /// The open passes, innermost last, with each one's opacity and the union of what it drew.
+    open: Vec<(usize, f32, Bounds)>,
+    clip: u32,
+    full: bool,
+}
+
+impl Build {
+    /// What a display list draws; `full` says some glyphs were left out because the atlas filled up.
+    fn run(list: &DisplayList, atlas: &mut Atlas, queue: &wgpu::Queue, engine: &mut TextEngine) -> Build {
+        let page = [0, 0, list.size.0.ceil() as i32, list.size.1.ceil() as i32];
+        let mut b = Build {
+            instances: Vec::with_capacity(list.cmds.len()),
+            clips: vec![ClipRecord {
+                rect: [0.0; 4],
+                radii: [0.0; 4],
+                bounds: EVERYWHERE,
+                parent: 0,
+                _pad: [0; 3],
+            }],
+            stops: Vec::new(),
+            passes: vec![Pass {
+                bounds: page,
+                items: Vec::new(),
+                texture: None,
+                composited: true,
+            }],
+            open: vec![(0, 1.0, [0.0; 4])],
+            clip: 0,
+            full: false,
+        };
+        for cmd in &list.cmds {
+            b.cmd(cmd, atlas, queue, engine);
+        }
+        while b.open.len() > 1 {
+            b.pop_layer();
+        }
+        b
+    }
+
+    fn clip_bounds(&self) -> Bounds {
+        self.clips[self.clip as usize].bounds
+    }
+
+    /// Adds an instance to the current pass, unless its bounds are outside its clips.
+    fn push(&mut self, mut inst: Instance, bounds: Bounds) {
+        let visible = intersect(bounds, self.clip_bounds());
+        if is_empty(visible) {
+            return;
+        }
+        inst.clip = self.clip;
+        let index = self.instances.len() as u32;
+        self.instances.push(inst);
+        let (pass, _, drawn) = self.open.last_mut().expect("the root pass is open");
+        *drawn = if is_empty(*drawn) {
+            visible
+        } else {
+            [
+                drawn[0].min(visible[0]),
+                drawn[1].min(visible[1]),
+                drawn[2].max(visible[2]),
+                drawn[3].max(visible[3]),
+            ]
+        };
+        let items = &mut self.passes[*pass].items;
+        match items.last_mut() {
+            Some(PassItem::Instances(r)) if r.end == index => r.end += 1,
+            _ => items.push(PassItem::Instances(index..index + 1)),
+        }
+    }
+
+    fn stops(&mut self, stops: &[Stop]) -> (u32, u32) {
+        let start = self.stops.len() as u32;
+        self.stops.extend(stops.iter().map(|s| StopRecord {
+            offset: s.offset,
+            color: pack(s.color),
+        }));
+        (start, stops.len() as u32)
+    }
+
+    fn cmd(&mut self, cmd: &Cmd, atlas: &mut Atlas, queue: &wgpu::Queue, engine: &mut TextEngine) {
+        match cmd {
+            Cmd::Fill { shape, paint } => {
+                let r = shape.rect;
+                let mut inst = Instance {
+                    rect: rect4(shape),
+                    radii: shape.radii,
+                    ..Instance::default()
+                };
+                match paint {
+                    Paint::Solid(c) => {
+                        inst.kind = FILL;
+                        inst.color = pack(*c);
+                    }
+                    Paint::Linear { start, end, stops } => {
+                        inst.kind = LINEAR;
+                        inst.aux0 = [start[0], start[1], end[0], end[1]];
+                        (inst.stops, inst.flags) = self.stops(stops);
+                    }
+                    Paint::Radial { center, radius, stops } => {
+                        inst.kind = RADIAL;
+                        inst.aux0 = [center[0], center[1], radius[0], radius[1]];
+                        (inst.stops, inst.flags) = self.stops(stops);
+                    }
+                }
+                self.push(inst, [r.x, r.y, r.right(), r.bottom()]);
+            }
+            Cmd::Border {
+                outer,
+                widths,
+                colors,
+                dashed,
+            } => {
+                let r = outer.rect;
+                let flags = dashed
+                    .iter()
+                    .enumerate()
+                    .fold(0, |f, (i, &d)| if d { f | (1 << i) } else { f });
+                self.push(
+                    Instance {
+                        kind: BORDER,
+                        rect: rect4(outer),
+                        radii: outer.radii,
+                        aux0: *widths,
+                        aux1: colors.map(pack),
+                        flags,
+                        ..Instance::default()
+                    },
+                    [r.x, r.y, r.right(), r.bottom()],
+                );
+            }
+            Cmd::Shadow {
+                shape,
+                color,
+                sigma,
+                clip_out,
+            } => {
+                let r = shape.rect;
+                let pad = 3.0 * sigma + 1.0;
+                self.push(
+                    Instance {
+                        kind: SHADOW,
+                        rect: rect4(shape),
+                        radii: shape.radii,
+                        aux0: rect4(clip_out),
+                        aux1: clip_out.radii.map(f32::to_bits),
+                        color: pack(*color),
+                        param: *sigma,
+                        ..Instance::default()
+                    },
+                    [r.x - pad, r.y - pad, r.right() + pad, r.bottom() + pad],
+                );
+            }
+            Cmd::InsetShadow {
+                shape,
+                hole,
+                color,
+                sigma,
+            } => {
+                let r = shape.rect;
+                self.push(
+                    Instance {
+                        kind: INSET,
+                        rect: rect4(shape),
+                        radii: shape.radii,
+                        aux0: rect4(hole),
+                        aux1: hole.radii.map(f32::to_bits),
+                        color: pack(*color),
+                        param: *sigma,
+                        ..Instance::default()
+                    },
+                    [r.x, r.y, r.right(), r.bottom()],
+                );
+            }
+            Cmd::Glyphs {
+                font,
+                size,
+                color,
+                skew,
+                glyphs,
+            } => {
+                let color = pack(*color);
+                for g in glyphs {
+                    let (ox, oy, sub) = snap_glyph(g.x, g.y);
+                    let slot = match atlas.glyph(queue, engine, *font, g.glyph, *size, *skew, sub) {
+                        Ok(Some(s)) => s,
+                        Ok(None) => continue,
+                        Err(()) => {
+                            self.full = true;
+                            continue;
+                        }
+                    };
+                    let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
+                    let (w, h) = (slot.w as f32, slot.h as f32);
+                    self.push(
+                        Instance {
+                            kind: GLYPH,
+                            rect: [x, y, w, h],
+                            aux0: [slot.u as f32, slot.v as f32, 0.0, 0.0],
+                            color,
+                            ..Instance::default()
+                        },
+                        [x, y, x + w, y + h],
+                    );
+                }
+            }
+            Cmd::PushClip(c) => {
+                let r = c.rect;
+                let bounds = intersect(self.clip_bounds(), [r.x, r.y, r.right(), r.bottom()]);
+                self.clips.push(ClipRecord {
+                    rect: rect4(c),
+                    radii: c.radii,
+                    bounds,
+                    parent: self.clip,
+                    _pad: [0; 3],
+                });
+                self.clip = self.clips.len() as u32 - 1;
+            }
+            Cmd::PopClip => {
+                self.clip = self.clips[self.clip as usize].parent;
+            }
+            Cmd::PushLayer { opacity } => {
+                let index = self.passes.len();
+                // Bounded by its parent until it closes and its contents are known.
+                let bounds = self.passes[self.open.last().expect("the root pass is open").0].bounds;
+                self.passes.push(Pass {
+                    bounds,
+                    items: Vec::new(),
+                    texture: None,
+                    composited: false,
+                });
+                self.open.push((index, *opacity, [0.0; 4]));
+            }
+            Cmd::PopLayer => {
+                if self.open.len() > 1 {
+                    self.pop_layer();
+                }
+            }
+        }
+    }
+
+    /// Closes the innermost layer and composites it into its parent.
+    fn pop_layer(&mut self) {
+        let (index, opacity, drawn) = self.open.pop().expect("a layer is open");
+        if is_empty(drawn) {
+            return;
+        }
+        let parent_bounds = self.passes[self.open.last().expect("the root pass is open").0].bounds;
+        let b = [
+            (drawn[0].floor() as i32).max(parent_bounds[0]),
+            (drawn[1].floor() as i32).max(parent_bounds[1]),
+            (drawn[2].ceil() as i32).min(parent_bounds[2]),
+            (drawn[3].ceil() as i32).min(parent_bounds[3]),
+        ];
+        if b[2] <= b[0] || b[3] <= b[1] {
+            return;
+        }
+        self.passes[index].bounds = b;
+        self.passes[index].composited = true;
+        // The composite isn't clipped: the layer's contents were, as they were drawn (as in cpu.rs).
+        let saved = self.clip;
+        self.clip = 0;
+        let instance = self.instances.len() as u32;
+        let rect = [b[0] as f32, b[1] as f32, (b[2] - b[0]) as f32, (b[3] - b[1]) as f32];
+        self.push(
+            Instance {
+                kind: LAYER,
+                rect,
+                param: opacity,
+                ..Instance::default()
+            },
+            [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]],
+        );
+        self.clip = saved;
+        // `push` appended the composite to the parent's instance run; draw it on its own, with the layer bound.
+        let parent = self.open.last().expect("the root pass is open").0;
+        let items = &mut self.passes[parent].items;
+        match items.last_mut() {
+            Some(PassItem::Instances(r)) if r.end == instance + 1 => {
+                r.end -= 1;
+                if r.start == r.end {
+                    items.pop();
+                }
+            }
+            _ => return,
+        }
+        items.push(PassItem::Layer(index, instance));
+    }
+}
+
+/// A device for headless rendering (tests, `sprig render --gpu`): the default adapter, or `None` when there's
+/// no GPU (or software rasterizer) to use.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+    block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("sprig"),
+        required_features: wgpu::Features::empty(),
+        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        trace: wgpu::Trace::Off,
+    }))
+    .ok()
+}
+
+/// A minimal blocking executor: wgpu's native futures resolve after a poll, or at once.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn block_on<F: Future>(f: F) -> F::Output {
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Thread(std::thread::Thread);
+    impl Wake for Thread {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Thread(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut f = std::pin::pin!(f);
+    loop {
+        match f.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => return v,
+            Poll::Pending => std::thread::park(),
+        }
+    }
+}

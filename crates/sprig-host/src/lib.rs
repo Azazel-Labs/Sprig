@@ -1,0 +1,345 @@
+//! A window for a Sprig page, drawn on the GPU and reloaded live.
+//!
+//! [`run`] opens a page in a window. When the page or a style sheet it links to changes on disk, it's read
+//! again and the window shows the new version; if the new version has errors, they're printed and the
+//! window keeps showing the last version that had none. The window draws only when something changed:
+//! a reload, a resize, or a scroll, which is one uniform write and no new upload.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use sprig_ui::{Document, Severity, Viewport};
+use sprig_wgpu::{Renderer, block_on, wgpu};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, KeyEvent, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Window, WindowId};
+
+/// How often the page's files are checked for changes.
+const POLL: Duration = Duration::from_millis(100);
+/// CSS pixels per mouse-wheel line.
+const LINE: f32 = 40.0;
+
+/// How to open the window.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// The window's initial inner size, in CSS pixels.
+    pub size: (f32, f32),
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options { size: (1000.0, 750.0) }
+    }
+}
+
+/// Opens `page` in a window and runs until it's closed.
+pub fn run(page: &Path, options: Options) -> Result<(), String> {
+    let doc = Document::open(page).map_err(|e| format!("can't read {}: {e}", page.display()))?;
+    report(&doc, page, "opened");
+    let mut app = App {
+        page: page.to_path_buf(),
+        options,
+        watched: watch_list(page, &doc),
+        doc,
+        gfx: None,
+        scroll: 0.0,
+        page_height: 0.0,
+        stale: true,
+        error: None,
+    };
+    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+    match app.error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Prints a document's diagnostics, and returns how many are errors.
+fn report(doc: &Document, page: &Path, what: &str) -> usize {
+    let diagnostics = doc.diagnostics();
+    let errors = diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
+    eprint!("{}", doc.render_diagnostics(&diagnostics));
+    let warnings = diagnostics.len() - errors;
+    eprintln!(
+        "{what} {}: {errors} error{}, {warnings} warning{}",
+        page.display(),
+        if errors == 1 { "" } else { "s" },
+        if warnings == 1 { "" } else { "s" },
+    );
+    errors
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn watch_list(page: &Path, doc: &Document) -> Vec<(PathBuf, Option<SystemTime>)> {
+    std::iter::once(page.to_path_buf())
+        .chain(doc.linked_files().iter().cloned())
+        .map(|p| {
+            let t = modified(&p);
+            (p, t)
+        })
+        .collect()
+}
+
+struct Gfx {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    /// The format Sprig draws in: the surface's, without sRGB encoding.
+    view_format: wgpu::TextureFormat,
+    renderer: Renderer,
+}
+
+struct App {
+    page: PathBuf,
+    options: Options,
+    doc: Document,
+    watched: Vec<(PathBuf, Option<SystemTime>)>,
+    gfx: Option<Gfx>,
+    /// How far the page is scrolled, in CSS pixels.
+    scroll: f32,
+    /// The laid-out page's height, in CSS pixels.
+    page_height: f32,
+    /// Whether the document changed since the last frame was prepared.
+    stale: bool,
+    error: Option<String>,
+}
+
+impl App {
+    fn open_window(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx, String> {
+        let name = self
+            .page
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let attrs = Window::default_attributes()
+            .with_title(format!("{name} - Sprig"))
+            .with_inner_size(LogicalSize::new(self.options.size.0, self.options.size.1));
+        let window = Arc::new(event_loop.create_window(attrs).map_err(|e| e.to_string())?);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("no GPU adapter: {e}"))?;
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("sprig"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: wgpu::Trace::Off,
+        }))
+        .map_err(|e| format!("no GPU device: {e}"))?;
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+            .or_else(|| caps.formats.first().copied())
+            .ok_or("the window's surface has no formats")?;
+        let view_format = format.remove_srgb_suffix();
+        let size = window.inner_size();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps
+                .alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
+            view_formats: if view_format == format {
+                Vec::new()
+            } else {
+                vec![view_format]
+            },
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        surface.configure(&device, &config);
+        let renderer = Renderer::new(&device, view_format);
+        Ok(Gfx {
+            window,
+            surface,
+            device,
+            queue,
+            config,
+            view_format,
+            renderer,
+        })
+    }
+
+    /// Reads the page again if any of its files changed.
+    fn poll_files(&mut self) {
+        let changed = self.watched.iter().any(|(p, t)| modified(p) != *t);
+        if !changed {
+            return;
+        }
+        match Document::open(&self.page) {
+            Ok(doc) => {
+                let errors = report(&doc, &self.page, "reloaded");
+                // Watch what the new version links to, so fixing an error is noticed too.
+                self.watched = watch_list(&self.page, &doc);
+                if errors == 0 {
+                    self.doc = doc;
+                    self.stale = true;
+                    if let Some(g) = &self.gfx {
+                        g.window.request_redraw();
+                    }
+                } else {
+                    eprintln!("still showing the last version without errors");
+                }
+            }
+            Err(e) => {
+                // Editors often replace a file by deleting and renaming; the next poll sees the new one.
+                eprintln!("can't read {}: {e}", self.page.display());
+                for (p, t) in &mut self.watched {
+                    *t = modified(p);
+                }
+            }
+        }
+    }
+
+    /// Lays out and uploads a new frame for the window's current size.
+    fn prepare(&mut self) {
+        let Some(g) = &mut self.gfx else { return };
+        let scale = g.window.scale_factor() as f32;
+        let (w, h) = (g.config.width as f32 / scale, g.config.height as f32 / scale);
+        let frame = self.doc.frame(Viewport {
+            width: w,
+            height: h,
+            auto_height: true,
+        });
+        for d in &frame.diagnostics {
+            eprint!("{}", self.doc.render_diagnostics(std::slice::from_ref(d)));
+        }
+        self.page_height = frame.layout.size.1;
+        let list = frame.display_list.scaled(scale);
+        g.renderer.prepare(&g.device, &g.queue, &list, self.doc.engine_mut());
+        self.stale = false;
+        self.clamp_scroll();
+    }
+
+    fn clamp_scroll(&mut self) {
+        let Some(g) = &mut self.gfx else { return };
+        let scale = g.window.scale_factor() as f32;
+        let h = g.config.height as f32 / scale;
+        self.scroll = self.scroll.clamp(0.0, (self.page_height - h).max(0.0));
+        g.renderer.set_view(
+            &g.queue,
+            (g.config.width, g.config.height),
+            (0.0, (self.scroll * scale).round()),
+        );
+    }
+
+    fn draw(&mut self) {
+        if self.stale {
+            self.prepare();
+        }
+        let Some(g) = &mut self.gfx else { return };
+        let texture = match g.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) => t,
+            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                g.surface.configure(&g.device, &g.config);
+                t
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                g.surface.configure(&g.device, &g.config);
+                g.window.request_redraw();
+                return;
+            }
+            _ => return,
+        };
+        let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(g.view_format),
+            ..Default::default()
+        });
+        let mut encoder = g
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        g.renderer.render(&mut encoder, &view);
+        g.queue.submit([encoder.finish()]);
+        g.window.pre_present_notify();
+        g.queue.present(texture);
+    }
+}
+
+impl ApplicationHandler for App {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. } | StartCause::Init) {
+            self.poll_files();
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + POLL));
+        }
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gfx.is_some() {
+            return;
+        }
+        match self.open_window(event_loop) {
+            Ok(g) => {
+                g.window.request_redraw();
+                self.gfx = Some(g);
+                self.stale = true;
+            }
+            Err(e) => {
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key: Key::Named(NamedKey::Escape),
+                        state: ElementState::Pressed,
+                        ..
+                    },
+                ..
+            } => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(g) = &mut self.gfx {
+                    g.config.width = size.width.max(1);
+                    g.config.height = size.height.max(1);
+                    g.surface.configure(&g.device, &g.config);
+                    g.window.request_redraw();
+                }
+                self.stale = true;
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let Some(g) = &self.gfx else { return };
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y * LINE,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / g.window.scale_factor() as f32,
+                };
+                let before = self.scroll;
+                self.scroll -= dy;
+                self.clamp_scroll();
+                if self.scroll != before
+                    && let Some(g) = &self.gfx
+                {
+                    g.window.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => self.draw(),
+            _ => {}
+        }
+    }
+}

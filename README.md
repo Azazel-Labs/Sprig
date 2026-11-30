@@ -12,15 +12,18 @@ The page above is [`examples/dashboard.html`](examples/dashboard.html), rendered
 cargo run --release -p sprig-cli -- render examples/dashboard.html --size 1000xauto --scale 2
 ```
 
-Sprig is at milestone M0, a headless pipeline: markup and CSS parsing, the cascade, block, flex and grid layout
-(through [taffy](https://github.com/DioxusLabs/taffy)), shaped text (through Glyphux), a display list, and a CPU
-reference renderer. The GPU renderer, live reload, input and scripting come next; see
-[`docs/design.md`](docs/design.md) for the plan and for what differs from a browser today. Rust 1.93 or later.
+Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (through
+[taffy](https://github.com/DioxusLabs/taffy)), shaped text (through Glyphux), a display list, a CPU reference
+renderer, and a GPU renderer on wgpu that draws the same pixels, checked against the reference in CI.
+`sprig view` opens a page in a window and reloads it as you edit. Incremental frames, input, scrolling,
+transitions and scripting come next; see [`docs/design.md`](docs/design.md) for the plan and for what differs
+from a browser today. Rust 1.93 or later.
 
 ## The `sprig` command
 
 ```
-sprig render page.html [-o page.png] [--size WxH|Wxauto] [--scale N]   draw the page to a PNG
+sprig render page.html [-o page.png] [--size WxH|Wxauto] [--scale N]   draw the page to a PNG (--gpu: on the GPU)
+sprig view   page.html [--size WxH]                                    a live window that reloads as you edit
 sprig check  page.html [--json]                                        report every problem; exit 1 on errors
 sprig dump   page.html [--json]                                        the laid-out boxes and text
 sprig spec                                                             the supported subset, as JSON
@@ -81,6 +84,15 @@ let image = doc.render(&frame, 2.0); // RGBA8, 2 device pixels per CSS pixel
 doc.set_stylesheet("theme.css", "body { background: #fff }");
 ```
 
+On the GPU, with your own wgpu device and a non-sRGB target:
+
+```rust
+let mut renderer = sprig_wgpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+renderer.prepare(&device, &queue, &frame.display_list.scaled(2.0), doc.engine_mut()); // when the page changed
+renderer.set_view(&queue, (width, height), (0.0, scroll_y)); // a resize or scroll: one small write
+renderer.render(&mut encoder, &target_view); // every frame you present
+```
+
 | Crate | |
 |---|---|
 | `sprig-dom` | The node arena, the markup parser, diagnostics |
@@ -88,7 +100,9 @@ doc.set_stylesheet("theme.css", "body { background: #fff }");
 | `sprig-text` | Fonts, shaping and paragraph layout through Glyphux |
 | `sprig-layout` | Boxes and text through taffy |
 | `sprig-paint` | The display list and the CPU reference renderer |
+| `sprig-wgpu` | The GPU renderer, on wgpu (native and WebGPU) |
 | `sprig-ui` | `Document` and `Frame`: the whole pipeline |
+| `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 
 ## License

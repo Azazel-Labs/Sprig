@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0 — The GPU renderer and a live window
+
+- **GPU renderer (`sprig-wgpu`).** Display lists draw on wgpu, native or WebGPU, as one instanced quad per
+  fill, border, shadow or glyph, with the CPU reference renderer's analytic coverage in the shader. Gradients,
+  per-side and dashed borders, outer and inset shadows, rounded clips and nested opacity layers (rendered into
+  textures sized to their content) all match the reference to within rounding, and a test renders every example
+  and a page of every item kind both ways to keep it so. Glyphs are rasterized once into an atlas texture. Each
+  item is a 96-byte record with room for the transform and animation indices to come.
+- **`sprig view`** opens a page in a window, drawn on the GPU, and reloads it when the page or a style sheet it
+  links to changes. A version with errors is reported and the window keeps the last one without. It draws only
+  when something changed, and scrolling (the mouse wheel) is one uniform write, not a new upload.
+- **`sprig render --gpu`** renders with the GPU renderer instead of the CPU reference.
+- **For hosts:** `Document::engine_mut` (for rasterizing glyphs) and `Document::linked_files` (what to watch).
+
 ## 0.1.0 — Sprig: the headless pipeline (M0)
 
 The first version: an HTML and CSS subset in, a PNG out, and a diagnostic for everything in between.

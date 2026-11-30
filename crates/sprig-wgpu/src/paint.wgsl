@@ -1,0 +1,293 @@
+// Sprig's paint shader: one instanced quad per display-list item, with the CPU reference renderer's coverage
+// math (sprig-paint/src/cpu.rs) ported line for line, so the two agree to within rounding.
+//
+// Colors are premultiplied sRGB and blend source-over in sRGB (One, OneMinusSrcAlpha), as browsers do; the
+// target must be a non-sRGB format so the hardware doesn't convert them.
+
+const FILL: u32 = 0u;
+const LINEAR: u32 = 1u;
+const RADIAL: u32 = 2u;
+const BORDER: u32 = 3u;
+const SHADOW: u32 = 4u;
+const INSET: u32 = 5u;
+const GLYPH: u32 = 6u;
+const LAYER: u32 = 7u;
+
+struct Globals {
+    // The target's size in pixels, and the page pixel at its top-left corner.
+    size: vec2<f32>,
+    origin: vec2<f32>,
+}
+
+struct Clip {
+    rect: vec4<f32>,
+    radii: vec4<f32>,
+    // The intersection of this clip's rectangle and its ancestors': x0, y0, x1, y1.
+    bounds: vec4<f32>,
+    parent: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+}
+
+struct Stop {
+    offset: f32,
+    color: u32,
+}
+
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read> clips: array<Clip>;
+@group(0) @binding(2) var<storage, read> stops: array<Stop>;
+@group(0) @binding(3) var atlas: texture_2d<f32>;
+@group(1) @binding(0) var layer: texture_2d<f32>;
+
+struct Instance {
+    @location(0) rect: vec4<f32>,
+    @location(1) radii: vec4<f32>,
+    @location(2) aux0: vec4<f32>,
+    @location(3) aux1: vec4<u32>,
+    // color, kind, clip, transform
+    @location(4) head: vec4<u32>,
+    // param (f32 bits), stops start, tracks, flags
+    @location(5) tail: vec4<u32>,
+}
+
+struct Varyings {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) rect: vec4<f32>,
+    @location(1) @interpolate(flat) radii: vec4<f32>,
+    @location(2) @interpolate(flat) aux0: vec4<f32>,
+    @location(3) @interpolate(flat) aux1: vec4<u32>,
+    @location(4) @interpolate(flat) head: vec4<u32>,
+    @location(5) @interpolate(flat) tail: vec4<u32>,
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
+    let kind = inst.head.y;
+    var b = vec4(inst.rect.xy, inst.rect.xy + inst.rect.zw);
+    if kind == SHADOW {
+        let pad = 3.0 * bitcast<f32>(inst.tail.x) + 1.0;
+        b += vec4(-pad, -pad, pad, pad);
+    }
+    // The pixels the item may touch: its bounds inside its clips, out to whole pixels (cpu.rs `region`).
+    let cb = clips[inst.head.z].bounds;
+    b = vec4(max(b.xy, cb.xy), min(b.zw, cb.zw));
+    b = vec4(floor(b.xy), ceil(b.zw));
+    b = vec4(b.xy, max(b.zw, b.xy));
+    let corner = vec2(f32(vi & 1u), f32(vi >> 1u));
+    let p = mix(b.xy, b.zw, corner);
+    let ndc = (p - g.origin) / g.size * 2.0 - 1.0;
+    var out: Varyings;
+    out.position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
+    out.rect = inst.rect;
+    out.radii = inst.radii;
+    out.aux0 = inst.aux0;
+    out.aux1 = inst.aux1;
+    out.head = inst.head;
+    out.tail = inst.tail;
+    return out;
+}
+
+fn premul(c: u32) -> vec4<f32> {
+    let v = unpack4x8unorm(c);
+    return vec4(v.rgb * v.a, v.a);
+}
+
+// Distance from p to a rounded rectangle's edge: negative inside.
+fn signed_distance(rect: vec4<f32>, radii: vec4<f32>, p: vec2<f32>) -> f32 {
+    let h = rect.zw * 0.5;
+    let q0 = p - (rect.xy + h);
+    var r: f32;
+    if q0.x < 0.0 {
+        r = select(radii.w, radii.x, q0.y < 0.0);
+    } else {
+        r = select(radii.z, radii.y, q0.y < 0.0);
+    }
+    r = min(r, min(h.x, h.y));
+    let q = abs(q0) - h + r;
+    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// How much of the pixel whose top-left corner is p a rounded rectangle covers.
+fn coverage(rect: vec4<f32>, radii: vec4<f32>, p: vec2<f32>) -> f32 {
+    if all(radii <= vec4(0.0)) {
+        let w = clamp(min(p.x + 1.0, rect.x + rect.z) - max(p.x, rect.x), 0.0, 1.0);
+        let h = clamp(min(p.y + 1.0, rect.y + rect.w) - max(p.y, rect.y), 0.0, 1.0);
+        return w * h;
+    }
+    return clamp(0.5 - signed_distance(rect, radii, p + 0.5), 0.0, 1.0);
+}
+
+fn clip_coverage(clip: u32, p: vec2<f32>) -> f32 {
+    var c = 1.0;
+    var i = clip;
+    while i != 0u && c > 0.0 {
+        c *= coverage(clips[i].rect, clips[i].radii, p);
+        i = clips[i].parent;
+    }
+    return c;
+}
+
+// Shrinks by [top, right, bottom, left], shrinking each radius by its larger neighboring side.
+fn inset_radii(r: vec4<f32>, s: vec4<f32>) -> vec4<f32> {
+    return max(vec4(
+        r.x - max(s.w, s.x),
+        r.y - max(s.y, s.x),
+        r.z - max(s.y, s.z),
+        r.w - max(s.w, s.z),
+    ), vec4(0.0));
+}
+
+// Evan Wallace, "Fast Rounded Rectangle Shadows" (2015): exact along x through erf, four samples along y.
+
+fn erf(x: f32) -> f32 {
+    let s = sign(x);
+    let a = abs(x);
+    var t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+    t = t * t;
+    return s - s / (t * t);
+}
+
+fn gaussian(x: f32, sigma: f32) -> f32 {
+    return exp(-(x * x) / (2.0 * sigma * sigma)) / (2.5066283 * sigma);
+}
+
+fn rounded_box_shadow_x(x: f32, y: f32, sigma: f32, corner: f32, half: vec2<f32>) -> f32 {
+    let delta = min(half.y - corner - abs(y), 0.0);
+    let curved = half.x - corner + sqrt(max(corner * corner - delta * delta, 0.0));
+    let k = 0.70710678 / sigma;
+    let lo = 0.5 + 0.5 * erf((x - curved) * k);
+    let hi = 0.5 + 0.5 * erf((x + curved) * k);
+    return hi - lo;
+}
+
+fn shadow_value(rect: vec4<f32>, radii: vec4<f32>, sigma: f32, p: vec2<f32>) -> f32 {
+    if sigma < 0.05 {
+        return coverage(rect, radii, p);
+    }
+    let corner = min(max(max(radii.x, radii.y), max(radii.z, radii.w)), min(rect.z, rect.w) * 0.5);
+    let half = rect.zw * 0.5;
+    let q = p + 0.5 - (rect.xy + half);
+    let low = q.y - half.y;
+    let high = q.y + half.y;
+    let start = clamp(-3.0 * sigma, low, high);
+    let end = clamp(3.0 * sigma, low, high);
+    let step = (end - start) / 4.0;
+    var y = start + step * 0.5;
+    var value = 0.0;
+    for (var i = 0; i < 4; i++) {
+        value += rounded_box_shadow_x(q.x, q.y - y, sigma, corner, half) * gaussian(y, sigma) * step;
+        y += step;
+    }
+    return value;
+}
+
+// Interpolates between stops in premultiplied sRGB.
+fn sample(start: u32, count: u32, t: f32) -> vec4<f32> {
+    if count == 0u {
+        return vec4(0.0);
+    }
+    let first = stops[start];
+    if t <= first.offset {
+        return premul(first.color);
+    }
+    for (var i = 1u; i < count; i++) {
+        let a = stops[start + i - 1u];
+        let b = stops[start + i];
+        if t <= b.offset {
+            let span = b.offset - a.offset;
+            let f = select(1.0, (t - a.offset) / span, span > 0.0);
+            return mix(premul(a.color), premul(b.color), f);
+        }
+    }
+    return premul(stops[start + count - 1u].color);
+}
+
+@fragment
+fn fs(v: Varyings) -> @location(0) vec4<f32> {
+    // The page pixel this fragment covers, by its top-left corner (cpu.rs works in whole pixels).
+    let p = floor(v.position.xy) + g.origin;
+    let center = p + 0.5;
+    let color = v.head.x;
+    let kind = v.head.y;
+    let param = bitcast<f32>(v.tail.x);
+    var src = vec4(0.0);
+    var cov = 0.0;
+    switch kind {
+        case FILL: {
+            cov = coverage(v.rect, v.radii, p);
+            src = premul(color);
+        }
+        case LINEAR: {
+            cov = coverage(v.rect, v.radii, p);
+            let d = v.aux0.zw - v.aux0.xy;
+            let len2 = dot(d, d);
+            let t = select(0.0, dot(center - v.aux0.xy, d) / len2, len2 > 0.0);
+            src = sample(v.tail.y, v.tail.w, t);
+        }
+        case RADIAL: {
+            cov = coverage(v.rect, v.radii, p);
+            let t = length((center - v.aux0.xy) / v.aux0.zw);
+            src = sample(v.tail.y, v.tail.w, t);
+        }
+        case BORDER: {
+            let w = v.aux0;
+            let inner = vec4(v.rect.xy + w.wx, max(v.rect.zw - w.yz - w.wx, vec2(0.0)));
+            cov = coverage(v.rect, v.radii, p) - coverage(inner, inset_radii(v.radii, w), p);
+            let r = v.rect;
+            // The side whose edge is nearest, in that side's widths: corners split on the diagonal.
+            var d = array<f32, 4>(
+                (center.y - r.y) / w.x,
+                (r.x + r.z - center.x) / w.y,
+                (r.y + r.w - center.y) / w.z,
+                (center.x - r.x) / w.w,
+            );
+            var ws = array<f32, 4>(w.x, w.y, w.z, w.w);
+            var side = 0u;
+            for (var i = 1u; i < 4u; i++) {
+                if ws[i] > 0.0 && (ws[side] <= 0.0 || d[i] < d[side]) {
+                    side = i;
+                }
+            }
+            if ((v.tail.w >> side) & 1u) != 0u {
+                let dw = max(ws[side], 1.0);
+                let dash = 3.0 * dw;
+                let t = select(center.y - r.y, center.x - r.x, side % 2u == 0u);
+                let corner = select(ws[0], ws[3], side % 2u == 0u);
+                let m = (t - corner) - floor((t - corner) / (2.0 * dash)) * (2.0 * dash);
+                if t > corner && m >= dash {
+                    cov = 0.0;
+                }
+            }
+            src = premul(v.aux1[side]);
+        }
+        case SHADOW: {
+            let outside = 1.0 - coverage(v.aux0, bitcast<vec4<f32>>(v.aux1), p);
+            if outside > 0.0 {
+                cov = shadow_value(v.rect, v.radii, param, p) * outside;
+            }
+            src = premul(color);
+        }
+        case INSET: {
+            let inside = coverage(v.rect, v.radii, p);
+            if inside > 0.0 {
+                cov = (1.0 - shadow_value(v.aux0, bitcast<vec4<f32>>(v.aux1), param, p)) * inside;
+            }
+            src = premul(color);
+        }
+        case GLYPH: {
+            let texel = vec2<i32>(v.aux0.xy + (p - v.rect.xy));
+            cov = textureLoad(atlas, texel, 0).r;
+            src = premul(color);
+        }
+        case LAYER: {
+            let texel = vec2<i32>(p - v.rect.xy);
+            cov = param;
+            src = textureLoad(layer, texel, 0);
+        }
+        default: {}
+    }
+    cov = max(cov, 0.0) * clip_coverage(v.head.z, p);
+    return src * cov;
+}
