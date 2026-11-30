@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1 — Shaping allocates less
+
+- **Glyphux 0.5.1**, whose paragraph layout keeps its working memory between calls, reuses a one-line
+  paragraph's measured glyphs instead of shaping it again, and skips the bidi algorithm for text without
+  right-to-left characters.
+- **The text engine reuses its buffers too**: a paragraph's font lists live on the stack, and its spans and
+  Glyphux's layout are kept between paragraphs, so laying out new text allocates only what the result keeps.
+- On the benchmark, 1,000 live numbers allocate 19k times a frame instead of 45k, and a cold start 145k times
+  instead of 334k.
+
 ## 0.4.0 — Geometry changes patch
 
 - **What moves is patched, not rebuilt.** After a relayout, `Document::update` compares the new layout with the

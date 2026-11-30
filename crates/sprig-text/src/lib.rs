@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use glyphux_gpu::glyphux::Segment;
-use glyphux_gpu::paragraph::{self, ParagraphStyle, Span};
+use glyphux_gpu::paragraph::{self, ParagraphStyle, Paragraphs, Span};
 use glyphux_gpu::text::Align;
 use glyphux_gpu::{Shaper, ShapingFont};
 
@@ -172,7 +172,14 @@ pub struct TextEngine {
     builtin: usize,
     /// Shaped paragraphs, by a hash of their text, runs and line height.
     shaped: HashMap<u64, Shaped>,
+    /// Laying out's working memory: the distinct fonts of the runs, their spans, and the layout.
+    ids: Vec<FontId>,
+    spans: Vec<Span>,
+    laid: Paragraphs,
 }
+
+/// How many distinct fonts a paragraph's font lists are kept on the stack for.
+const STACK_FONTS: usize = 8;
 
 /// A paragraph shaped once, kept for laying it out again.
 struct Shaped {
@@ -233,6 +240,9 @@ impl TextEngine {
             outlines: HashMap::new(),
             builtin: 0,
             shaped: HashMap::new(),
+            ids: Vec::new(),
+            spans: Vec::new(),
+            laid: Paragraphs::default(),
         };
         e.builtin = e
             .add_face(
@@ -435,8 +445,9 @@ impl TextEngine {
     /// Lays out with no cache, and says whether any line is right to left.
     fn layout_uncached(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> (Paragraph, bool) {
         // One font list per distinct font: the font, then the built-in as a fallback for characters it lacks.
-        let mut ids: Vec<FontId> = Vec::new();
-        let mut spans = Vec::with_capacity(runs.len());
+        let (mut ids, mut spans) = (std::mem::take(&mut self.ids), std::mem::take(&mut self.spans));
+        ids.clear();
+        spans.clear();
         for r in runs {
             let k = ids.iter().position(|&f| f == r.font).unwrap_or_else(|| {
                 ids.push(r.font);
@@ -450,15 +461,6 @@ impl TextEngine {
             });
         }
         let fallback = self.instance(self.builtin, 400);
-        let lists: Vec<Vec<FontId>> = ids
-            .iter()
-            .map(|&f| if f == fallback { vec![f] } else { vec![f, fallback] })
-            .collect();
-        let font_refs: Vec<Vec<&ShapingFont>> = lists
-            .iter()
-            .map(|l| l.iter().map(|f| &self.fonts[f.0 as usize]).collect())
-            .collect();
-        let list_refs: Vec<&[&ShapingFont]> = font_refs.iter().map(|l| l.as_slice()).collect();
 
         let first = &self.fonts[runs[0].font.0 as usize];
         let line_spacing = match params.line_height {
@@ -479,14 +481,38 @@ impl TextEngine {
             line_spacing,
             base_rtl: None,
         };
-        let laid = paragraph::layout(&mut self.shaper, text, &spans, &list_refs, &style, |f, c| {
-            f.has_glyph(c)
-        });
+        // The lists, on the stack for the usual few fonts.
+        let fonts = &self.fonts;
+        let pair = |f: FontId| [&fonts[f.0 as usize], &fonts[fallback.0 as usize]];
+        let list = |k: usize, p: &[&ShapingFont; 2]| -> usize { if ids[k] == fallback { 1 } else { p.len() } };
+        let has = |f: &ShapingFont, c| f.has_glyph(c);
+        if ids.len() <= STACK_FONTS {
+            let pairs: [[&ShapingFont; 2]; STACK_FONTS] =
+                std::array::from_fn(|k| pair(ids.get(k).copied().unwrap_or(fallback)));
+            let lists: [&[&ShapingFont]; STACK_FONTS] = std::array::from_fn(|k| {
+                let p = &pairs[k];
+                &p[..if k < ids.len() { list(k, p) } else { 1 }]
+            });
+            paragraph::layout_into(
+                &mut self.shaper,
+                text,
+                &spans,
+                &lists[..ids.len()],
+                &style,
+                has,
+                &mut self.laid,
+            );
+        } else {
+            let pairs: Vec<[&ShapingFont; 2]> = ids.iter().map(|&f| pair(f)).collect();
+            let lists: Vec<&[&ShapingFont]> = pairs.iter().enumerate().map(|(k, p)| &p[..list(k, p)]).collect();
+            paragraph::layout_into(&mut self.shaper, text, &spans, &lists, &style, has, &mut self.laid);
+        }
+        let laid = &self.laid;
         let glyphs = laid
             .glyphs
             .iter()
             .map(|g| Glyph {
-                font: lists[g.fonts][g.font],
+                font: if g.font == 0 { ids[g.fonts] } else { fallback },
                 glyph: g.glyph,
                 x: g.x,
                 y: g.y,
@@ -511,6 +537,7 @@ impl TextEngine {
             .collect();
         let content_width = lines.iter().map(|l| l.width).fold(0.0, f32::max);
         let rtl = laid.lines.iter().any(|l| l.rtl);
+        (self.ids, self.spans) = (ids, spans);
         let p = Paragraph {
             glyphs,
             lines,
