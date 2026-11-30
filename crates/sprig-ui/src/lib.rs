@@ -1109,6 +1109,47 @@ mod tests {
         assert_eq!(doc.current().unwrap().layout.box_of(pic).unwrap().rect.h, 200.0);
     }
 
+    #[test]
+    fn svg_paint_is_css() {
+        let html = r##"<html><head><style>
+            body { margin: 0; color: #0000ff }
+            svg { width: 30px; height: 30px; fill: #00ff00 }
+            .css rect { fill: #ff0000 }
+            .outline { fill: none; stroke: currentColor; stroke-width: 4 }
+            .outline:hover { stroke: #ff00ff }
+        </style></head><body>
+            <svg id="a" viewBox="0 0 30 30"><rect width="30" height="30"/></svg>
+            <svg id="b" viewBox="0 0 30 30"><rect width="30" height="30" fill="#000000"/></svg>
+            <svg id="c" class="css" viewBox="0 0 30 30"><rect width="30" height="30" fill="#000000"/></svg>
+            <svg id="d" class="outline" viewBox="0 0 30 30"><rect x="5" y="5" width="20" height="20"/></svg>
+        </body></html>"##;
+        let mut doc = Document::from_html("svgcss.html", html);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let frame = doc.frame(viewport());
+        let image = doc.render(&frame, 1.0);
+        // Inherited from the svg's CSS; an attribute beats inheritance; an author rule beats the attribute.
+        assert_eq!(image.pixel(15, 15), [0, 255, 0, 255]);
+        assert_eq!(image.pixel(15, 45), [0, 0, 0, 255]);
+        assert_eq!(image.pixel(15, 75), [255, 0, 0, 255]);
+        // A stroke from CSS in `currentColor`, its width in user units, the inside unfilled.
+        assert_eq!(image.pixel(5, 95), [0, 0, 255, 255]);
+        assert_eq!(image.pixel(15, 105), [255, 255, 255, 255]);
+        // Hovering restyles the stroke, a paint-only patch.
+        let d = doc.element_by_id("d").unwrap();
+        let damage = step(&mut doc, |doc| doc.set_hovered(None, Some(d)));
+        assert!(matches!(damage, Damage::Paint(_)), "{damage:?}");
+        let rect = doc
+            .tree()
+            .children(d)
+            .find(|&n| doc.tree().element(n).is_some())
+            .unwrap();
+        step(&mut doc, |doc| _ = doc.set_attr(rect, "stroke-width", Some("1")));
+        let frame = doc.current().unwrap().clone();
+        let image = doc.render(&frame, 1.0);
+        assert_eq!(image.pixel(5, 95), [255, 0, 255, 255]);
+    }
+
     const LAYOUT: &str = r#"<html><head><style>
         body { margin: 0; font-size: 14px }
         .row { display: flex; gap: 6px }

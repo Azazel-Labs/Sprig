@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.1 — Svg paint is CSS
+
+- **`fill`, `fill-rule`, `fill-opacity`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`,
+  `stroke-miterlimit` and `stroke-opacity` are CSS properties**, inherited, as in SVG: a style sheet can paint
+  icons (`svg { fill: currentColor }`, `.icon:hover path { stroke: red }`), and a change is a paint-only patch.
+  `stroke-width` takes a bare number, in user units.
+- **Presentation attributes cascade** as declarations below every author rule, so CSS beats an attribute and an
+  attribute beats inheritance. One that doesn't parse is ignored, as in SVG. `opacity` is one of them.
+- The svg properties share one block per style until an element sets one, so styles stay the same size for
+  pages without svg.
+
 ## 0.6.0 — Vector drawing
 
 - **Inline `<svg>`**, with `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon` and `g`. All of SVG's

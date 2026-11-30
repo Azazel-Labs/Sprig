@@ -133,6 +133,59 @@ pub enum PointerEvents {
     None,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillRule {
+    NonZero,
+    EvenOdd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCap {
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineJoin {
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// How svg shapes are painted: SVG's `fill` and `stroke` properties, all inherited. Shared between elements
+/// until one sets them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SvgPaint {
+    /// `None` is `none`.
+    pub fill: Option<ColorValue>,
+    pub fill_rule: FillRule,
+    pub fill_opacity: f32,
+    pub stroke: Option<ColorValue>,
+    /// In user units; a percentage is of the viewport's diagonal over the square root of 2.
+    pub stroke_width: Length,
+    pub stroke_linecap: LineCap,
+    pub stroke_linejoin: LineJoin,
+    pub stroke_miterlimit: f32,
+    pub stroke_opacity: f32,
+}
+
+impl SvgPaint {
+    fn initial() -> SvgPaint {
+        SvgPaint {
+            fill: Some(ColorValue::Color(Color::BLACK)),
+            fill_rule: FillRule::NonZero,
+            fill_opacity: 1.0,
+            stroke: None,
+            stroke_width: Length::Px(1.0),
+            stroke_linecap: LineCap::Butt,
+            stroke_linejoin: LineJoin::Miter,
+            stroke_miterlimit: 4.0,
+            stroke_opacity: 1.0,
+        }
+    }
+}
+
 /// Top, right, bottom, left.
 pub type Sides<T> = [T; 4];
 /// Top-left, top-right, bottom-right, bottom-left.
@@ -200,6 +253,8 @@ pub struct ComputedStyle {
     pub visibility: Visibility,
     pub cursor: Arc<str>,
     pub pointer_events: PointerEvents,
+    // Svg (inherited).
+    pub svg: Arc<SvgPaint>,
     /// Custom properties (`--name`), inherited.
     pub custom: Arc<[(Arc<str>, Arc<str>)]>,
 }
@@ -273,6 +328,7 @@ impl ComputedStyle {
             visibility: Visibility::Visible,
             cursor: Arc::from("auto"),
             pointer_events: PointerEvents::Auto,
+            svg: Arc::new(SvgPaint::initial()),
             custom: Arc::from([]),
         }
     }
@@ -291,6 +347,7 @@ impl ComputedStyle {
             visibility: parent.visibility,
             cursor: parent.cursor.clone(),
             pointer_events: parent.pointer_events,
+            svg: parent.svg.clone(),
             custom: parent.custom.clone(),
             ..ComputedStyle::initial()
         }

@@ -1,16 +1,15 @@
-//! Painting an `svg` element: its shapes, with their presentation attributes, as [`Cmd::Path`]s in its content
-//! box.
+//! Painting an `svg` element: its shapes, painted by their computed `fill` and `stroke` (presentation attributes
+//! cascade as CSS), as [`Cmd::Path`]s in its content box.
 //!
-//! What each element's attributes mean is parsed once and kept, keyed by a hash of the attributes, so a
-//! repaint (a hover that changes `color`, say) only walks the tree and emits commands.
+//! Each element's geometry is parsed once and kept, keyed by a hash of its attributes, so a repaint (a hover
+//! that changes `fill`, say) only walks the tree and emits commands.
 
 use std::sync::Arc;
 
 use sprig_dom::{Atoms, NodeId, Tree};
 use sprig_layout::{BoxLayout, Rect};
-use sprig_style::computed::{ComputedStyle, Display, Visibility};
-use sprig_style::token::tokenize;
-use sprig_style::values::{Color, ColorValue, Input};
+use sprig_style::computed::{self, ComputedStyle, Display, Visibility};
+use sprig_style::values::{ColorValue, Length};
 
 use crate::vector::{self, FillRule, Fnv, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Stroke, Transform};
 use crate::{Builder, Cmd};
@@ -26,23 +25,6 @@ enum Role {
     Other,
 }
 
-/// A paint as written: `none` or a color.
-type PaintValue = Option<ColorValue>;
-
-/// Presentation attributes an element sets, each `None` when it inherits.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Props {
-    fill: Option<PaintValue>,
-    stroke: Option<PaintValue>,
-    fill_rule: Option<FillRule>,
-    fill_opacity: Option<f32>,
-    stroke_opacity: Option<f32>,
-    stroke_width: Option<f32>,
-    cap: Option<LineCap>,
-    join: Option<LineJoin>,
-    miter_limit: Option<f32>,
-}
-
 /// What an element's attributes mean, parsed.
 #[derive(Clone, Debug)]
 pub(crate) struct Parsed {
@@ -50,8 +32,6 @@ pub(crate) struct Parsed {
     hash: u64,
     role: Role,
     path: Option<Arc<Path>>,
-    props: Props,
-    opacity: f32,
     transform: Option<Transform>,
     /// The viewBox, for an `svg`.
     view_box: Option<[f32; 4]>,
@@ -60,47 +40,6 @@ pub(crate) struct Parsed {
     fit: Option<([f32; 2], bool)>,
     /// When it was last used, so a rebuild can drop what's gone.
     pub(crate) seen: u32,
-}
-
-/// The inherited presentation state while walking an svg.
-#[derive(Clone, Copy)]
-struct State {
-    fill: PaintValue,
-    stroke: PaintValue,
-    fill_rule: FillRule,
-    fill_opacity: f32,
-    stroke_opacity: f32,
-    line: Stroke,
-    /// The product of the group opacities above (applied to each shape: an approximation of group opacity).
-    opacity: f32,
-}
-
-impl State {
-    fn initial() -> State {
-        State {
-            fill: Some(ColorValue::Color(Color::BLACK)),
-            stroke: None,
-            fill_rule: FillRule::NonZero,
-            fill_opacity: 1.0,
-            stroke_opacity: 1.0,
-            line: Stroke::default(),
-            opacity: 1.0,
-        }
-    }
-
-    fn apply(mut self, p: &Props, opacity: f32) -> State {
-        self.fill = p.fill.unwrap_or(self.fill);
-        self.stroke = p.stroke.unwrap_or(self.stroke);
-        self.fill_rule = p.fill_rule.unwrap_or(self.fill_rule);
-        self.fill_opacity = p.fill_opacity.unwrap_or(self.fill_opacity);
-        self.stroke_opacity = p.stroke_opacity.unwrap_or(self.stroke_opacity);
-        self.line.width = p.stroke_width.unwrap_or(self.line.width);
-        self.line.cap = p.cap.unwrap_or(self.line.cap);
-        self.line.join = p.join.unwrap_or(self.line.join);
-        self.line.miter_limit = p.miter_limit.unwrap_or(self.line.miter_limit);
-        self.opacity *= opacity;
-        self
-    }
 }
 
 fn number(v: &str) -> Option<f32> {
@@ -115,26 +54,6 @@ fn length(v: &str, basis: f32) -> Option<f32> {
         Some(p) => number(p).map(|p| p / 100.0 * basis),
         None => number(v),
     }
-}
-
-fn opacity(v: &str) -> Option<f32> {
-    let v = v.trim();
-    let n = match v.strip_suffix('%') {
-        Some(p) => number(p)? / 100.0,
-        None => number(v)?,
-    };
-    Some(n.clamp(0.0, 1.0))
-}
-
-fn paint(v: &str) -> Option<PaintValue> {
-    let v = v.trim();
-    if v == "none" {
-        return Some(None);
-    }
-    let toks = tokenize(v);
-    let mut input = Input::new(&toks);
-    let c = input.color()?;
-    input.at_end().then_some(Some(c))
 }
 
 /// `preserveAspectRatio`.
@@ -191,41 +110,6 @@ fn parse(tag: &str, attrs: &[(&str, &str)], hash: u64, basis: [f32; 2]) -> Parse
     let len = |name: &str, b: f32| get(name).and_then(|v| length(v, b));
     let x = |name: &str| len(name, basis[0]).unwrap_or(0.0);
     let y = |name: &str| len(name, basis[1]).unwrap_or(0.0);
-    let mut p = Props::default();
-    for &(name, v) in attrs {
-        match name {
-            "fill" => p.fill = paint(v),
-            "stroke" => p.stroke = paint(v),
-            "fill-rule" => {
-                p.fill_rule = match v.trim() {
-                    "nonzero" => Some(FillRule::NonZero),
-                    "evenodd" => Some(FillRule::EvenOdd),
-                    _ => None,
-                }
-            }
-            "fill-opacity" => p.fill_opacity = opacity(v),
-            "stroke-opacity" => p.stroke_opacity = opacity(v),
-            "stroke-width" => p.stroke_width = length(v, diag).filter(|w| *w >= 0.0),
-            "stroke-linecap" => {
-                p.cap = match v.trim() {
-                    "butt" => Some(LineCap::Butt),
-                    "round" => Some(LineCap::Round),
-                    "square" => Some(LineCap::Square),
-                    _ => None,
-                }
-            }
-            "stroke-linejoin" => {
-                p.join = match v.trim() {
-                    "miter" => Some(LineJoin::Miter),
-                    "round" => Some(LineJoin::Round),
-                    "bevel" => Some(LineJoin::Bevel),
-                    _ => None,
-                }
-            }
-            "stroke-miterlimit" => p.miter_limit = number(v).filter(|m| *m >= 1.0),
-            _ => {}
-        }
-    }
     let path = (role == Role::Shape).then(|| {
         let mut b = PathBuilder::new();
         match tag {
@@ -277,8 +161,6 @@ fn parse(tag: &str, attrs: &[(&str, &str)], hash: u64, basis: [f32; 2]) -> Parse
         hash,
         role,
         path,
-        props: p,
-        opacity: get("opacity").and_then(opacity).unwrap_or(1.0),
         transform: get("transform").and_then(vector::parse_transform),
         view_box,
         fit: get("preserveaspectratio")
@@ -307,7 +189,8 @@ impl Builder<'_> {
         let (view_box, fit) = (root.view_box, root.fit);
         let basis = view_box.map_or([content.w, content.h], |v| [v[2], v[3]]);
         let t = viewport_transform(content, view_box, fit);
-        self.svg_element(b.node, t, State::initial(), basis);
+        // The svg's own opacity is its box's layer.
+        self.svg_element(b.node, t, 1.0, basis, true);
     }
 
     /// The parsed attributes of `node`, from the cache when they haven't changed.
@@ -338,7 +221,9 @@ impl Builder<'_> {
         Some(p)
     }
 
-    fn svg_element(&mut self, node: NodeId, outer: Transform, state: State, basis: [f32; 2]) {
+    /// Draws `node` and what's in it. `opacity` is the product of the group opacities above it (applied to each
+    /// shape's color: an approximation of group opacity).
+    fn svg_element(&mut self, node: NodeId, outer: Transform, opacity: f32, basis: [f32; 2], root: bool) {
         let Some(style) = self.styles.get(node) else { return };
         if style.display == Display::None {
             return;
@@ -348,14 +233,14 @@ impl Builder<'_> {
             Some(m) => vector::concat(&outer, m),
             None => outer,
         };
-        let state = state.apply(&p.props, p.opacity);
+        let opacity = if root { opacity } else { opacity * style.opacity };
         match p.role {
             Role::Other => {}
             Role::Group => {
                 let tree = self.tree;
                 for child in tree.children(node) {
                     if tree.element(child).is_some() {
-                        self.svg_element(child, t, state, basis);
+                        self.svg_element(child, t, opacity, basis, false);
                     }
                 }
             }
@@ -366,32 +251,54 @@ impl Builder<'_> {
                 if style.visibility != Visibility::Visible {
                     return;
                 }
-                let current = style.color;
+                let (current, svg) = (style.color, &style.svg);
                 let color = |paint: ColorValue, alpha: f32| {
                     let mut c = paint.resolve(current);
-                    c.a *= alpha * state.opacity;
+                    c.a *= alpha * opacity;
                     c
                 };
-                if let Some(fill) = state.fill {
-                    let c = color(fill, state.fill_opacity);
+                if let Some(fill) = svg.fill {
+                    let c = color(fill, svg.fill_opacity);
                     if !c.is_transparent() {
+                        let rule = match svg.fill_rule {
+                            computed::FillRule::NonZero => FillRule::NonZero,
+                            computed::FillRule::EvenOdd => FillRule::EvenOdd,
+                        };
                         self.cmds.push(Cmd::Path {
                             path: path.clone(),
                             transform: t,
-                            style: PathStyle::Fill(state.fill_rule),
+                            style: PathStyle::Fill(rule),
                             color: c,
                         });
                     }
                 }
-                if let Some(stroke) = state.stroke
-                    && state.line.width > 0.0
+                let width = match svg.stroke_width {
+                    Length::Percent(p) => p / 100.0 * basis[0].hypot(basis[1]) / std::f32::consts::SQRT_2,
+                    l => l.to_px(&self.ctx(style)).unwrap_or(0.0),
+                };
+                if let Some(stroke) = svg.stroke
+                    && width > 0.0
                 {
-                    let c = color(stroke, state.stroke_opacity);
+                    let c = color(stroke, svg.stroke_opacity);
                     if !c.is_transparent() {
+                        let line = Stroke {
+                            width,
+                            cap: match svg.stroke_linecap {
+                                computed::LineCap::Butt => LineCap::Butt,
+                                computed::LineCap::Round => LineCap::Round,
+                                computed::LineCap::Square => LineCap::Square,
+                            },
+                            join: match svg.stroke_linejoin {
+                                computed::LineJoin::Miter => LineJoin::Miter,
+                                computed::LineJoin::Round => LineJoin::Round,
+                                computed::LineJoin::Bevel => LineJoin::Bevel,
+                            },
+                            miter_limit: svg.stroke_miterlimit,
+                        };
                         self.cmds.push(Cmd::Path {
                             path,
                             transform: t,
-                            style: PathStyle::Stroke(state.line),
+                            style: PathStyle::Stroke(line),
                             color: c,
                         });
                     }
@@ -423,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn attributes_parse_into_shapes_and_paints() {
+    fn attributes_parse_into_shapes() {
         let p = parse(
             "rect",
             &[
@@ -437,8 +344,6 @@ mod tests {
             [40.0, 40.0],
         );
         assert_eq!(p.role, Role::Shape);
-        assert_eq!(p.props.fill, Some(Some(ColorValue::CurrentColor)));
-        assert_eq!(p.props.stroke, Some(None));
         assert!(!p.path.unwrap().is_empty());
         let g = parse(
             "g",
@@ -446,8 +351,6 @@ mod tests {
             0,
             [1.0, 1.0],
         );
-        assert_eq!(g.opacity, 0.5);
         assert_eq!(g.transform.unwrap()[4], 3.0);
-        assert_eq!(g.props.fill, None);
     }
 }

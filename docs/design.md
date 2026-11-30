@@ -82,8 +82,9 @@ instead of being repaired into a different tree.
 Attributes: `id`, `class`, `style` (declarations), `src`, `alt`, `value`, `placeholder`, `disabled`, `hidden`,
 `data-*` (for scripts and selectors), and `on<event>` naming a script handler. In an `svg`: `viewBox`,
 `preserveAspectRatio`, `width`, `height`, shape geometry (`d`, `x`, `y`, `rx`, `ry`, `cx`, `cy`, `r`, `x1`–`y2`,
-`points`), `transform`, `opacity`, and the presentation attributes `fill`, `fill-rule`, `fill-opacity`, `stroke`,
-`stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit` and `stroke-opacity`.
+`points`), `transform`, and the presentation attributes `opacity`, `fill`, `fill-rule`, `fill-opacity`, `stroke`,
+`stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit` and `stroke-opacity`. Those are CSS
+properties too (inherited), and an attribute is a declaration below every author rule, as in SVG.
 
 ### Selectors
 
@@ -194,7 +195,7 @@ the outline is filled with the same signed-area rasterizer as glyphs. The mask i
 hash, the transform's linear part and a quarter-pixel offset, and the GPU renderer draws it from the glyph atlas
 as one instance, so a path costs what a glyph does and the CPU and GPU agree to the pixel. Moving a drawing
 reuses its masks; scaling or rotating it rasterizes new ones. `currentColor` is the shape's CSS `color`, so a
-hover rule recolors an icon with a paint-only patch. Each element's parsed attributes are kept, keyed by a hash
+hover rule recolors an icon with a paint-only patch, and so does one that sets `fill` or `stroke`. Each element's parsed attributes are kept, keyed by a hash
 of the attributes, so a repaint doesn't parse again. This is the base Lottie animation builds on.
 
 **Hit testing stays on the CPU,** from the laid-out boxes and a spatial index. When the pointer is over something
@@ -312,8 +313,7 @@ from a browser today:
   atlas, so the two agree; Glyphux MSDF glyphs, for large and transformed text, aren't in yet.
 - **A canvas is a block, 300 by 150 pixels unless styled,** not an inline replaced element, and has no `width`
   and `height` attributes: size it with CSS.
-- **An svg is a block too,** not inline. Its presentation attributes aren't CSS properties yet (`fill` and
-  `stroke` in a style sheet are reported), and a group's `opacity` multiplies into each shape's color instead of
+- **An svg is a block too,** not inline. A group's `opacity` multiplies into each shape's color instead of
   compositing the group, which differs where its shapes overlap. Not yet: gradients and patterns, `text`, `use`
   and `defs`, `clipPath` and masks, markers, dashes, nested viewports (a nested `svg` is a `g`), and a mask
   larger than 2048 pixels on a side, which is cut off.

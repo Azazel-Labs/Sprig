@@ -192,6 +192,16 @@ pub const PROPERTIES: &[PropSpec] = &[
         "auto | default | pointer | text | move | grab | not-allowed | ...",
     ),
     inh("pointer-events", "interaction", "auto | none"),
+    // Svg: also presentation attributes of svg elements.
+    inh("fill", "svg", "none | <color>"),
+    inh("fill-rule", "svg", "nonzero | evenodd"),
+    inh("fill-opacity", "svg", "<number> | <percentage>"),
+    inh("stroke", "svg", "none | <color>"),
+    inh("stroke-width", "svg", "<number> | <length> | <percentage>"),
+    inh("stroke-linecap", "svg", "butt | round | square"),
+    inh("stroke-linejoin", "svg", "miter | round | bevel"),
+    inh("stroke-miterlimit", "svg", "<number>"),
+    inh("stroke-opacity", "svg", "<number> | <percentage>"),
     // Planned.
     later("letter-spacing", "text", "normal | <length>", "M1"),
     later("text-overflow", "text", "clip | ellipsis", "M1"),
@@ -363,6 +373,15 @@ pub enum Decl {
     Visibility(Visibility),
     Cursor(Arc<str>),
     PointerEvents(PointerEvents),
+    Fill(Option<ColorValue>),
+    FillRule(FillRule),
+    FillOpacity(f32),
+    Stroke(Option<ColorValue>),
+    StrokeWidth(Length),
+    StrokeLinecap(LineCap),
+    StrokeLinejoin(LineJoin),
+    StrokeMiterlimit(f32),
+    StrokeOpacity(f32),
     /// `--name: value`.
     Custom(Arc<str>, Arc<str>),
     /// A declaration whose value uses `var()`: parsed once the custom properties are known.
@@ -780,6 +799,63 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             push(out, Decl::Opacity(v.clamp(0.0, 1.0)));
         }
         "color" => push(out, Decl::Color(i.color().ok_or(None)?)),
+        "fill" | "stroke" => {
+            let paint = if i.eat_ident("none") {
+                None
+            } else {
+                Some(i.color().ok_or(None)?)
+            };
+            push(
+                out,
+                if name == "fill" {
+                    Decl::Fill(paint)
+                } else {
+                    Decl::Stroke(paint)
+                },
+            );
+        }
+        "fill-opacity" | "stroke-opacity" => {
+            let v = match i.next() {
+                Some(Tok::Number(v)) => v,
+                Some(Tok::Percentage(p)) => p / 100.0,
+                _ => return Err(None),
+            }
+            .clamp(0.0, 1.0);
+            push(
+                out,
+                if name == "fill-opacity" {
+                    Decl::FillOpacity(v)
+                } else {
+                    Decl::StrokeOpacity(v)
+                },
+            );
+        }
+        "fill-rule" => push(
+            out,
+            Decl::FillRule(kw!("nonzero" => FillRule::NonZero, "evenodd" => FillRule::EvenOdd)),
+        ),
+        // A bare number is user units, as SVG allows.
+        "stroke-width" => match i.peek() {
+            Some(Tok::Number(v)) if v >= 0.0 => {
+                i.next();
+                push(out, Decl::StrokeWidth(Length::Px(v)));
+            }
+            _ => push(out, Decl::StrokeWidth(non_negative(i).ok_or(None)?)),
+        },
+        "stroke-linecap" => push(
+            out,
+            Decl::StrokeLinecap(kw!("butt" => LineCap::Butt, "round" => LineCap::Round, "square" => LineCap::Square)),
+        ),
+        "stroke-linejoin" => push(
+            out,
+            Decl::StrokeLinejoin(
+                kw!("miter" => LineJoin::Miter, "round" => LineJoin::Round, "bevel" => LineJoin::Bevel),
+            ),
+        ),
+        "stroke-miterlimit" => match i.next() {
+            Some(Tok::Number(v)) if v >= 1.0 => push(out, Decl::StrokeMiterlimit(v)),
+            _ => return Err(None),
+        },
         "font-family" => {
             let mut families: Vec<Arc<str>> = Vec::new();
             while !i.at_end() {
@@ -1094,6 +1170,15 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_
         Decl::Visibility(v) => s.visibility = *v,
         Decl::Cursor(v) => s.cursor = v.clone(),
         Decl::PointerEvents(v) => s.pointer_events = *v,
+        Decl::Fill(v) => Arc::make_mut(&mut s.svg).fill = *v,
+        Decl::FillRule(v) => Arc::make_mut(&mut s.svg).fill_rule = *v,
+        Decl::FillOpacity(v) => Arc::make_mut(&mut s.svg).fill_opacity = *v,
+        Decl::Stroke(v) => Arc::make_mut(&mut s.svg).stroke = *v,
+        Decl::StrokeWidth(v) => Arc::make_mut(&mut s.svg).stroke_width = *v,
+        Decl::StrokeLinecap(v) => Arc::make_mut(&mut s.svg).stroke_linecap = *v,
+        Decl::StrokeLinejoin(v) => Arc::make_mut(&mut s.svg).stroke_linejoin = *v,
+        Decl::StrokeMiterlimit(v) => Arc::make_mut(&mut s.svg).stroke_miterlimit = *v,
+        Decl::StrokeOpacity(v) => Arc::make_mut(&mut s.svg).stroke_opacity = *v,
         Decl::Custom(..) | Decl::Pending { .. } => {}
     }
 }
@@ -1145,6 +1230,9 @@ mod tests {
             ("font-style", "italic"),
             ("white-space", "nowrap"),
             ("visibility", "hidden"),
+            ("fill-rule", "evenodd"),
+            ("stroke-linecap", "round"),
+            ("stroke-linejoin", "bevel"),
         ];
         for p in PROPERTIES.iter().filter(|p| p.status == Status::Supported) {
             let value = samples.iter().find(|(n, _)| *n == p.name).map(|(_, v)| *v);

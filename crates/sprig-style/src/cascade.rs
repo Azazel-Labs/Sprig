@@ -245,6 +245,26 @@ pub fn restyle(
     changes
 }
 
+/// Elements of an svg drawing.
+const SVG_ELEMENTS: &[&str] = &[
+    "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+];
+
+/// SVG's presentation attributes Sprig reads: each sets the CSS property of the same name, below every author
+/// rule. One that doesn't parse is ignored, as in SVG.
+const PRESENTATION: &[&str] = &[
+    "fill",
+    "fill-rule",
+    "fill-opacity",
+    "stroke",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "opacity",
+];
+
 /// Matches and cascades one element at a time.
 struct Cascader<'a> {
     tree: &'a Tree,
@@ -254,6 +274,10 @@ struct Cascader<'a> {
     viewport: (f32, f32),
     ma: MatchAtoms,
     style_attr: Atom,
+    /// Svg elements, whose presentation attributes are declarations (see [`PRESENTATION`]).
+    svg_tags: Vec<Atom>,
+    /// The presentation attributes in this document, with their property names.
+    presentation: Vec<(Atom, &'static str)>,
     document: Arc<ComputedStyle>,
     candidates: Vec<Entry>,
     /// Matched rules as (sheet, rule), in cascade order.
@@ -281,6 +305,12 @@ impl<'a> Cascader<'a> {
             viewport,
             ma: MatchAtoms::new(atoms),
             style_attr: atoms.intern("style"),
+            svg_tags: if atoms.get("svg").is_some() {
+                SVG_ELEMENTS.iter().filter_map(|n| atoms.get(n)).collect()
+            } else {
+                Vec::new()
+            },
+            presentation: PRESENTATION.iter().filter_map(|&n| Some((atoms.get(n)?, n))).collect(),
             document: Arc::new(ComputedStyle::initial()),
             candidates: Vec::new(),
             matched: Vec::new(),
@@ -429,6 +459,18 @@ impl<'a> Cascader<'a> {
                 .chain(inline_decls.iter().map(|d| (source, d, false)))
         };
         let mut style = ComputedStyle::inherit(parent_style);
+        // An svg element's presentation attributes come before every author rule, as if they were the first.
+        if !self.svg_tags.is_empty() && self.svg_tags.contains(&element.tag) {
+            for a in &element.attrs {
+                if let Some(&(_, name)) = self.presentation.iter().find(|(n, _)| *n == a.name)
+                    && let Ok(decls) = props::parse(name, &tokenize(&a.value))
+                {
+                    for d in &decls {
+                        props::apply(&mut style, d, parent_style, styles.root_font_size, self.viewport);
+                    }
+                }
+            }
+        }
         let mut work = Work {
             vars: &mut self.vars,
             resolved: &mut self.resolved,

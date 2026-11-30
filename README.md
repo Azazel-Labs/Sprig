@@ -66,7 +66,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   (solid, dashed), radii per corner, outer and inset `box-shadow`, `opacity`, `visibility`.
 - **Vector drawing:** inline `<svg>` with `path` (all of SVG's path data, arcs included), `rect`, `circle`,
   `ellipse`, `line`, `polyline`, `polygon` and `g`; `viewBox` and `preserveAspectRatio`; fills (nonzero and
-  even-odd), strokes with every join and cap, `transform`, opacities and `currentColor`. The CPU and GPU draw
+  even-odd), strokes with every join and cap, `transform`, opacities and `currentColor`; `fill`, `stroke` and the
+  rest are CSS properties too, so `.icon:hover path { stroke: red }` works. The CPU and GPU draw
   the same pixels, and a path costs the GPU what a glyph does.
 - **Text:** `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`.
   Inter (variable weight, upright and italic) is built in, so a page renders the same on every machine.
