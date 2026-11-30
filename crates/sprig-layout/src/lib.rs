@@ -22,7 +22,7 @@ use sprig_style::computed::{
     Overflow, Position, TextAlign, WhiteSpace,
 };
 use sprig_style::values::{Breadth, GridLine, Length, LengthAuto, LengthCtx, Repeat, Size, Track, TrackSize};
-use sprig_text::{FontId, Paragraph, ParagraphParams, TextEngine, TextRun};
+use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextEngine, TextRun};
 use taffy::{AvailableSpace, CheapCloneStr, TaffyTree};
 
 /// A rectangle in page pixels.
@@ -118,8 +118,18 @@ pub struct TextLayout {
     pub rect: Rect,
     /// Its text and styles, shared with the layout that keeps them between passes.
     pub content: Arc<InlineText>,
-    /// Shared with the text engine's cache.
+    /// Shared with the text engine's cache, so its lines may not be aligned yet: see [`TextLayout::shift`].
     pub paragraph: Arc<Paragraph>,
+    /// The alignment still to apply to the paragraph's lines, and the width to align them in.
+    pub align: sprig_text::TextAlign,
+    pub align_width: f32,
+}
+
+impl TextLayout {
+    /// How far to move a line's glyphs (from the paragraph) right to align them.
+    pub fn shift(&self, line: &Line) -> f32 {
+        line.shift(self.align_width, self.align)
+    }
 }
 
 /// The text of a run of inline content and how it's styled.
@@ -611,10 +621,11 @@ impl Walk<'_> {
     /// Lays out leaf `i`'s text in `rect` and records it; with `fit`, the rect is as tall as the lines.
     fn text(&mut self, i: usize, mut rect: Rect, fit: bool) -> usize {
         let leaf = &self.leaves[i];
-        let params = leaf.params(Some(rect.w + 1e-3), leaf.align);
-        let paragraph = self
+        let align_width = rect.w + 1e-3;
+        let params = leaf.params(Some(align_width), leaf.align);
+        let (paragraph, align) = self
             .engine
-            .layout_shared(&leaf.content.text, &leaf.content.runs, &params);
+            .layout_unaligned(&leaf.content.text, &leaf.content.runs, &params);
         if fit {
             rect.h = paragraph.height;
             self.bottom = self.bottom.max(rect.bottom());
@@ -624,6 +635,8 @@ impl Walk<'_> {
             rect,
             content: leaf.content.clone(),
             paragraph,
+            align,
+            align_width,
         });
         self.out.texts.len() - 1
     }

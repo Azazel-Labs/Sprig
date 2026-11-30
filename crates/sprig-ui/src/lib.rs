@@ -767,7 +767,11 @@ fn layout_moves(old: &LayoutResult, new: &LayoutResult, nodes: &mut Vec<NodeId>,
                 return false;
             }
         }
-        if !same_content || a.rect != b.rect || !Arc::ptr_eq(&a.paragraph, &b.paragraph) {
+        if !same_content
+            || a.rect != b.rect
+            || !Arc::ptr_eq(&a.paragraph, &b.paragraph)
+            || (a.align, a.align_width) != (b.align, b.align_width)
+        {
             texts.push(i);
             moved += 1;
         }

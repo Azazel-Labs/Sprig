@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1 — Aligned text without a copy
+
+- **Centered and right-aligned text is aligned as it's painted**, not by copying its paragraph out of the shaping
+  cache: `TextLayout` carries the alignment still to apply and its width (`TextLayout::shift`), and the new
+  `TextEngine::layout_unaligned` returns the cached paragraph as it is. Pixels are the same as before.
+- On the benchmark, 1,000 right-aligned live numbers allocate 11k times a frame instead of 14k.
+
 ## 0.5.0 — Your engine draws between Sprig's UI
 
 - **`<canvas>` is where the host draws.** A canvas paints a new `Cmd::Host` at its content box, in paint order, and

@@ -933,12 +933,7 @@ impl Renderer {
         }
     }
 
-    fn draw(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        mut host: Option<&mut HostFn<'_>>,
-    ) {
+    fn draw(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, mut host: Option<&mut HostFn<'_>>) {
         let Some(bind0) = &self.bind0 else { return };
         // Children have higher indices than their parents, so drawing from the last pass to the first
         // finishes every layer before the pass that composites it.

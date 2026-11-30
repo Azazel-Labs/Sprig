@@ -140,6 +140,20 @@ pub struct Line {
     pub height: f32,
 }
 
+impl Line {
+    /// How far aligning the line in `width` moves its glyphs: what [`TextEngine::layout_unaligned`] leaves to
+    /// add to their x.
+    pub fn shift(&self, width: f32, align: TextAlign) -> f32 {
+        // The same sums the line breaker makes, so the glyphs land on the same pixels.
+        let x = match align {
+            TextAlign::Start => return 0.0,
+            TextAlign::End => width - self.width,
+            TextAlign::Center => 0.5 * (width - self.width),
+        };
+        x - self.x
+    }
+}
+
 /// Laid out text, its lines aligned in the width it was laid out in (or the widest line's).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Paragraph {
@@ -358,6 +372,24 @@ impl TextEngine {
             Some(p) if params.align == TextAlign::Start => p.clone(),
             Some(p) => Arc::new(realign(p, params.width, params.align)),
             None => Arc::new(self.layout_uncached(text, runs, params).0),
+        }
+    }
+
+    /// [`TextEngine::layout_shared`] without aligning the lines, which costs a copy of the paragraph: returns
+    /// the paragraph and the alignment still to apply to its lines, in `params.width` (or the widest line's),
+    /// with [`Line::shift`]. Start-aligned text, and text with right-to-left lines, comes back aligned.
+    pub fn layout_unaligned(
+        &mut self,
+        text: &str,
+        runs: &[TextRun],
+        params: &ParagraphParams,
+    ) -> (Arc<Paragraph>, TextAlign) {
+        if runs.is_empty() {
+            return (Arc::default(), TextAlign::Start);
+        }
+        match self.cached(text, runs, params) {
+            Some(p) => (p.clone(), params.align),
+            None => (Arc::new(self.layout_uncached(text, runs, params).0), TextAlign::Start),
         }
     }
 
@@ -619,13 +651,7 @@ fn realign(p: &Paragraph, width: Option<f32>, align: TextAlign) -> Paragraph {
     let mut out = p.clone();
     if align != TextAlign::Start {
         for line in &mut out.lines {
-            // The same sums the line breaker makes, so the glyphs land on the same pixels.
-            let x = match align {
-                TextAlign::Start => 0.0,
-                TextAlign::End => width - line.width,
-                TextAlign::Center => 0.5 * (width - line.width),
-            };
-            let shift = x - line.x;
+            let shift = line.shift(width, align);
             for g in &mut out.glyphs[line.glyphs.clone()] {
                 g.x += shift;
             }

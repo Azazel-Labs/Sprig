@@ -676,12 +676,14 @@ impl Builder<'_> {
             let padding = [0, 1, 2, 3].map(|i| style.padding[i].resolve(0.0, &ctx));
             let border = [0, 1, 2, 3].map(|i| style.border_px(i, &ctx));
             for line in &p.lines {
+                let shift = t.shift(line);
                 let mut x0 = f32::INFINITY;
                 let mut x1 = f32::NEG_INFINITY;
                 for g in &p.glyphs[line.glyphs.clone()] {
                     if span.range.contains(&g.cluster) {
-                        x0 = x0.min(g.x);
-                        x1 = x1.max(g.x + g.advance);
+                        let x = g.x + shift;
+                        x0 = x0.min(x);
+                        x1 = x1.max(x + g.advance);
                     }
                 }
                 if x0 >= x1 {
@@ -705,7 +707,9 @@ impl Builder<'_> {
             }
         }
 
-        // Glyph runs: consecutive glyphs of one font, size and style.
+        // Glyph runs: consecutive glyphs of one font, size and style, each moved by its line's alignment.
+        let mut line = 0;
+        let mut shift = p.lines.first().map_or(0.0, |l| t.shift(l));
         let mut i = 0;
         while i < p.glyphs.len() {
             let first = p.glyphs[i];
@@ -734,10 +738,17 @@ impl Builder<'_> {
                     },
                     glyphs: p.glyphs[i..j]
                         .iter()
-                        .map(|g| GlyphPos {
-                            glyph: g.glyph,
-                            x: ox + g.x,
-                            y: oy + g.y,
+                        .enumerate()
+                        .map(|(k, g)| {
+                            while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
+                                line += 1;
+                                shift = t.shift(&p.lines[line]);
+                            }
+                            GlyphPos {
+                                glyph: g.glyph,
+                                x: ox + (g.x + shift),
+                                y: oy + g.y,
+                            }
                         })
                         .collect(),
                 });
