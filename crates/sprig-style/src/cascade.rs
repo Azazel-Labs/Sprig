@@ -262,6 +262,8 @@ const PRESENTATION: &[&str] = &[
     "stroke-linejoin",
     "stroke-miterlimit",
     "stroke-opacity",
+    "stroke-dasharray",
+    "stroke-dashoffset",
     "opacity",
 ];
 

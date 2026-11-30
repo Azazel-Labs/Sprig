@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1 — Dashed strokes
+
+- **`stroke-dasharray` and `stroke-dashoffset`**, as CSS properties and presentation attributes: lengths with
+  commas or spaces, odd counts repeated, a negative offset counting back. The pattern starts again on each
+  subpath, a closed one's last dash joins its first, and a zero-length dash with round or square caps is a dot.
+  Up to eight lengths (four written, doubled) are kept.
+- `sprig_paint::vector::Dash` and `dash()` cut flattened polylines into dashes; `Stroke` has a `dash`.
+
 ## 0.7.0 — Transforms
 
 - **`transform`** with `translate`, `scale`, `rotate`, `skew`, their X and Y forms and `matrix()`, and

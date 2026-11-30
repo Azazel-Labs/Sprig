@@ -589,6 +589,8 @@ pub struct Stroke {
     pub cap: LineCap,
     pub join: LineJoin,
     pub miter_limit: f32,
+    /// `None` for a solid stroke.
+    pub dash: Option<Dash>,
 }
 
 impl Default for Stroke {
@@ -598,8 +600,140 @@ impl Default for Stroke {
             cap: LineCap::Butt,
             join: LineJoin::Miter,
             miter_limit: 4.0,
+            dash: None,
         }
     }
+}
+
+/// Longest dash pattern kept: SVG's odd-length patterns are doubled, so this is four values written.
+pub const MAX_DASHES: usize = 8;
+
+/// A dash pattern: dash and gap lengths in turn, in the path's units, repeated along each subpath from `offset`
+/// into the pattern.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dash {
+    array: [f32; MAX_DASHES],
+    len: u8,
+    pub offset: f32,
+}
+
+impl Dash {
+    /// A pattern as SVG reads `stroke-dasharray`: an odd count repeats once more, and `None` (a solid stroke) for
+    /// no lengths, a negative one, or all zeros. Past [`MAX_DASHES`] lengths, the rest are dropped (an even count
+    /// kept).
+    pub fn new(lengths: &[f32], offset: f32) -> Option<Dash> {
+        if lengths.is_empty() || lengths.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return None;
+        }
+        if lengths.iter().sum::<f32>() <= 0.0 || !offset.is_finite() {
+            return None;
+        }
+        let mut array = [0.0; MAX_DASHES];
+        let mut len = 0;
+        let doubled = if lengths.len() % 2 == 1 { 2 } else { 1 };
+        for &v in lengths.iter().cycle().take(lengths.len() * doubled).take(MAX_DASHES) {
+            array[len] = v;
+            len += 1;
+        }
+        len -= len % 2;
+        Some(Dash {
+            array,
+            len: len as u8,
+            offset,
+        })
+    }
+
+    pub fn lengths(&self) -> &[f32] {
+        &self.array[..self.len as usize]
+    }
+}
+
+/// Cuts `polylines` into their dashes: open polylines, a single point for a dash of zero length (which round and
+/// square caps draw as a dot). The pattern starts again on each subpath; a closed one whose first and last dash
+/// meet at its start joins them.
+pub fn dash(polylines: &[(Vec<Point>, bool)], d: &Dash, out: &mut Vec<(Vec<Point>, bool)>) {
+    let lengths = d.lengths();
+    let period: f32 = lengths.iter().sum();
+    // A pattern so fine it would make more dashes than pixels: drawn solid.
+    let total: f32 = polylines
+        .iter()
+        .map(|(l, closed)| {
+            let open: f32 = l.windows(2).map(|w| dist(w[0], w[1])).sum();
+            let back = match (closed, l.first(), l.last()) {
+                (true, Some(&a), Some(&b)) => dist(a, b),
+                _ => 0.0,
+            };
+            open + back
+        })
+        .sum();
+    if total / period > 100_000.0 {
+        out.extend(polylines.iter().cloned());
+        return;
+    }
+    for (line, closed) in polylines {
+        if line.is_empty() {
+            continue;
+        }
+        let first_out = out.len();
+        // Where the start falls in the pattern.
+        let mut k = 0;
+        let mut left = d.offset.rem_euclid(period);
+        // Past whole dashes and gaps; one of zero length right at the start still counts (a dot).
+        while left > lengths[k] || (left == lengths[k] && left > 0.0) {
+            left -= lengths[k];
+            k = (k + 1) % lengths.len();
+        }
+        let mut remain = lengths[k] - left;
+        let starts_on = k % 2 == 0;
+        let mut cur: Vec<Point> = Vec::new();
+        if starts_on {
+            cur.push(line[0]);
+        }
+        let n = line.len();
+        let segs = if *closed { n } else { n - 1 };
+        for i in 0..segs {
+            let (a, b) = (line[i], line[(i + 1) % n]);
+            let l = dist(a, b);
+            let mut t = 0.0;
+            // Each end of a dash or a gap inside this segment. The pattern's total is positive, so this ends.
+            while l - t >= remain {
+                t += remain;
+                let p = if l > 0.0 { lerp(a, b, t / l) } else { a };
+                cur.push(p);
+                if k % 2 == 0 {
+                    out.push((std::mem::take(&mut cur), false));
+                }
+                k = (k + 1) % lengths.len();
+                remain = lengths[k];
+            }
+            remain -= l - t;
+            if k % 2 == 0 {
+                cur.push(b);
+            }
+        }
+        if k % 2 == 0 && !cur.is_empty() {
+            if *closed && starts_on && out.len() == first_out {
+                // Never off: the whole subpath, still closed.
+                out.push((line.clone(), true));
+            } else if *closed && starts_on {
+                // The last dash runs into the first, through the start.
+                let first = &mut out[first_out].0;
+                cur.pop();
+                cur.extend(first.iter().copied());
+                *first = cur;
+            } else {
+                out.push((cur, false));
+            }
+        }
+    }
+}
+
+fn dist(a: Point, b: Point) -> f32 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+fn lerp(a: Point, b: Point, t: f32) -> Point {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
 
 /// Whether a path is filled or stroked.
@@ -624,6 +758,12 @@ impl PathStyle {
                 h.u32(s.cap as u32);
                 h.u32(s.join as u32);
                 h.f32(s.miter_limit);
+                if let Some(d) = s.dash {
+                    for &v in d.lengths() {
+                        h.f32(v);
+                    }
+                    h.f32(d.offset);
+                }
             }
         }
         h.0
@@ -986,5 +1126,59 @@ mod tests {
         // Every row inside is fully covered up to the cut.
         let row = &m.cov[5 * m.w..6 * m.w];
         assert!(row[1..].iter().all(|&c| close(c, 1.0)), "{:?}", &row[..4]);
+    }
+
+    fn spans(out: &[(Vec<Point>, bool)]) -> Vec<(f32, f32)> {
+        out.iter().map(|(l, _)| (l[0][0], l[l.len() - 1][0])).collect()
+    }
+
+    #[test]
+    fn dash_patterns_read_as_svg_does() {
+        assert_eq!(Dash::new(&[2.0], 0.0).unwrap().lengths(), [2.0, 2.0]);
+        assert_eq!(
+            Dash::new(&[1.0, 2.0, 3.0], 0.0).unwrap().lengths(),
+            [1.0, 2.0, 3.0, 1.0, 2.0, 3.0]
+        );
+        assert_eq!(Dash::new(&[0.0, 0.0], 0.0), None);
+        assert_eq!(Dash::new(&[1.0, -1.0], 0.0), None);
+        assert_eq!(Dash::new(&[], 0.0), None);
+        assert_eq!(Dash::new(&[1.0; 11], 0.0).unwrap().lengths().len(), MAX_DASHES);
+    }
+
+    #[test]
+    fn dashes_cut_lines_from_their_offset() {
+        let line = vec![(vec![[0.0, 0.0], [4.0, 0.0], [10.0, 0.0]], false)];
+        let mut out = Vec::new();
+        dash(&line, &Dash::new(&[2.0, 1.0], 0.0).unwrap(), &mut out);
+        assert_eq!(spans(&out), [(0.0, 2.0), (3.0, 5.0), (6.0, 8.0), (9.0, 10.0)]);
+        // The dash across the corner keeps it.
+        assert_eq!(out[1].0, [[3.0, 0.0], [4.0, 0.0], [5.0, 0.0]]);
+        out.clear();
+        dash(&line, &Dash::new(&[2.0, 1.0], 1.0).unwrap(), &mut out);
+        assert_eq!(spans(&out), [(0.0, 1.0), (2.0, 4.0), (5.0, 7.0), (8.0, 10.0)]);
+        // A negative offset counts back into the pattern.
+        out.clear();
+        dash(&line, &Dash::new(&[2.0, 1.0], -1.0).unwrap(), &mut out);
+        assert_eq!(spans(&out)[0], (1.0, 3.0));
+        // A dash of zero length is a dot.
+        out.clear();
+        dash(&line, &Dash::new(&[0.0, 5.0], 0.0).unwrap(), &mut out);
+        assert_eq!(out.len(), 3);
+        assert!(out.iter().all(|(l, _)| l.iter().all(|p| *p == l[0])));
+    }
+
+    #[test]
+    fn closed_dashes_meet_at_the_start() {
+        let square = vec![(vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]], true)];
+        let mut out = Vec::new();
+        dash(&square, &Dash::new(&[3.0, 1.0], 2.0).unwrap(), &mut out);
+        assert_eq!(out.len(), 4, "{out:?}");
+        // The last dash, up the left side, runs on through the start to (1, 0).
+        assert_eq!(out[0].0.first(), Some(&[0.0, 2.0]));
+        assert_eq!(out[0].0.last(), Some(&[1.0, 0.0]));
+        // Always on: still a closed ring.
+        out.clear();
+        dash(&square, &Dash::new(&[100.0, 1.0], 0.0).unwrap(), &mut out);
+        assert_eq!(out, square);
     }
 }

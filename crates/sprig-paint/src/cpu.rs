@@ -921,6 +921,11 @@ pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) ->
         }
         PathStyle::Stroke(s) => {
             flatten(path, &t, &vector::IDENTITY, &mut polylines);
+            if let Some(d) = &s.dash {
+                let mut dashes = Vec::new();
+                vector::dash(&polylines, d, &mut dashes);
+                polylines = dashes;
+            }
             stroke(&polylines, s, max_scale(&t), &mut polys);
             // Turned the same way, so where the pieces overlap they add instead of cancelling.
             for p in &mut polys {

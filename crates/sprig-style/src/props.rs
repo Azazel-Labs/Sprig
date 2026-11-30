@@ -211,6 +211,12 @@ pub const PROPERTIES: &[PropSpec] = &[
     inh("stroke-linecap", "svg", "butt | round | square"),
     inh("stroke-linejoin", "svg", "miter | round | bevel"),
     inh("stroke-miterlimit", "svg", "<number>"),
+    inh(
+        "stroke-dasharray",
+        "svg",
+        "none | [<length> | <percentage> | <number>]#",
+    ),
+    inh("stroke-dashoffset", "svg", "<length> | <percentage> | <number>"),
     inh("stroke-opacity", "svg", "<number> | <percentage>"),
     // Planned.
     later("letter-spacing", "text", "normal | <length>", "M1"),
@@ -387,6 +393,8 @@ pub enum Decl {
     StrokeLinecap(LineCap),
     StrokeLinejoin(LineJoin),
     StrokeMiterlimit(f32),
+    StrokeDasharray(Arc<[Length]>),
+    StrokeDashoffset(Length),
     StrokeOpacity(f32),
     /// `--name: value`.
     Custom(Arc<str>, Arc<str>),
@@ -879,6 +887,26 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             }
             _ => push(out, Decl::StrokeWidth(non_negative(i).ok_or(None)?)),
         },
+        "stroke-dasharray" => {
+            if i.eat_ident("none") {
+                push(out, Decl::StrokeDasharray(Arc::from([])));
+            } else {
+                // Commas or spaces between, as SVG allows.
+                let mut v = Vec::new();
+                while !i.at_end() {
+                    let l = user_length(i)
+                        .filter(|l| !matches!(l, Length::Px(p) if *p < 0.0))
+                        .ok_or(None)?;
+                    v.push(l);
+                    i.eat(Tok::Comma);
+                }
+                if v.is_empty() {
+                    return Err(None);
+                }
+                push(out, Decl::StrokeDasharray(v.into()));
+            }
+        }
+        "stroke-dashoffset" => push(out, Decl::StrokeDashoffset(user_length(i).ok_or(None)?)),
         "stroke-linecap" => push(
             out,
             Decl::StrokeLinecap(kw!("butt" => LineCap::Butt, "round" => LineCap::Round, "square" => LineCap::Square)),
@@ -1011,6 +1039,17 @@ fn four<'t, 'a, T: Copy>(
         [a, b, c, d] => [a, b, c, d],
         _ => return Err(None),
     })
+}
+
+/// A length in SVG's user units: a CSS length, or a bare number of pixels.
+fn user_length(i: &mut Input<'_, '_>) -> Option<Length> {
+    match i.peek()? {
+        Tok::Number(v) => {
+            i.next();
+            Some(Length::Px(v))
+        }
+        _ => i.length(),
+    }
 }
 
 fn non_negative(i: &mut Input<'_, '_>) -> Option<Length> {
@@ -1217,6 +1256,8 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_
         Decl::StrokeLinecap(v) => Arc::make_mut(&mut s.svg).stroke_linecap = *v,
         Decl::StrokeLinejoin(v) => Arc::make_mut(&mut s.svg).stroke_linejoin = *v,
         Decl::StrokeMiterlimit(v) => Arc::make_mut(&mut s.svg).stroke_miterlimit = *v,
+        Decl::StrokeDasharray(v) => Arc::make_mut(&mut s.svg).stroke_dasharray = v.clone(),
+        Decl::StrokeDashoffset(v) => Arc::make_mut(&mut s.svg).stroke_dashoffset = *v,
         Decl::StrokeOpacity(v) => Arc::make_mut(&mut s.svg).stroke_opacity = *v,
         Decl::Custom(..) | Decl::Pending { .. } => {}
     }
@@ -1321,6 +1362,25 @@ mod tests {
             [Decl::BorderRadius(0, Length::Px(4.0))]
         );
         assert_eq!(parse_str("border-left-color", "red").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn dash_arrays_take_commas_or_spaces() {
+        let px = Length::Px;
+        assert_eq!(
+            parse_str("stroke-dasharray", "4, 2 1em").unwrap(),
+            [Decl::StrokeDasharray(Arc::from([px(4.0), px(2.0), Length::Em(1.0)]))]
+        );
+        assert_eq!(
+            parse_str("stroke-dasharray", "none").unwrap(),
+            [Decl::StrokeDasharray(Arc::from([]))]
+        );
+        assert!(parse_str("stroke-dasharray", "-1 2").is_err());
+        assert!(parse_str("stroke-dasharray", "1 red").is_err());
+        assert_eq!(
+            parse_str("stroke-dashoffset", "-3").unwrap(),
+            [Decl::StrokeDashoffset(px(-3.0))]
+        );
     }
 
     #[test]

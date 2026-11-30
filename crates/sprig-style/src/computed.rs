@@ -170,6 +170,9 @@ pub struct SvgPaint {
     pub stroke_linejoin: LineJoin,
     pub stroke_miterlimit: f32,
     pub stroke_opacity: f32,
+    /// Dash and gap lengths, in user units; empty is `none`.
+    pub stroke_dasharray: Arc<[Length]>,
+    pub stroke_dashoffset: Length,
 }
 
 impl SvgPaint {
@@ -184,6 +187,8 @@ impl SvgPaint {
             stroke_linejoin: LineJoin::Miter,
             stroke_miterlimit: 4.0,
             stroke_opacity: 1.0,
+            stroke_dasharray: Arc::from([]),
+            stroke_dashoffset: Length::ZERO,
         }
     }
 }

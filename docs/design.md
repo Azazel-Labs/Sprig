@@ -190,7 +190,7 @@ and 300 by 150 with none of those. Its shapes paint in its content box, after it
 (the UA sheet gives it `overflow: hidden`, as browsers do), through the viewBox fitted by `preserveAspectRatio`.
 Each fill or stroke is one `Path` command: a path in its own units, a transform to the page, a fill rule or a
 stroke, and a color. Curves are flattened to a tenth of a device pixel, strokes are outlined (miter, round and
-bevel joins; butt, round and square caps) before the transform so a stretched stroke stretches as SVG's does, and
+bevel joins; butt, round and square caps; dashes, restarting on each subpath, up to eight lengths) before the transform so a stretched stroke stretches as SVG's does, and
 the outline is filled with the same signed-area rasterizer as glyphs. The mask is cached by the path's content
 hash, the transform's linear part and a quarter-pixel offset, and the GPU renderer draws it from the glyph atlas
 as one instance, so a path costs what a glyph does and the CPU and GPU agree to the pixel. Moving a drawing
@@ -330,6 +330,6 @@ from a browser today:
   Changing a transform with a clip, layer or canvas inside it uploads everything again.
 - **An svg is a block too,** not inline. A group's `opacity` multiplies into each shape's color instead of
   compositing the group, which differs where its shapes overlap. Not yet: gradients and patterns, `text`, `use`
-  and `defs`, `clipPath` and masks, markers, dashes, nested viewports (a nested `svg` is a `g`), and a mask
+  and `defs`, `clipPath` and masks, markers, nested viewports (a nested `svg` is a `g`), and a mask
   larger than 2048 pixels on a side, which is cut off.
 - **`sprig view` scrolls the whole page** with the mouse wheel; scroll containers come in M3.

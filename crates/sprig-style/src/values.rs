@@ -130,7 +130,7 @@ pub fn transform_list<'t, 'a>(i: &mut Input<'t, 'a>) -> Option<Vec<TransformFn>>
     }
     let mut out = Vec::new();
     while let Some(Tok::Function(name)) = i.peek() {
-        i.next_tok();
+        i.next();
         let mut a = i.args()?;
         let mut args = Vec::new();
         while !a.at_end() {
@@ -147,7 +147,7 @@ pub fn transform_list<'t, 'a>(i: &mut Input<'t, 'a>) -> Option<Vec<TransformFn>>
         let scale = |i: &Input<'t, 'a>| {
             whole(i.clone(), |i| match i.peek()? {
                 Tok::Percentage(p) => {
-                    i.next_tok();
+                    i.next();
                     Some(p / 100.0)
                 }
                 _ => i.number(),
@@ -313,13 +313,6 @@ impl<'t, 'a> Input<'t, 'a> {
     pub fn peek(&mut self) -> Option<Tok<'a>> {
         self.skip_ws();
         self.toks.get(self.pos).map(|t| t.tok)
-    }
-
-    /// Consumes the next token.
-    pub fn next_tok(&mut self) -> Option<Tok<'a>> {
-        let t = self.peek()?;
-        self.pos += 1;
-        Some(t)
     }
 
     pub fn at_end(&mut self) -> bool {

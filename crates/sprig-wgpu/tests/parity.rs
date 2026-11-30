@@ -317,6 +317,13 @@ svg { margin: 4px; background: white }
   <circle cx="5" cy="5" r="5" fill="#c3c"/>
 </svg>
 <svg width="60" height="60" style="overflow: visible"><circle cx="50" cy="50" r="20" fill="#0aa"/></svg>
+<svg width="160" height="60" viewBox="0 0 80 30">
+  <circle cx="15" cy="15" r="11" fill="none" stroke="#c40" stroke-width="3" stroke-dasharray="5 3"/>
+  <path d="M32 5 H75 V25 H32 Z" fill="none" stroke="#048" stroke-width="2" stroke-dasharray="6,2,1,2"
+        stroke-dashoffset="3" stroke-linejoin="round"/>
+  <line x1="36" y1="15" x2="72" y2="15" stroke="#262" stroke-width="3" stroke-linecap="round"
+        style="stroke-dasharray: 0 6"/>
+</svg>
 </body></html>"##;
 
 #[test]

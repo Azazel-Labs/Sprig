@@ -11,7 +11,9 @@ use sprig_layout::{BoxLayout, Rect};
 use sprig_style::computed::{self, ComputedStyle, Display, Visibility};
 use sprig_style::values::{ColorValue, Length};
 
-use crate::vector::{self, FillRule, Fnv, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Stroke, Transform};
+use crate::vector::{
+    self, Dash, FillRule, Fnv, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Stroke, Transform,
+};
 use crate::{Builder, Cmd};
 
 /// What an element of an svg is.
@@ -272,10 +274,13 @@ impl Builder<'_> {
                         });
                     }
                 }
-                let width = match svg.stroke_width {
+                let ctx = self.ctx(style);
+                // A percentage is of the viewport's diagonal over the square root of 2.
+                let user = |l: Length| match l {
                     Length::Percent(p) => p / 100.0 * basis[0].hypot(basis[1]) / std::f32::consts::SQRT_2,
-                    l => l.to_px(&self.ctx(style)).unwrap_or(0.0),
+                    l => l.to_px(&ctx).unwrap_or(0.0),
                 };
+                let width = user(svg.stroke_width);
                 if let Some(stroke) = svg.stroke
                     && width > 0.0
                 {
@@ -294,6 +299,16 @@ impl Builder<'_> {
                                 computed::LineJoin::Bevel => LineJoin::Bevel,
                             },
                             miter_limit: svg.stroke_miterlimit,
+                            dash: if svg.stroke_dasharray.is_empty() {
+                                None
+                            } else {
+                                let mut lengths = [0.0; 2 * vector::MAX_DASHES];
+                                let n = svg.stroke_dasharray.len().min(lengths.len());
+                                for (d, &l) in lengths.iter_mut().zip(svg.stroke_dasharray.iter()) {
+                                    *d = user(l);
+                                }
+                                Dash::new(&lengths[..n], user(svg.stroke_dashoffset))
+                            },
                         };
                         self.cmds.push(Cmd::Path {
                             path,
