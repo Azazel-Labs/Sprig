@@ -990,6 +990,17 @@ pub fn is_early(d: &Decl) -> bool {
     matches!(d, Decl::FontSize(_) | Decl::Custom(..))
 }
 
+/// Whether a declaration's computed value depends on the viewport's size: a font size or line height in `vw` or
+/// `vh` (other lengths stay relative until layout).
+pub fn uses_viewport(d: &Decl) -> bool {
+    let vp = |l: &Length| matches!(l, Length::Vw(_) | Length::Vh(_));
+    match d {
+        Decl::FontSize(FontSizeValue::Length(l)) => vp(l),
+        Decl::LineHeight(LineHeightValue::Length(l)) => vp(l),
+        _ => false,
+    }
+}
+
 /// Applies a declaration to `s`, whose parent's computed style is `parent`.
 pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_size: f32, viewport: (f32, f32)) {
     match d {

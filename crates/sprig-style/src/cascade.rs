@@ -7,7 +7,7 @@ use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
 
 use crate::computed::{ComputedStyle, Display};
 use crate::props::{self, Decl};
-use crate::selector::{MatchAtoms, Selector, matches};
+use crate::selector::{MatchAtoms, Pseudo, Selector, matches};
 use crate::sheet::{Declaration, Origin, StyleSheet, decl_error, parse_inline};
 use crate::token::{Tok, tokenize};
 
@@ -29,6 +29,22 @@ pub struct RuleIndex {
     by_class: HashMap<Atom, Vec<Entry>>,
     by_tag: HashMap<Atom, Vec<Entry>>,
     universal: Vec<Entry>,
+    /// What selectors test in compounds other than their subject (`.dark p` tests `dark` there): a change to
+    /// one of these on an element can change its descendants' styles.
+    ancestor_classes: HashSet<Atom>,
+    ancestor_ids: HashSet<Atom>,
+    ancestor_attrs: HashSet<Atom>,
+    ancestor_states: bool,
+}
+
+/// Something about an element that changed, for [`RuleIndex::affects_descendants`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    Class(Atom),
+    Id(Atom),
+    Attr(Atom),
+    /// Hover, active or focus.
+    State,
 }
 
 impl RuleIndex {
@@ -49,6 +65,17 @@ impl RuleIndex {
                         selector: xi as u32,
                         key: (origin, sel.specificity, order),
                     };
+                    for (compound, _) in sel.parts.iter().skip(1) {
+                        index.ancestor_classes.extend(compound.classes.iter().copied());
+                        index.ancestor_ids.extend(compound.id);
+                        index.ancestor_attrs.extend(compound.attrs.iter().map(|a| a.name));
+                        index.ancestor_states |= compound.pseudos.iter().any(|p| {
+                            matches!(
+                                p,
+                                Pseudo::Hover | Pseudo::Active | Pseudo::Focus | Pseudo::Disabled | Pseudo::Enabled
+                            )
+                        });
+                    }
                     let s = sel.subject();
                     if let Some(id) = s.id {
                         index.by_id.entry(id).or_default().push(e);
@@ -64,6 +91,17 @@ impl RuleIndex {
         }
         index
     }
+
+    /// Whether a change to `feature` on an element can change its descendants' styles through selectors (as
+    /// opposed to through inheritance, which [`restyle`] follows anyway).
+    pub fn affects_descendants(&self, feature: Feature) -> bool {
+        match feature {
+            Feature::Class(c) => self.ancestor_classes.contains(&c),
+            Feature::Id(i) => self.ancestor_ids.contains(&i),
+            Feature::Attr(a) => self.ancestor_attrs.contains(&a),
+            Feature::State => self.ancestor_states,
+        }
+    }
 }
 
 /// The computed styles of a document's elements, indexed by node slot.
@@ -72,6 +110,11 @@ pub struct Styles {
     by_slot: Vec<Option<Arc<ComputedStyle>>>,
     /// The root element's font size, which `rem` is relative to.
     pub root_font_size: f32,
+    /// Whether any computed value depends on the viewport's size (a font size or line height in `vw` or `vh`),
+    /// so a resize must restyle.
+    pub viewport_dependent: bool,
+    /// Diagnostics already reported, so restyling doesn't report them again.
+    seen: HashSet<(SourceId, u32, &'static str)>,
 }
 
 impl Styles {
@@ -82,6 +125,14 @@ impl Styles {
 
     pub fn get_arc(&self, node: NodeId) -> Option<&Arc<ComputedStyle>> {
         self.by_slot.get(node.index())?.as_ref()
+    }
+
+    fn set(&mut self, node: NodeId, style: Option<Arc<ComputedStyle>>) {
+        let i = node.index();
+        if i >= self.by_slot.len() {
+            self.by_slot.resize(i + 1, None);
+        }
+        self.by_slot[i] = style;
     }
 }
 
@@ -97,63 +148,206 @@ pub struct CascadeInput<'a> {
     pub viewport: (f32, f32),
 }
 
+/// An element whose style changed in [`restyle`]: its style before and after (`None` when it isn't rendered).
+#[derive(Clone, Debug)]
+pub struct StyleChange {
+    pub node: NodeId,
+    pub old: Option<Arc<ComputedStyle>>,
+    pub new: Option<Arc<ComputedStyle>>,
+}
+
+/// Where [`restyle`] starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestyleRoot {
+    pub node: NodeId,
+    /// Restyle the whole subtree, not only the descendants whose inherited values changed: what a change needs
+    /// when selectors could test it from an ancestor's position ([`RuleIndex::affects_descendants`]).
+    pub deep: bool,
+}
+
 /// Computes every element's style. Diagnostics found only now (values that are invalid once `var()` is substituted,
 /// `style` attributes) are appended to `diags`, once each.
 pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
-    let CascadeInput {
-        tree,
-        atoms,
-        sheets,
-        index,
-        source,
-        viewport,
-    } = input;
-    let ma = MatchAtoms::new(atoms);
-    let style_attr = atoms.intern("style");
     let mut styles = Styles {
-        by_slot: vec![None; tree.capacity()],
+        by_slot: vec![None; input.tree.capacity()],
         root_font_size: 16.0,
+        viewport_dependent: false,
+        seen: HashSet::new(),
     };
-    let mut seen = HashSet::new();
-    let mut ctx = Ctx { diags, seen: &mut seen };
-    let document = ComputedStyle::initial();
-    let mut candidates: Vec<Entry> = Vec::new();
-    // Matched rules as (sheet, rule), in cascade order.
-    let mut matched: Vec<(u32, u32)> = Vec::new();
-
-    // Document order, so a parent's style exists before its children's. Subtrees under `display: none` are skipped.
-    let mut stack: Vec<NodeId> = tree.children(tree.root()).collect();
+    let root = input.tree.root();
+    let mut c = Cascader::new(input);
+    let mut stack: Vec<(NodeId, bool)> = c.tree.children(root).map(|n| (n, true)).collect();
     stack.reverse();
-    while let Some(node) = stack.pop() {
-        let n = tree.node(node);
-        let NodeKind::Element(element) = &n.kind else { continue };
-        let parent_style = n
-            .parent()
-            .and_then(|p| styles.by_slot[p.index()].clone())
-            .unwrap_or_else(|| Arc::new(document.clone()));
-        let is_root = n.parent() == Some(tree.root());
+    c.run(&mut styles, stack, diags, None);
+    styles
+}
 
-        candidates.clear();
+/// Restyles the subtrees under `roots` after the tree, its states or attributes changed, and returns the elements
+/// whose style is different. The rest of `styles` is kept: a change costs work in proportion to the elements it
+/// can affect. A subtree is only entered past its root when that's `deep`, or when an element's style changed
+/// (its children inherit from it).
+pub fn restyle(
+    input: CascadeInput<'_>,
+    styles: &mut Styles,
+    roots: &[RestyleRoot],
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<StyleChange> {
+    let mut c = Cascader::new(input);
+    let mut changes = Vec::new();
+    // Outermost first, so a root inside another's subtree sees its ancestors' new styles.
+    let mut roots: Vec<RestyleRoot> = roots.to_vec();
+    roots.sort_by_key(|r| c.tree.ancestors(r.node).count());
+    for r in roots {
+        if c.tree.get(r.node).is_none() {
+            continue;
+        }
+        // A root under `display: none` (or under an element not rendered) stays unstyled.
+        let parent = c.tree.node(r.node).parent();
+        if parent.is_some_and(|p| p != c.tree.root() && styles.get(p).is_none()) {
+            continue;
+        }
+        c.run(styles, vec![(r.node, r.deep)], diags, Some(&mut changes));
+    }
+    changes
+}
+
+/// Matches and cascades one element at a time.
+struct Cascader<'a> {
+    tree: &'a Tree,
+    sheets: &'a [StyleSheet],
+    index: &'a RuleIndex,
+    source: SourceId,
+    viewport: (f32, f32),
+    ma: MatchAtoms,
+    style_attr: Atom,
+    document: Arc<ComputedStyle>,
+    candidates: Vec<Entry>,
+    /// Matched rules as (sheet, rule), in cascade order.
+    matched: Vec<(u32, u32)>,
+}
+
+impl<'a> Cascader<'a> {
+    fn new(input: CascadeInput<'a>) -> Cascader<'a> {
+        let CascadeInput {
+            tree,
+            atoms,
+            sheets,
+            index,
+            source,
+            viewport,
+        } = input;
+        Cascader {
+            tree,
+            sheets,
+            index,
+            source,
+            viewport,
+            ma: MatchAtoms::new(atoms),
+            style_attr: atoms.intern("style"),
+            document: Arc::new(ComputedStyle::initial()),
+            candidates: Vec::new(),
+            matched: Vec::new(),
+        }
+    }
+
+    /// Styles the elements on `stack` (node, and whether its whole subtree must be restyled) and, in document
+    /// order, their descendants as needed. With `changes`, only differences are recorded and unchanged subtrees
+    /// are skipped; without, every element is styled.
+    fn run(
+        &mut self,
+        styles: &mut Styles,
+        mut stack: Vec<(NodeId, bool)>,
+        diags: &mut Vec<Diagnostic>,
+        mut changes: Option<&mut Vec<StyleChange>>,
+    ) {
+        while let Some((node, deep)) = stack.pop() {
+            let n = self.tree.node(node);
+            let NodeKind::Element(_) = &n.kind else { continue };
+            let parent_style = n
+                .parent()
+                .and_then(|p| styles.get_arc(p).cloned())
+                .unwrap_or_else(|| self.document.clone());
+            let is_root = n.parent() == Some(self.tree.root());
+            let style = self.style_of(node, &parent_style, styles, diags);
+            if is_root {
+                styles.root_font_size = style.font_size;
+            }
+            let hidden = style.display == Display::None;
+            let old = styles.get_arc(node).cloned();
+            let same = old.as_deref() == Some(&style);
+            let new = if same { old.clone() } else { Some(Arc::new(style)) };
+            styles.set(node, new.clone());
+            if let Some(changes) = changes.as_deref_mut() {
+                if !same {
+                    changes.push(StyleChange {
+                        node,
+                        old: old.clone(),
+                        new: new.clone(),
+                    });
+                }
+                if hidden {
+                    // Nothing under `display: none` is styled.
+                    for d in self.tree.descendants(node).skip(1) {
+                        if let Some(old) = styles.get_arc(d).cloned() {
+                            styles.set(d, None);
+                            changes.push(StyleChange {
+                                node: d,
+                                old: Some(old),
+                                new: None,
+                            });
+                        }
+                    }
+                    continue;
+                }
+                // Children inherit from this element, so they're restyled when it changed; a subtree that was
+                // hidden has no styles yet and is styled whole.
+                let was_hidden = old.as_ref().is_none_or(|o| o.display == Display::None);
+                if !(deep || !same) {
+                    continue;
+                }
+                let deep = deep || was_hidden;
+                let start = stack.len();
+                stack.extend(self.tree.children(node).map(|c| (c, deep)));
+                stack[start..].reverse();
+            } else if !hidden {
+                let start = stack.len();
+                stack.extend(self.tree.children(node).map(|c| (c, true)));
+                stack[start..].reverse();
+            }
+        }
+    }
+
+    /// The computed style of one element, given its parent's.
+    fn style_of(
+        &mut self,
+        node: NodeId,
+        parent_style: &ComputedStyle,
+        styles: &mut Styles,
+        diags: &mut Vec<Diagnostic>,
+    ) -> ComputedStyle {
+        let (tree, sheets, index) = (self.tree, self.sheets, self.index);
+        let element = tree.element(node).expect("an element");
+        self.candidates.clear();
         if let Some(id) = element.id
             && let Some(v) = index.by_id.get(&id)
         {
-            candidates.extend_from_slice(v);
+            self.candidates.extend_from_slice(v);
         }
         for c in &element.classes {
             if let Some(v) = index.by_class.get(c) {
-                candidates.extend_from_slice(v);
+                self.candidates.extend_from_slice(v);
             }
         }
         if let Some(v) = index.by_tag.get(&element.tag) {
-            candidates.extend_from_slice(v);
+            self.candidates.extend_from_slice(v);
         }
-        candidates.extend_from_slice(&index.universal);
-        candidates.sort_by_key(|e| e.key);
-        candidates.dedup_by_key(|e| (e.sheet, e.rule, e.selector));
+        self.candidates.extend_from_slice(&index.universal);
+        self.candidates.sort_by_key(|e| e.key);
+        self.candidates.dedup_by_key(|e| (e.sheet, e.rule, e.selector));
 
-        matched.clear();
+        self.matched.clear();
         let mut last_rule = None;
-        for e in &candidates {
+        for e in &self.candidates {
             let sheet = &sheets[e.sheet as usize];
             let rule = &sheet.rules[e.rule as usize];
             let sel: &Selector = &rule.selectors[e.selector as usize];
@@ -162,12 +356,18 @@ pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
             if last_rule == Some((e.sheet, e.rule)) {
                 continue;
             }
-            if matches(sel, tree, node, &ma) {
+            if matches(sel, tree, node, &self.ma) {
                 last_rule = Some((e.sheet, e.rule));
-                matched.push((e.sheet, e.rule));
+                self.matched.push((e.sheet, e.rule));
             }
         }
-        let inline_decls = match element.attr(style_attr) {
+        let mut ctx = Ctx {
+            diags,
+            seen: &mut styles.seen,
+            viewport_dependent: false,
+        };
+        let source = self.source;
+        let inline_decls = match element.attr(self.style_attr) {
             Some(a) => {
                 let mut found = Vec::new();
                 let decls = parse_inline(&a.value, source, a.value_span.start, &mut found);
@@ -176,6 +376,7 @@ pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
             }
             None => Vec::new(),
         };
+        let matched = &self.matched;
         let decls = || {
             matched
                 .iter()
@@ -188,32 +389,26 @@ pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
                 })
                 .chain(inline_decls.iter().map(|d| (source, d)))
         };
-        let mut style = ComputedStyle::inherit(&parent_style);
+        let mut style = ComputedStyle::inherit(parent_style);
         cascade_into(
             &mut style,
-            &parent_style,
+            parent_style,
             decls,
             styles.root_font_size,
-            viewport,
+            self.viewport,
             &mut ctx,
         );
-        if is_root {
-            styles.root_font_size = style.font_size;
+        if ctx.viewport_dependent {
+            styles.viewport_dependent = true;
         }
-        let hidden = style.display == Display::None;
-        styles.by_slot[node.index()] = Some(Arc::new(style));
-        if !hidden {
-            let start = stack.len();
-            stack.extend(tree.children(node));
-            stack[start..].reverse();
-        }
+        style
     }
-    styles
 }
 
 struct Ctx<'a> {
     diags: &'a mut Vec<Diagnostic>,
     seen: &'a mut HashSet<(SourceId, u32, &'static str)>,
+    viewport_dependent: bool,
 }
 
 impl Ctx<'_> {
@@ -270,6 +465,9 @@ fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration)>>(
         }
     }
     // Font size next: other lengths' `em` and `line-height` depend on it.
+    if resolved.iter().any(props::uses_viewport) {
+        ctx.viewport_dependent = true;
+    }
     for d in resolved.iter().filter(|d| props::is_early(d)) {
         props::apply(style, d, parent, root_font_size, viewport);
     }
@@ -344,6 +542,8 @@ mod tests {
         atoms: Atoms,
         styles: Styles,
         diags: Vec<Diagnostic>,
+        sheets: Vec<StyleSheet>,
+        index: RuleIndex,
     }
 
     fn doc(html: &str, css: &str) -> Doc {
@@ -377,19 +577,98 @@ mod tests {
             atoms,
             styles,
             diags,
+            sheets,
+            index,
         }
     }
 
     impl Doc {
-        fn by_id(&self, id: &str) -> &ComputedStyle {
+        fn node(&self, id: &str) -> NodeId {
             let a = self.atoms.get(id).unwrap();
-            let n = self
-                .tree
+            self.tree
                 .descendants(self.tree.root())
                 .find(|&n| self.tree.element(n).is_some_and(|e| e.id == Some(a)))
-                .unwrap();
-            self.styles.get(n).unwrap()
+                .unwrap()
         }
+
+        fn by_id(&self, id: &str) -> &ComputedStyle {
+            self.styles.get(self.node(id)).unwrap()
+        }
+
+        /// Adds a class to an element and restyles, as a host would; returns the ids of the changed elements.
+        fn add_class(&mut self, id: &str, class: &str) -> Vec<String> {
+            let node = self.node(id);
+            let c = self.atoms.intern(class);
+            self.tree.element_mut(node).unwrap().classes.push(c);
+            let deep = self.index.affects_descendants(Feature::Class(c));
+            let changes = restyle(
+                CascadeInput {
+                    tree: &self.tree,
+                    atoms: &mut self.atoms,
+                    sheets: &self.sheets,
+                    index: &self.index,
+                    source: SourceId(0),
+                    viewport: (800.0, 600.0),
+                },
+                &mut self.styles,
+                &[RestyleRoot { node, deep }],
+                &mut self.diags,
+            );
+            changes
+                .iter()
+                .map(|c| {
+                    let e = self.tree.element(c.node).unwrap();
+                    e.id.map_or_else(
+                        || self.atoms.name(e.tag).to_string(),
+                        |i| self.atoms.name(i).to_string(),
+                    )
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn restyle_changes_only_what_a_class_reaches() {
+        let html = r#"<div id="a"><p id="b">x</p><p id="c">y</p></div><div id="d"><p id="e">z</p></div>"#;
+        let css = ".on { background: red } .warm { color: orange } .dark p { color: white }";
+        let mut d = doc(html, css);
+        // A paint-only class: just the element.
+        assert_eq!(d.add_class("a", "on"), ["a"]);
+        // An inherited property: the element and the children that inherit it.
+        assert_eq!(d.add_class("d", "warm"), ["d", "e"]);
+        assert_eq!(d.by_id("e").color, d.by_id("d").color);
+        // A class tested from an ancestor's position: the subtree is matched again, and only what changed is
+        // reported.
+        assert_eq!(d.add_class("a", "dark"), ["b", "c"]);
+        assert_eq!(d.by_id("b").color, Color::WHITE);
+        // A class no rule mentions changes nothing.
+        assert!(d.add_class("e", "nothing").is_empty());
+    }
+
+    #[test]
+    fn restyle_hides_and_shows_subtrees() {
+        let html = r#"<div id="a"><p id="b">x</p></div>"#;
+        let mut d = doc(html, ".gone { display: none }");
+        let b = d.node("b");
+        assert_eq!(d.add_class("a", "gone"), ["a", "b"]);
+        assert!(d.styles.get(b).is_none());
+        let a = d.node("a");
+        d.tree.element_mut(a).unwrap().classes.clear();
+        let changes = restyle(
+            CascadeInput {
+                tree: &d.tree,
+                atoms: &mut d.atoms,
+                sheets: &d.sheets,
+                index: &d.index,
+                source: SourceId(0),
+                viewport: (800.0, 600.0),
+            },
+            &mut d.styles,
+            &[RestyleRoot { node: a, deep: false }],
+            &mut d.diags,
+        );
+        assert_eq!(changes.len(), 2);
+        assert!(d.styles.get(b).is_some());
     }
 
     #[test]
