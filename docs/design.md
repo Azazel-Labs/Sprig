@@ -118,6 +118,11 @@ Not in v0: `filter`, `backdrop-filter`, `mask`, `clip-path`, 3D transforms, `flo
 - **Layout is incremental.** The taffy tree lives between frames: an element whose style changes its geometry gets
   its new taffy style, and only what it reaches is measured again. Text is shaped once and kept, keyed by its text,
   runs and line height but not its width: it's reused at any width it fits in unbroken, aligned any way.
+- **A box of only text is one layout node.** A block holding just inline content, and a flex row whose one item
+  would be its text (a button's label, a centered caption), are laid out as their text: taffy measures it inside
+  the box, and the text is placed where block or flex layout would put it. Labels are most of a UI's boxes.
+- **Memory is reused, not reallocated.** Shaping entries, leaf contents, layout results, glyph runs and computed
+  styles that a pass replaces are kept and filled again by the next, once nothing else holds them.
 - **Paint is retained on the GPU.** Each node owns a range of instance records in the GPU scene; repainting a node
   uploads its range and nothing else. Batching may reorder items that don't overlap, so boxes and text don't
   alternate draw calls.

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.6 — Buttons are one layout node
+
+- **A flex row whose only item would be its text is laid out as that text**, as a block of text already was:
+  one taffy node measured inside the box, its text placed where flex layout would put it (`justify-content`
+  start, center or end; `align-items` stretch, start, center or end). Buttons, chips and centered captions skip
+  the flex algorithm and its allocations. A test lays 700 variants out both ways.
+- **Labels too long for a `fit-content` box wrap in the space it has**, as CSS says, where the box used to grow
+  to the label's whole width and overflow its container. That includes buttons.
+- On the benchmark, a resize allocates 1.6k times a frame instead of 4.6k, and a cold start 111k instead of
+  127k.
+
 ## 0.5.5 — Restyled elements reuse their old styles
 
 - **`Styles::recycle` takes back a restyle's changes** once they're read, and keeps the old styles nothing else

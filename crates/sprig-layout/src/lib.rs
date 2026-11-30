@@ -198,8 +198,43 @@ enum Kind {
     /// An anonymous text leaf.
     Text(usize),
     /// A block element whose content is one text leaf, laid out as that leaf (taffy measures it directly,
-    /// inside the element's padding and border) instead of as a block holding it.
+    /// inside the element's padding and border) instead of as a block holding it. Also a flex row whose only
+    /// item would be that text (a button's label, say): see [`Place`].
     TextBox(NodeId, usize),
+}
+
+/// Where the text of a flex row with no other items goes in its content box, which is where flex layout would
+/// put it as the row's one item: shrunk to fit, but not below its min-content width, then aligned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    /// How much of the free width goes before the text (`justify-content`).
+    justify: f32,
+    /// How much of the free height goes above it (`align-items`), or `None` to stretch it.
+    align: Option<f32>,
+}
+
+/// How a flex container places a lone text item, when it's a row that a [`Place`] describes.
+fn flex_place(style: &ComputedStyle) -> Option<Place> {
+    if style.display != Display::Flex
+        || style.flex_direction != FlexDirection::Row
+        || style.flex_wrap != FlexWrap::NoWrap
+    {
+        return None;
+    }
+    let justify = match style.justify_content {
+        None | Some(ContentAlign::Start | ContentAlign::FlexStart | ContentAlign::Stretch) => 0.0,
+        Some(ContentAlign::Center) => 0.5,
+        Some(ContentAlign::End | ContentAlign::FlexEnd) => 1.0,
+        Some(ContentAlign::SpaceBetween | ContentAlign::SpaceAround | ContentAlign::SpaceEvenly) => return None,
+    };
+    let align = match style.align_items {
+        None | Some(ItemAlign::Stretch) => None,
+        Some(ItemAlign::Start | ItemAlign::FlexStart) => Some(0.0),
+        Some(ItemAlign::Center) => Some(0.5),
+        Some(ItemAlign::End | ItemAlign::FlexEnd) => Some(1.0),
+        Some(ItemAlign::Baseline) => return None,
+    };
+    Some(Place { justify, align })
 }
 
 /// A text leaf, kept between passes.
@@ -216,6 +251,8 @@ struct Leaf {
     min_content: Option<f32>,
     /// Recent measurements: wrap width (as bits, `None` for unwrapped) to size.
     cache: Vec<(Option<u32>, f32, f32)>,
+    /// Set when the leaf is a flex row's lone item, laid out as the row.
+    place: Option<Place>,
 }
 
 /// A text leaf's settings, before it has a taffy node.
@@ -262,6 +299,19 @@ impl Leaf {
         if let (Some(width), Some(height)) = (known.width, known.height) {
             return taffy::Size { width, height };
         }
+        // A flex row's lone item is as wide as flex layout makes it, which is the row's width when it shrinks to fit
+        // (as CSS fit-content is), not its widest line's.
+        if self.wrap
+            && self.place.is_some()
+            && let (Some(w), _) | (None, AvailableSpace::Definite(w)) = (known.width, avail.width)
+        {
+            let width = self.flex_width(engine, w);
+            let height = self.measured(engine, Some(width)).1;
+            return taffy::Size {
+                width: known.width.unwrap_or(width),
+                height: known.height.unwrap_or(height),
+            };
+        }
         let limit = if !self.wrap {
             None
         } else {
@@ -271,8 +321,24 @@ impl Leaf {
                 (None, AvailableSpace::MaxContent) => None,
             }
         };
+        let (w, h) = self.measured(engine, limit);
+        taffy::Size {
+            width: known.width.unwrap_or(w),
+            height: known.height.unwrap_or(h),
+        }
+    }
+
+    /// How wide the text is as the lone item of a flex row `width` wide: its max-content width, shrunk to the
+    /// row but not past its min-content width.
+    fn flex_width(&mut self, engine: &mut TextEngine, width: f32) -> f32 {
+        let max = self.measured(engine, None).0;
+        width.max(self.min_content(engine)).min(max)
+    }
+
+    /// The size of the text wrapped at `limit` (or not wrapped), remembering the last few.
+    fn measured(&mut self, engine: &mut TextEngine, limit: Option<f32>) -> (f32, f32) {
         let key = limit.map(f32::to_bits);
-        let (w, h) = match self.cache.iter().find(|c| c.0 == key) {
+        match self.cache.iter().find(|c| c.0 == key) {
             Some(&(_, w, h)) => (w, h),
             None => {
                 let (content_width, height) = engine.measure(
@@ -287,10 +353,6 @@ impl Leaf {
                 self.cache.push((key, w, height));
                 (w, height)
             }
-        };
-        taffy::Size {
-            width: known.width.unwrap_or(w),
-            height: known.height.unwrap_or(h),
         }
     }
 
@@ -315,6 +377,8 @@ struct NodeInfo {
     leaf: Option<u32>,
     /// The leaves made while building its box: its own and its descendants'.
     leaves: Range<u32>,
+    /// Whether its style made it a flex row that a lone text item is laid out as (see [`Place`]).
+    flex_text: bool,
 }
 
 /// Layout that lasts between passes: the taffy tree and text leaves of the last pass, updated in place when only
@@ -322,6 +386,8 @@ struct NodeInfo {
 #[derive(Default)]
 pub struct Layouter {
     built: Option<Built>,
+    /// Lays flex rows of text out as flex containers, as a reference for the tests.
+    plain_flex: bool,
     /// A result done with, whose buffers the next pass fills (see [`Layouter::recycle`]).
     spare: Option<LayoutResult>,
     /// Item stacks for reading a pass out: in-flow and positioned children of the boxes being read.
@@ -340,6 +406,7 @@ struct Built {
     info: Vec<NodeInfo>,
     viewport: Viewport,
     root_font_size: f32,
+    plain_flex: bool,
 }
 
 /// Lays out a styled document from scratch.
@@ -371,7 +438,7 @@ impl Layouter {
             _ => false,
         };
         if !kept {
-            self.built = Some(Built::new(tree, atoms, styles, engine, viewport));
+            self.built = Some(Built::new(tree, atoms, styles, engine, viewport, self.plain_flex));
         }
         let out = self.spare.take().unwrap_or_default();
         let stacks = (&mut self.flow, &mut self.positioned);
@@ -405,7 +472,14 @@ fn doc_style(viewport: Viewport) -> taffy::Style {
 }
 
 impl Built {
-    fn new(tree: &Tree, atoms: &Atoms, styles: &Styles, engine: &mut TextEngine, viewport: Viewport) -> Built {
+    fn new(
+        tree: &Tree,
+        atoms: &Atoms,
+        styles: &Styles,
+        engine: &mut TextEngine,
+        viewport: Viewport,
+        plain_flex: bool,
+    ) -> Built {
         let mut taffy = TaffyTree::new();
         taffy.disable_rounding();
         // The document node is the initial containing block.
@@ -418,6 +492,7 @@ impl Built {
             info: vec![NodeInfo::default(); tree.capacity()],
             viewport,
             root_font_size: styles.root_font_size,
+            plain_flex,
         };
         let mut b = Builder {
             tree,
@@ -472,7 +547,8 @@ impl Built {
                 },
                 NodeKind::Element(_) => {
                     let Some(style) = styles.get(n) else { return false };
-                    if info.display != Some(style.display) {
+                    let flex_text = !self.plain_flex && flex_place(style).is_some();
+                    if info.display != Some(style.display) || info.flex_text != flex_text {
                         return false;
                     }
                     if let Some(l) = info.leaf {
@@ -511,6 +587,9 @@ impl Built {
             // A leaf that's now only collapsible whitespace goes away: that's a new tree.
             let Some(content) = content else { return false };
             leaf.set(content, &mut b.built.spare);
+            if leaf.place.is_some() {
+                leaf.place = b.styles.get(owner).and_then(flex_place);
+            }
             b.built.taffy.mark_dirty(node).expect("taffy node");
         }
         true
@@ -654,7 +733,10 @@ impl Walk<'_> {
                         // The text fills the content box's width, as an anonymous block child would, and is as
                         // tall as its lines.
                         let content = rect.inset(border).inset(padding);
-                        let text = self.text(leaf, content, true);
+                        let text = match self.leaves[leaf].place {
+                            None => self.text(leaf, content, true),
+                            Some(place) => self.flex_text(leaf, content, place),
+                        };
                         let at = self.out.items.len() as u32;
                         self.out.items.push(Item::Text(text));
                         at..at + 1
@@ -675,6 +757,32 @@ impl Walk<'_> {
         self.out.items.extend(self.flow.drain(flow..));
         self.out.items.extend(self.positioned.drain(positioned..));
         start..self.out.items.len() as u32
+    }
+
+    /// Lays out leaf `i`'s text where a flex row with content box `c` would put it as its one item, and records it.
+    fn flex_text(&mut self, i: usize, c: Rect, place: Place) -> usize {
+        let leaf = &self.leaves[i];
+        let (text, runs) = (&leaf.content.text, &leaf.content.runs);
+        let start = sprig_text::TextAlign::Start;
+        // Its max-content width, shrunk to the row but not past its min-content width (see `Leaf::flex_width`).
+        let (max, max_h) = self.engine.measure(text, runs, &leaf.params(None, start));
+        let (w, h) = if leaf.wrap && c.w < max {
+            let min = match leaf.min_content {
+                Some(m) => m,
+                None => self.engine.min_content_width(text, runs, Some(leaf.line_height)),
+            };
+            let w = c.w.max(min).min(max);
+            (w, self.engine.measure(text, runs, &leaf.params(Some(w), start)).1)
+        } else {
+            (max, max_h)
+        };
+        let x = c.x + (c.w - w) * place.justify;
+        let rect = match place.align {
+            None => Rect::new(x, c.y, w, c.h),
+            Some(a) => Rect::new(x, c.y + (c.h - h) * a, w, h),
+        };
+        self.bottom = self.bottom.max(rect.bottom());
+        self.text(i, rect, false)
     }
 
     /// Lays out leaf `i`'s text in `rect` and records it; with `fit`, the rect is as tall as the lines.
@@ -712,6 +820,7 @@ impl Builder<'_> {
         }
         let first_leaf = self.built.leaves.len() as u32;
         let inline_runs = matches!(style.display, Display::Block | Display::Inline);
+        let place = flex_place(style).filter(|_| !self.built.plain_flex);
         let base = self.kids.len();
         let mut run: Option<(NodeId, NodeId)> = None;
         let mut blocks = false;
@@ -742,16 +851,20 @@ impl Builder<'_> {
         // lays out scroll containers' contents its own way.)
         let visible = style.overflow_x == Overflow::Visible && style.overflow_y == Overflow::Visible;
         if !blocks
-            && inline_runs
+            && (inline_runs || place.is_some())
             && visible
             && let Some(run) = run
             && let Some(c) = self.leaf_content(node, run)
         {
             let n = self.new_leaf(node, run, c, to_taffy(style, &ctx), |leaf| Kind::TextBox(node, leaf));
+            if let Some(leaf) = self.built.leaves.last_mut() {
+                leaf.place = place;
+            }
             if let Some(info) = self.built.info.get_mut(node.index()) {
                 info.taffy = Some(n);
                 info.display = Some(style.display);
                 info.leaves = first_leaf..self.built.leaves.len() as u32;
+                info.flex_text = place.is_some();
             }
             return Some(n);
         }
@@ -771,6 +884,7 @@ impl Builder<'_> {
             info.taffy = Some(n);
             info.display = Some(style.display);
             info.leaves = first_leaf..self.built.leaves.len() as u32;
+            info.flex_text = place.is_some();
         }
         Some(n)
     }
@@ -817,6 +931,7 @@ impl Builder<'_> {
             line_height: c.line_height,
             min_content: None,
             cache: Vec::new(),
+            place: None,
         });
         n
     }
@@ -1559,5 +1674,191 @@ mod tests {
         );
         assert_eq!(p.by_id("a").rect.h, 40.0);
         assert_eq!(p.by_id("a").rect.w, 220.0);
+    }
+    /// Lays a page out twice with one engine: as a [`Layouter`] does, and with flex rows of text laid out as
+    /// flex containers.
+    fn fast_and_plain(html: &str, css: &str, viewport: Viewport, engine: &mut TextEngine) -> [LayoutResult; 2] {
+        let mut atoms = Atoms::default();
+        let html = format!("<html><body>{html}</body></html>");
+        let m = parse(SourceId(0), &html, &mut atoms);
+        let mut diags: Vec<Diagnostic> = m.diagnostics.clone();
+        let ua = parse_sheet(
+            USER_AGENT_CSS,
+            SourceId(1),
+            0,
+            Origin::UserAgent,
+            &mut atoms,
+            &mut diags,
+        );
+        let author = parse_sheet(css, SourceId(2), 0, Origin::Author, &mut atoms, &mut diags);
+        let sheets = vec![ua, author];
+        let index = RuleIndex::new(&sheets);
+        let styles = compute(
+            CascadeInput {
+                tree: &m.tree,
+                atoms: &mut atoms,
+                sheets: &sheets,
+                index: &index,
+                source: SourceId(0),
+                viewport: (viewport.width, viewport.height),
+            },
+            &mut diags,
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        [false, true].map(|plain_flex| {
+            let mut l = Layouter {
+                plain_flex,
+                ..Default::default()
+            };
+            l.layout(&m.tree, &atoms, &styles, engine, viewport, None)
+        })
+    }
+
+    fn assert_same_layout(a: &LayoutResult, b: &LayoutResult, what: &str) {
+        let close = |x: f32, y: f32| (x - y).abs() < 1e-3;
+        let rect = |x: Rect, y: Rect| close(x.x, y.x) && close(x.y, y.y) && close(x.w, y.w) && close(x.h, y.h);
+        assert_eq!(a.size, b.size, "{what}: page size");
+        assert_eq!(a.root(), b.root(), "{what}");
+        assert_eq!(a.boxes.len(), b.boxes.len(), "{what}: boxes");
+        assert_eq!(a.texts.len(), b.texts.len(), "{what}: texts");
+        // Every box and text that differs, to find the one that started it.
+        let mut bad = String::new();
+        for (x, y) in a.boxes.iter().zip(&b.boxes) {
+            if !rect(x.rect, y.rect) {
+                bad += &format!(
+                    "
+  box {:?}: {:?} vs {:?}",
+                    x.node, x.rect, y.rect
+                );
+            }
+        }
+        for (x, y) in a.texts.iter().zip(&b.texts) {
+            if !rect(x.rect, y.rect) {
+                bad += &format!(
+                    "
+  {:?}: {:?} vs {:?}",
+                    x.content.text, x.rect, y.rect
+                );
+            }
+        }
+        assert!(bad.is_empty(), "{what}:{bad}");
+        for (x, y) in a.boxes.iter().zip(&b.boxes) {
+            assert_eq!(x.node, y.node, "{what}");
+            assert_eq!((x.border, x.padding), (y.border, y.padding), "{what}");
+            assert_eq!(a.children(x), b.children(y), "{what}");
+        }
+        for (x, y) in a.texts.iter().zip(&b.texts) {
+            let label = &x.content.text;
+            assert_eq!(x.owner, y.owner, "{what}");
+            assert_eq!(
+                x.paragraph.lines.len(),
+                y.paragraph.lines.len(),
+                "{what}: {label:?} lines"
+            );
+            for (lx, ly) in x.paragraph.lines.iter().zip(&y.paragraph.lines) {
+                assert_eq!(lx.glyphs, ly.glyphs, "{what}: {label:?} line breaks");
+                assert!(
+                    close(x.shift(lx) + lx.x, y.shift(ly) + ly.x),
+                    "{what}: {label:?} line x"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flex_rows_of_text_lay_out_as_flex_containers() {
+        // Labels that fit: taffy sizes a fit-content flex container at its max-content width even when that
+        // overflows, where CSS (and Sprig, see the next test) wraps the text.
+        let short = r#"<div class="blk"><div class="b">OK</div><div class="b">Save</div><button>Button</button></div>
+            <div class="grid"><div class="b">OK</div><div class="b">Wide label</div></div>
+            <div class="row"><div class="b">OK</div><div class="b">Label</div></div>
+            <div class="abs"><div class="b">positioned</div></div>"#;
+        // Percentage widths only in a block: in a grid or flex parent, taffy sizes a flex container's height from
+        // its text wrapped at its min-content width, not at the width it gets (as CSS does, and Sprig).
+        let block = r#"<div class="blk"><div class="b">OK</div><div class="b">Save changes</div>
+            <div class="b">a much longer label that wraps across several lines</div><button>Button</button></div>"#;
+        let html = r#"<div class="blk"><div class="b">OK</div><div class="b">Save changes</div>
+            <div class="b">a much longer label that wraps across several lines</div>
+            <div class="b">supercalifragilisticexpialidocious</div><button>Button</button></div>
+            <div class="grid"><div class="b">OK</div><div class="b">a longer label that wraps</div></div>
+            <div class="row"><div class="b">OK</div><div class="b">a much longer label that wraps across lines</div>
+            </div><div class="abs"><div class="b">positioned label</div></div>"#;
+        let base = ".blk { width: 160px } .grid { display: grid; grid-template-columns: 70px 1fr; width: 200px }
+            .row { display: flex; width: 180px; align-items: flex-start } .abs { position: relative; height: 40px }
+            .abs .b { position: absolute; left: 3px; top: 2px }";
+        let aligns = [
+            "",
+            "align-items: center",
+            "align-items: flex-end",
+            "align-items: start",
+            "align-items: stretch",
+        ];
+        let justifies = [
+            "",
+            "justify-content: center",
+            "justify-content: flex-end",
+            "justify-content: end",
+        ];
+        let sizes = [
+            "",
+            "width: fit-content",
+            "width: 120px; height: 40px",
+            "width: 20px; height: 8px",
+            "min-width: 150px",
+            "max-width: 40px",
+            "width: 50%",
+        ];
+        let extras = [
+            "",
+            "padding: 1px 6px; border: 1px solid",
+            "white-space: nowrap",
+            "text-align: center; padding: 3px",
+            "font-size: 20px; line-height: 1.5",
+        ];
+        let mut engine = TextEngine::new();
+        for align in aligns {
+            for justify in justifies {
+                for size in sizes {
+                    for extra in extras {
+                        let b = format!("display: flex; {align}; {justify}; {size}; {extra}");
+                        let css = format!("{base} .b {{ {b} }} button {{ {align}; {justify}; {size}; {extra} }}");
+                        let page = match size {
+                            s if s.contains("fit-content") => short,
+                            s if s.contains('%') => block,
+                            _ => html,
+                        };
+                        let [fast, plain] = fast_and_plain(page, &css, fixed(400.0, 600.0), &mut engine);
+                        assert_same_layout(&fast, &plain, &b);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fit_content_labels_wrap_in_the_space_they_have() {
+        let p = page(
+            r#"<div id="w"><div id="a">a much longer label that wraps across several lines</div>
+            <button id="b">a much longer button label that wraps</button></div>"#,
+            "#w { width: 160px } #a { display: flex; width: fit-content; justify-content: center }",
+            fixed(400.0, 300.0),
+        );
+        let a = p.by_id("a");
+        assert_eq!(a.rect.w, 160.0);
+        let text = &p.result.texts[p
+            .result
+            .children(a)
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(t) => Some(*t),
+                Item::Box(_) => None,
+            })
+            .unwrap()];
+        assert_eq!(text.rect.w, 160.0);
+        assert!(text.paragraph.lines.len() > 1);
+        // A button's label wraps too, the button as wide as its container.
+        let b = p.by_id("b");
+        assert_eq!(b.rect.w, 160.0);
+        assert!(p.result.texts.last().unwrap().paragraph.lines.len() > 1);
     }
 }

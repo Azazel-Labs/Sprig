@@ -1001,11 +1001,16 @@ mod tests {
         .center { text-align: center }
         .bold { font-weight: 700 }
         .tall { line-height: 30px }
+        .right { justify-content: flex-end; width: 200px }
+        .top { align-items: flex-start; height: 40px }
+        .spread { justify-content: space-between }
+        .col { flex-direction: column }
     </style></head><body>
         <p id="p">A paragraph long enough to wrap onto more than one line, with <span id="s">inline</span> text.</p>
         <div class="row" id="row"><span id="r1">one</span><span id="r2">two</span><div id="r3">three</div></div>
         <div class="grid" id="grid"><div id="g1">cell</div><div id="g2">another cell</div> <div id="g3">third</div></div>
         <div id="d"> </div>
+        <button id="btn">Save</button>
     </body></html>"#;
 
     #[test]
@@ -1052,6 +1057,19 @@ mod tests {
             ("text again", text("r1", "back")),
             ("text from nothing", text("d", "now it has text")),
             ("smaller inline", class("s", "big", false)),
+            // A button's label, laid out as the button: moved by its alignment, and laid out as a flex item
+            // again when its alignment can't be.
+            (
+                "button label",
+                text("btn", "a much longer label for the button, long enough to wrap"),
+            ),
+            ("button right", class("btn", "right", true)),
+            ("button top", class("btn", "top", true)),
+            ("button spread", class("btn", "spread", true)),
+            ("button unspread", class("btn", "spread", false)),
+            ("button column", class("btn", "col", true)),
+            ("button row", class("btn", "col", false)),
+            ("button short", text("btn", "OK")),
         ];
         let mut patched = 0;
         for (what, change) in changes {
