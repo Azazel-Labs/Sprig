@@ -74,12 +74,16 @@ instead of being repaired into a different tree.
 | `p`, `h1`–`h6`, `label` | Text blocks |
 | `button` | A focusable, clickable container |
 | `canvas` | Where the host draws (see Drawing with the host); its children are fallback and aren't rendered |
+| `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon` | Vector drawing (see Vector drawing) |
 | `img` | An image (`src`) |
 | `input`, `textarea` | Text entry (M3) |
 | `scene` | A Speedline `.pvs` scene (M5) |
 
 Attributes: `id`, `class`, `style` (declarations), `src`, `alt`, `value`, `placeholder`, `disabled`, `hidden`,
-`data-*` (for scripts and selectors), and `on<event>` naming a script handler.
+`data-*` (for scripts and selectors), and `on<event>` naming a script handler. In an `svg`: `viewBox`,
+`preserveAspectRatio`, `width`, `height`, shape geometry (`d`, `x`, `y`, `rx`, `ry`, `cx`, `cy`, `r`, `x1`–`y2`,
+`points`), `transform`, `opacity`, and the presentation attributes `fill`, `fill-rule`, `fill-opacity`, `stroke`,
+`stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit` and `stroke-opacity`.
 
 ### Selectors
 
@@ -178,6 +182,20 @@ corners and clips at full antialiasing, as it does an opacity layer; in an opaci
 layer's texture, so the layer's opacity applies to it too. Every texture the host sees has the renderer's format.
 The CPU reference asks the host for an image of each canvas's pixels and draws it the same way, so host content
 is image-compared too.
+
+**Vector drawing.** An `svg` is a box like a `canvas`: a block whose children aren't laid out. It's sized by
+CSS, then by its `width` and `height` attributes, with its `viewBox`'s aspect ratio filling in a missing side,
+and 300 by 150 with none of those. Its shapes paint in its content box, after its background and inside its clip
+(the UA sheet gives it `overflow: hidden`, as browsers do), through the viewBox fitted by `preserveAspectRatio`.
+Each fill or stroke is one `Path` command: a path in its own units, a transform to the page, a fill rule or a
+stroke, and a color. Curves are flattened to a tenth of a device pixel, strokes are outlined (miter, round and
+bevel joins; butt, round and square caps) before the transform so a stretched stroke stretches as SVG's does, and
+the outline is filled with the same signed-area rasterizer as glyphs. The mask is cached by the path's content
+hash, the transform's linear part and a quarter-pixel offset, and the GPU renderer draws it from the glyph atlas
+as one instance, so a path costs what a glyph does and the CPU and GPU agree to the pixel. Moving a drawing
+reuses its masks; scaling or rotating it rasterizes new ones. `currentColor` is the shape's CSS `color`, so a
+hover rule recolors an icon with a paint-only patch. Each element's parsed attributes are kept, keyed by a hash
+of the attributes, so a repaint doesn't parse again. This is the base Lottie animation builds on.
 
 **Hit testing stays on the CPU,** from the laid-out boxes and a spatial index. When the pointer is over something
 that's animating, the CPU evaluates that element's tracks at the event's time (see Animation). There's no GPU
@@ -294,4 +312,9 @@ from a browser today:
   atlas, so the two agree; Glyphux MSDF glyphs, for large and transformed text, aren't in yet.
 - **A canvas is a block, 300 by 150 pixels unless styled,** not an inline replaced element, and has no `width`
   and `height` attributes: size it with CSS.
+- **An svg is a block too,** not inline. Its presentation attributes aren't CSS properties yet (`fill` and
+  `stroke` in a style sheet are reported), and a group's `opacity` multiplies into each shape's color instead of
+  compositing the group, which differs where its shapes overlap. Not yet: gradients and patterns, `text`, `use`
+  and `defs`, `clipPath` and masks, markers, dashes, nested viewports (a nested `svg` is a `g`), and a mask
+  larger than 2048 pixels on a side, which is cut off.
 - **`sprig view` scrolls the whole page** with the mouse wheel; scroll containers come in M3.

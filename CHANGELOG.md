@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.0 — Vector drawing
+
+- **Inline `<svg>`**, with `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon` and `g`. All of SVG's
+  path data is read (arcs, smooth curves, relative and packed forms); `viewBox` and `preserveAspectRatio` fit the
+  drawing to the svg's content box; `fill`, `fill-rule`, `stroke`, `stroke-width`, `stroke-linecap`,
+  `stroke-linejoin`, `stroke-miterlimit`, the opacities and `transform` work as in SVG, inherited through
+  groups, and `currentColor` is the shape's CSS `color`, so `:hover` recolors an icon.
+- **An svg is sized like an image:** by CSS, then its `width` and `height` attributes, with its viewBox's ratio
+  for a missing side, and 300 by 150 with nothing to go on. It clips its drawing (`overflow: hidden`), as
+  browsers do.
+- **A new `Cmd::Path`** draws a path, filled or stroked, through a transform. Strokes are outlined in-house
+  (miter, round and bevel joins; butt, round and square caps); the outline fills with the glyph rasterizer, and
+  the GPU draws the cached mask from the glyph atlas as one instance. The CPU and GPU agree to within one level
+  per channel. `sprig_paint::vector` has the path model, the parsers, flattening and the stroker.
+- **Changes inside an svg patch in place:** an attribute or a restyled shape repaints the svg's commands, and its
+  `width`, `height` or `viewBox` lays it out again. `Document::set_attr` keeps names lowercase, as markup does,
+  so `viewBox` and `viewbox` are one attribute.
+- **`aspect-ratio` no longer overrides a given height.** With both `width` and `height` set, CSS ignores the
+  ratio; taffy stretched the height to it.
+- The dashboard example has a sparkline.
+
 ## 0.5.6 — Buttons are one layout node
 
 - **A flex row whose only item would be its text is laid out as that text**, as a block of text already was:

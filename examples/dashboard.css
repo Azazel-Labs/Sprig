@@ -107,3 +107,4 @@ button:disabled { opacity: 0.45; }
   border-bottom: 1px dashed var(--line);
 }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
+.spark { width: 100%; margin-top: 10px; color: #8d72ff; overflow: visible; }

@@ -22,7 +22,8 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use sprig_paint::cpu::{GlyphMask, Image, glyph_mask, snap_glyph};
+use sprig_paint::cpu::{GlyphMask, Image, glyph_mask, path_mask, snap_glyph, snap_path};
+use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{Cmd, DisplayList, NodeId, Paint, RRect, Stop};
 use sprig_style::values::Color;
 use sprig_text::{FontId, TextEngine};
@@ -210,6 +211,8 @@ struct Atlas {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     slots: HashMap<(FontId, u32, u32, u8, u32), Option<AtlasSlot>>,
+    /// Vector paths' masks, by [`vector::mask_key`].
+    paths: HashMap<MaskKey, Option<AtlasSlot>>,
     /// The shelf being filled: its top, height, and the next free x.
     shelf_y: u32,
     shelf_h: u32,
@@ -237,6 +240,7 @@ impl Atlas {
             texture,
             view,
             slots: HashMap::new(),
+            paths: HashMap::new(),
             shelf_y: 0,
             shelf_h: 0,
             next_x: 0,
@@ -245,6 +249,7 @@ impl Atlas {
 
     fn clear(&mut self) {
         self.slots.clear();
+        self.paths.clear();
         self.shelf_y = 0;
         self.shelf_h = 0;
         self.next_x = 0;
@@ -287,8 +292,32 @@ impl Atlas {
             return Ok(*slot);
         }
         let mask: GlyphMask = glyph_mask(engine, font, glyph, size, skew, sub);
+        let slot = self.upload(queue, &mask)?;
+        self.slots.insert(key, slot);
+        Ok(slot)
+    }
+
+    /// The slot of a path's mask, rasterizing and uploading it the first time. `Err` when the atlas is full.
+    fn path(
+        &mut self,
+        queue: &wgpu::Queue,
+        path: &vector::Path,
+        t: &vector::Transform,
+        style: &vector::PathStyle,
+        sub: [u8; 2],
+    ) -> Result<Option<AtlasSlot>, ()> {
+        let key = vector::mask_key(path, t, sub, style);
+        if let Some(slot) = self.paths.get(&key) {
+            return Ok(*slot);
+        }
+        let slot = self.upload(queue, &path_mask(path, t, style, sub))?;
+        self.paths.insert(key, slot);
+        Ok(slot)
+    }
+
+    /// Puts a mask in the atlas: `None` if it covers nothing, `Err` when the atlas is full.
+    fn upload(&mut self, queue: &wgpu::Queue, mask: &GlyphMask) -> Result<Option<AtlasSlot>, ()> {
         if mask.w == 0 || mask.h == 0 || mask.cov.iter().all(|&c| c <= 0.0) {
-            self.slots.insert(key, None);
             return Ok(None);
         }
         let (w, h) = (mask.w as u32, mask.h as u32);
@@ -317,16 +346,14 @@ impl Atlas {
                 depth_or_array_layers: 1,
             },
         );
-        let slot = Some(AtlasSlot {
+        Ok(Some(AtlasSlot {
             u,
             v,
             x: mask.x,
             y: mask.y,
             w,
             h,
-        });
-        self.slots.insert(key, slot);
-        Ok(slot)
+        }))
     }
 }
 
@@ -1409,6 +1436,39 @@ impl Build {
                 // Room to grow: text that changes (a counter, a clock) is patched in place while it fits.
                 let drawn = (self.instances.len() - start) as u32;
                 self.push_spare(drawn.div_ceil(4));
+            }
+            Cmd::Path {
+                path,
+                transform,
+                style,
+                color,
+            } => {
+                let (ox, oy, sub) = snap_path(transform);
+                let slot = match atlas.path(queue, path, transform, style, sub) {
+                    Ok(Some(s)) => s,
+                    Ok(None) => {
+                        // Always one instance, so a path that comes into view is patched in place.
+                        self.push_spare(1);
+                        return;
+                    }
+                    Err(()) => {
+                        self.full = true;
+                        self.push_spare(1);
+                        return;
+                    }
+                };
+                let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
+                let (w, h) = (slot.w as f32, slot.h as f32);
+                self.push(
+                    Instance {
+                        kind: GLYPH,
+                        rect: [x, y, w, h],
+                        aux0: [slot.u as f32, slot.v as f32, 0.0, 0.0],
+                        color: pack(*color),
+                        ..Instance::default()
+                    },
+                    [x, y, x + w, y + h],
+                );
             }
             Cmd::PushClip(c) => {
                 let r = c.rect;

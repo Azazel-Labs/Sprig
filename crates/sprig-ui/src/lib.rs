@@ -65,6 +65,8 @@ pub struct Document {
     restyle: Vec<RestyleRoot>,
     /// Text nodes whose text changed since the last update.
     texts_changed: Vec<NodeId>,
+    /// Svg elements whose drawing changed with an attribute.
+    svgs_changed: Vec<NodeId>,
     /// The live frame's layout tree, kept to update in place.
     layouter: Layouter,
 }
@@ -147,6 +149,7 @@ impl Document {
             current: None,
             restyle: Vec::new(),
             texts_changed: Vec::new(),
+            svgs_changed: Vec::new(),
             layouter: Layouter::default(),
         }
     }
@@ -260,6 +263,7 @@ impl Document {
     pub fn update(&mut self, viewport: Viewport) -> Damage {
         let roots = std::mem::take(&mut self.restyle);
         let texts_changed = std::mem::take(&mut self.texts_changed);
+        let mut svgs_changed = std::mem::take(&mut self.svgs_changed);
         let Some((frame, paint_index)) = self.current.as_mut().filter(|_| self.index.is_some()) else {
             self.current = Some(self.run(viewport, true));
             return Damage::Full;
@@ -300,7 +304,12 @@ impl Document {
         let size = (viewport.width, viewport.height);
         // What paint has to redo: the restyled elements, and what moved.
         let mut nodes: Vec<NodeId> = changes.iter().map(|c| c.node).collect();
-        let restyled = !changes.is_empty();
+        // What's drawn in an svg is painted with the svg's box.
+        if self.atoms.get("svg").is_some() {
+            svgs_changed.extend(nodes.iter().filter_map(|&n| svg_root(&self.tree, &self.atoms, n)));
+        }
+        let restyled = !changes.is_empty() || !svgs_changed.is_empty();
+        nodes.extend(svgs_changed);
         frame.styles.recycle(changes);
         let mut texts: Vec<usize> = Vec::new();
         let mut patchable = true;
@@ -429,7 +438,15 @@ impl Document {
     }
 
     /// Sets an attribute, or removes it with `None`. `class` and `id` set the element's classes and id too.
+    /// Names are kept lowercase, as markup keeps them (SVG's `viewBox` is `viewbox`).
     pub fn set_attr(&mut self, node: NodeId, name: &str, value: Option<&str>) -> bool {
+        let lower;
+        let name = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            lower = name.to_ascii_lowercase();
+            lower.as_str()
+        } else {
+            name
+        };
         let name_atom = self.atoms.intern(name);
         let Some(e) = self.tree.element(node) else { return false };
         if e.attr(name_atom).map(|a| a.value.as_str()) == value {
@@ -459,6 +476,13 @@ impl Document {
         }
         set_attr_value(self.tree.element_mut(node).expect("an element"), name_atom, value);
         self.restyle_from(node, &features);
+        if let Some(svg) = svg_root(&self.tree, &self.atoms, node) {
+            self.svgs_changed.push(svg);
+            // An svg's size comes from these.
+            if svg == node && matches!(name, "width" | "height" | "viewbox") {
+                self.texts_changed.push(node);
+            }
+        }
         true
     }
 
@@ -519,6 +543,7 @@ impl Document {
     fn run(&mut self, viewport: Viewport, live: bool) -> (Frame, PaintIndex) {
         self.restyle.clear();
         self.texts_changed.clear();
+        self.svgs_changed.clear();
         let sheets = &self.sheets;
         let index = self.index.get_or_insert_with(|| RuleIndex::new(sheets));
         let mut diagnostics = Vec::new();
@@ -740,6 +765,15 @@ fn clip(s: &str, max: usize) -> String {
 /// did, when the two have the same shape: the same boxes and texts in the same order, styled by the same
 /// elements, so a display list built from `old` can be patched. Returns `false` when the shape changed, or when
 /// so much moved that building the list again is cheaper.
+/// The outermost `svg` that `node` is or is in, whose box draws it.
+fn svg_root(tree: &Tree, atoms: &Atoms, node: NodeId) -> Option<NodeId> {
+    let svg = atoms.get("svg")?;
+    std::iter::once(node)
+        .chain(tree.ancestors(node))
+        .filter(|&n| tree.element(n).is_some_and(|e| e.tag == svg))
+        .last()
+}
+
 fn layout_moves(old: &LayoutResult, new: &LayoutResult, nodes: &mut Vec<NodeId>, texts: &mut Vec<usize>) -> bool {
     if old.root() != new.root() || old.boxes.len() != new.boxes.len() || old.texts.len() != new.texts.len() {
         return false;
@@ -987,6 +1021,92 @@ mod tests {
         // A canvas that moves is patched in place.
         let d = step(&mut doc, |d| _ = d.set_class(game, "shift", true));
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+    }
+
+    const SVG: &str = r##"<html><head><style>
+        body { margin: 0; font-size: 14px; color: #0000ff }
+        .icon { width: 40px; color: #00ff00 }
+        .icon:hover { color: #ff0000 }
+        .hot { color: #ff00ff }
+    </style></head><body>
+        <svg id="plain"></svg>
+        <svg id="pic" width="100" height="50" viewBox="0 0 20 10">
+            <rect id="r" x="0" y="0" width="10" height="10" fill="#ff0000"/>
+            <g fill="none" stroke="currentColor" stroke-width="2" transform="translate(10 0)">
+                <circle id="c" cx="5" cy="5" r="3"/>
+            </g>
+        </svg>
+        <svg class="icon" id="icon" viewBox="0 0 10 10"><path id="tri" d="M0 0H10V10Z" fill="currentColor"/></svg>
+        <p>After</p>
+    </body></html>"##;
+
+    #[test]
+    fn svg_draws_its_shapes() {
+        let mut doc = Document::from_html("svg.html", SVG);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (plain, pic, icon) = (id(&doc, "plain"), id(&doc, "pic"), id(&doc, "icon"));
+        let frame = doc.frame(viewport());
+        let rect = |n| frame.layout.box_of(n).unwrap().rect;
+        // Sized like an image: 300 by 150 with nothing to go on, by its attributes, or by CSS and its viewBox.
+        assert_eq!(rect(plain), Rect::new(0.0, 0.0, 300.0, 150.0));
+        assert_eq!(rect(pic), Rect::new(0.0, 150.0, 100.0, 50.0));
+        assert_eq!(rect(icon), Rect::new(0.0, 200.0, 40.0, 40.0));
+        assert_eq!(frame.layout.texts.len(), 1, "an svg's children aren't laid out");
+        let paths = frame
+            .display_list
+            .cmds
+            .iter()
+            .filter(|c| matches!(c, Cmd::Path { .. }))
+            .count();
+        assert_eq!(paths, 3);
+        let image = doc.render(&frame, 1.0);
+        // The viewBox scales by 5: the red square fills the left half, the ring is drawn in the inherited
+        // `currentColor` (the body's blue), and the triangle in the icon's green.
+        assert_eq!(image.pixel(25, 175), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(75, 175), [255, 255, 255, 255], "the ring's middle is empty");
+        assert_eq!(image.pixel(75, 160), [0, 0, 255, 255], "the ring");
+        assert_eq!(image.pixel(35, 205), [0, 255, 0, 255]);
+        assert_eq!(image.pixel(5, 235), [255, 255, 255, 255], "below the diagonal");
+    }
+
+    #[test]
+    fn svg_updates_match_a_fresh_frame() {
+        let mut doc = Document::from_html("svg.html", SVG);
+        doc.update(viewport());
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (pic, icon, r, c, tri) = (
+            id(&doc, "pic"),
+            id(&doc, "icon"),
+            id(&doc, "r"),
+            id(&doc, "c"),
+            id(&doc, "tri"),
+        );
+        // Hovering the svg recolors its `currentColor` shapes, in place.
+        let d = step(&mut doc, |d| d.set_hovered(None, Some(icon)));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        step(&mut doc, |d| d.set_hovered(Some(icon), None));
+        // A class on a shape, tested by a selector, repaints the svg it's in.
+        let d = step(&mut doc, |d| _ = d.set_class(c, "hot", true));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        // Attributes change the drawing: a new color, new geometry, a shape that stops drawing.
+        let d = step(&mut doc, |d| _ = d.set_attr(r, "fill", Some("#00ff00")));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        let d = step(&mut doc, |d| _ = d.set_attr(tri, "d", Some("M0 0H5V5Z")));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        step(&mut doc, |d| _ = d.set_attr(r, "fill", Some("none")));
+        step(&mut doc, |d| _ = d.set_attr(r, "fill", None));
+        // The svg's own size lays it out again.
+        step(&mut doc, |d| _ = d.set_attr(pic, "width", Some("200")));
+        step(&mut doc, |d| _ = d.set_attr(pic, "viewBox", Some("0 0 10 10")));
+        assert_eq!(
+            doc.current().unwrap().layout.box_of(pic).unwrap().rect,
+            Rect::new(0.0, 150.0, 200.0, 50.0),
+            "both sizes are given, so the viewBox's ratio doesn't apply"
+        );
+        step(&mut doc, |d| _ = d.set_attr(pic, "height", None));
+        assert_eq!(doc.current().unwrap().layout.box_of(pic).unwrap().rect.h, 200.0);
     }
 
     const LAYOUT: &str = r#"<html><head><style>

@@ -82,6 +82,21 @@ pub const ELEMENTS: &[ElementSpec] = &[
         "canvas",
         "A box the host draws into between Sprig's own drawing (a game view, a 3D model, video); its children are fallback content and aren't rendered",
     ),
+    el(
+        "svg",
+        "Vector drawing, sized like an image (`width`, `height`, `viewBox`); its shapes draw in its content box",
+    ),
+    el(
+        "g",
+        "Groups shapes in an svg, passing them its presentation attributes and `transform`",
+    ),
+    el("path", "An svg shape drawn from path data (`d`)"),
+    el("rect", "An svg rectangle (`x`, `y`, `width`, `height`, `rx`, `ry`)"),
+    el("circle", "An svg circle (`cx`, `cy`, `r`)"),
+    el("ellipse", "An svg ellipse (`cx`, `cy`, `rx`, `ry`)"),
+    el("line", "An svg line (`x1`, `y1`, `x2`, `y2`)"),
+    el("polyline", "An svg polyline (`points`)"),
+    el("polygon", "An svg polygon (`points`)"),
     planned("img", "An image (`src`)", "M1"),
     planned("input", "Single-line text entry", "M3"),
     planned("textarea", "Multi-line text entry", "M3"),
@@ -118,7 +133,58 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("lang", "Language of the content"),
     ("charset", "Encoding of a meta element (always UTF-8)"),
     ("content", "Value of a meta element"),
+    ("xmlns", "XML namespace of an svg; ignored"),
+    ("version", "SVG version; ignored"),
+    (
+        "viewbox",
+        "`viewBox`: the svg coordinates its content box shows (min-x min-y width height)",
+    ),
+    (
+        "preserveaspectratio",
+        "`preserveAspectRatio`: how a viewBox of another shape fits (`none`, or an alignment like `xMidYMid` and `meet` or `slice`)",
+    ),
+    ("width", "Width of an svg (when CSS leaves it auto) or an svg rect"),
+    ("height", "Height of an svg (when CSS leaves it auto) or an svg rect"),
+    (
+        "fill",
+        "Paint inside an svg shape: a color, `currentColor` or `none`; inherited",
+    ),
+    ("fill-rule", "`nonzero` or `evenodd`; inherited"),
+    ("fill-opacity", "Opacity of the fill; inherited"),
+    (
+        "stroke",
+        "Paint of an svg shape's outline: a color, `currentColor` or `none`; inherited",
+    ),
+    ("stroke-width", "Width of the outline, in user units; inherited"),
+    ("stroke-linecap", "`butt`, `round` or `square`; inherited"),
+    ("stroke-linejoin", "`miter`, `round` or `bevel`; inherited"),
+    (
+        "stroke-miterlimit",
+        "Longest miter, over the stroke width, before it's beveled; inherited",
+    ),
+    ("stroke-opacity", "Opacity of the outline; inherited"),
+    ("opacity", "Opacity of an svg shape or group"),
+    (
+        "transform",
+        "Transform of an svg shape or group (`translate`, `scale`, `rotate`, `skewX`, `skewY`, `matrix`)",
+    ),
+    ("d", "Path data of an svg path"),
+    ("x", "Left of an svg rect"),
+    ("y", "Top of an svg rect"),
+    ("rx", "Horizontal radius of an svg ellipse or rect corner"),
+    ("ry", "Vertical radius of an svg ellipse or rect corner"),
+    ("cx", "Center x of an svg circle or ellipse"),
+    ("cy", "Center y of an svg circle or ellipse"),
+    ("r", "Radius of an svg circle"),
+    ("x1", "Start x of an svg line"),
+    ("y1", "Start y of an svg line"),
+    ("x2", "End x of an svg line"),
+    ("y2", "End y of an svg line"),
+    ("points", "Points of an svg polyline or polygon (x,y pairs)"),
 ];
+
+/// SVG's mixed-case names, accepted as written and kept lowercase.
+const SVG_CASE: &[&str] = &["viewBox", "preserveAspectRatio"];
 
 /// A `<style>` element's text, parsed as a style sheet by the caller.
 #[derive(Clone, Debug)]
@@ -340,6 +406,9 @@ impl Parser<'_> {
 
     fn lowercase_name(&mut self, start: usize, end: usize, what: &str) -> String {
         let raw = &self.text[start..end];
+        if SVG_CASE.contains(&raw) {
+            return raw.to_ascii_lowercase();
+        }
         if raw.bytes().any(|b| b.is_ascii_uppercase()) {
             let lower = raw.to_ascii_lowercase();
             self.warn(

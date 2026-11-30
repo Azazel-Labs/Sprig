@@ -500,7 +500,7 @@ impl Built {
             engine,
             viewport,
             br: atoms.get("br"),
-            canvas: atoms.get("canvas"),
+            replaced: Replaced::new(atoms),
             built: &mut built,
             kids: Vec::new(),
             scratch: InlineBuilder::default(),
@@ -556,7 +556,8 @@ impl Built {
                     }
                     if let Some(t) = info.taffy {
                         let ctx = style.length_ctx(styles.root_font_size, (viewport.width, viewport.height));
-                        self.taffy.set_style(t, to_taffy(style, &ctx)).expect("taffy node");
+                        let ts = Replaced::new(atoms).style(tree, n, style, &ctx);
+                        self.taffy.set_style(t, ts).expect("taffy node");
                         dirty.extend(info.leaves.clone().filter(|&l| self.leaves[l as usize].owner == n));
                     }
                     if info.leaf.is_none() && info.taffy.is_none() {
@@ -574,7 +575,7 @@ impl Built {
             engine,
             viewport,
             br: atoms.get("br"),
-            canvas: atoms.get("canvas"),
+            replaced: Replaced::new(atoms),
             built: self,
             kids: Vec::new(),
             scratch: InlineBuilder::default(),
@@ -671,13 +672,96 @@ struct Builder<'a> {
     engine: &'a mut TextEngine,
     viewport: Viewport,
     br: Option<Atom>,
-    /// `canvas`, whose children are fallback content and aren't laid out.
-    canvas: Option<Atom>,
+    replaced: Replaced,
     built: &'a mut Built,
     /// Children of the elements being built, innermost last: each element's are on top while it's built.
     kids: Vec<taffy::NodeId>,
     /// Reused for every leaf's text.
     scratch: InlineBuilder,
+}
+
+/// Elements whose children aren't laid out: a `canvas`, whose children are fallback content, and an `svg`, whose
+/// children are its drawing.
+#[derive(Clone, Copy)]
+struct Replaced {
+    canvas: Option<Atom>,
+    svg: Option<Atom>,
+    width: Option<Atom>,
+    height: Option<Atom>,
+    viewbox: Option<Atom>,
+}
+
+impl Replaced {
+    fn new(atoms: &Atoms) -> Replaced {
+        Replaced {
+            canvas: atoms.get("canvas"),
+            svg: atoms.get("svg"),
+            width: atoms.get("width"),
+            height: atoms.get("height"),
+            viewbox: atoms.get("viewbox"),
+        }
+    }
+
+    fn is(&self, tree: &Tree, node: NodeId) -> bool {
+        tree.element(node)
+            .is_some_and(|e| Some(e.tag) == self.canvas || (self.svg.is_some() && Some(e.tag) == self.svg))
+    }
+
+    /// The element's taffy style. An svg takes its size from its `width` and `height` attributes where CSS
+    /// leaves it auto, and its aspect ratio from its `viewBox`; without either, it's 300 by 150, as in browsers.
+    fn style(&self, tree: &Tree, node: NodeId, style: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
+        let mut t = to_taffy(style, ctx);
+        let Some(e) = tree
+            .element(node)
+            .filter(|e| self.svg.is_some() && Some(e.tag) == self.svg)
+        else {
+            return t;
+        };
+        let attr = |a: Option<Atom>| a.and_then(|a| e.attr(a)).map(|a| a.value.as_str());
+        let ratio = attr(self.viewbox).and_then(|v| {
+            let n: Vec<f32> = v
+                .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse().ok())
+                .collect::<Option<_>>()?;
+            (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then(|| n[2] / n[3])
+        });
+        for (size, a, fallback) in [
+            (&mut t.size.width, self.width, 300.0),
+            (&mut t.size.height, self.height, 150.0),
+        ] {
+            if size.is_auto() {
+                match attr(a).and_then(svg_length) {
+                    Some(d) => *size = d,
+                    None if ratio.is_none() => *size = taffy::Dimension::length(fallback),
+                    None => {}
+                }
+            }
+        }
+        if t.aspect_ratio.is_none() && !(definite(t.size.width) && definite(t.size.height)) {
+            t.aspect_ratio = ratio;
+        }
+        t
+    }
+}
+
+/// Whether a taffy size is given (a length or a percentage), not auto.
+fn definite(d: taffy::Dimension) -> bool {
+    !d.is_auto()
+}
+
+/// An svg's `width` or `height`: a number of pixels, with or without `px`, or a percentage.
+fn svg_length(v: &str) -> Option<taffy::Dimension> {
+    let v = v.trim();
+    if let Some(p) = v.strip_suffix('%') {
+        return p
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .map(|p| taffy::Dimension::percent(p / 100.0));
+    }
+    let n: f32 = v.strip_suffix("px").unwrap_or(v).trim().parse().ok()?;
+    (n >= 0.0).then(|| taffy::Dimension::length(n))
 }
 
 /// Reads the computed taffy tree back out into page coordinates.
@@ -813,7 +897,7 @@ impl Builder<'_> {
     /// Builds the taffy node for a rendered element, or `None` for text and `display: none`. Inline elements
     /// that get here (at the root, or as flex and grid items) are block-level.
     fn element(&mut self, node: NodeId) -> Option<taffy::NodeId> {
-        let canvas = Some(self.tree.element(node)?.tag) == self.canvas;
+        let replaced = self.replaced.is(self.tree, node);
         let style = self.styles.get(node)?;
         if style.display == Display::None {
             return None;
@@ -825,14 +909,14 @@ impl Builder<'_> {
         let mut run: Option<(NodeId, NodeId)> = None;
         let mut blocks = false;
         for child in self.tree.children(node) {
-            if canvas {
+            if replaced {
                 break;
             }
             let child_style = self.styles.get(child);
             let is_text = matches!(&self.tree.node(child).kind, NodeKind::Text(_));
-            // A canvas is never part of a text run: the host draws into its box.
-            let is_inline = child_style.is_some_and(|s| s.display == Display::Inline)
-                && self.tree.element(child).is_none_or(|e| Some(e.tag) != self.canvas);
+            // A canvas or an svg is never part of a text run.
+            let is_inline =
+                child_style.is_some_and(|s| s.display == Display::Inline) && !self.replaced.is(self.tree, child);
             if is_text || (is_inline && inline_runs) {
                 run = Some((run.map_or(child, |r| r.0), child));
                 continue;
@@ -873,7 +957,7 @@ impl Builder<'_> {
         let n = self
             .built
             .taffy
-            .new_with_children(to_taffy(style, &ctx), &self.kids[base..])
+            .new_with_children(self.replaced.style(self.tree, node, style, &ctx), &self.kids[base..])
             .expect("taffy node");
         self.kids.truncate(base);
         self.built
@@ -1314,6 +1398,10 @@ fn placement<S: CheapCloneStr>(l: GridLine) -> taffy::GridPlacement<S> {
 /// Converts a computed style to taffy's, resolving relative lengths through `ctx`. An inline element that
 /// gets a box of its own (at the root, or as a flex or grid item) is block-level.
 pub fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
+    let size = taffy::Size {
+        width: dimension(s.width, ctx),
+        height: dimension(s.height, ctx),
+    };
     taffy::Style {
         display: match s.display {
             Display::None => taffy::Display::None,
@@ -1335,10 +1423,7 @@ pub fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
             Position::Absolute => taffy::Position::Absolute,
         },
         inset: sides(s.inset, |l| lpa(l, ctx)),
-        size: taffy::Size {
-            width: dimension(s.width, ctx),
-            height: dimension(s.height, ctx),
-        },
+        size,
         min_size: taffy::Size {
             width: limit(s.min_width, ctx),
             height: limit(s.min_height, ctx),
@@ -1347,7 +1432,10 @@ pub fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
             width: limit(s.max_width, ctx),
             height: limit(s.max_height, ctx),
         },
-        aspect_ratio: s.aspect_ratio,
+        // CSS ignores the ratio when both sizes are given; taffy would stretch the height to it.
+        aspect_ratio: s
+            .aspect_ratio
+            .filter(|_| !(definite(size.width) && definite(size.height))),
         margin: sides(s.margin, |l| lpa(l, ctx)),
         padding: sides(s.padding, |l| lp(l, ctx)),
         border: sides([0, 1, 2, 3], |side| {

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use sprig_style::values::Color;
 use sprig_text::{FontId, OutlineSegment, TextEngine};
 
+use crate::vector::{self, FillRule, Path, PathStyle, Transform, flatten, max_scale, signed_area, stroke};
 use crate::{Cmd, DisplayList, GlyphPos, NodeId, Paint, RRect, Stop};
 
 /// An image in straight-alpha RGBA8, rows top to bottom.
@@ -68,6 +69,7 @@ pub fn render_with(
         }],
         clips: Vec::new(),
         glyphs: HashMap::new(),
+        paths: HashMap::new(),
     };
     for cmd in &list.cmds {
         match cmd {
@@ -131,6 +133,7 @@ struct Raster {
     layers: Vec<Layer>,
     clips: Vec<RRect>,
     glyphs: HashMap<(FontId, u32, u32, u8, u32), GlyphMask>,
+    paths: HashMap<vector::MaskKey, GlyphMask>,
 }
 
 /// An integer pixel region: x0..x1, y0..y1.
@@ -171,6 +174,12 @@ impl Raster {
                 skew,
                 glyphs,
             } => self.glyph_run(engine, *font, *size, *color, *skew, glyphs),
+            Cmd::Path {
+                path,
+                transform,
+                style,
+                color,
+            } => self.path(path, transform, style, *color),
             Cmd::PushClip(c) => self.clips.push(*c),
             Cmd::PopClip => {
                 self.clips.pop();
@@ -422,6 +431,38 @@ impl Raster {
                 }
             }
             self.glyphs.insert(key, mask);
+        }
+    }
+
+    fn path(&mut self, path: &Path, t: &Transform, style: &PathStyle, color: Color) {
+        let (ox, oy, sub) = snap_path(t);
+        let key = vector::mask_key(path, t, sub, style);
+        let mask = match self.paths.remove(&key) {
+            Some(m) => m,
+            None => path_mask(path, t, style, sub),
+        };
+        self.mask(&mask, ox as i32 + mask.x, oy as i32 + mask.y, premul(color));
+        self.paths.insert(key, mask);
+    }
+
+    /// Blends `color` through `mask`, with its top-left pixel at (`mx`, `my`).
+    fn mask(&mut self, mask: &GlyphMask, mx: i32, my: i32, c: [f32; 4]) {
+        let region = self.region(
+            mx as f32,
+            my as f32,
+            (mx + mask.w as i32) as f32,
+            (my + mask.h as i32) as f32,
+        );
+        if let Some(reg) = region {
+            for y in reg.y0..reg.y1 {
+                let row = (y as i32 - my) as usize;
+                for x in reg.x0..reg.x1 {
+                    let a = mask.cov[row * mask.w + (x as i32 - mx) as usize];
+                    if a > 0.0 {
+                        self.put(x, y, c, a);
+                    }
+                }
+            }
         }
     }
 }
@@ -708,5 +749,110 @@ fn accumulate_line(acc: &mut [f32], w: usize, h: usize, p0: [f32; 2], p1: [f32; 
             acc[at(xb_i)] += d * am;
         }
         x = xnext;
+    }
+}
+
+/// The largest mask a path is drawn into, on each side: what fits in a renderer's glyph atlas. Past it, the
+/// path is cut off at the right and bottom.
+pub const MAX_PATH_MASK: usize = 2048;
+
+/// Where a path drawn through `t` is drawn: `t` with its translation cut to a quarter pixel (0 to 3 on each
+/// axis), and the whole-pixel origin the mask goes at. Every renderer snaps paths the same way, so their pixels
+/// agree.
+pub fn snap_path(t: &Transform) -> (f32, f32, [u8; 2]) {
+    let snap = |v: f32| {
+        let o = v.floor();
+        let sub = ((v - o) * 4.0).round() as u8;
+        if sub == 4 { (o + 1.0, 0) } else { (o, sub) }
+    };
+    let (ox, sx) = snap(t[4]);
+    let (oy, sy) = snap(t[5]);
+    (ox, oy, [sx, sy])
+}
+
+/// Fills or strokes `path` drawn through `t`'s linear part, shifted by `sub` quarter pixels, into a mask
+/// positioned relative to the origin [`snap_path`] gives.
+pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) -> GlyphMask {
+    let t = [t[0], t[1], t[2], t[3], f32::from(sub[0]) / 4.0, f32::from(sub[1]) / 4.0];
+    let mut polylines = Vec::new();
+    let mut polys: Vec<Vec<[f32; 2]>> = Vec::new();
+    let rule = match style {
+        PathStyle::Fill(rule) => {
+            flatten(path, &t, &t, &mut polylines);
+            // Fills close every subpath.
+            polys.extend(polylines.into_iter().map(|(p, _)| p));
+            *rule
+        }
+        PathStyle::Stroke(s) => {
+            flatten(path, &t, &vector::IDENTITY, &mut polylines);
+            stroke(&polylines, s, max_scale(&t), &mut polys);
+            // Turned the same way, so where the pieces overlap they add instead of cancelling.
+            for p in &mut polys {
+                for q in p.iter_mut() {
+                    *q = vector::apply(&t, *q);
+                }
+                if signed_area(p) < 0.0 {
+                    p.reverse();
+                }
+            }
+            FillRule::NonZero
+        }
+    };
+    let empty = GlyphMask {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+        cov: Vec::new(),
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for p in polys.iter().flatten() {
+        x0 = x0.min(p[0]);
+        y0 = y0.min(p[1]);
+        x1 = x1.max(p[0]);
+        y1 = y1.max(p[1]);
+    }
+    if !(x0 < x1 && y0 < y1) {
+        return empty;
+    }
+    let (mx, my) = (x0.floor() as i32 - 1, y0.floor() as i32 - 1);
+    let w = ((x1.ceil() as i32 - mx + 2) as usize).min(MAX_PATH_MASK);
+    let h = ((y1.ceil() as i32 - my + 1) as usize).min(MAX_PATH_MASK);
+    // Two spare columns, so what's cut off at the right still ends each row's sum within the row.
+    let aw = w + 2;
+    let mut acc = vec![0.0f32; aw * h + 2];
+    let right = w as f32;
+    for poly in &polys {
+        let n = poly.len();
+        if n < 2 {
+            continue;
+        }
+        for i in 0..n {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            let a = [(a[0] - mx as f32).min(right), a[1] - my as f32];
+            let b = [(b[0] - mx as f32).min(right), b[1] - my as f32];
+            accumulate_line(&mut acc, aw, h, a, b);
+        }
+    }
+    let mut sum = 0.0;
+    let mut cov = Vec::with_capacity(w * h);
+    for (i, &d) in acc[..aw * h].iter().enumerate() {
+        sum += d;
+        if i % aw < w {
+            cov.push(match rule {
+                FillRule::NonZero => sum.abs().min(1.0),
+                FillRule::EvenOdd => {
+                    let s = sum.abs() % 2.0;
+                    if s > 1.0 { 2.0 - s } else { s }
+                }
+            });
+        }
+    }
+    GlyphMask {
+        x: mx,
+        y: my,
+        w,
+        h,
+        cov,
     }
 }

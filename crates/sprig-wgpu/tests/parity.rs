@@ -191,7 +191,11 @@ fn patched_frames_match_the_cpu_reference() {
         .dark .title { color: #a0a }
         .grow { padding: 20px }
         .row { display: flex; gap: 4px; font-size: 10px }
+        .icon { width: 30px; color: #262 }
+        .icon:hover { color: #c22 }
     </style></head><body>
+        <svg class="icon" id="i" viewBox="0 0 24 24"><path id="ip" d="M4 4L20 12L4 20Z" fill="currentColor"/>
+            <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         <div class="row"><span>one</span><span>two</span><span>three</span><span>four</span></div>
         <div class="row"><span>five</span><span>six</span><span>seven</span><span>eight</span></div>
         <div class="card fade" id="b"><p>Faded <b>card</b></p></div>
@@ -211,8 +215,16 @@ fn patched_frames_match_the_cpu_reference() {
     let a = doc.element_by_id("a").unwrap();
     let b = doc.element_by_id("b").unwrap();
     let text = doc.tree().children(doc.element_by_id("p").unwrap()).next().unwrap();
+    let (icon, icon_path) = (doc.element_by_id("i").unwrap(), doc.element_by_id("ip").unwrap());
     type Step = (&'static str, Box<dyn Fn(&mut Document)>);
-    let steps: [Step; 6] = [
+    let steps: [Step; 9] = [
+        // An svg's `currentColor` shapes recolor, and its geometry changes, in place.
+        ("svg-hover", Box::new(move |d| d.set_hovered(None, Some(icon)))),
+        (
+            "svg-path",
+            Box::new(move |d| _ = d.set_attr(icon_path, "d", Some("M4 12L12 4L20 12L12 20Z"))),
+        ),
+        ("svg-leave", Box::new(move |d| d.set_hovered(Some(icon), None))),
         ("hover-a", Box::new(move |d| d.set_hovered(None, Some(a)))),
         ("hover-b", Box::new(move |d| d.set_hovered(Some(a), Some(b)))),
         ("dark", Box::new(move |d| _ = d.set_class(a, "dark", true))),
@@ -268,6 +280,50 @@ fn every_item_kind_matches_the_cpu_reference() {
     compare("features", &mut doc, &mut gpu, viewport, 1.0);
     compare("features", &mut doc, &mut gpu, viewport, 1.5);
     compare("features", &mut doc, &mut gpu, viewport, 2.0);
+}
+
+const VECTORS: &str = r##"<html><head><style>
+body { margin: 0; padding: 10px; background: #f4f1ea; font-size: 14px }
+svg { margin: 4px; background: white }
+.big { width: 260px }
+.tint { color: #3a6 }
+</style></head><body>
+<svg class="big" viewBox="0 0 130 60">
+  <rect x="5" y="5" width="50" height="30" rx="6" fill="#48c" stroke="#123" stroke-width="2"/>
+  <circle cx="80" cy="20" r="14" fill="rgba(200, 40, 40, 0.6)"/>
+  <ellipse cx="110" cy="20" rx="14" ry="8" fill="none" stroke="#a52" stroke-width="3"/>
+  <path d="M5 45 Q20 35 35 45 T65 45" fill="none" stroke="#264" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M70 40 l10 15 l10 -15 l10 15" fill="none" stroke="#000" stroke-width="3" stroke-linejoin="miter"/>
+  <path d="M105 40 l8 15 l8 -15" fill="none" stroke="#06c" stroke-width="3" stroke-linejoin="round"
+        stroke-linecap="square"/>
+  <polyline points="5 55 15 50 25 57" fill="none" stroke="#909" stroke-width="2" stroke-linejoin="bevel"/>
+</svg>
+<svg width="120" height="120" viewBox="-60 -60 120 120" class="tint">
+  <path fill-rule="evenodd" fill="currentColor"
+        d="M-50 0 A50 50 0 1 0 50 0 A50 50 0 1 0 -50 0 Z M-25 0 A25 25 0 1 1 25 0 A25 25 0 1 1 -25 0 Z"/>
+  <g transform="rotate(30) skewX(10)" opacity="0.7">
+    <rect x="-40" y="-6" width="80" height="12" fill="#f80"/>
+  </g>
+  <polygon points="0,-58 8,-44 -8,-44" fill="#222"/>
+</svg>
+<svg width="80" height="40" viewBox="0 0 10 10" preserveAspectRatio="xMinYMid slice">
+  <circle cx="5" cy="5" r="5" fill="#c3c"/>
+</svg>
+<svg width="60" height="60" style="overflow: visible"><circle cx="50" cy="50" r="20" fill="#0aa"/></svg>
+</body></html>"##;
+
+#[test]
+fn vector_drawings_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut doc = Document::from_html("vectors.html", VECTORS);
+    let viewport = Viewport {
+        width: 600.0,
+        height: 400.0,
+        auto_height: true,
+    };
+    compare("vectors", &mut doc, &mut gpu, viewport, 1.0);
+    compare("vectors", &mut doc, &mut gpu, viewport, 1.5);
+    compare("vectors", &mut doc, &mut gpu, viewport, 2.0);
 }
 
 const CANVASES: &str = r#"<html><head><style>

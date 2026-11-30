@@ -6,6 +6,8 @@
 //! [`cpu::render`] is the reference the GPU renderer is checked against.
 
 pub mod cpu;
+mod svg;
+pub mod vector;
 
 pub use sprig_dom::NodeId;
 
@@ -143,6 +145,14 @@ pub enum Cmd {
         opacity: f32,
     },
     PopLayer,
+    /// A vector path, filled or stroked in one color, drawn through `transform` (from the path's units to the
+    /// page's).
+    Path {
+        path: Arc<vector::Path>,
+        transform: vector::Transform,
+        style: vector::PathStyle,
+        color: Color,
+    },
     /// A `canvas` element's content box, where the host draws (a game view, a 3D model, video) after what came
     /// before and under what comes after, inside the clips and layers that are open.
     Host {
@@ -248,6 +258,17 @@ impl Cmd {
                     .collect(),
             },
             Cmd::PushClip(q) => Cmd::PushClip(rr(*q)),
+            Cmd::Path {
+                path,
+                transform,
+                style,
+                color,
+            } => Cmd::Path {
+                path: path.clone(),
+                transform: transform.map(|v| v * s),
+                style: *style,
+                color: *color,
+            },
             Cmd::Host { node, shape } => Cmd::Host {
                 node: *node,
                 shape: rr(*shape),
@@ -262,8 +283,15 @@ const ITALIC_SKEW: f32 = 0.2;
 
 struct Builder<'a> {
     tree: &'a Tree,
+    atoms: &'a Atoms,
     /// The `canvas` tag.
     canvas_tag: Option<Atom>,
+    /// The `svg` tag.
+    svg_tag: Option<Atom>,
+    /// Svg elements' parsed attributes.
+    svg: HashMap<NodeId, svg::Parsed>,
+    /// Which build this is, for dropping what a rebuild didn't use from `svg`.
+    svg_gen: u32,
     styles: &'a Styles,
     layout: &'a LayoutResult,
     engine: &'a TextEngine,
@@ -307,6 +335,9 @@ pub struct PaintIndex {
     glyphs: Vec<Vec<GlyphPos>>,
     /// The commands a patch builds, kept for the next.
     scratch: Vec<Cmd>,
+    /// Svg elements' parsed attributes, and the build that last used them.
+    svg: HashMap<NodeId, svg::Parsed>,
+    svg_gen: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -319,6 +350,8 @@ struct BoxCmds {
     decor: Range<usize>,
     /// Its `PushClip`, when its overflow clips.
     clip: Option<usize>,
+    /// An svg's drawing, inside its clip.
+    content: Range<usize>,
 }
 
 /// Builds the display list of a laid-out page.
@@ -378,9 +411,15 @@ pub fn rebuild(
         v.clear();
     }
     index_now.propagated = propagated;
+    let svg_cache = std::mem::take(&mut index_now.svg);
+    let svg_gen = index_now.svg_gen.wrapping_add(1);
     let mut b = Builder {
         tree,
+        atoms,
         canvas_tag: atoms.get("canvas"),
+        svg_tag: atoms.get("svg"),
+        svg: svg_cache,
+        svg_gen,
         styles,
         layout,
         engine,
@@ -396,6 +435,8 @@ pub fn rebuild(
     *index = b.index.take().unwrap_or_default();
     index.node_texts.retain(|_, v| !v.is_empty());
     index.glyphs = b.pool;
+    b.svg.retain(|_, p| p.seen == svg_gen);
+    (index.svg, index.svg_gen) = (b.svg, svg_gen);
     *list = DisplayList {
         size: layout.size,
         canvas,
@@ -430,7 +471,11 @@ pub fn patch(
     }
     let mut b = Builder {
         tree,
+        atoms,
         canvas_tag: atoms.get("canvas"),
+        svg_tag: atoms.get("svg"),
+        svg: std::mem::take(&mut index.svg),
+        svg_gen: index.svg_gen,
         styles,
         layout,
         engine,
@@ -469,9 +514,17 @@ pub fn patch(
         let at = b.cmds.len();
         b.box_decor(&layout.boxes[i], style);
         if b.cmds.len() - at != bc.decor.len() {
+            index.svg = b.svg;
             return None;
         }
         edits.push((bc.decor.clone(), at));
+        let at = b.cmds.len();
+        b.svg_content(&layout.boxes[i], style);
+        if b.cmds.len() - at != bc.content.len() {
+            index.svg = b.svg;
+            return None;
+        }
+        edits.push((bc.content.clone(), at));
     }
     texts.sort_unstable();
     texts.dedup();
@@ -498,7 +551,7 @@ pub fn patch(
         }
     }
     recycle_glyphs(&mut b.pool, b.cmds.drain(..));
-    (index.glyphs, index.scratch) = (b.pool, b.cmds);
+    (index.glyphs, index.scratch, index.svg) = (b.pool, b.cmds, b.svg);
     changed.sort_unstable_by_key(|r| r.start);
     let mut merged: Vec<Range<usize>> = Vec::new();
     for r in changed {
@@ -570,6 +623,7 @@ impl Builder<'_> {
                 layer: layer.then(|| start - 1),
                 decor: start..end,
                 clip: None,
+                content: 0..0,
             };
         }
         let clip = style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible;
@@ -579,6 +633,11 @@ impl Builder<'_> {
             }
             let shape = self.clip_shape(b, style);
             self.cmds.push(Cmd::PushClip(shape));
+        }
+        let content = self.cmds.len();
+        self.svg_content(b, style);
+        if let Some(index) = &mut self.index {
+            index.boxes[i].content = content..self.cmds.len();
         }
         let layout = self.layout;
         for &child in layout.children(b) {
