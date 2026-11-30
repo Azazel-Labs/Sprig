@@ -1,6 +1,6 @@
 //! Computed styles: one compact struct per element, every property a typed field.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use crate::values::{Color, ColorValue, Gradient, GridLine, Length, LengthAuto, LengthCtx, Shadow, Size, Track};
 
@@ -213,6 +213,12 @@ impl Default for ComputedStyle {
 impl ComputedStyle {
     /// Every property at its initial value.
     pub fn initial() -> ComputedStyle {
+        // Made once: its lists and names are shared, so every element's style starts without allocating.
+        static INITIAL: LazyLock<ComputedStyle> = LazyLock::new(ComputedStyle::make_initial);
+        INITIAL.clone()
+    }
+
+    fn make_initial() -> ComputedStyle {
         let zero = Length::ZERO;
         ComputedStyle {
             display: Display::Inline,

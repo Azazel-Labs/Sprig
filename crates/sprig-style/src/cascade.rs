@@ -224,6 +224,9 @@ struct Cascader<'a> {
     candidates: Vec<Entry>,
     /// Matched rules as (sheet, rule), in cascade order.
     matched: Vec<(u32, u32)>,
+    /// See [`Work`].
+    vars: HashMap<(usize, usize), Resolved>,
+    resolved: Vec<Decl>,
 }
 
 impl<'a> Cascader<'a> {
@@ -247,6 +250,8 @@ impl<'a> Cascader<'a> {
             document: Arc::new(ComputedStyle::initial()),
             candidates: Vec::new(),
             matched: Vec::new(),
+            vars: HashMap::new(),
+            resolved: Vec::new(),
         }
     }
 
@@ -385,18 +390,23 @@ impl<'a> Cascader<'a> {
                     sheet.rules[r as usize]
                         .declarations
                         .iter()
-                        .map(move |d| (sheet.source, d))
+                        .map(move |d| (sheet.source, d, true))
                 })
-                .chain(inline_decls.iter().map(|d| (source, d)))
+                .chain(inline_decls.iter().map(|d| (source, d, false)))
         };
         let mut style = ComputedStyle::inherit(parent_style);
+        let mut work = Work {
+            vars: &mut self.vars,
+            resolved: &mut self.resolved,
+            ctx: &mut ctx,
+        };
         cascade_into(
             &mut style,
             parent_style,
             decls,
             styles.root_font_size,
             self.viewport,
-            &mut ctx,
+            &mut work,
         );
         if ctx.viewport_dependent {
             styles.viewport_dependent = true;
@@ -419,18 +429,40 @@ impl Ctx<'_> {
     }
 }
 
-fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration)>>(
+type CustomProperties = Arc<[(Arc<str>, Arc<str>)]>;
+
+/// A `var()` declaration resolved against a set of custom properties: its declarations, or `None` if it failed
+/// (and was reported). The properties are kept so their address, part of the key, stays theirs.
+struct Resolved {
+    _custom: CustomProperties,
+    decls: Option<Vec<Decl>>,
+}
+
+/// What cascading reuses from element to element.
+struct Work<'a, 'c> {
+    /// `var()` declarations resolved so far, by the declaration's and the custom properties' addresses:
+    /// elements that inherit the same custom properties share the work of substituting and parsing.
+    vars: &'a mut HashMap<(usize, usize), Resolved>,
+    /// The element's declarations with `var()`s substituted, in cascade order.
+    resolved: &'a mut Vec<Decl>,
+    ctx: &'a mut Ctx<'c>,
+}
+
+/// Cascades the matched declarations (each with its source, and whether it lives in a style sheet: inline
+/// declarations don't outlive the element, so their `var()`s aren't kept) into `style`.
+fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration, bool)>>(
     style: &mut ComputedStyle,
     parent: &ComputedStyle,
     matched: impl Fn() -> I,
     root_font_size: f32,
     viewport: (f32, f32),
-    ctx: &mut Ctx<'_>,
+    work: &mut Work<'_, '_>,
 ) {
+    let ctx = &mut *work.ctx;
     // Custom properties first: everything after may refer to them.
-    if matched().any(|(_, d)| matches!(d.decl, Decl::Custom(..))) {
+    if matched().any(|(_, d, _)| matches!(d.decl, Decl::Custom(..))) {
         let mut custom: Vec<(Arc<str>, Arc<str>)> = style.custom.to_vec();
-        for (_, d) in matched() {
+        for (_, d, _) in matched() {
             if let Decl::Custom(name, value) = &d.decl {
                 custom.retain(|(n, _)| n != name);
                 custom.push((name.clone(), value.clone()));
@@ -439,27 +471,31 @@ fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration)>>(
         style.custom = custom.into();
     }
     // Substitute `var()`s, keeping cascade order.
-    let mut resolved: Vec<Decl> = Vec::new();
-    for (src, d) in matched() {
+    let resolved = &mut *work.resolved;
+    resolved.clear();
+    for (src, d, kept) in matched() {
         match &d.decl {
-            Decl::Pending { name, value } => match substitute(value, style, 0) {
-                Some(text) => {
-                    let toks = tokenize(&text);
-                    match props::parse(name, &toks) {
-                        Ok(decls) => resolved.extend(decls),
-                        Err(e) => ctx.report(decl_error(name, &text, e, src, d.span, d.span)),
-                    }
+            Decl::Pending { name, value } => {
+                let key = (
+                    std::ptr::from_ref(d) as usize,
+                    Arc::as_ptr(&style.custom).cast::<()>() as usize,
+                );
+                if kept && let Some(r) = work.vars.get(&key) {
+                    resolved.extend(r.decls.iter().flatten().cloned());
+                    continue;
                 }
-                None => ctx.report(
-                    Diagnostic::error(
-                        "undefined-variable",
-                        src,
-                        d.span,
-                        format!("`{value}` refers to a custom property that isn't defined here"),
-                    )
-                    .with_help("define it on this element or an ancestor (`:root { --name: value }`), or give var() a fallback"),
-                ),
-            },
+                let decls = resolve_var(name, value, style, src, d, ctx);
+                resolved.extend(decls.iter().flatten().cloned());
+                if kept {
+                    work.vars.insert(
+                        key,
+                        Resolved {
+                            _custom: style.custom.clone(),
+                            decls,
+                        },
+                    );
+                }
+            }
             Decl::Custom(..) => {}
             other => resolved.push(other.clone()),
         }
@@ -473,6 +509,43 @@ fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration)>>(
     }
     for d in resolved.iter().filter(|d| !props::is_early(d)) {
         props::apply(style, d, parent, root_font_size, viewport);
+    }
+}
+
+/// A declaration using `var()`, substituted and parsed; `None` (reported) if it can't be.
+fn resolve_var(
+    name: &'static str,
+    value: &str,
+    style: &ComputedStyle,
+    src: SourceId,
+    d: &Declaration,
+    ctx: &mut Ctx<'_>,
+) -> Option<Vec<Decl>> {
+    match substitute(value, style, 0) {
+        Some(text) => {
+            let toks = tokenize(&text);
+            match props::parse(name, &toks) {
+                Ok(decls) => Some(decls),
+                Err(e) => {
+                    ctx.report(decl_error(name, &text, e, src, d.span, d.span));
+                    None
+                }
+            }
+        }
+        None => {
+            ctx.report(
+                Diagnostic::error(
+                    "undefined-variable",
+                    src,
+                    d.span,
+                    format!("`{value}` refers to a custom property that isn't defined here"),
+                )
+                .with_help(
+                    "define it on this element or an ancestor (`:root { --name: value }`), or give var() a fallback",
+                ),
+            );
+            None
+        }
     }
 }
 
