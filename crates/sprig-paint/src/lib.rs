@@ -4,8 +4,12 @@
 //! (solid or gradient), borders, box shadows, glyph runs, clips, opacity layers, and the slots of `canvas`
 //! elements, where the host draws its own content between Sprig's. Every renderer draws the same list;
 //! [`cpu::render`] is the reference the GPU renderer is checked against.
+//!
+//! What a page draws from outside its markup (the Lottie animations of its `lottie` elements, and the clock they
+//! play by) comes in as [`Media`].
 
 pub mod cpu;
+pub mod lottie;
 mod svg;
 pub mod vector;
 
@@ -111,6 +115,67 @@ pub struct PathGradient {
 }
 
 impl PathGradient {
+    /// A linear gradient from `p1` to `p2`, in coordinates `to_cmd` maps to the command's; `None` when its ends
+    /// meet or `to_cmd` flattens everything.
+    pub fn linear(
+        p1: vector::Point,
+        p2: vector::Point,
+        to_cmd: &vector::Transform,
+        spread: Spread,
+        stops: Arc<[Stop]>,
+    ) -> Option<PathGradient> {
+        let inv = vector::invert(to_cmd)?;
+        let ([x1, y1], [dx, dy]) = (p1, [p2[0] - p1[0], p2[1] - p1[1]]);
+        let l2 = dx * dx + dy * dy;
+        if l2.is_nan() || l2 <= 0.0 {
+            return None;
+        }
+        let to = [
+            dx / l2,
+            -dy / l2,
+            dy / l2,
+            dx / l2,
+            -(dx * x1 + dy * y1) / l2,
+            (dy * x1 - dx * y1) / l2,
+        ];
+        Some(PathGradient {
+            to_unit: vector::concat(&to, &inv),
+            focal: None,
+            spread,
+            stops,
+        })
+    }
+
+    /// A radial gradient: the circle at `center` with radius `r`, seen from `focal`, in coordinates `to_cmd` maps to
+    /// the command's. A focal point on or past the circle is pulled just inside it, as SVG 1.1 does. `None` for
+    /// a radius that isn't positive or a `to_cmd` that flattens everything.
+    pub fn radial(
+        center: vector::Point,
+        r: f32,
+        focal: vector::Point,
+        to_cmd: &vector::Transform,
+        spread: Spread,
+        stops: Arc<[Stop]>,
+    ) -> Option<PathGradient> {
+        let inv = vector::invert(to_cmd)?;
+        if r.is_nan() || r <= 0.0 {
+            return None;
+        }
+        let [cx, cy] = center;
+        let (mut ux, mut uy) = ((focal[0] - cx) / r, (focal[1] - cy) / r);
+        let d = ux.hypot(uy);
+        if d > 0.99 {
+            (ux, uy) = (ux * 0.99 / d, uy * 0.99 / d);
+        }
+        let to = [1.0 / r, 0.0, 0.0, 1.0 / r, -cx / r, -cy / r];
+        Some(PathGradient {
+            to_unit: vector::concat(&to, &inv),
+            focal: Some([ux, uy]),
+            spread,
+            stops,
+        })
+    }
+
     /// Where the point `p` (in the command's coordinates) falls along the gradient, spread applied: 0 to 1 for
     /// reflect and repeat, unbounded for pad (the stops clamp it).
     pub fn t(&self, p: vector::Point) -> f32 {
@@ -357,6 +422,18 @@ impl Cmd {
 /// The shear of synthetic italics.
 const ITALIC_SKEW: f32 = 0.2;
 
+/// What a page draws that isn't in its markup: loaded Lottie animations by their `src`, and the time they're
+/// drawn at.
+#[derive(Clone, Debug, Default)]
+pub struct Media {
+    pub animations: HashMap<String, Arc<lottie::Animation>>,
+    /// Seconds since the animations started.
+    pub time: f64,
+}
+
+/// No media.
+static NO_MEDIA: std::sync::LazyLock<Media> = std::sync::LazyLock::new(Media::default);
+
 struct Builder<'a> {
     tree: &'a Tree,
     atoms: &'a Atoms,
@@ -364,6 +441,9 @@ struct Builder<'a> {
     canvas_tag: Option<Atom>,
     /// The `svg` tag.
     svg_tag: Option<Atom>,
+    /// The `lottie` tag, and what its elements draw.
+    lottie_tag: Option<Atom>,
+    media: &'a Media,
     /// Svg elements' parsed attributes.
     svg: HashMap<NodeId, svg::Parsed>,
     /// Which build this is, for dropping what a rebuild didn't use from `svg`.
@@ -428,7 +508,7 @@ struct BoxCmds {
     decor: Range<usize>,
     /// Its `PushClip`, when its overflow clips.
     clip: Option<usize>,
-    /// An svg's drawing, inside its clip.
+    /// An svg's or a lottie's drawing, inside its clip.
     content: Range<usize>,
 }
 
@@ -441,7 +521,7 @@ pub fn build(
     engine: &TextEngine,
     viewport: (f32, f32),
 ) -> DisplayList {
-    build_indexed(tree, atoms, styles, layout, engine, viewport).0
+    build_indexed(tree, atoms, styles, layout, engine, viewport, &NO_MEDIA).0
 }
 
 /// Builds the display list of a laid-out page, and the index [`patch`] needs to change it in place.
@@ -452,6 +532,7 @@ pub fn build_indexed(
     layout: &LayoutResult,
     engine: &TextEngine,
     viewport: (f32, f32),
+    media: &Media,
 ) -> (DisplayList, PaintIndex) {
     let mut list = DisplayList {
         size: (0.0, 0.0),
@@ -459,7 +540,9 @@ pub fn build_indexed(
         cmds: Vec::new(),
     };
     let mut index = PaintIndex::default();
-    rebuild(&mut list, &mut index, tree, atoms, styles, layout, engine, viewport);
+    rebuild(
+        &mut list, &mut index, tree, atoms, styles, layout, engine, viewport, media,
+    );
     (list, index)
 }
 
@@ -475,6 +558,7 @@ pub fn rebuild(
     layout: &LayoutResult,
     engine: &TextEngine,
     viewport: (f32, f32),
+    media: &Media,
 ) {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
     let mut pool = std::mem::take(&mut index.glyphs);
@@ -496,6 +580,8 @@ pub fn rebuild(
         atoms,
         canvas_tag: atoms.get("canvas"),
         svg_tag: atoms.get("svg"),
+        lottie_tag: atoms.get("lottie"),
+        media,
         svg: svg_cache,
         svg_gen,
         styles,
@@ -539,6 +625,7 @@ pub fn patch(
     layout: &LayoutResult,
     engine: &TextEngine,
     viewport: (f32, f32),
+    media: &Media,
 ) -> Option<Vec<Range<usize>>> {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
     if propagated != index.propagated
@@ -552,6 +639,8 @@ pub fn patch(
         atoms,
         canvas_tag: atoms.get("canvas"),
         svg_tag: atoms.get("svg"),
+        lottie_tag: atoms.get("lottie"),
+        media,
         svg: std::mem::take(&mut index.svg),
         svg_gen: index.svg_gen,
         styles,
@@ -607,7 +696,7 @@ pub fn patch(
         }
         edits.push((bc.decor.clone(), at));
         let at = b.cmds.len();
-        b.svg_content(&layout.boxes[i], style);
+        b.content(&layout.boxes[i], style);
         if b.cmds.len() - at != bc.content.len() {
             index.svg = b.svg;
             return None;
@@ -755,7 +844,7 @@ impl Builder<'_> {
             self.cmds.push(Cmd::PushClip(shape));
         }
         let content = self.cmds.len();
-        self.svg_content(b, style);
+        self.content(b, style);
         if let Some(index) = &mut self.index {
             index.boxes[i].content = content..self.cmds.len();
         }
@@ -772,6 +861,43 @@ impl Builder<'_> {
         if transform.is_some() {
             self.cmds.push(Cmd::PopTransform);
         }
+    }
+
+    /// What a replaced element draws in its content box: an svg's shapes, or a lottie's animation.
+    fn content(&mut self, b: &BoxLayout, style: &ComputedStyle) {
+        self.svg_content(b, style);
+        self.lottie_content(b, style);
+    }
+
+    /// A `lottie` element's animation, at the media's time, fitted into its content box and centered. It plays
+    /// once and holds its last frame, or loops with a `loop` attribute.
+    fn lottie_content(&mut self, b: &BoxLayout, style: &ComputedStyle) {
+        if style.visibility != Visibility::Visible || self.lottie_tag.is_none() {
+            return;
+        }
+        let Some(e) = self.tree.element(b.node).filter(|e| Some(e.tag) == self.lottie_tag) else {
+            return;
+        };
+        let attr = |name: &str| self.atoms.get(name).and_then(|a| e.attr(a)).map(|a| a.value.as_str());
+        let Some(anim) = attr("src").and_then(|s| self.media.animations.get(s)) else {
+            return;
+        };
+        let content = b.rect.inset(b.border).inset(b.padding);
+        if content.w <= 0.0 || content.h <= 0.0 {
+            return;
+        }
+        let looping = attr("loop").is_some_and(|v| v != "false");
+        let s = (content.w / anim.width).min(content.h / anim.height);
+        let to_page = [
+            s,
+            0.0,
+            0.0,
+            s,
+            content.x + (content.w - anim.width * s) / 2.0,
+            content.y + (content.h - anim.height * s) / 2.0,
+        ];
+        let frame = anim.frame_at(self.media.time, looping);
+        anim.draw(frame, &to_page, &mut self.cmds);
     }
 
     /// What a box's overflow clips its contents to: its padding box.

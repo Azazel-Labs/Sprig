@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0 — Lottie
+
+- **`<lottie src="file.json">`** plays a Lottie (Bodymovin) animation, fitted and centered in its box, sized like
+  an svg. `loop` repeats it; without it, it holds its last frame. Drawn: shape layers (paths, rectangles,
+  ellipses, stars and polygons, groups with transforms), fills (nonzero, even-odd), strokes with caps, joins and
+  dashes, linear and radial gradient fills and strokes (highlight focal points, separate alpha stops), trim
+  paths (together or one by one), solid and null layers, precomps with time remapping, parenting, anchor,
+  position (joined or split), scale, rotation, skew and opacity, with Bézier easing, holds and curved motion
+  paths. What isn't drawn is a `lottie-unsupported` warning naming it.
+- **A document clock:** `Document::set_time` moves it, `update` repaints the animations whose frame moved as a
+  paint-only patch, and `is_animating` says whether to keep drawing. `sprig view` plays animations;
+  `sprig render --time S` draws any moment.
+- `Document::set_animation` loads an animation from JSON; `Document::open` loads the files `lottie` elements name,
+  and `sprig view` reloads when one changes.
+- `sprig_dom::json::parse` reads JSON. `sprig_paint::lottie::Animation` parses and draws animations outside a
+  page; `build_indexed`, `rebuild` and `patch` take a `Media` (loaded animations and the time).
+- `PathGradient::linear` and `PathGradient::radial` build gradients from their geometry, for svg and Lottie alike.
+- `examples/loader.html` shows one animation at three sizes.
+
 ## 0.7.2 — SVG gradients
 
 - **`linearGradient` and `radialGradient`**, painted with `fill="url(#id)"` or `stroke="url(#id)"` (also from

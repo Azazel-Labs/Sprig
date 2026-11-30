@@ -15,7 +15,7 @@ members = [
 [workspace.package]
 # Sprig's version, and the one place it's set: when a push to main that passes CI has a version no vX.Y.Z tag has
 # yet, auto-release.yml tags that commit and releases it. Raise it with `scripts/bump.sh patch|minor|major|X.Y.Z`.
-version = "0.7.2"
+version = "0.8.0"
 edition = "2024"
 license = "MIT-0"
 # 1.93 for glyphux-gpu; CI checks it.
@@ -23,14 +23,14 @@ rust-version = "1.93"
 repository = "https://github.com/Azazel-Labs/Sprig"
 
 [workspace.dependencies]
-sprig-dom = { path = "crates/sprig-dom", version = "0.7.2" }
-sprig-style = { path = "crates/sprig-style", version = "0.7.2" }
-sprig-text = { path = "crates/sprig-text", version = "0.7.2" }
-sprig-layout = { path = "crates/sprig-layout", version = "0.7.2" }
-sprig-paint = { path = "crates/sprig-paint", version = "0.7.2" }
-sprig-ui = { path = "crates/sprig-ui", version = "0.7.2" }
-sprig-wgpu = { path = "crates/sprig-wgpu", version = "0.7.2" }
-sprig-host = { path = "crates/sprig-host", version = "0.7.2" }
+sprig-dom = { path = "crates/sprig-dom", version = "0.8.0" }
+sprig-style = { path = "crates/sprig-style", version = "0.8.0" }
+sprig-text = { path = "crates/sprig-text", version = "0.8.0" }
+sprig-layout = { path = "crates/sprig-layout", version = "0.8.0" }
+sprig-paint = { path = "crates/sprig-paint", version = "0.8.0" }
+sprig-ui = { path = "crates/sprig-ui", version = "0.8.0" }
+sprig-wgpu = { path = "crates/sprig-wgpu", version = "0.8.0" }
+sprig-host = { path = "crates/sprig-host", version = "0.8.0" }
 taffy = { version = "0.16", default-features = false, features = ["std", "block_layout", "flexbox", "grid", "taffy_tree", "content_size"] }
 glyphux-gpu = { version = "0.5.1", default-features = false, features = ["shaping"] }
 png = "0.18"

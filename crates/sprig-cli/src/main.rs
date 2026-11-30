@@ -9,7 +9,7 @@ const USAGE: &str = "\
 sprig: render, check and inspect Sprig pages
 
 usage:
-  sprig render <page.html> [-o out.png] [--size WxH|Wxauto] [--scale N] [--gpu]
+  sprig render <page.html> [-o out.png] [--size WxH|Wxauto] [--scale N] [--time S] [--gpu]
   sprig view   <page.html> [--size WxH]
   sprig check  <page.html> [--json] [--size WxH|Wxauto]
   sprig dump   <page.html> [--json] [--size WxH|Wxauto]
@@ -24,6 +24,7 @@ spec     prints the supported HTML and CSS subset as JSON
 
 --size   viewport in CSS pixels; `auto` height grows the page to fit (default 800xauto)
 --scale  device pixels per CSS pixel (default 1)
+--time   seconds into the page's animations to draw (default 0)
 --gpu    render with the GPU renderer instead (the same pixels, to within rounding)
 ";
 
@@ -36,6 +37,7 @@ struct Args {
     json: bool,
     gpu: bool,
     size_given: bool,
+    time: f64,
 }
 
 fn parse_size(s: &str) -> Option<Viewport> {
@@ -68,6 +70,7 @@ fn parse_args() -> Result<Args, String> {
         json: false,
         gpu: false,
         size_given: false,
+        time: 0.0,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -84,6 +87,14 @@ fn parse_args() -> Result<Args, String> {
                     .ok()
                     .filter(|s: &f32| *s > 0.0 && *s <= 8.0)
                     .ok_or_else(|| format!("bad --scale `{v}`: expected a number from 0 to 8"))?;
+            }
+            "--time" => {
+                let v = it.next().ok_or("--time needs a number of seconds")?;
+                args.time = v
+                    .parse()
+                    .ok()
+                    .filter(|t: &f64| t.is_finite() && *t >= 0.0)
+                    .ok_or_else(|| format!("bad --time `{v}`: expected seconds, 0 or more"))?;
             }
             "--json" => args.json = true,
             "--gpu" => args.gpu = true,
@@ -147,6 +158,7 @@ fn run(args: Args) -> Result<ExitCode, String> {
                 .clone()
                 .ok_or_else(|| format!("{} needs a page\n\n{USAGE}", args.command))?;
             let mut doc = Document::open(&page).map_err(|e| format!("can't read {}: {e}", page.display()))?;
+            doc.set_time(args.time);
             let frame = doc.frame(args.viewport);
             let mut diagnostics = doc.diagnostics();
             diagnostics.extend(frame.diagnostics.iter().cloned());

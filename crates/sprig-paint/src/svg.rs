@@ -12,11 +12,9 @@ use sprig_style::computed::{self, ComputedStyle, Display, SvgFill, Visibility};
 use sprig_style::values::{Color, ColorValue, Length};
 
 use crate::vector::{
-    self, Dash, FillRule, Fnv, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Seg, Stroke, Transform,
+    self, Dash, FillRule, Fnv, IDENTITY, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Seg, Stroke, Transform,
 };
 use crate::{Brush, Builder, Cmd, PathGradient, Spread, Stop};
-
-const IDENTITY: Transform = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// How many gradients a `href` chain follows before it gives up (on a loop, say).
 const MAX_HREFS: usize = 8;
@@ -415,7 +413,7 @@ impl Builder<'_> {
             node = next;
             href = d.href;
         }
-        let Some(stops) = stops_from.map(|n| self.svg_stops(n, alpha, basis)) else {
+        let Some(stops): Option<Arc<[Stop]>> = stops_from.map(|n| self.svg_stops(n, alpha, basis).into()) else {
             return Some(None);
         };
         let last = |stops: &[Stop]| {
@@ -445,53 +443,25 @@ impl Builder<'_> {
             Some((v, _)) => v,
         };
         let page = vector::concat(&vector::concat(t, &units), &transform.unwrap_or(IDENTITY));
-        let Some(inv) = vector::invert(&page) else {
-            return Some(last(&stops));
-        };
-        let (to, focal) = if radial {
+        if stops.iter().all(|s| s.color.is_transparent()) {
+            return Some(None);
+        }
+        let spread = spread.unwrap_or(Spread::Pad);
+        let gradient = if radial {
             let (cx, cy) = (at(0, 0.5, basis[0]), at(1, 0.5, basis[1]));
             let r = at(2, 0.5, diag);
             let (fx, fy) = (at(3, cx, basis[0]), at(4, cy, basis[1]));
             if r < 0.0 {
                 return Some(None);
             }
-            if r == 0.0 {
-                return Some(last(&stops));
-            }
-            // A focal point on or past the circle is pulled just inside it, as SVG 1.1 does.
-            let (mut ux, mut uy) = ((fx - cx) / r, (fy - cy) / r);
-            let d = ux.hypot(uy);
-            if d > 0.99 {
-                (ux, uy) = (ux * 0.99 / d, uy * 0.99 / d);
-            }
-            ([1.0 / r, 0.0, 0.0, 1.0 / r, -cx / r, -cy / r], Some([ux, uy]))
+            PathGradient::radial([cx, cy], r, [fx, fy], &page, spread, Arc::clone(&stops))
         } else {
             let (x1, y1) = (at(0, 0.0, basis[0]), at(1, 0.0, basis[1]));
             let (x2, y2) = (at(2, 1.0, basis[0]), at(3, 0.0, basis[1]));
-            let (dx, dy) = (x2 - x1, y2 - y1);
-            let l2 = dx * dx + dy * dy;
-            if l2 <= 0.0 {
-                return Some(last(&stops));
-            }
-            let to = [
-                dx / l2,
-                -dy / l2,
-                dy / l2,
-                dx / l2,
-                -(dx * x1 + dy * y1) / l2,
-                (dy * x1 - dx * y1) / l2,
-            ];
-            (to, None)
+            PathGradient::linear([x1, y1], [x2, y2], &page, spread, Arc::clone(&stops))
         };
-        if stops.iter().all(|s| s.color.is_transparent()) {
-            return Some(None);
-        }
-        Some(Some(Brush::Gradient(PathGradient {
-            to_unit: vector::concat(&to, &inv),
-            focal,
-            spread: spread.unwrap_or(Spread::Pad),
-            stops: stops.into(),
-        })))
+        // A gradient with no length or radius paints its last stop.
+        Some(gradient.map(Brush::Gradient).or_else(|| last(&stops)))
     }
 
     /// Whether a gradient element has `stop` children.

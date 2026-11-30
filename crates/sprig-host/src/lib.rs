@@ -56,6 +56,7 @@ pub fn run(page: &Path, options: Options) -> Result<(), String> {
         cursor: None,
         hovered: None,
         pressed: false,
+        started: Instant::now(),
     };
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
@@ -126,6 +127,8 @@ struct App {
     hovered: Option<NodeId>,
     /// Whether the left button is down (`:active`).
     pressed: bool,
+    /// When the page's animations started: when it was opened or last reloaded.
+    started: Instant,
 }
 
 impl App {
@@ -213,6 +216,7 @@ impl App {
                     self.printed = 0;
                     self.hovered = None;
                     self.pressed = false;
+                    self.started = Instant::now();
                     if let Some(g) = &self.gfx {
                         g.window.request_redraw();
                     }
@@ -313,6 +317,7 @@ impl App {
     fn draw(&mut self) {
         // Changes made through the document (hover, active) are found by its update, so it runs every frame;
         // with nothing changed it returns at once.
+        self.doc.set_time(self.started.elapsed().as_secs_f64());
         self.prepare();
         let Some(g) = &mut self.gfx else { return };
         let texture = match g.surface.get_current_texture() {
@@ -339,6 +344,10 @@ impl App {
         g.queue.submit([encoder.finish()]);
         g.window.pre_present_notify();
         g.queue.present(texture);
+        // Playing animations draw every frame; the surface's vsync paces them.
+        if self.doc.is_animating() {
+            g.window.request_redraw();
+        }
     }
 }
 

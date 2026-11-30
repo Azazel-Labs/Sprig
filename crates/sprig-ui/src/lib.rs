@@ -10,6 +10,10 @@
 //! layout when no geometry changed, patches the display list in place, and returns the [`Damage`] a renderer
 //! needs to know about.
 //!
+//! `lottie` elements play Lottie animations by the document's clock: [`Document::set_animation`] (or
+//! [`Document::open`]) loads them, [`Document::set_time`] moves the clock, and [`Document::update`] repaints
+//! what moved, as for any other change.
+//!
 //! ```
 //! use sprig_ui::{Document, Viewport};
 //!
@@ -33,7 +37,8 @@ pub use sprig_style::{ComputedStyle, Styles, spec_json};
 pub use sprig_text::{FaceInfo, TextEngine};
 
 use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
-use sprig_paint::PaintIndex;
+use sprig_paint::lottie::Animation;
+use sprig_paint::{Media, PaintIndex};
 use sprig_style::computed::{PointerEvents, Visibility};
 use sprig_style::{CascadeInput, Feature, Origin, RestyleRoot, RuleIndex, StyleSheet, USER_AGENT_CSS, parse_sheet};
 
@@ -65,8 +70,10 @@ pub struct Document {
     restyle: Vec<RestyleRoot>,
     /// Text nodes whose text changed since the last update.
     texts_changed: Vec<NodeId>,
-    /// Svg elements whose drawing changed with an attribute.
+    /// Svg and lottie elements whose drawing changed with an attribute, an animation or the clock.
     svgs_changed: Vec<NodeId>,
+    /// Loaded animations, and the clock.
+    media: Media,
     /// The live frame's layout tree, kept to update in place.
     layouter: Layouter,
 }
@@ -150,6 +157,7 @@ impl Document {
             restyle: Vec::new(),
             texts_changed: Vec::new(),
             svgs_changed: Vec::new(),
+            media: Media::default(),
             layouter: Layouter::default(),
         }
     }
@@ -161,7 +169,103 @@ impl Document {
         let mut doc = Document::from_html(&path.display().to_string(), &html);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         doc.load_links(&dir);
+        doc.load_animations(&dir);
         Ok(doc)
+    }
+
+    /// Loads the animations of `lottie` elements whose `src` isn't loaded yet, relative to `dir`, reporting the
+    /// ones that can't be read.
+    pub fn load_animations(&mut self, dir: &Path) {
+        let mut srcs: Vec<(String, Span)> = Vec::new();
+        for n in self.lotties() {
+            if let Some(src) = self.attr(n, "src")
+                && !self.media.animations.contains_key(src)
+                && !srcs.iter().any(|(s, _)| s == src)
+            {
+                srcs.push((src.to_string(), self.tree.node(n).span));
+            }
+        }
+        for (src, span) in srcs {
+            let file = dir.join(&src);
+            self.linked.push(file.clone());
+            let result = std::fs::read_to_string(&file)
+                .map_err(|e| e.to_string())
+                .and_then(|json| self.set_animation(&src, &json));
+            match result {
+                Ok(warnings) => self.parse_diagnostics.extend(warnings.iter().map(|w| {
+                    Diagnostic::warning(
+                        "lottie-unsupported",
+                        self.page,
+                        span,
+                        format!("the animation `{src}` uses what Sprig doesn't draw: {w}"),
+                    )
+                })),
+                Err(e) => self.parse_diagnostics.push(Diagnostic::error(
+                    "missing-animation",
+                    self.page,
+                    span,
+                    format!("can't load the animation `{src}`: {e}"),
+                )),
+            }
+        }
+    }
+
+    /// Loads (or replaces) the Lottie animation that `lottie` elements with `src` play, from its JSON. Returns
+    /// what the file uses that isn't drawn.
+    pub fn set_animation(&mut self, src: &str, json: &str) -> Result<Vec<String>, String> {
+        let anim = Animation::parse(json)?;
+        let warnings = anim.warnings.clone();
+        self.media.animations.insert(src.to_string(), Arc::new(anim));
+        let nodes: Vec<NodeId> = self.lotties().filter(|&n| self.attr(n, "src") == Some(src)).collect();
+        self.svgs_changed.extend(nodes);
+        Ok(warnings)
+    }
+
+    /// Sets the clock animations play by, in seconds from when they start. The next [`Document::update`]
+    /// repaints the ones whose frame moved.
+    pub fn set_time(&mut self, seconds: f64) {
+        let before = std::mem::replace(&mut self.media.time, seconds);
+        let moved: Vec<NodeId> = self
+            .lotties()
+            .filter(|&n| {
+                let looping = self.attr(n, "loop").is_some_and(|v| v != "false");
+                self.animation(n)
+                    .is_some_and(|a| a.frame_at(before, looping) != a.frame_at(seconds, looping))
+            })
+            .collect();
+        self.svgs_changed.extend(moved);
+    }
+
+    /// The clock's time.
+    pub fn time(&self) -> f64 {
+        self.media.time
+    }
+
+    /// Whether an animation is still playing at the current time: one that loops, or hasn't reached its end. A
+    /// host keeps advancing the clock and drawing frames while it is.
+    pub fn is_animating(&self) -> bool {
+        self.lotties().any(|n| {
+            self.animation(n)
+                .is_some_and(|a| self.attr(n, "loop").is_some_and(|v| v != "false") || self.media.time < a.duration())
+        })
+    }
+
+    /// The `lottie` elements.
+    fn lotties(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let tag = self.atoms.get("lottie");
+        self.tree
+            .descendants(self.tree.root())
+            .filter(move |&n| tag.is_some() && self.tree.element(n).map(|e| e.tag) == tag)
+    }
+
+    fn attr(&self, node: NodeId, name: &str) -> Option<&str> {
+        let a = self.atoms.get(name)?;
+        self.tree.element(node)?.attr(a).map(|a| a.value.as_str())
+    }
+
+    /// The animation a `lottie` element plays.
+    fn animation(&self, node: NodeId) -> Option<&Animation> {
+        self.media.animations.get(self.attr(node, "src")?).map(|a| &**a)
     }
 
     /// Loads `<link rel="stylesheet">` targets relative to `dir`, reporting the ones that can't be read.
@@ -204,7 +308,7 @@ impl Document {
         self.index = None;
     }
 
-    /// The style sheet files the page links to, whether or not they could be read: what a live host watches,
+    /// The style sheet and animation files the page links to, whether or not they could be read: what a live host watches,
     /// along with the page.
     pub fn linked_files(&self) -> &[PathBuf] {
         &self.linked
@@ -343,6 +447,7 @@ impl Document {
                 &frame.layout,
                 &self.engine,
                 size,
+                &self.media,
             ) {
                 return if ranges.is_empty() {
                     Damage::None
@@ -360,6 +465,7 @@ impl Document {
             &frame.layout,
             &self.engine,
             size,
+            &self.media,
         );
         Damage::Full
     }
@@ -476,6 +582,16 @@ impl Document {
         }
         set_attr_value(self.tree.element_mut(node).expect("an element"), name_atom, value);
         self.restyle_from(node, &features);
+        if self
+            .atoms
+            .get("lottie")
+            .is_some_and(|l| self.tree.element(node).is_some_and(|e| e.tag == l))
+        {
+            self.svgs_changed.push(node);
+            if matches!(name, "width" | "height") {
+                self.texts_changed.push(node);
+            }
+        }
         if let Some(svg) = svg_root(&self.tree, &self.atoms, node) {
             self.svgs_changed.push(svg);
             // An svg's size comes from these.
@@ -583,6 +699,7 @@ impl Document {
             &layout,
             &self.engine,
             (viewport.width, viewport.height),
+            &self.media,
         );
         let frame = Frame {
             viewport,
@@ -1206,6 +1323,73 @@ mod tests {
         let frame = doc.current().unwrap().clone();
         let image = doc.render(&frame, 1.0);
         assert_eq!(image.pixel(25, 5), [0x12, 0x34, 0x56, 255]);
+    }
+
+    /// A 100 by 100, one-second animation at 10 fps: a 20 by 20 red square sliding from x 10 to x 90.
+    const SLIDE: &str = r##"{"v":"5.7.0","fr":10,"ip":0,"op":10,"w":100,"h":100,"layers":[
+        {"ty":4,"ind":1,"ip":0,"op":10,"st":0,"ks":{},"shapes":[
+            {"ty":"rc","p":{"a":1,"k":[{"t":0,"s":[10,50],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},{"t":10,"s":[90,50]}]},
+             "s":{"a":0,"k":[20,20]},"r":{"a":0,"k":0}},
+            {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"r":1}]}]}"##;
+
+    #[test]
+    fn lottie_plays_by_the_clock() {
+        let html = r#"<html><head><style>
+            body { margin: 0 }
+            #wide { width: 100px; height: 50px }
+        </style></head><body>
+            <lottie id="l" src="slide.json" width="200" height="200">fallback text</lottie>
+            <lottie id="wide" src="slide.json" loop></lottie>
+        </body></html>"#;
+        let mut doc = Document::from_html("lottie.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        assert!(!doc.is_animating());
+        let warnings = doc.set_animation("slide.json", SLIDE).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(doc.set_animation("bad.json", "{}").is_err());
+        step(&mut doc, |_| {});
+        assert!(doc.is_animating());
+        let frame = doc.current().unwrap().clone();
+        // Its children are fallback content, not laid out.
+        assert!(frame.layout.texts.is_empty());
+        let image = doc.render(&frame, 1.0);
+        // Twice its size in the 200 by 200 box: the square spans 0 to 40 across, 80 to 120 down.
+        assert_eq!(image.pixel(20, 100), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(60, 100), [255, 255, 255, 255]);
+        // Half its size, centered in the 100 by 50 box below: x 25 to 75, the square at 25 to 35.
+        assert_eq!(image.pixel(30, 225), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(20, 225), [255, 255, 255, 255]);
+
+        // Half way, the square has moved; only its command changes.
+        let d = step(&mut doc, |d| d.set_time(0.5));
+        assert!(matches!(d, Damage::Paint(ref r) if r.len() == 2), "{d:?}");
+        let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+        assert_eq!(image.pixel(100, 100), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(20, 100), [255, 255, 255, 255]);
+        // The same time again repaints nothing.
+        assert_eq!(step(&mut doc, |d| d.set_time(0.5)), Damage::None);
+
+        // Past the end, the first holds its last frame and the looping one goes round again.
+        step(&mut doc, |d| d.set_time(1.25));
+        assert!(doc.is_animating());
+        let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+        assert_eq!(image.pixel(179, 100), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(36, 225), [255, 0, 0, 255]);
+        let wide = doc.element_by_id("wide").unwrap();
+        step(&mut doc, |d| _ = d.set_attr(wide, "loop", None));
+        assert!(!doc.is_animating());
+        assert_eq!(step(&mut doc, |d| d.set_time(3.0)), Damage::None);
+
+        // A new size refits it; a new animation replaces it.
+        let l = doc.element_by_id("l").unwrap();
+        step(&mut doc, |d| _ = d.set_attr(l, "width", Some("100")));
+        step(&mut doc, |d| {
+            d.set_animation("slide.json", &SLIDE.replace("[1,0,0,1]", "[0,0,1,1]"))
+                .unwrap();
+        });
+        let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+        assert_eq!(image.pixel(89, 100), [0, 0, 255, 255]);
     }
 
     #[test]

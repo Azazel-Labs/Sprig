@@ -75,6 +75,7 @@ instead of being repaired into a different tree.
 | `button` | A focusable, clickable container |
 | `canvas` | Where the host draws (see Drawing with the host); its children are fallback and aren't rendered |
 | `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `defs`, `linearGradient`, `radialGradient`, `stop` | Vector drawing (see Vector drawing) |
+| `lottie` | A Lottie animation (`src`, `loop`), sized like an svg (see Lottie); its children are fallback and aren't rendered |
 | `img` | An image (`src`) |
 | `input`, `textarea` | Text entry (M3) |
 | `scene` | A Speedline `.pvs` scene (M5) |
@@ -202,6 +203,21 @@ as one instance, so a path costs what a glyph does and the CPU and GPU agree to 
 reuses its masks; scaling or rotating it rasterizes new ones. `currentColor` is the shape's CSS `color`, so a
 hover rule recolors an icon with a paint-only patch, and so does one that sets `fill` or `stroke`. Each element's parsed attributes are kept, keyed by a hash
 of the attributes, so a repaint doesn't parse again. This is the base Lottie animation builds on.
+
+**Lottie.** A `lottie` element is a box like an svg's: sized by CSS, then its `width` and `height` attributes,
+then 300 by 150, with the animation fitted into its content box and centered (as web players do, it has no size
+of its own). The JSON is parsed once, by Sprig's own reader, into a model of layers, shape items and animated
+properties; drawing a frame evaluates that model and emits `Path` commands with brushes, the same commands an
+svg makes, so masks, gradients and the GPU path cache are shared. Paths that aren't animated are built once at
+load. Keyframes ease along their cubic Bézier (Newton's method, then bisection), hold, and follow motion paths by
+arc length; layer transforms compose anchor, scale, skew, rotation and position, through parents; precomps
+recurse with their own start, stretch and time remap. Each fill or stroke draws the shapes before it in its group
+and the groups around it, in the paint's coordinates, so a group's transform carries a stroke's width with it.
+Trim paths cut the flattened shapes, one at a time or as one, at device resolution. The document keeps a clock:
+`set_time` marks the lottie elements whose frame moved, and the next update repaints their commands in place, the
+same patch a hover makes (a frame that adds or drops a shape rebuilds the list). `is_animating` tells the host to
+keep drawing, and `sprig view` advances the clock every frame while it's true. Layer opacity multiplies into
+colors, as an svg group's does.
 
 **Transforms.** A box with a `transform` wraps its commands (shadows to children) in `PushTransform` and
 `PopTransform`. The matrix maps the box's coordinates to its parent's, about `transform-origin`, and renderers
@@ -338,4 +354,8 @@ from a browser today:
   circle is pulled just inside it, as SVG 1.1 does (SVG 2 draws a cone), and `fr` isn't read. Not yet: patterns,
   `text`, `use`, `clipPath` and masks, markers, nested viewports (a nested `svg` is a `g`), and a mask
   larger than 2048 pixels on a side, which is cut off.
+- **Lottie leaves out** masks and track mattes (a matte's source layer is hidden, the matted layer drawn whole),
+  effects, image and text layers, expressions, 3D (drawn flat), round corners, merge paths, repeaters, offset,
+  pucker, twist and zig-zag, and rounded star points; each is reported once per file. Every animation plays from
+  the document's clock at 0, without per-element play, pause or speed yet.
 - **`sprig view` scrolls the whole page** with the mouse wheel; scroll containers come in M3.

@@ -680,12 +680,13 @@ struct Builder<'a> {
     scratch: InlineBuilder,
 }
 
-/// Elements whose children aren't laid out: a `canvas`, whose children are fallback content, and an `svg`, whose
-/// children are its drawing.
+/// Elements whose children aren't laid out: a `canvas` or a `lottie`, whose children are fallback content, and an
+/// `svg`, whose children are its drawing.
 #[derive(Clone, Copy)]
 struct Replaced {
     canvas: Option<Atom>,
     svg: Option<Atom>,
+    lottie: Option<Atom>,
     width: Option<Atom>,
     height: Option<Atom>,
     viewbox: Option<Atom>,
@@ -696,6 +697,7 @@ impl Replaced {
         Replaced {
             canvas: atoms.get("canvas"),
             svg: atoms.get("svg"),
+            lottie: atoms.get("lottie"),
             width: atoms.get("width"),
             height: atoms.get("height"),
             viewbox: atoms.get("viewbox"),
@@ -703,22 +705,25 @@ impl Replaced {
     }
 
     fn is(&self, tree: &Tree, node: NodeId) -> bool {
-        tree.element(node)
-            .is_some_and(|e| Some(e.tag) == self.canvas || (self.svg.is_some() && Some(e.tag) == self.svg))
+        tree.element(node).is_some_and(|e| {
+            Some(e.tag) == self.canvas
+                || (self.svg.is_some() && Some(e.tag) == self.svg)
+                || (self.lottie.is_some() && Some(e.tag) == self.lottie)
+        })
     }
 
     /// The element's taffy style. An svg takes its size from its `width` and `height` attributes where CSS
     /// leaves it auto, and its aspect ratio from its `viewBox`; without either, it's 300 by 150, as in browsers.
+    /// A lottie sizes the same way, without a viewBox (its animation fits in whatever box it gets).
     fn style(&self, tree: &Tree, node: NodeId, style: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
         let mut t = to_taffy(style, ctx);
-        let Some(e) = tree
-            .element(node)
-            .filter(|e| self.svg.is_some() && Some(e.tag) == self.svg)
-        else {
+        let Some(e) = tree.element(node).filter(|e| {
+            (self.svg.is_some() && Some(e.tag) == self.svg) || (self.lottie.is_some() && Some(e.tag) == self.lottie)
+        }) else {
             return t;
         };
         let attr = |a: Option<Atom>| a.and_then(|a| e.attr(a)).map(|a| a.value.as_str());
-        let ratio = attr(self.viewbox).and_then(|v| {
+        let ratio = attr(self.viewbox).filter(|_| Some(e.tag) == self.svg).and_then(|v| {
             let n: Vec<f32> = v
                 .split(|c: char| c.is_ascii_whitespace() || c == ',')
                 .filter(|s| !s.is_empty())

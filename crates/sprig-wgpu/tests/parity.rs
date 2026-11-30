@@ -547,3 +547,22 @@ fn host_canvases_match_the_cpu_reference() {
     let gpu_image = gpu_with_host(&gpu, size(&list), &mut canvases);
     check("canvases-moved", &cpu_with_host(&mut doc, scale), &gpu_image, scale);
 }
+
+/// A Lottie animation (trims, parenting, gradient fills and strokes, dashes, stars) at several moments.
+#[test]
+fn lottie_frames_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/loader.html");
+    let mut doc = Document::open(&page).unwrap();
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let viewport = Viewport {
+        width: 900.0,
+        height: 400.0,
+        auto_height: true,
+    };
+    for (i, t) in [0.0, 0.37, 0.9, 1.6].into_iter().enumerate() {
+        doc.set_time(t);
+        compare(&format!("lottie{i}"), &mut doc, &mut gpu, viewport, 1.0);
+        compare(&format!("lottie{i}"), &mut doc, &mut gpu, viewport, 1.5);
+    }
+}

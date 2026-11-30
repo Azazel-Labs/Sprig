@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+<title>Loader</title>
+<style>
+  body { margin: 0; padding: 24px; background: #12161f; color: #e8ecf4; font-family: inter; font-size: 14px }
+  h1 { font-size: 20px; margin: 0 0 16px }
+  .row { display: flex; gap: 20px; align-items: center }
+  .card { padding: 12px; background: #1d2433; border-radius: 14px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4) }
+  .card:hover { background: #253048 }
+  .small { width: 64px; height: 64px }
+  .wide { width: 240px; height: 120px; border: 1px solid #3a4560 }
+  p { margin: 8px 0 0; color: #9aa6bd }
+</style>
+</head>
+<body>
+  <h1>Lottie</h1>
+  <div class="row">
+    <div class="card">
+      <lottie src="loader.json" width="200" height="200" loop>Loading</lottie>
+      <p>200 by 200, looping</p>
+    </div>
+    <div class="card">
+      <lottie class="small" src="loader.json" loop></lottie>
+      <p>Small</p>
+    </div>
+    <div class="card">
+      <lottie class="wide" src="loader.json"></lottie>
+      <p>Fitted and centered, once</p>
+    </div>
+  </div>
+</body>
+</html>

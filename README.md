@@ -24,7 +24,8 @@ for the plan and for what differs from a browser today. Rust 1.93 or later.
 ## The `sprig` command
 
 ```
-sprig render page.html [-o page.png] [--size WxH|Wxauto] [--scale N]   draw the page to a PNG (--gpu: on the GPU)
+sprig render page.html [-o page.png] [--size WxH|Wxauto] [--scale N]   draw the page to a PNG (--gpu: on the GPU,
+                                                                       --time S: S seconds into its animations)
 sprig view   page.html [--size WxH]                                    a live window that reloads as you edit
 sprig check  page.html [--json]                                        report every problem; exit 1 on errors
 sprig dump   page.html [--json]                                        the laid-out boxes and text
@@ -74,6 +75,12 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   `currentColor`; `fill`, `stroke` and the rest are CSS properties too, so `.icon:hover path { stroke: red }`
   works. The CPU and GPU draw
   the same pixels, and a path costs the GPU what a glyph does.
+- **Lottie:** `<lottie src="spinner.json" loop>` plays a Lottie (Bodymovin) animation, fitted into its box:
+  shape layers (paths, rectangles, ellipses, stars, groups), fills, strokes with dashes, linear and radial
+  gradients, trim paths, solids, precomps with time remapping, parenting, every transform property, Bézier
+  easing, holds and motion paths. It draws through the same vector paths as svg, between the page's own
+  boxes and text, and each clock tick repaints just its commands. `sprig check` names what a file uses that
+  isn't drawn.
 - **Text:** `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`.
   Inter (variable weight, upright and italic) is built in, so a page renders the same on every machine.
 - **Values:** `px`, `%`, `em`, `rem`, `vw`, `vh`, and custom properties with `var(--name, fallback)`.

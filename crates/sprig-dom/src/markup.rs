@@ -110,6 +110,10 @@ pub const ELEMENTS: &[ElementSpec] = &[
         "stop",
         "A color of an svg gradient (`offset`, `stop-color`, `stop-opacity`)",
     ),
+    el(
+        "lottie",
+        "A Lottie (Bodymovin) animation from a JSON file (`src`), sized like an svg (`width`, `height`) and fitted into its content box; `loop` repeats it; its children are fallback content",
+    ),
     planned("img", "An image (`src`)", "M1"),
     planned("input", "Single-line text entry", "M3"),
     planned("textarea", "Multi-line text entry", "M3"),
@@ -132,7 +136,8 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ),
     ("class", "Space-separated classes, for `.class` selectors"),
     ("style", "Declarations for this element alone"),
-    ("src", "Resource of an img or scene"),
+    ("src", "Resource of a lottie, img or scene"),
+    ("loop", "Repeats a lottie's animation instead of holding its last frame"),
     ("alt", "Text alternative of an img"),
     ("href", "Target of a link or a stylesheet link"),
     ("rel", "Relation of a link element (`stylesheet`)"),
@@ -156,8 +161,14 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
         "preserveaspectratio",
         "`preserveAspectRatio`: how a viewBox of another shape fits (`none`, or an alignment like `xMidYMid` and `meet` or `slice`)",
     ),
-    ("width", "Width of an svg (when CSS leaves it auto) or an svg rect"),
-    ("height", "Height of an svg (when CSS leaves it auto) or an svg rect"),
+    (
+        "width",
+        "Width of an svg or lottie (when CSS leaves it auto) or an svg rect",
+    ),
+    (
+        "height",
+        "Height of an svg or lottie (when CSS leaves it auto) or an svg rect",
+    ),
     (
         "fill",
         "Paint inside an svg shape: a color, `currentColor` or `none`; inherited",
