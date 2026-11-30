@@ -620,6 +620,8 @@ struct BoxCmds {
     layer: Option<usize>,
     /// The clip its `clip-path` makes.
     clip_path: Option<usize>,
+    /// Its mask's commands, from the clip to its region through `MaskContent`.
+    mask: Option<Range<usize>>,
     /// Its shadows, background and border.
     decor: Range<usize>,
     /// Its `PushClip`, when its overflow clips.
@@ -848,6 +850,16 @@ fn patch_with(
         {
             return None;
         }
+        // A mask whose region or drawing changed shape is a rebuild; what it draws can change in place.
+        let at = b.cmds.len();
+        let masked = b.box_mask(&layout.boxes[i], style);
+        match &bc.mask {
+            None if !masked => {}
+            Some(r) if masked && b.cmds.len() - at == r.len() && list.cmds.get(r.start) == b.cmds.get(at) => {
+                edits.push((r.clone(), at));
+            }
+            _ => return None,
+        }
         let at = b.cmds.len();
         b.box_decor(&layout.boxes[i], style);
         if b.cmds.len() - at != bc.decor.len() {
@@ -983,6 +995,9 @@ impl Builder<'_> {
         let clip_path = self.box_clip(b, style);
         let clipped = clip_path.is_some();
         self.cmds.extend(clip_path);
+        let mask_at = self.cmds.len();
+        let masked = self.box_mask(b, style);
+        let mask = masked.then_some(mask_at..self.cmds.len());
         let start = self.cmds.len();
         self.box_decor(b, style);
         let end = self.cmds.len();
@@ -992,6 +1007,7 @@ impl Builder<'_> {
                 transform: transform.map(|_| transform_at),
                 layer: layer.then_some(layer_at),
                 clip_path: clipped.then_some(clip_path_at),
+                mask,
                 decor: start..end,
                 clip: None,
                 content: 0..0,
@@ -1015,6 +1031,10 @@ impl Builder<'_> {
             self.item(child);
         }
         if clip {
+            self.cmds.push(Cmd::PopClip);
+        }
+        if masked {
+            self.cmds.push(Cmd::PopMask);
             self.cmds.push(Cmd::PopClip);
         }
         if clipped {
@@ -1062,7 +1082,16 @@ impl Builder<'_> {
             content.y + (content.h - anim.height * s) / 2.0,
         ];
         let frame = anim.frame_at(self.media.time, looping);
+        // The composition's frame clips it, as a web player's does; it also bounds what a mask draws into.
+        let frame_rect = Rect {
+            x: to_page[4],
+            y: to_page[5],
+            w: anim.width * s,
+            h: anim.height * s,
+        };
+        self.cmds.push(Cmd::PushClip(RRect::new(frame_rect, [0.0; 4])));
         anim.draw_with(frame, &to_page, &mut self.cmds, &mut self.lottie);
+        self.cmds.push(Cmd::PopClip);
     }
 
     /// What a box's overflow clips its contents to: its padding box.

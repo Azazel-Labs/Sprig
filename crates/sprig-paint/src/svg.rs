@@ -1,6 +1,6 @@
 //! Painting an `svg` element: its shapes, painted by their computed `fill` and `stroke` (presentation attributes
 //! cascade as CSS) in colors or gradients, as [`Cmd::Path`]s in its content box; `use` and `symbol`, nested
-//! viewports, clip paths, and group opacity as a layer.
+//! viewports, clip paths, masks, and group opacity as a layer.
 //!
 //! Each element's geometry is parsed once and kept, keyed by a hash of its attributes, so a repaint (a hover
 //! that changes `fill`, say) only walks the tree and emits commands.
@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use sprig_dom::{Atoms, NodeId, Tree};
 use sprig_layout::{BoxLayout, Rect};
-use sprig_style::computed::{self, ClipPathValue, ComputedStyle, Display, SvgFill, SvgPaint, Visibility};
+use sprig_style::computed::{
+    self, ClipPathValue, ComputedStyle, Display, MaskType, MaskValue, SvgFill, SvgPaint, Visibility,
+};
 use sprig_style::values::{Color, ColorValue, Length};
 
 use crate::clip::{fill_rule, shape_path};
@@ -40,6 +42,8 @@ enum Role {
     Symbol,
     /// A `clipPath`: its shapes clip what names it.
     ClipPath,
+    /// A `mask`: what it draws masks what names it.
+    Mask,
     /// Anything else: neither it nor its children draw.
     Other,
 }
@@ -70,6 +74,8 @@ pub(crate) struct Parsed {
     size: [Option<f32>; 2],
     /// Whether a `clipPath`'s coordinates are fractions of the clipped element's bounds (`objectBoundingBox`).
     bbox_units: bool,
+    /// A `mask`'s own attributes.
+    mask: Option<MaskDef>,
     /// When it was last used, so a rebuild can drop what's gone.
     pub(crate) seen: u32,
 }
@@ -88,6 +94,19 @@ struct GradientDef {
     coords: [Option<(f32, bool)>; 5],
     /// The id of the gradient this one starts from.
     href: Option<Arc<str>>,
+}
+
+/// A `mask` element's attributes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MaskDef {
+    /// `maskUnits`: true for `userSpaceOnUse`, where the region is in user units rather than fractions of the
+    /// masked element's bounds.
+    user_space: bool,
+    /// `maskContentUnits`: true for `objectBoundingBox`, where what it draws is in fractions of those bounds.
+    content_bbox: bool,
+    /// `x`, `y`, `width` and `height` of the region it masks in, where it sets them: each a number and whether it
+    /// was a percentage (kept as a fraction).
+    region: [Option<(f32, bool)>; 4],
 }
 
 /// A gradient coordinate: a number, or a percentage as a fraction.
@@ -205,6 +224,7 @@ fn parse(tag: &str, attrs: &[(&str, &str)], hash: u64, basis: [f32; 2]) -> Parse
         "use" => Role::Use,
         "symbol" => Role::Symbol,
         "clippath" => Role::ClipPath,
+        "mask" => Role::Mask,
         _ => Role::Other,
     };
     let get = |name: &str| attrs.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
@@ -307,6 +327,11 @@ fn parse(tag: &str, attrs: &[(&str, &str)], hash: u64, basis: [f32; 2]) -> Parse
         at: [x("x"), y("y")],
         size: [len("width", basis[0]), len("height", basis[1])],
         bbox_units: role == Role::ClipPath && get("clippathunits").is_some_and(|v| v.trim() == "objectBoundingBox"),
+        mask: (role == Role::Mask).then(|| MaskDef {
+            user_space: get("maskunits").is_some_and(|v| v.trim() == "userSpaceOnUse"),
+            content_bbox: get("maskcontentunits").is_some_and(|v| v.trim() == "objectBoundingBox"),
+            region: ["x", "y", "width", "height"].map(|n| get(n).and_then(coord)),
+        }),
         view_box,
         fit: get("preserveaspectratio")
             .and_then(fit)
@@ -573,8 +598,15 @@ impl Builder<'_> {
         };
         let is_root = node == root;
         let target = p.href.as_deref().and_then(|id| self.svg_by_id(root, id));
-        // Its clip path, around everything it draws, in its user space.
-        let clipped = !is_root && self.svg_clip_path(root, style, &p, &t, basis);
+        // Its clip path and its mask, around everything it draws, in its user space.
+        let clipped = !is_root && self.svg_clip_path(root, node, style, &p, &t, basis, depth);
+        let masked = match &style.mask {
+            MaskValue::Url(id) if !is_root => {
+                let bbox = self.svg_bbox(root, node, &p, basis, depth);
+                self.svg_mask(root, id, t, bbox, basis, depth)
+            }
+            _ => false,
+        };
         // Opacity on what draws more than one shape is a layer; on a shape, it's in its colors.
         let own = if is_root { 1.0 } else { style.opacity };
         let many = match p.role {
@@ -595,7 +627,7 @@ impl Builder<'_> {
         }
         let inner = if layered { opacity } else { opacity * own };
         match p.role {
-            Role::Other | Role::ClipPath | Role::Symbol => {}
+            Role::Other | Role::ClipPath | Role::Mask | Role::Symbol => {}
             Role::Group => self.svg_children(root, node, t, inner, basis, via, depth),
             Role::Viewport if is_root => self.svg_children(root, node, t, inner, basis, via, depth),
             Role::Viewport => {
@@ -605,7 +637,7 @@ impl Builder<'_> {
             }
             Role::Use => {
                 let Some(target) = target.filter(|_| depth < MAX_USES) else {
-                    return self.svg_close(layered, clipped);
+                    return self.svg_close(layered, masked, clipped);
                 };
                 let t = vector::concat(&t, &[1.0, 0.0, 0.0, 1.0, p.at[0], p.at[1]]);
                 // What the used element inherits comes from the use, where it doesn't set it itself.
@@ -642,13 +674,17 @@ impl Builder<'_> {
                 self.svg_shape(root, style, p.path, p.bbox, color, &svg, &t, inner, basis);
             }
         }
-        self.svg_close(layered, clipped);
+        self.svg_close(layered, masked, clipped);
     }
 
-    /// Closes the layer and the clip [`Builder::svg_element`] opened.
-    fn svg_close(&mut self, layered: bool, clipped: bool) {
+    /// Closes the layer, the mask and the clip [`Builder::svg_element`] opened.
+    fn svg_close(&mut self, layered: bool, masked: bool, clipped: bool) {
         if layered {
             self.cmds.push(Cmd::PopLayer);
+        }
+        if masked {
+            self.cmds.push(Cmd::PopMask);
+            self.cmds.push(Cmd::PopClip);
         }
         if clipped {
             self.cmds.push(Cmd::PopClip);
@@ -706,22 +742,30 @@ impl Builder<'_> {
 
     /// Opens the clip an svg element's `clip-path` makes, if it has one that clips: `t` is its user space, and a
     /// basic shape's reference box is its bounds.
+    #[allow(clippy::too_many_arguments)]
     fn svg_clip_path(
         &mut self,
         root: NodeId,
+        node: NodeId,
         style: &ComputedStyle,
         p: &Parsed,
         t: &Transform,
         basis: [f32; 2],
+        depth: u32,
     ) -> bool {
         let clip = match &style.clip_path {
             ClipPathValue::None => return false,
-            ClipPathValue::Url(id) => match self.svg_clip(root, id, *t, p.bbox, basis) {
-                Some(c) => c,
-                None => return false,
-            },
+            ClipPathValue::Url(id) => {
+                let bbox = self.svg_bbox(root, node, p, basis, depth);
+                match self.svg_clip(root, id, *t, bbox, basis) {
+                    Some(c) => c,
+                    None => return false,
+                }
+            }
             ClipPathValue::Shape(shape) => {
-                let Some([x0, y0, x1, y1]) = p.bbox else { return false };
+                let Some([x0, y0, x1, y1]) = self.svg_bbox(root, node, p, basis, depth) else {
+                    return false;
+                };
                 let (path, rule) = shape_path(shape, Rect::new(x0, y0, x1 - x0, y1 - y0), &self.ctx(style));
                 ClipPath {
                     parts: Arc::from([ClipPart::new(Arc::new(path), rule)]),
@@ -730,6 +774,146 @@ impl Builder<'_> {
             }
         };
         self.cmds.push(Cmd::PushClipPath(clip));
+        true
+    }
+
+    /// The bounds of `node` (whose attributes are `p`) in its user space: a shape's path's, or the union of what a
+    /// group, a nested svg or a use draws. `None` when it draws nothing.
+    fn svg_bbox(&mut self, root: NodeId, node: NodeId, p: &Parsed, basis: [f32; 2], depth: u32) -> Option<[f32; 4]> {
+        match p.role {
+            Role::Shape => p.bbox,
+            Role::Group => self.svg_children_bounds(root, node, &IDENTITY, basis, depth),
+            Role::Viewport => {
+                let size = [p.size[0].unwrap_or(basis[0]), p.size[1].unwrap_or(basis[1])];
+                let rect = Rect::new(p.at[0], p.at[1], size[0], size[1]);
+                let inner = viewport_transform(rect, p.view_box, p.fit);
+                let basis = p.view_box.map_or(size, |v| [v[2], v[3]]);
+                self.svg_children_bounds(root, node, &inner, basis, depth)
+            }
+            Role::Use if depth < MAX_USES => {
+                let target = p.href.as_deref().and_then(|id| self.svg_by_id(root, id))?;
+                let tp = self.svg_parsed(target, basis)?;
+                let at = [1.0, 0.0, 0.0, 1.0, p.at[0], p.at[1]];
+                if tp.role == Role::Symbol {
+                    let size = [p.size[0].unwrap_or(basis[0]), p.size[1].unwrap_or(basis[1])];
+                    let inner = vector::concat(
+                        &at,
+                        &viewport_transform(Rect::new(0.0, 0.0, size[0], size[1]), tp.view_box, tp.fit),
+                    );
+                    let basis = tp.view_box.map_or(size, |v| [v[2], v[3]]);
+                    return self.svg_children_bounds(root, target, &inner, basis, depth + 1);
+                }
+                let b = self.svg_bbox(root, target, &tp, basis, depth + 1)?;
+                Some(vector::bounds(
+                    &vector::concat(&at, &tp.transform.unwrap_or(IDENTITY)),
+                    b,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// The union of the bounds of the children of `node` that draw, each through its transform and then `m`.
+    fn svg_children_bounds(
+        &mut self,
+        root: NodeId,
+        node: NodeId,
+        m: &Transform,
+        basis: [f32; 2],
+        depth: u32,
+    ) -> Option<[f32; 4]> {
+        let (tree, styles) = (self.tree, self.styles);
+        let mut out: Option<[f32; 4]> = None;
+        for child in tree.children(node) {
+            if tree.element(child).is_none() || styles.get(child).is_none_or(|s| s.display == Display::None) {
+                continue;
+            }
+            let Some(cp) = self.svg_parsed(child, basis) else {
+                continue;
+            };
+            let Some(b) = self.svg_bbox(root, child, &cp, basis, depth) else {
+                continue;
+            };
+            let b = vector::bounds(&vector::concat(m, &cp.transform.unwrap_or(IDENTITY)), b);
+            out = Some(match out {
+                Some(o) => [o[0].min(b[0]), o[1].min(b[1]), o[2].max(b[2]), o[3].max(b[3])],
+                None => b,
+            });
+        }
+        out
+    }
+
+    /// Opens the mask the `mask` element `id` makes for an element whose user space goes to the page through `user`
+    /// and whose bounds in it are `bbox`: a clip to the mask's region, then [`Cmd::PushMask`], what the mask draws
+    /// and [`Cmd::MaskContent`]. False when there's no such mask, which masks nothing; one whose region is empty
+    /// shows nothing.
+    pub(crate) fn svg_mask(
+        &mut self,
+        root: NodeId,
+        id: &str,
+        user: Transform,
+        bbox: Option<[f32; 4]>,
+        basis: [f32; 2],
+        depth: u32,
+    ) -> bool {
+        if depth >= MAX_USES {
+            return false;
+        }
+        let Some(node) = self.svg_by_id(root, id) else {
+            return false;
+        };
+        let Some(def) = self.svg_parsed(node, basis).and_then(|p| p.mask) else {
+            return false;
+        };
+        let bbox = bbox.filter(|b| b[2] > b[0] && b[3] > b[1]);
+        // The region, in user units: fractions of the bounds by default, -10% to 120% of them.
+        let region = if def.user_space {
+            let at = |i: usize, default: f32, of: f32| match def.region[i] {
+                None => default * of,
+                Some((v, true)) => v * of,
+                Some((v, false)) => v,
+            };
+            Some([
+                at(0, -0.1, basis[0]),
+                at(1, -0.1, basis[1]),
+                at(2, 1.2, basis[0]),
+                at(3, 1.2, basis[1]),
+            ])
+        } else {
+            bbox.map(|[x0, y0, x1, y1]| {
+                let at = |i: usize, default: f32| def.region[i].map_or(default, |(v, _)| v);
+                let (w, h) = (x1 - x0, y1 - y0);
+                [
+                    x0 + at(0, -0.1) * w,
+                    y0 + at(1, -0.1) * h,
+                    at(2, 1.2) * w,
+                    at(3, 1.2) * h,
+                ]
+            })
+        };
+        // An empty region (or bounds it needs and doesn't have) still opens the mask, which then shows nothing,
+        // so the commands keep their shape when it changes.
+        let [x, y, w, h] = region.filter(|r| r[2] > 0.0 && r[3] > 0.0).unwrap_or([0.0; 4]);
+        let mut b = PathBuilder::new();
+        b.rect(x, y, w, h, 0.0, 0.0);
+        self.cmds.push(Cmd::PushClipPath(ClipPath {
+            parts: Arc::from([ClipPart::new(Arc::new(b.finish()), FillRule::NonZero)]),
+            transform: user,
+        }));
+        let luminance = self.styles.get(node).is_none_or(|s| s.mask_type == MaskType::Luminance);
+        self.cmds.push(Cmd::PushMask {
+            luminance,
+            inverted: false,
+        });
+        let content = match (def.content_bbox, bbox) {
+            (false, _) => Some(user),
+            (true, Some([x0, y0, x1, y1])) => Some(vector::concat(&user, &[x1 - x0, 0.0, 0.0, y1 - y0, x0, y0])),
+            (true, None) => None,
+        };
+        if let Some(content) = content.filter(|_| w > 0.0 && h > 0.0) {
+            self.svg_children(root, node, content, 1.0, basis, None, depth + 1);
+        }
+        self.cmds.push(Cmd::MaskContent);
         true
     }
 

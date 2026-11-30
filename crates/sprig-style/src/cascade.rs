@@ -261,6 +261,7 @@ const SVG_ELEMENTS: &[&str] = &[
     "radialgradient",
     "stop",
     "clippath",
+    "mask",
     "symbol",
     "use",
 ];
@@ -272,6 +273,8 @@ const PRESENTATION: &[&str] = &[
     "fill-rule",
     "clip-rule",
     "clip-path",
+    "mask",
+    "mask-type",
     "fill-opacity",
     "stroke",
     "stroke-width",

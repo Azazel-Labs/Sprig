@@ -180,6 +180,25 @@ pub enum ClipPathValue {
     Shape(Arc<BasicShape>),
 }
 
+/// `mask` and `mask-image`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum MaskValue {
+    #[default]
+    None,
+    /// `url(#id)`: the svg `mask` element with that id.
+    Url(Arc<str>),
+    /// A gradient, whose alpha masks the border box.
+    Image(Arc<Gradient>),
+}
+
+/// `mask-type`: whether a `mask` element masks by its luminance or its alpha.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MaskType {
+    #[default]
+    Luminance,
+    Alpha,
+}
+
 /// A CSS basic shape. Percentages are of the reference box: x of its width, y of its height, and a circle's radius
 /// of its diagonal over the square root of 2.
 #[derive(Clone, Debug, PartialEq)]
@@ -318,6 +337,8 @@ pub struct ComputedStyle {
     pub transform: Arc<[TransformFn]>,
     pub transform_origin: (Length, Length),
     pub clip_path: ClipPathValue,
+    pub mask: MaskValue,
+    pub mask_type: MaskType,
     // Text (inherited).
     pub color: Color,
     pub font_family: Arc<[Arc<str>]>,
@@ -399,6 +420,8 @@ impl ComputedStyle {
             transform: Arc::from([]),
             transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),
             clip_path: ClipPathValue::None,
+            mask: MaskValue::None,
+            mask_type: MaskType::Luminance,
             color: Color::BLACK,
             font_family: Arc::from([Arc::from("sans-serif")]),
             font_size: 16.0,

@@ -219,6 +219,17 @@ draws more than one shape, and multiplies into the colors of one that doesn't. A
 another svg (a use, a `url()` clip, a gradient) is noted in the paint index, and a change in any svg repaints
 those boxes too.
 
+**Masks.** A `mask` is a content mask, `PushMask`, its drawing, `MaskContent`, what it masks, `PopMask`, inside a
+clip to its region: an svg `mask`'s `x`, `y`, `width` and `height` (by default 10% past the masked element's
+bounds on each side), or a box's border box. An svg `mask` draws its children, in the masked element's user space
+or (`maskContentUnits="objectBoundingBox"`) its bounds, and masks by their luminance unless `mask-type: alpha`;
+a gradient `mask-image` masks a box by its alpha. A group's or a use's bounds are the union of what it draws, so
+`objectBoundingBox` masks, clip paths and basic shapes work on them too. A mask with an empty region still opens,
+showing nothing, so the commands keep their shape as it changes; on a box, a mask whose region or kind changed
+rebuilds, and a change to what it draws patches like any other command. On the GPU, the two halves are passes the
+size of the region, so a patch can move what's in them. The atlas that paths and glyphs share starts at 2048 texels
+on a side and doubles, up to the device's limit, when a page fills more than half of it.
+
 **Lottie.** A `lottie` element is a box like an svg's: sized by CSS, then its `width` and `height` attributes,
 then 300 by 150, with the animation fitted into its content box and centered (as web players do, it has no size
 of its own). The JSON is parsed once, by Sprig's own reader, into a model of layers, shape items and animated
@@ -379,9 +390,9 @@ from a browser today:
   inside it, as SVG 1.1 does (SVG 2 draws a cone), and `fr` isn't read. A clip path's `clip-path` of its own,
   and a use inside a `clipPath` that names anything but a shape, are ignored; a `clip-path` basic shape's
   reference box is the border box on a box and the bounds on an svg shape (no `margin-box` or
-  `fill-box` keywords). A group or a use has no bounds yet, so a basic shape or an `objectBoundingBox` clip
-  path on one clips nothing. Not yet: patterns, `text`, masks, markers, and a mask larger than 2048 pixels on a side,
-  which is cut off.
+  `fill-box` keywords). A mask is one layer: no `mask-mode`, `mask-repeat`, `mask-position`, `mask-size`,
+  `mask-composite` or image files, and a gradient `mask-image` covers the border box. Not yet: patterns, `text`,
+  markers, and a clip larger than the atlas, which is cut off.
 - **Lottie leaves out** mask expansion and feathering, track matte modes past alpha and luma, effects, image and text layers, expressions, 3D (drawn flat), round corners, merge paths, repeaters, offset,
   pucker, twist and zig-zag, and rounded star points; each is reported once per file. Every animation plays from
   the document's clock at 0, without per-element play, pause or speed yet.

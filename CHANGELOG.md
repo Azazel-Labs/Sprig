@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.0 — Masks
+
+- **Svg masks:** `mask="url(#id)"` (or the `mask` property) on an svg element draws it through a `mask` element:
+  by luminance, or alpha with `mask-type`, in its region (`maskUnits`, `x`, `y`, `width`, `height`, by default
+  -10% to 120% of the element's bounds), with `maskContentUnits`.
+- **Box masks:** `mask` and `mask-image` on a box, with a linear or radial gradient (its alpha masks the border
+  box) or `url(#id)` of an svg `mask`, in the border box's pixels. What a mask draws and what it masks repaint in
+  place; a mask that changes kind or region rebuilds.
+- A group's and a use's bounds are the union of what they draw, so a basic-shape `clip-path`, an
+  `objectBoundingBox` clip path and an `objectBoundingBox` mask work on them.
+- A `<lottie>` is clipped to its composition's frame, as web players clip it.
+- The GPU renderer's mask passes cover their clip, so a patch can move what's inside a Lottie track matte, and
+  its atlas grows past 2048 texels when a page fills more than half of it (a page at 2x could overflow it).
+- `examples/clips.html` shows box and svg masks.
+
 ## 0.9.2 — Lottie track mattes
 
 - **Lottie track mattes** mask the layer they're set on by the layer above it (or the one `tp` names): alpha,

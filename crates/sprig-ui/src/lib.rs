@@ -1583,6 +1583,85 @@ mod tests {
         step(&mut doc, |d| _ = d.set_class(a, "round", true));
     }
 
+    const MASKS: &str = r##"<html><head><style>
+        body { margin: 0 }
+        .box { width: 40px; height: 40px; background: #ff0000 }
+        .fade { mask-image: linear-gradient(to right, black, transparent) }
+        .solid { mask-image: linear-gradient(black, black) }
+        .holes { mask: url(#m) }
+        .pic { display: block; width: 60px; height: 40px }
+    </style></head><body>
+        <svg width="0" height="0"><defs>
+            <mask id="m"><rect id="mr" width="20" height="40" fill="white"/></mask>
+            <mask id="a" mask-type="alpha"><rect id="ar" x="30" width="30" height="40" fill="#000"/></mask>
+        </defs></svg>
+        <div class="box fade" id="f"></div>
+        <div class="box holes" id="h"></div>
+        <svg class="pic" viewBox="0 0 60 40">
+            <g mask="url(#a)">
+                <rect id="gr" width="60" height="40" fill="#00ff00"/>
+                <circle cx="45" cy="20" r="5" fill="#0000ff"/>
+            </g>
+        </svg>
+        <svg class="pic" viewBox="0 0 60 40">
+            <g clip-path="inset(10px)"><rect x="10" width="40" height="40" fill="#000"/></g>
+        </svg>
+    </body></html>"##;
+
+    #[test]
+    fn masks_paint_and_patch() {
+        let mut doc = Document::from_html("masks.html", MASKS);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let frame = doc.frame(viewport());
+        let image = doc.render(&frame, 1.0);
+        let white = [255, 255, 255, 255];
+        // A gradient's alpha fades the box out to the right.
+        let left = image.pixel(1, 20);
+        assert!(left[1] < 20 && left[0] == 255, "{left:?}");
+        let right = image.pixel(38, 20);
+        assert!(right[1] > 230, "{right:?}");
+        // A white rect in a luminance mask shows its part of the box, in the box's pixels.
+        assert_eq!(image.pixel(10, 60), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(30, 60), white, "outside the mask's rect");
+        // An alpha mask shows the group where its black rect is, its region the group's bounds and more.
+        assert_eq!(image.pixel(50, 100), [0, 255, 0, 255]);
+        assert_eq!(image.pixel(45, 100), [0, 0, 255, 255]);
+        assert_eq!(image.pixel(10, 100), white);
+        // A group's bounds are its children's, so a basic shape clips it.
+        assert_eq!(image.pixel(30, 140), [0, 0, 0, 255]);
+        assert_eq!(image.pixel(15, 140), white, "inset from the group's left");
+        assert_eq!(image.pixel(30, 125), white, "inset from the group's top");
+
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (f, h, m, a, mr, gr) = (
+            id(&doc, "f"),
+            id(&doc, "h"),
+            id(&doc, "m"),
+            id(&doc, "a"),
+            id(&doc, "mr"),
+            id(&doc, "gr"),
+        );
+        // What a mask draws and what it masks change in place.
+        let d = step(&mut doc, |d| _ = d.set_attr(mr, "width", Some("30")));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        let d = step(&mut doc, |d| _ = d.set_attr(gr, "fill", Some("#ffff00")));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        let d = step(&mut doc, |d| _ = d.set_class(f, "solid", true));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        // By luminance, its black rect hides everything.
+        step(&mut doc, |d| _ = d.set_attr(a, "mask-type", Some("luminance")));
+        // The group's bounds, and so the mask's region, change.
+        step(&mut doc, |d| _ = d.set_attr(gr, "width", Some("20")));
+        // A mask that goes, comes back, and changes kind.
+        step(&mut doc, |d| _ = d.set_attr(m, "id", Some("gone")));
+        step(&mut doc, |d| _ = d.set_attr(m, "id", Some("m")));
+        step(&mut doc, |d| _ = d.set_class(f, "fade", false));
+        step(&mut doc, |d| _ = d.set_class(h, "holes", false));
+        step(&mut doc, |d| _ = d.set_class(h, "solid", true));
+        step(&mut doc, |d| _ = d.set_class(f, "solid", false));
+    }
+
     #[test]
     fn layout_updates_match_a_fresh_frame() {
         let mut doc = Document::from_html("layout.html", LAYOUT);

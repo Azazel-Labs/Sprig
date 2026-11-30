@@ -44,7 +44,7 @@ const GLYPH: u32 = 6;
 const LAYER: u32 = 7;
 const HOST: u32 = 8;
 const MASKED: u32 = 9;
-/// Side of the glyph atlas texture.
+/// Side of the glyph atlas texture to start with; a page that doesn't fit doubles it, up to the device's limit.
 const ATLAS_SIZE: u32 = 2048;
 /// Stride of the per-pass uniforms (the minimum uniform offset alignment WebGPU guarantees).
 const GLOBALS_STRIDE: u64 = 256;
@@ -286,6 +286,8 @@ struct AtlasSlot {
 struct Atlas {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// Its side, in texels.
+    size: u32,
     slots: HashMap<(FontId, u32, u32, u8, u32), Option<AtlasSlot>>,
     /// Vector paths' masks, by [`vector::mask_key`].
     paths: HashMap<MaskKey, Option<AtlasSlot>>,
@@ -297,11 +299,15 @@ struct Atlas {
 
 impl Atlas {
     fn new(device: &wgpu::Device) -> Atlas {
+        Atlas::sized(device, ATLAS_SIZE)
+    }
+
+    fn sized(device: &wgpu::Device, size: u32) -> Atlas {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sprig glyph atlas"),
             size: wgpu::Extent3d {
-                width: ATLAS_SIZE,
-                height: ATLAS_SIZE,
+                width: size,
+                height: size,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -315,12 +321,31 @@ impl Atlas {
         Atlas {
             texture,
             view,
+            size,
             slots: HashMap::new(),
             paths: HashMap::new(),
             shelf_y: 0,
             shelf_h: 0,
             next_x: 0,
         }
+    }
+
+    /// Replaces it, empty, with one twice the size, when the device allows that. Returns whether it did.
+    fn grow(&mut self, device: &wgpu::Device) -> bool {
+        let size = self.size * 2;
+        if size > device.limits().max_texture_dimension_2d {
+            return false;
+        }
+        let Atlas { slots, paths, .. } = std::mem::replace(self, Atlas::sized(device, size));
+        // The maps keep their memory.
+        (self.slots, self.paths) = (slots, paths);
+        self.clear();
+        true
+    }
+
+    /// How many rows its shelves fill.
+    fn used(&self) -> u32 {
+        self.shelf_y + self.shelf_h
     }
 
     fn clear(&mut self) {
@@ -334,15 +359,15 @@ impl Atlas {
     /// Places a `w` by `h` mask with a texel of padding, or `None` when the atlas is full.
     fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
         let (pw, ph) = (w + 1, h + 1);
-        if pw > ATLAS_SIZE || ph > ATLAS_SIZE {
+        if pw > self.size || ph > self.size {
             return None;
         }
-        if self.next_x + pw > ATLAS_SIZE {
+        if self.next_x + pw > self.size {
             self.shelf_y += self.shelf_h;
             self.shelf_h = 0;
             self.next_x = 0;
         }
-        if self.shelf_y + ph > ATLAS_SIZE {
+        if self.shelf_y + ph > self.size {
             return None;
         }
         let at = (self.next_x, self.shelf_y);
@@ -701,10 +726,17 @@ impl Renderer {
     /// Glyphs not drawn before are rasterized into the atlas with `engine`.
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, list: &DisplayList, engine: &mut TextEngine) {
         let mut built = Build::run(list, &mut self.atlas, queue, engine);
+        let mut grown = false;
         if built.full {
-            // The atlas filled up: start it again with only this list's glyphs. If they don't fit even then,
-            // the ones that don't are left out.
+            // The atlas filled up: start it again with only this list's masks, in a bigger one when they don't fit
+            // even then. What doesn't fit in the biggest the device allows is left out.
             self.atlas.clear();
+            built = Build::run(list, &mut self.atlas, queue, engine);
+        }
+        // One more than half full grows too, so the masks of the next frames of an animation fit beside these and
+        // a patch doesn't have to start over.
+        while (built.full || self.atlas.used() > self.atlas.size / 2) && self.atlas.grow(device) {
+            grown = true;
             built = Build::run(list, &mut self.atlas, queue, engine);
         }
         let Build {
@@ -763,7 +795,7 @@ impl Renderer {
         rebind |= self.stops.write(device, queue, bytemuck::cast_slice(&stops));
         rebind |= self.xforms.write(device, queue, bytemuck::cast_slice(&xforms));
         rebind |= self.globals.write(device, queue, &globals);
-        if rebind || self.bind0.is_none() {
+        if rebind || grown || self.bind0.is_none() {
             self.bind(device);
         }
         self.uploaded = (size_of_val(instances.as_slice())

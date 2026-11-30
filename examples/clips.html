@@ -23,6 +23,10 @@ h2 { font-size: 14px; margin: 0 0 8px; font-weight: 600 }
 .icons svg { width: 48px; height: 48px; color: #2a6 }
 .icons .warn { color: #d83 }
 .scene { width: 360px; height: 180px }
+.fade { mask-image: linear-gradient(to right, black 40%, transparent) }
+.round-fade { mask: radial-gradient(circle, black 50%, rgba(0, 0, 0, 0.3) 51%, transparent 70%) }
+.holes { mask: url(#holes) }
+.masks svg { width: 360px; height: 120px }
 </style>
 </head>
 <body>
@@ -37,6 +41,12 @@ h2 { font-size: 14px; margin: 0 0 8px; font-weight: 600 }
   <div class="tile circle turned">turned</div>
   <div class="tile polygon turned">turned</div>
 </div>
+<div class="row">
+  <div class="tile fade">mask-image</div>
+  <div class="tile round-fade">radial mask</div>
+  <div class="tile holes">url(#holes)</div>
+  <div class="tile fade turned">turned</div>
+</div>
 <svg width="0" height="0">
   <defs>
     <clipPath id="blob" clipPathUnits="objectBoundingBox">
@@ -49,6 +59,11 @@ h2 { font-size: 14px; margin: 0 0 8px; font-weight: 600 }
             stroke-linecap="round" stroke-linejoin="round"/>
     </symbol>
     <path id="star" d="M12 2l2.9 6.6 7.1.6-5.4 4.7 1.6 7L12 17.3 5.8 20.9l1.6-7L2 9.2l7.1-.6z"/>
+    <mask id="holes">
+      <rect width="100%" height="100%" fill="white"/>
+      <circle cx="40" cy="40" r="18" fill="black"/>
+      <circle cx="90" cy="80" r="24" fill="#555"/>
+    </mask>
   </defs>
 </svg>
 <div class="row">
@@ -75,6 +90,31 @@ h2 { font-size: 14px; margin: 0 0 8px; font-weight: 600 }
       <g clip-path="url(#window)">
         <rect x="60" y="34" width="60" height="24" fill="#8f8"/>
         <circle cx="92" cy="46" r="9" fill="#080"/>
+      </g>
+    </svg>
+  </div>
+  <div class="card masks">
+    <h2>Svg masks: luminance, alpha, bounding box units</h2>
+    <svg viewBox="0 0 120 40">
+      <defs>
+        <radialGradient id="spot"><stop offset="0.3" stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient>
+        <linearGradient id="ramp"><stop offset="0" stop-opacity="0"/><stop offset="1" stop-color="red"/></linearGradient>
+        <mask id="glow"><circle cx="20" cy="20" r="18" fill="url(#spot)"/></mask>
+        <mask id="ramp-alpha" mask-type="alpha" maskContentUnits="objectBoundingBox">
+          <rect width="1" height="1" fill="url(#ramp)"/>
+        </mask>
+        <mask id="band" maskUnits="userSpaceOnUse" x="80" y="10" width="40" height="14">
+          <rect width="120" height="40" fill="#ccc"/>
+        </mask>
+      </defs>
+      <rect width="120" height="40" fill="#123"/>
+      <g mask="url(#glow)">
+        <rect x="2" y="2" width="36" height="36" fill="#fc4"/>
+        <circle cx="20" cy="20" r="8" fill="#d33"/>
+      </g>
+      <rect x="44" y="4" width="32" height="32" rx="4" fill="#4cf" mask="url(#ramp-alpha)"/>
+      <g mask="url(#band)">
+        <circle cx="100" cy="20" r="16" fill="#8f8"/>
       </g>
     </svg>
   </div>

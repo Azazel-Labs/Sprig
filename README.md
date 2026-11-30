@@ -77,6 +77,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   draw the same pixels, and a path costs the GPU what a glyph does.
 - **Clip paths:** `clip-path` on boxes and svg elements, with `inset()`, `circle()`, `ellipse()`, `polygon()`,
   `path()` and `url(#id)` of an svg `clipPath`, rotated with whatever they clip.
+- **Masks:** `mask` or `mask-image` on boxes, with a gradient (its alpha) or `url(#id)` of an svg `mask`, and
+  `mask="url(#id)"` on svg elements: by luminance or alpha (`mask-type`), in a region (`maskUnits`, `x`, `y`,
+  `width`, `height`), with `maskContentUnits`. What a mask draws, and what it masks, repaint in place.
 - **Lottie:** `<lottie src="spinner.json" loop>` plays a Lottie (Bodymovin) animation, fitted into its box:
   shape layers (paths, rectangles, ellipses, stars, groups), fills, strokes with dashes, linear and radial
   gradients, trim paths, solids, precomps with time remapping, parenting, layer masks (every mode, inverted,

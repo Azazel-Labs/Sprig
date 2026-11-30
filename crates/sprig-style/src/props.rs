@@ -178,6 +178,9 @@ pub const PROPERTIES: &[PropSpec] = &[
         "paint",
         "none | url(#id) | inset() | circle() | ellipse() | polygon() | path()",
     ),
+    p("mask", "paint", "none | url(#id) | <gradient>"),
+    p("mask-image", "paint", "none | url(#id) | <gradient>"),
+    p("mask-type", "paint", "luminance | alpha"),
     // Text.
     inh("color", "text", "<color>"),
     inh(
@@ -264,7 +267,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
         "backdrop-filter",
         "backdrop filters need an offscreen pass per element; not in Sprig",
     ),
-    ("mask", "masks aren't supported; use border-radius and overflow: hidden"),
     (
         "animation",
         "keyframe animations aren't supported; transitions are planned for M3",
@@ -401,6 +403,8 @@ pub enum Decl {
     StrokeMiterlimit(f32),
     ClipRule(FillRule),
     ClipPath(ClipPathValue),
+    Mask(MaskValue),
+    MaskType(MaskType),
     StrokeDasharray(Arc<[Length]>),
     StrokeDashoffset(Length),
     StrokeOpacity(f32),
@@ -915,6 +919,11 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             Decl::ClipRule(kw!("nonzero" => FillRule::NonZero, "evenodd" => FillRule::EvenOdd)),
         ),
         "clip-path" => push(out, Decl::ClipPath(clip_path(i).ok_or(None)?)),
+        "mask" | "mask-image" => push(out, Decl::Mask(mask(i)?)),
+        "mask-type" => push(
+            out,
+            Decl::MaskType(kw!("luminance" => MaskType::Luminance, "alpha" => MaskType::Alpha)),
+        ),
         // A bare number is user units, as SVG allows.
         "stroke-width" => match i.peek() {
             Some(Tok::Number(v)) if v >= 0.0 => {
@@ -1057,6 +1066,47 @@ fn side(name: &str) -> usize {
         "bottom" => 2,
         _ => 3,
     }
+}
+
+/// A `mask` value: `none`, `url(#id)` or one gradient.
+fn mask(i: &mut Input<'_, '_>) -> Result<MaskValue, Option<DeclError>> {
+    if i.eat_ident("none") {
+        return Ok(MaskValue::None);
+    }
+    let Some(Tok::Function(f)) = i.next() else {
+        return Err(None);
+    };
+    let lower = f.to_ascii_lowercase();
+    let mut a = i.args().ok_or(None)?;
+    if lower == "url" {
+        let id = match a.next().ok_or(None)? {
+            Tok::Hash(id) => id,
+            Tok::Str(s) => s.strip_prefix('#').ok_or(Some(DeclError::UnsupportedValue {
+                reason: "a mask's url() names an svg mask element by #id; images aren't loaded",
+            }))?,
+            _ => return Err(None),
+        };
+        return if a.at_end() {
+            Ok(MaskValue::Url(id.into()))
+        } else {
+            Err(None)
+        };
+    }
+    if lower.starts_with("repeating-") || lower.starts_with("conic") {
+        return Err(Some(DeclError::UnsupportedValue {
+            reason: "Sprig supports linear-gradient() and radial-gradient()",
+        }));
+    }
+    if !lower.ends_with("gradient") {
+        return Err(None);
+    }
+    let g = gradient(f, &mut a).ok_or(None)?;
+    if i.eat(Tok::Comma) {
+        return Err(Some(DeclError::UnsupportedValue {
+            reason: "Sprig masks with one layer",
+        }));
+    }
+    Ok(MaskValue::Image(Arc::new(g)))
 }
 
 /// A `clip-path` value.
@@ -1445,6 +1495,8 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_
         Decl::StopOpacity(v) => Arc::make_mut(&mut s.svg).stop_opacity = *v,
         Decl::ClipRule(v) => Arc::make_mut(&mut s.svg).clip_rule = *v,
         Decl::ClipPath(v) => s.clip_path = v.clone(),
+        Decl::Mask(v) => s.mask = v.clone(),
+        Decl::MaskType(v) => s.mask_type = *v,
         Decl::StrokeWidth(v) => Arc::make_mut(&mut s.svg).stroke_width = *v,
         Decl::StrokeLinecap(v) => Arc::make_mut(&mut s.svg).stroke_linecap = *v,
         Decl::StrokeLinejoin(v) => Arc::make_mut(&mut s.svg).stroke_linejoin = *v,
@@ -1506,6 +1558,7 @@ mod tests {
             ("fill-rule", "evenodd"),
             ("clip-rule", "evenodd"),
             ("clip-path", "circle(50%)"),
+            ("mask-type", "alpha"),
             ("stroke-linecap", "round"),
             ("stroke-linejoin", "bevel"),
             ("transform", "rotate(45deg)"),
@@ -1600,6 +1653,31 @@ mod tests {
             parse_str("stop-color", "currentColor").unwrap(),
             [Decl::StopColor(ColorValue::CurrentColor)]
         );
+    }
+
+    #[test]
+    fn masks_take_urls_and_gradients() {
+        assert_eq!(
+            parse_str("mask", "url(#fade)").unwrap(),
+            [Decl::Mask(MaskValue::Url("fade".into()))]
+        );
+        assert_eq!(parse_str("mask-image", "none").unwrap(), [Decl::Mask(MaskValue::None)]);
+        assert!(matches!(
+            &parse_str("mask-image", "linear-gradient(black, transparent)").unwrap()[..],
+            [Decl::Mask(MaskValue::Image(_))]
+        ));
+        assert_eq!(
+            parse_str("mask-type", "alpha").unwrap(),
+            [Decl::MaskType(MaskType::Alpha)]
+        );
+        for bad in [
+            "url(icon.png)",
+            "red",
+            "linear-gradient(red, blue), linear-gradient(red, blue)",
+            "conic-gradient(red, blue)",
+        ] {
+            assert!(parse_str("mask", bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

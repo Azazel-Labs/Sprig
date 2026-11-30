@@ -1,12 +1,12 @@
 //! `clip-path`: basic shapes and `clipPath` elements, as the clips around what an element draws.
 //!
 //! On a box, `inset()` and `circle()` are rounded-rectangle clips, exact and as cheap as `overflow: hidden`; the
-//! other shapes and `url(#id)` are masks ([`Cmd::PushClipPath`]).
+//! other shapes and `url(#id)` are masks ([`Cmd::PushClipPath`]). A box's `mask` opens here too.
 
 use std::sync::Arc;
 
 use sprig_layout::{BoxLayout, Rect};
-use sprig_style::computed::{self, BasicShape, ClipPathValue, ComputedStyle, ShapeRadius};
+use sprig_style::computed::{self, BasicShape, ClipPathValue, ComputedStyle, MaskValue, ShapeRadius};
 use sprig_style::values::{Length, LengthCtx};
 
 use crate::vector::{self, FillRule, IDENTITY, Path, PathBuilder, Point};
@@ -129,6 +129,37 @@ pub(crate) fn shape_path(shape: &BasicShape, r: Rect, ctx: &LengthCtx) -> (Path,
 impl Builder<'_> {
     /// The clip a box's `clip-path` makes, around everything it draws: `None` without one, or when its `url()`
     /// names no `clipPath` (which, as in CSS, clips nothing).
+    /// Opens a box's `mask`, if it has one: a clip to where it masks, [`Cmd::PushMask`], what masks and
+    /// [`Cmd::MaskContent`]. A gradient's alpha masks the border box; an svg `mask`'s user space is the border box's,
+    /// in pixels from its corner, as a clip path's is.
+    pub(crate) fn box_mask(&mut self, b: &BoxLayout, style: &ComputedStyle) -> bool {
+        let r = b.rect;
+        match &style.mask {
+            MaskValue::None => false,
+            MaskValue::Image(g) => {
+                let shape = RRect::new(r, [0.0; 4]);
+                self.cmds.push(Cmd::PushClip(shape));
+                self.cmds.push(Cmd::PushMask {
+                    luminance: false,
+                    inverted: false,
+                });
+                let ctx = self.ctx(style);
+                self.cmds.push(Cmd::Fill {
+                    shape,
+                    paint: crate::gradient(g, r, style.color, &ctx),
+                });
+                self.cmds.push(Cmd::MaskContent);
+                true
+            }
+            MaskValue::Url(id) => {
+                let user = [1.0, 0.0, 0.0, 1.0, r.x, r.y];
+                let root = self.tree.root();
+                self.note_reader(b.node);
+                self.svg_mask(root, id, user, Some([0.0, 0.0, r.w, r.h]), [r.w, r.h], 0)
+            }
+        }
+    }
+
     pub(crate) fn box_clip(&mut self, b: &BoxLayout, style: &ComputedStyle) -> Option<Cmd> {
         let r = b.rect;
         match &style.clip_path {

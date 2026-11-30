@@ -99,11 +99,15 @@ pub const ELEMENTS: &[ElementSpec] = &[
     el("polygon", "An svg polygon (`points`)"),
     el(
         "defs",
-        "Holds svg definitions (gradients, clip paths, symbols) that aren't drawn themselves",
+        "Holds svg definitions (gradients, clip paths, masks, symbols) that aren't drawn themselves",
     ),
     el(
         "clippath",
         "An svg clip path: what its shapes cover, for `clip-path=\"url(#id)\"` (`clipPathUnits`, `transform`)",
+    ),
+    el(
+        "mask",
+        "An svg mask: what it draws shows what names it with `mask=\"url(#id)\"`, by luminance or alpha (`mask-type`), in a region (`maskUnits`, `x`, `y`, `width`, `height`, `maskContentUnits`)",
     ),
     el(
         "symbol",
@@ -181,11 +185,11 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ),
     (
         "width",
-        "Width of an svg or lottie (when CSS leaves it auto), an svg rect, a nested svg, or a use's symbol viewport",
+        "Width of an svg or lottie (when CSS leaves it auto), an svg rect, a nested svg, a use's symbol viewport, or a mask's region",
     ),
     (
         "height",
-        "Height of an svg or lottie (when CSS leaves it auto), an svg rect, a nested svg, or a use's symbol viewport",
+        "Height of an svg or lottie (when CSS leaves it auto), an svg rect, a nested svg, a use's symbol viewport, or a mask's region",
     ),
     (
         "fill",
@@ -199,6 +203,19 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     (
         "clip-path",
         "Clips an svg element: `url(#id)` of a `clipPath`, or a basic shape",
+    ),
+    ("mask", "Masks an svg element: `url(#id)` of a `mask`"),
+    (
+        "mask-type",
+        "Whether a `mask` masks by `luminance` (the default) or `alpha`",
+    ),
+    (
+        "maskunits",
+        "`objectBoundingBox` (the default: fractions of the masked element's bounds) or `userSpaceOnUse`: a mask's region",
+    ),
+    (
+        "maskcontentunits",
+        "`userSpaceOnUse` (the default) or `objectBoundingBox`: the coordinates of what a mask draws",
     ),
     (
         "clippathunits",
@@ -223,8 +240,14 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
         "Transform of an svg shape or group (`translate`, `scale`, `rotate`, `skewX`, `skewY`, `matrix`)",
     ),
     ("d", "Path data of an svg path"),
-    ("x", "Left of an svg rect, a nested svg, or how far a use moves right"),
-    ("y", "Top of an svg rect, a nested svg, or how far a use moves down"),
+    (
+        "x",
+        "Left of an svg rect, a nested svg or a mask's region, or how far a use moves right",
+    ),
+    (
+        "y",
+        "Top of an svg rect, a nested svg or a mask's region, or how far a use moves down",
+    ),
     ("rx", "Horizontal radius of an svg ellipse or rect corner"),
     ("ry", "Vertical radius of an svg ellipse or rect corner"),
     ("cx", "Center x of an svg circle or ellipse"),
@@ -274,6 +297,8 @@ const SVG_CASE: &[&str] = &[
     "spreadMethod",
     "clipPath",
     "clipPathUnits",
+    "maskUnits",
+    "maskContentUnits",
 ];
 
 /// A `<style>` element's text, parsed as a style sheet by the caller.
