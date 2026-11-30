@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.4 — Glyph runs are filled again
+
+- **Paint keeps the glyph runs it replaces** and fills them for the next ones. `patch` takes the `PaintIndex`
+  mutably to keep them, and the new `sprig_paint::rebuild` builds a list again over the old one and its index,
+  reusing their memory. `Document::update` uses it when a change can't be patched.
+- On the benchmark, 1,000 live numbers allocate 243 times a frame instead of 1.2k, a theme switch 7.2k instead
+  of 10.7k, and a resize 4.6k instead of 13.6k. Pixels are the same as before.
+
 ## 0.5.3 — Layout reads out into the last pass's memory
 
 - **A box's children are a run of one shared item list**: `BoxLayout::children` is a range, read with

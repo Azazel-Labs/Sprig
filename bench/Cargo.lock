@@ -1187,11 +1187,11 @@ dependencies = [
 
 [[package]]
 name = "sprig-dom"
-version = "0.5.2"
+version = "0.5.3"
 
 [[package]]
 name = "sprig-layout"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "sprig-dom",
  "sprig-style",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-paint"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "sprig-dom",
  "sprig-layout",
@@ -1211,21 +1211,21 @@ dependencies = [
 
 [[package]]
 name = "sprig-style"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "sprig-dom",
 ]
 
 [[package]]
 name = "sprig-text"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "glyphux-gpu",
 ]
 
 [[package]]
 name = "sprig-ui"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "sprig-dom",
  "sprig-layout",
@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-wgpu"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bytemuck",
  "sprig-paint",

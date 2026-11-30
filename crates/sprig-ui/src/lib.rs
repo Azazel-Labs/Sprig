@@ -340,7 +340,9 @@ impl Document {
                 };
             }
         }
-        (frame.display_list, *paint_index) = sprig_paint::build_indexed(
+        sprig_paint::rebuild(
+            &mut frame.display_list,
+            paint_index,
             &self.tree,
             &self.atoms,
             &frame.styles,

@@ -273,6 +273,23 @@ struct Builder<'a> {
     cmds: Vec<Cmd>,
     /// Where each box's and text's commands went, when building a whole list.
     index: Option<PaintIndex>,
+    /// Emptied glyph runs to fill again.
+    pool: Vec<Vec<GlyphPos>>,
+}
+
+/// How many emptied glyph runs a [`PaintIndex`] keeps.
+const SPARE_RUNS: usize = 8192;
+
+/// Empties the glyph runs of `cmds` into `pool`.
+fn recycle_glyphs(pool: &mut Vec<Vec<GlyphPos>>, cmds: impl Iterator<Item = Cmd>) {
+    for c in cmds {
+        if let Cmd::Glyphs { mut glyphs, .. } = c
+            && pool.len() < SPARE_RUNS
+        {
+            glyphs.clear();
+            pool.push(glyphs);
+        }
+    }
 }
 
 /// Where each box's and each text's commands are in a display list, so that a change to an element that
@@ -286,6 +303,10 @@ pub struct PaintIndex {
     /// The texts whose runs or inline spans take their style from an element.
     node_texts: HashMap<NodeId, Vec<u32>>,
     propagated: Option<NodeId>,
+    /// Glyph runs that were replaced, emptied, to fill again.
+    glyphs: Vec<Vec<GlyphPos>>,
+    /// The commands a patch builds, kept for the next.
+    scratch: Vec<Cmd>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -321,7 +342,42 @@ pub fn build_indexed(
     engine: &TextEngine,
     viewport: (f32, f32),
 ) -> (DisplayList, PaintIndex) {
+    let mut list = DisplayList {
+        size: (0.0, 0.0),
+        canvas: Color::WHITE,
+        cmds: Vec::new(),
+    };
+    let mut index = PaintIndex::default();
+    rebuild(&mut list, &mut index, tree, atoms, styles, layout, engine, viewport);
+    (list, index)
+}
+
+/// [`build_indexed`] over a list and its index, reusing their memory: what a change [`patch`] can't take
+/// builds again with.
+#[allow(clippy::too_many_arguments)]
+pub fn rebuild(
+    list: &mut DisplayList,
+    index: &mut PaintIndex,
+    tree: &Tree,
+    atoms: &Atoms,
+    styles: &Styles,
+    layout: &LayoutResult,
+    engine: &TextEngine,
+    viewport: (f32, f32),
+) {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
+    let mut pool = std::mem::take(&mut index.glyphs);
+    let mut cmds = std::mem::take(&mut list.cmds);
+    recycle_glyphs(&mut pool, cmds.drain(..));
+    let mut index_now = std::mem::take(index);
+    index_now.boxes.clear();
+    index_now.boxes.resize(layout.boxes.len(), BoxCmds::default());
+    index_now.texts.clear();
+    index_now.texts.resize(layout.texts.len(), 0..0);
+    for v in index_now.node_texts.values_mut() {
+        v.clear();
+    }
+    index_now.propagated = propagated;
     let mut b = Builder {
         tree,
         canvas_tag: atoms.get("canvas"),
@@ -330,23 +386,21 @@ pub fn build_indexed(
         engine,
         viewport,
         propagated,
-        cmds: Vec::new(),
-        index: Some(PaintIndex {
-            boxes: vec![BoxCmds::default(); layout.boxes.len()],
-            texts: vec![0..0; layout.texts.len()],
-            node_texts: HashMap::new(),
-            propagated,
-        }),
+        cmds,
+        index: Some(index_now),
+        pool,
     };
     for &item in layout.root() {
         b.item(item);
     }
-    let list = DisplayList {
+    *index = b.index.take().unwrap_or_default();
+    index.node_texts.retain(|_, v| !v.is_empty());
+    index.glyphs = b.pool;
+    *list = DisplayList {
         size: layout.size,
         canvas,
         cmds: b.cmds,
     };
-    (list, b.index.unwrap_or_default())
 }
 
 /// Repaints in place the boxes of `nodes` and the text they style, and the texts at `texts` (indices into the
@@ -357,7 +411,7 @@ pub fn build_indexed(
 #[allow(clippy::too_many_arguments)]
 pub fn patch(
     list: &mut DisplayList,
-    index: &PaintIndex,
+    index: &mut PaintIndex,
     nodes: &[NodeId],
     texts: &[usize],
     tree: &Tree,
@@ -382,8 +436,9 @@ pub fn patch(
         engine,
         viewport,
         propagated,
-        cmds: Vec::new(),
+        cmds: std::mem::take(&mut index.scratch),
         index: None,
+        pool: std::mem::take(&mut index.glyphs),
     };
     // Build every replacement first, so a change that can't be patched leaves the list as it was. Each edit is
     // the range of the list it replaces and where its commands start in `b.cmds`.
@@ -436,11 +491,14 @@ pub fn patch(
         for (k, at) in range.enumerate() {
             let cmd = &mut b.cmds[from + k];
             if list.cmds[at] != *cmd {
-                list.cmds[at] = std::mem::replace(cmd, Cmd::PopClip);
+                // The replaced command goes back to be emptied with the rest.
+                std::mem::swap(&mut list.cmds[at], cmd);
                 changed.push(at..at + 1);
             }
         }
     }
+    recycle_glyphs(&mut b.pool, b.cmds.drain(..));
+    (index.glyphs, index.scratch) = (b.pool, b.cmds);
     changed.sort_unstable_by_key(|r| r.start);
     let mut merged: Vec<Range<usize>> = Vec::new();
     for r in changed {
@@ -728,6 +786,18 @@ impl Builder<'_> {
                 && style.visibility == Visibility::Visible
                 && !style.color.is_transparent()
             {
+                let mut glyphs = self.pool.pop().unwrap_or_default();
+                glyphs.extend(p.glyphs[i..j].iter().enumerate().map(|(k, g)| {
+                    while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
+                        line += 1;
+                        shift = t.shift(&p.lines[line]);
+                    }
+                    GlyphPos {
+                        glyph: g.glyph,
+                        x: ox + (g.x + shift),
+                        y: oy + g.y,
+                    }
+                }));
                 self.cmds.push(Cmd::Glyphs {
                     font: first.font,
                     size: first.size,
@@ -737,21 +807,7 @@ impl Builder<'_> {
                     } else {
                         0.0
                     },
-                    glyphs: p.glyphs[i..j]
-                        .iter()
-                        .enumerate()
-                        .map(|(k, g)| {
-                            while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
-                                line += 1;
-                                shift = t.shift(&p.lines[line]);
-                            }
-                            GlyphPos {
-                                glyph: g.glyph,
-                                x: ox + (g.x + shift),
-                                y: oy + g.y,
-                            }
-                        })
-                        .collect(),
+                    glyphs,
                 });
             }
             i = j;
