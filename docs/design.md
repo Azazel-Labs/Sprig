@@ -5,8 +5,12 @@ and CSS we can make run fast. It runs in native apps, inside game engines, and i
 
 ## Goals
 
-- **Fast.** A frame where nothing changed costs nothing. A change costs work in proportion to what it touched, not to
-  the size of the tree. Steady state allocates nothing per frame.
+- **Fast.** The bar is the fastest UI libraries there are, immediate-mode ones included: Sprig should beat Dear ImGui
+  on every benchmark we publish, in CPU time per frame. A frame where nothing changed costs nothing, and a running
+  animation costs the CPU nothing either. A change costs work in proportion to what it touched, not to the size of
+  the tree. Steady state allocates nothing per frame.
+- **Beautiful.** Exact analytic antialiasing on every edge, gradients without banding, true Gaussian shadows, crisp
+  text at every size, and motion that is smooth because it never waits on the CPU.
 - **Agent-authored.** Agents already write HTML and CSS well, so Sprig reads markup and style sheets that look like
   them. Everything Sprig doesn't support is a diagnostic with a line and column, never silently ignored, so an agent
   learns the subset by being told.
@@ -27,16 +31,19 @@ and CSS we can make run fast. It runs in native apps, inside game engines, and i
 ## Pipeline
 
 ```
- .html / .css  ──parse──▶  node arena  ──style──▶  computed styles  ──layout──▶  boxes  ──paint──▶  display list
+ .html / .css  ──parse──▶  node arena  ──style──▶  computed styles  ──layout──▶  boxes  ──paint──▶  instance records
    (sprig-dom,             (sprig-dom)  (sprig-style)                (sprig-layout)       (sprig-paint)       │
     sprig-style)                                                                                            ▼
-                                                                                         wgpu (sprig-wgpu) or the
-                                                                                         CPU reference (sprig-paint)
+                                                                          GPU scene (sprig-wgpu), or a display list
+                                                                          for the CPU reference (sprig-paint)
 ```
 
 Each stage keeps its output and a dirty bit per node. A change to a class marks style dirty on the nodes the change
 can match; a style change that alters geometry marks layout dirty up to the nearest layout boundary; anything that
 moves or repaints marks paint dirty. A frame runs only the stages with dirty nodes, only over those nodes.
+
+The CPU owns the document: tree, styles and layout, which change only when something happens. The GPU owns what
+gets drawn, which changes every frame while anything moves. Nothing crosses back from the GPU to the CPU.
 
 ## Where each piece comes from
 
@@ -90,7 +97,7 @@ nodes.
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
 | Paint | `background` / `background-color`, `linear-gradient()`, `radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `opacity`, `color` |
 | Text | `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis` |
-| Motion | `transform` (2D: `translate`, `scale`, `rotate`), `transition` on `opacity`, `transform`, colors and lengths |
+| Motion | `transform` (2D: `translate`, `scale`, `rotate`), `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
 
 Values: `px`, `%`, `em`, `rem`, `vw`/`vh`, `fr` (grid), `auto`, numbers; colors as `#rgb`, `#rrggbb(aa)`, `rgb()`,
@@ -98,7 +105,8 @@ Values: `px`, `%`, `em`, `rem`, `vw`/`vh`, `fr` (grid), `auto`, numbers; colors 
 later, if layout can do it without a slow path.
 
 Not in v0: `filter`, `backdrop-filter`, `mask`, `clip-path`, 3D transforms, `float`, `display: inline-block` /
-`table`, `@media` (except a later `width` query), `@keyframes` (transitions first), `!important`.
+`table`, `@media` (except a later `width` query), `@keyframes` (transitions first; keyframes reuse the same tracks),
+`!important`.
 
 ## Performance rules
 
@@ -108,10 +116,102 @@ Not in v0: `filter`, `backdrop-filter`, `mask`, `clip-path`, 3D transforms, `flo
   rules bucketed by their rightmost id, class and tag.
 - **Layout is incremental.** taffy caches per node; Sprig marks only dirty nodes, and text is measured from a
   shaping cache keyed by (text, font, size, width).
-- **Paint is retained.** Each node owns a range of GPU instances; repainting a node patches its range. Batching may
-  reorder items that don't overlap, so boxes and text don't alternate draw calls.
-- **Measured in CI.** Budgets are checked by benchmarks on CI runners (never on a developer machine): restyle,
-  relayout and repaint of a 10,000-node tree, and the cost of an unchanged frame.
+- **Paint is retained on the GPU.** Each node owns a range of instance records in the GPU scene; repainting a node
+  uploads its range and nothing else. Batching may reorder items that don't overlap, so boxes and text don't
+  alternate draw calls.
+- **Text that changes every frame skips layout** when its box can't change size (a fixed width, or tabular digits in
+  a box sized for them): it is reshaped from the shaping cache and its glyph records are replaced. Live numbers are
+  where immediate-mode UIs are strongest, so this path has its own benchmark.
+- **Measured in CI.** See Benchmarks.
+
+## The GPU scene
+
+What Sprig draws lives on the GPU between frames, the way a GPU-driven renderer keeps a game scene resident. The
+CPU sends changes; the GPU does the per-frame work.
+
+**What's resident:** instance records (one per fill, border, shadow or glyph run, each compact and fixed-size),
+transforms (one per node that has or animates a transform, with its parent's index), clips, animation tracks,
+gradient stops, and the Glyphux glyph atlas. A record refers to its transform and clip by index, and any animatable
+field of a record can refer to a track instead of holding a value.
+
+**What the CPU does per frame:** write the time, the viewport and the scroll offsets into one small uniform block,
+upload the records of nodes whose paint is dirty, and submit the same few dispatches and draws. With no dirty nodes,
+that's a few dozen bytes and no allocation, however many animations are running and however large the page is.
+The CPU keeps no copy of the records, only the allocator that assigns each node its range.
+
+**What the GPU does per frame:**
+
+1. Evaluate tracks at the frame's time.
+2. Compose transforms down the tree (parents precede children in the buffer, so one pass per depth level, or one
+   pass with a shallow tree).
+3. Cull: records are grouped into clusters per subtree, each with a bounding box that covers its animation's whole
+   path. Clusters outside the viewport or their clip are skipped whole, then records within the visible ones.
+   Scrolling changes an offset in a transform, so a scroll is a uniform write and a re-cull.
+4. Draw the visible records with analytic coverage in painter's order.
+
+M1 does steps 1 and 4 in the vertex shader with instanced draws, and culls clusters on the CPU. Steps 2 and 3 move
+to compute with scrolling in M3, and when the benchmarks show overdraw or draw-call cost, the draw step becomes tile
+binning and shading: compute bins visible records into 16×16 tiles in paint order, and each tile walks its list once,
+blending in registers, with a fast path for tiles one opaque fill covers entirely. Opacity groups then become a
+per-tile stack instead of an offscreen layer. The record format doesn't change between these steps, so M1 defines it
+with transform, clip and track indices from the start.
+
+**What doesn't carry over from game scenes:** there's no level of detail for a UI, and no depth-tested visibility
+buffer, because UI drawing is ordered translucent compositing: tiles keep a painter's-order list instead of a
+nearest-surface winner.
+
+**Hit testing stays on the CPU,** from the laid-out boxes and a spatial index. When the pointer is over something
+that's animating, the CPU evaluates that element's tracks at the event's time (see Animation). There's no GPU
+readback anywhere in the frame loop, because a readback stalls the frame or answers a frame late.
+
+## Animation
+
+A running animation never goes back through style, layout or paint. Interpolating values on the CPU is cheap; what
+costs is pushing each changed value back through the pipeline and re-uploading it. So in Sprig an animation is data
+on the GPU, evaluated from the frame's time.
+
+**Tracks.** A transition or animation becomes one track per animated field: the field, the from and to values (or
+keyframes), the start time, duration, easing, iteration count, direction and fill mode. Starting a transition writes
+one track and points the record's field at it; the CPU doesn't touch it again until it ends. `cubic-bezier()` and
+the named easings are evaluated on the GPU by a few Newton steps, or from a small lookup table per curve. When the
+last track ends, the host stops redrawing.
+
+**What can animate.** Only properties that don't change layout: `transform`, `opacity`, colors (background, border,
+text, shadow), shadow offset and blur, gradient stops and `border-radius`. `transition` on a layout property
+(`width`, `height`, `margin`, `padding`, `gap`, `font-size`, flex values) is a warning that points to `transform`.
+A later layout-animation mode can cover most of those with FLIP: lay out once at the end state, then animate a
+transform from the old box to the new one on the GPU. Text doesn't reflow during such an animation.
+
+**The CPU evaluator.** Tracks are deterministic, so the CPU can compute any animated value at any time with the same
+function the shader runs, without asking the GPU. It runs only on demand, never per frame:
+
+- **Retargeting:** a transition interrupted halfway starts its new track from the value at that moment.
+- **Hit testing:** the boxes under the pointer are evaluated at the event's time.
+- **End events:** `transitionend` and `animationend` are timers, since a track's end time is known when it starts.
+- **The CPU reference renderer:** `sprig render --time 0.3s` draws any moment of an animation, so an agent can
+  check a transition frame by frame and GPU frames can be image-compared at fixed times.
+
+**Bounds.** Culling and redraw regions use the area an element covers over the whole animation, not its current box.
+Easing curves that overshoot (`cubic-bezier` with control points outside 0 to 1) widen that area; it's bounded from
+the curve's control points.
+
+## Benchmarks
+
+"Faster than everything" is a claim to check, not a slogan. A `bench/` workspace beside the crates builds the same
+UIs in Sprig and in the libraries we compare against (Dear ImGui and egui first), so those never become Sprig
+dependencies. They run on CI runners, never on a developer machine, and report CPU time per frame, GPU time per
+frame, bytes uploaded and allocations:
+
+- **Idle:** a 10,000-node dashboard with nothing changing.
+- **Hover:** moving the pointer across a grid of buttons with hover styles.
+- **Animating:** 1,000 elements transitioning transform, opacity and color at once.
+- **Scrolling:** a 10,000-row list.
+- **Live numbers:** a table of 1,000 numbers that all change every frame (immediate mode's best case).
+- **Restyle:** swapping the theme's custom properties on the whole tree.
+- **Resize:** a window resize that relayouts everything.
+- **Cold start:** from source files to the first frame on screen.
+
+The results go in the README once the repository is public, losses included, and a regression beyond the runners' noise fails CI.
 
 ## Live update
 
@@ -132,7 +232,8 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 
 ## Agent tooling
 
-- `sprig render page.html --size 800x600 -o page.png`: a deterministic PNG from the CPU reference renderer.
+- `sprig render page.html --size 800x600 -o page.png`: a deterministic PNG from the CPU reference renderer, and
+  with `--time` (M3), any moment of the page's transitions.
 - `sprig check page.html`: diagnostics as text or JSON, each with a file, line, column, and what to use instead.
 - `sprig dump page.html`: the node tree with computed styles and laid-out boxes, for checking layout without pixels.
 - `sprig spec`: the supported subset as JSON, so an agent can look up a property before using it.
@@ -142,9 +243,9 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 | | Scope |
 |---|---|
 | **M0** | Headless pipeline: markup and CSS parsing with diagnostics, cascade, taffy layout, display list (fills, gradients, borders, box shadows, clips, opacity layers), CPU reference renderer, text through Glyphux; `sprig render`, `check`, `dump`, `spec`. |
-| **M1** | wgpu renderer with analytic AA and Glyphux MSDF text, image-compared against the CPU reference; a winit host with live reload. |
+| **M1** | The GPU scene in wgpu: resident instance records with transform, clip and track indices, per-node uploads, analytic AA and Glyphux MSDF text, image-compared against the CPU reference. Incremental style, layout and paint from the dirty bits. A winit host with live reload. The benchmark workspace with the idle, restyle, resize and cold-start scenes. |
 | **M2** | Input: hit testing, hover/active/focus, keyboard navigation, events; the script protocol and a first language. |
-| **M3** | Scrolling, transitions, text entry (caret, selection, IME). |
+| **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; text entry (caret, selection, IME). |
 | **M4** | Hosts: C ABI, Godot and Unreal plugins sharing the engine's GPU device, wasm/WebGPU. |
 | **M5** | `<scene>`: Speedline scenes as elements. |
 
