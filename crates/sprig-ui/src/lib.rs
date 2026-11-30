@@ -314,6 +314,7 @@ impl Document {
             );
             let old = std::mem::replace(&mut frame.layout, layout);
             patchable = layout_moves(&old, &frame.layout, &mut nodes, &mut texts);
+            self.layouter.recycle(old);
         } else if changes.is_empty() {
             return Damage::None;
         }
@@ -478,7 +479,7 @@ impl Document {
             for &item in items.iter().rev() {
                 let Item::Box(i) = item else { continue };
                 let b = &frame.layout.boxes[i];
-                if let Some(n) = search(frame, &b.children, x, y) {
+                if let Some(n) = search(frame, frame.layout.children(b), x, y) {
                     return Some(n);
                 }
                 let Some(style) = frame.styles.get(b.node) else {
@@ -493,7 +494,7 @@ impl Document {
             }
             None
         }
-        search(frame, &frame.layout.root, x, y)
+        search(frame, frame.layout.root(), x, y)
     }
 
     /// Records that `node` must be restyled at the next update, with its whole subtree when selectors test any
@@ -562,7 +563,7 @@ impl Document {
     pub fn dump(&self, frame: &Frame) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "page {}x{}", num(frame.layout.size.0), num(frame.layout.size.1));
-        for &item in &frame.layout.root {
+        for &item in frame.layout.root() {
             self.dump_item(frame, item, 1, &mut out);
         }
         out
@@ -583,7 +584,7 @@ impl Document {
                     num(r.w),
                     num(r.h)
                 );
-                for &c in &b.children {
+                for &c in frame.layout.children(b) {
                     self.dump_item(frame, c, depth + 1, out);
                 }
             }
@@ -615,7 +616,7 @@ impl Document {
             json::number(frame.layout.size.0),
             json::number(frame.layout.size.1)
         );
-        for (k, &item) in frame.layout.root.iter().enumerate() {
+        for (k, &item) in frame.layout.root().iter().enumerate() {
             if k > 0 {
                 out.push(',');
             }
@@ -653,7 +654,7 @@ impl Document {
                     classes.join(","),
                     rect(b.rect)
                 );
-                for (k, &c) in b.children.iter().enumerate() {
+                for (k, &c) in frame.layout.children(b).iter().enumerate() {
                     if k > 0 {
                         out.push(',');
                     }
@@ -736,13 +737,13 @@ fn clip(s: &str, max: usize) -> String {
 /// elements, so a display list built from `old` can be patched. Returns `false` when the shape changed, or when
 /// so much moved that building the list again is cheaper.
 fn layout_moves(old: &LayoutResult, new: &LayoutResult, nodes: &mut Vec<NodeId>, texts: &mut Vec<usize>) -> bool {
-    if old.root != new.root || old.boxes.len() != new.boxes.len() || old.texts.len() != new.texts.len() {
+    if old.root() != new.root() || old.boxes.len() != new.boxes.len() || old.texts.len() != new.texts.len() {
         return false;
     }
     let budget = (new.boxes.len() + new.texts.len()) / 2;
     let mut moved = 0;
     for (a, b) in old.boxes.iter().zip(&new.boxes) {
-        if a.node != b.node || a.children != b.children {
+        if a.node != b.node || old.children(a) != new.children(b) {
             return false;
         }
         if a.rect != b.rect || a.border != b.border || a.padding != b.padding {
@@ -1053,7 +1054,11 @@ mod tests {
             change(&mut doc);
             patched += matches!(doc.update(vp), Damage::Paint(_)) as u32;
             let live = doc.current().unwrap().display_list.clone();
-            let fresh = doc.frame(vp).display_list;
+            // The layout too, read out into the buffers of the one before.
+            let live_boxes = doc.dump_json(doc.current().unwrap());
+            let fresh = doc.frame(vp);
+            assert_eq!(live_boxes, doc.dump_json(&fresh), "after {what}");
+            let fresh = fresh.display_list;
             assert_eq!(live, fresh, "after {what}");
             // And at another width, without a change.
             vp.width = if vp.width == 800.0 { 333.0 } else { 800.0 };

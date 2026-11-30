@@ -338,7 +338,7 @@ pub fn build_indexed(
             propagated,
         }),
     };
-    for &item in &layout.root {
+    for &item in layout.root() {
         b.item(item);
     }
     let list = DisplayList {
@@ -522,7 +522,8 @@ impl Builder<'_> {
             let shape = self.clip_shape(b, style);
             self.cmds.push(Cmd::PushClip(shape));
         }
-        for &child in &b.children {
+        let layout = self.layout;
+        for &child in layout.children(b) {
             self.item(child);
         }
         if clip {

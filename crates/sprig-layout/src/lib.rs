@@ -80,8 +80,8 @@ pub struct BoxLayout {
     pub border: [f32; 4],
     /// Used padding, `[top, right, bottom, left]`.
     pub padding: [f32; 4],
-    /// Children in paint order: in-flow content first, then absolutely positioned boxes.
-    pub children: Vec<Item>,
+    /// Its children in the layout's items (see [`LayoutResult::children`]).
+    pub children: Range<u32>,
 }
 
 impl BoxLayout {
@@ -148,14 +148,26 @@ pub struct InlineText {
 pub struct LayoutResult {
     pub boxes: Vec<BoxLayout>,
     pub texts: Vec<TextLayout>,
-    /// The document's top-level items (normally just the `html` box), in paint order.
-    pub root: Vec<Item>,
+    /// Every box's children, and the top-level items, each a run of items.
+    items: Vec<Item>,
+    /// The top-level items in `items`.
+    top: Range<u32>,
     /// The page size: the viewport, grown to fit the content when the height is automatic.
     pub size: (f32, f32),
     by_node: Vec<Option<u32>>,
 }
 
 impl LayoutResult {
+    /// The document's top-level items (normally just the `html` box), in paint order.
+    pub fn root(&self) -> &[Item] {
+        &self.items[self.top.start as usize..self.top.end as usize]
+    }
+
+    /// A box's children in paint order: in-flow content first, then absolutely positioned boxes.
+    pub fn children(&self, b: &BoxLayout) -> &[Item] {
+        &self.items[b.children.start as usize..b.children.end as usize]
+    }
+
     /// The box of an element, if it rendered.
     pub fn box_of(&self, node: NodeId) -> Option<&BoxLayout> {
         Some(&self.boxes[self.box_index(node)?])
@@ -310,6 +322,11 @@ struct NodeInfo {
 #[derive(Default)]
 pub struct Layouter {
     built: Option<Built>,
+    /// A result done with, whose buffers the next pass fills (see [`Layouter::recycle`]).
+    spare: Option<LayoutResult>,
+    /// Item stacks for reading a pass out: in-flow and positioned children of the boxes being read.
+    flow: Vec<Item>,
+    positioned: Vec<Item>,
 }
 
 struct Built {
@@ -356,10 +373,19 @@ impl Layouter {
         if !kept {
             self.built = Some(Built::new(tree, atoms, styles, engine, viewport));
         }
+        let out = self.spare.take().unwrap_or_default();
+        let stacks = (&mut self.flow, &mut self.positioned);
         self.built
             .as_mut()
             .expect("built")
-            .compute(tree, styles, engine, viewport)
+            .compute(tree, styles, engine, viewport, out, stacks)
+    }
+
+    /// Hands back a result that's no longer needed, so the next pass reuses its memory instead of allocating.
+    pub fn recycle(&mut self, mut old: LayoutResult) {
+        // Let go of the text now: the layout tree fills what nothing else holds again.
+        old.texts.clear();
+        self.spare = Some(old);
     }
 }
 
@@ -491,7 +517,15 @@ impl Built {
     }
 
     /// Computes the layout and reads it out.
-    fn compute(&mut self, tree: &Tree, styles: &Styles, engine: &mut TextEngine, viewport: Viewport) -> LayoutResult {
+    fn compute(
+        &mut self,
+        tree: &Tree,
+        styles: &Styles,
+        engine: &mut TextEngine,
+        viewport: Viewport,
+        mut out: LayoutResult,
+        (flow, positioned): (&mut Vec<Item>, &mut Vec<Item>),
+    ) -> LayoutResult {
         let avail = taffy::Size {
             width: AvailableSpace::Definite(viewport.width),
             height: if viewport.auto_height {
@@ -517,21 +551,26 @@ impl Built {
             })
             .expect("taffy layout");
 
-        let mut out = LayoutResult {
-            by_node: vec![None; tree.capacity()],
-            ..Default::default()
-        };
+        out.boxes.clear();
+        out.texts.clear();
+        out.items.clear();
+        out.by_node.clear();
+        out.by_node.resize(tree.capacity(), None);
+        flow.clear();
+        positioned.clear();
         let mut walk = Walk {
             taffy: &self.taffy,
             leaves: &self.leaves,
             engine: &mut *engine,
             styles,
             out: &mut out,
+            flow,
+            positioned,
             bottom: 0.0,
         };
-        let root = walk.collect(self.doc, (0.0, 0.0));
+        let top = walk.collect(self.doc, (0.0, 0.0));
         let bottom = walk.bottom;
-        out.root = root;
+        out.top = top;
         // Every paragraph on the page was just laid out: the engine can forget the rest.
         engine.trim();
         let doc_height = self.taffy.layout(self.doc).expect("doc layout").size.height;
@@ -569,15 +608,17 @@ struct Walk<'a> {
     engine: &'a mut TextEngine,
     styles: &'a Styles,
     out: &'a mut LayoutResult,
+    /// In-flow and positioned children of the boxes being read, innermost last.
+    flow: &'a mut Vec<Item>,
+    positioned: &'a mut Vec<Item>,
     /// The lowest margin edge seen, for automatic page heights.
     bottom: f32,
 }
 
 impl Walk<'_> {
-    /// Records `node`'s descendants and returns its children in paint order.
-    fn collect(&mut self, node: taffy::NodeId, origin: (f32, f32)) -> Vec<Item> {
-        let mut flow = Vec::new();
-        let mut positioned = Vec::new();
+    /// Records `node`'s descendants, and its children in paint order as a run of items, which it returns.
+    fn collect(&mut self, node: taffy::NodeId, origin: (f32, f32)) -> Range<u32> {
+        let (flow, positioned) = (self.flow.len(), self.positioned.len());
         let taffy = self.taffy;
         for child in (0..).map_while(|i| taffy.child_at_index(node, i).ok()) {
             let l = self.taffy.layout(child).expect("layout");
@@ -593,7 +634,7 @@ impl Walk<'_> {
                 Kind::Document => {}
                 Kind::Text(i) => {
                     let index = self.text(i, rect, false);
-                    flow.push(Item::Text(index));
+                    self.flow.push(Item::Text(index));
                 }
                 Kind::Element(dom) | Kind::TextBox(dom, _) => {
                     let index = self.out.boxes.len();
@@ -604,7 +645,7 @@ impl Walk<'_> {
                         rect,
                         border,
                         padding,
-                        children: Vec::new(),
+                        children: 0..0,
                     });
                     if let Some(slot) = self.out.by_node.get_mut(dom.index()) {
                         *slot = Some(index as u32);
@@ -613,21 +654,27 @@ impl Walk<'_> {
                         // The text fills the content box's width, as an anonymous block child would, and is as
                         // tall as its lines.
                         let content = rect.inset(border).inset(padding);
-                        vec![Item::Text(self.text(leaf, content, true))]
+                        let text = self.text(leaf, content, true);
+                        let at = self.out.items.len() as u32;
+                        self.out.items.push(Item::Text(text));
+                        at..at + 1
                     } else {
                         self.collect(child, (rect.x, rect.y))
                     };
                     self.out.boxes[index].children = items;
                     if self.styles.get(dom).is_some_and(|s| s.position == Position::Absolute) {
-                        positioned.push(Item::Box(index));
+                        self.positioned.push(Item::Box(index));
                     } else {
-                        flow.push(Item::Box(index));
+                        self.flow.push(Item::Box(index));
                     }
                 }
             }
         }
-        flow.extend(positioned);
-        flow
+        // Children are done (theirs went out first): this node's go out together.
+        let start = self.out.items.len() as u32;
+        self.out.items.extend(self.flow.drain(flow..));
+        self.out.items.extend(self.positioned.drain(positioned..));
+        start..self.out.items.len() as u32
     }
 
     /// Lays out leaf `i`'s text in `rect` and records it; with `fit`, the rect is as tall as the lines.
@@ -1421,7 +1468,7 @@ mod tests {
         );
         let a = p.by_id("a");
         assert_eq!(a.rect, Rect::new(0.0, 0.0, 216.0, 32.0));
-        assert_eq!(a.children, vec![Item::Text(0)]);
+        assert_eq!(p.result.children(a), [Item::Text(0)]);
         assert_eq!(p.result.texts[0].rect, Rect::new(8.0, 6.0, 200.0, 20.0));
         // Text overflowing a fixed height still reaches past it, and the next box starts after the box.
         assert_eq!(p.result.texts[1].rect.h, 20.0);
@@ -1496,7 +1543,7 @@ mod tests {
         );
         let w = p.by_id("w");
         assert_eq!(p.by_id("abs").rect, Rect::new(18.0, 28.0, 5.0, 5.0));
-        let last = *w.children.last().unwrap();
+        let last = *p.result.children(w).last().unwrap();
         assert_eq!(
             last,
             Item::Box(p.result.boxes.iter().position(|b| b.rect.w == 5.0).unwrap())

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.3 — Layout reads out into the last pass's memory
+
+- **A box's children are a run of one shared item list**: `BoxLayout::children` is a range, read with
+  `LayoutResult::children(box)`, and the top-level items are `LayoutResult::root()`.
+- **`Layouter::recycle` takes back a result that's done with**, and the next pass fills its buffers instead of
+  allocating. `Document::update` hands back each replaced layout.
+- On the benchmark, 1,000 live numbers allocate 1.2k times a frame instead of 2.2k, and a resize 13.6k instead of
+  19.6k.
+
 ## 0.5.2 — Shaping and inline text reuse their memory
 
 - **Dropped shaping-cache entries and replaced leaf contents are filled again** instead of freed: their text, run
