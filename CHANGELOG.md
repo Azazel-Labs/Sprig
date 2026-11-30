@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.5 — Restyled elements reuse their old styles
+
+- **`Styles::recycle` takes back a restyle's changes** once they're read, and keeps the old styles nothing else
+  holds; the next restyle writes changed styles into them instead of allocating. `Document::update` hands
+  them back.
+- On the benchmark, a theme switch over 6,000 elements allocates 1.2k times a frame instead of 7.2k.
+
 ## 0.5.4 — Glyph runs are filled again
 
 - **Paint keeps the glyph runs it replaces** and fills them for the next ones. `patch` takes the `PaintIndex`

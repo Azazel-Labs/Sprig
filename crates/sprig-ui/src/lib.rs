@@ -300,6 +300,8 @@ impl Document {
         let size = (viewport.width, viewport.height);
         // What paint has to redo: the restyled elements, and what moved.
         let mut nodes: Vec<NodeId> = changes.iter().map(|c| c.node).collect();
+        let restyled = !changes.is_empty();
+        frame.styles.recycle(changes);
         let mut texts: Vec<usize> = Vec::new();
         let mut patchable = true;
         if relayout {
@@ -315,7 +317,7 @@ impl Document {
             let old = std::mem::replace(&mut frame.layout, layout);
             patchable = layout_moves(&old, &frame.layout, &mut nodes, &mut texts);
             self.layouter.recycle(old);
-        } else if changes.is_empty() {
+        } else if !restyled {
             return Damage::None;
         }
         if patchable {

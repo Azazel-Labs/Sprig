@@ -115,7 +115,12 @@ pub struct Styles {
     pub viewport_dependent: bool,
     /// Diagnostics already reported, so restyling doesn't report them again.
     seen: HashSet<(SourceId, u32, &'static str)>,
+    /// Styles handed back by [`Styles::recycle`], to hold changed styles instead of allocating.
+    spare: Vec<Arc<ComputedStyle>>,
 }
+
+/// How many styles [`Styles::recycle`] keeps.
+const SPARE_STYLES: usize = 8192;
 
 impl Styles {
     /// The style of an element; `None` for text, the document, stale ids and anything inside `display: none`.
@@ -125,6 +130,34 @@ impl Styles {
 
     pub fn get_arc(&self, node: NodeId) -> Option<&Arc<ComputedStyle>> {
         self.by_slot.get(node.index())?.as_ref()
+    }
+
+    /// Takes back the changes of a [`restyle`] once they're read, keeping the old styles that nothing else holds
+    /// for the next restyle to fill.
+    pub fn recycle(&mut self, changes: impl IntoIterator<Item = StyleChange>) {
+        for c in changes {
+            if let Some(old) = c.old
+                && Arc::strong_count(&old) == 1
+                && Arc::weak_count(&old) == 0
+                && self.spare.len() < SPARE_STYLES
+            {
+                self.spare.push(old);
+            }
+        }
+    }
+
+    /// A style to store: in a recycled one when there's one to fill.
+    fn share(&mut self, style: ComputedStyle) -> Arc<ComputedStyle> {
+        match self.spare.pop() {
+            Some(mut a) => match Arc::get_mut(&mut a) {
+                Some(s) => {
+                    *s = style;
+                    a
+                }
+                None => Arc::new(style),
+            },
+            None => Arc::new(style),
+        }
     }
 
     fn set(&mut self, node: NodeId, style: Option<Arc<ComputedStyle>>) {
@@ -173,6 +206,7 @@ pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
         root_font_size: 16.0,
         viewport_dependent: false,
         seen: HashSet::new(),
+        spare: Vec::new(),
     };
     let root = input.tree.root();
     let mut c = Cascader::new(input);
@@ -280,7 +314,7 @@ impl<'a> Cascader<'a> {
             let hidden = style.display == Display::None;
             let old = styles.get_arc(node).cloned();
             let same = old.as_deref() == Some(&style);
-            let new = if same { old.clone() } else { Some(Arc::new(style)) };
+            let new = if same { old.clone() } else { Some(styles.share(style)) };
             styles.set(node, new.clone());
             if let Some(changes) = changes.as_deref_mut() {
                 if !same {
