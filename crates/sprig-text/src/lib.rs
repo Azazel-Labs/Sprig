@@ -193,6 +193,9 @@ pub struct TextEngine {
     ids: Vec<FontId>,
     spans: Vec<Span>,
     laid: Paragraphs,
+    /// A paragraph to lay out into when only its size is kept, and text to set it from.
+    scratch: Paragraph,
+    words: String,
 }
 
 /// How many distinct fonts a paragraph's font lists are kept on the stack for.
@@ -264,6 +267,8 @@ impl TextEngine {
             ids: Vec::new(),
             spans: Vec::new(),
             laid: Paragraphs::default(),
+            scratch: Paragraph::default(),
+            words: String::new(),
         };
         e.builtin = e
             .add_face(
@@ -409,8 +414,11 @@ impl TextEngine {
         match self.cached(text, runs, params) {
             Some(p) => (p.content_width, p.height),
             None => {
-                let p = self.layout_uncached(text, runs, params).0;
-                (p.content_width, p.height)
+                let mut p = std::mem::take(&mut self.scratch);
+                self.layout_uncached_into(text, runs, params, &mut p);
+                let size = (p.content_width, p.height);
+                self.scratch = p;
+                size
             }
         }
     }
@@ -433,12 +441,15 @@ impl TextEngine {
                 align: TextAlign::Start,
                 line_height: params.line_height,
             };
-            let p = self.layout_uncached(text, runs, &start).0;
+            // The oldest layout makes way, its buffers filled again when nothing else holds it.
             let entry = self.shaped_entry(text, runs, params.line_height);
-            if entry.wrapped.len() >= WRAPPED_KEPT {
-                entry.wrapped.remove(0);
-            }
-            entry.wrapped.push((bits, Arc::new(p)));
+            let mut p = match (entry.wrapped.len() >= WRAPPED_KEPT).then(|| entry.wrapped.remove(0).1) {
+                Some(p) if Arc::strong_count(&p) == 1 && Arc::weak_count(&p) == 0 => p,
+                _ => Arc::default(),
+            };
+            self.layout_uncached_into(text, runs, &start, Arc::get_mut(&mut p).expect("not shared"));
+            let entry = self.shaped_entry(text, runs, params.line_height);
+            entry.wrapped.push((bits, p));
         }
         let entry = self.shaped_entry(text, runs, params.line_height);
         entry.wrapped.iter().find(|(b, _)| *b == bits).map(|(_, p)| p)
@@ -621,17 +632,19 @@ impl TextEngine {
         }
         // Every breakable space becomes a line break (same byte length, so the runs still fit), and the widest
         // resulting line is the widest word. No-break spaces stay.
-        let words: String = text
-            .chars()
-            .map(|c| if c == ' ' || c == '\t' { '\n' } else { c })
-            .collect();
+        let mut words = std::mem::take(&mut self.words);
+        words.clear();
+        words.extend(text.chars().map(|c| if c == ' ' || c == '\t' { '\n' } else { c }));
         let params = ParagraphParams {
             width: None,
             wrap: false,
             align: TextAlign::Start,
             line_height,
         };
-        let w = self.layout_uncached(&words, runs, &params).0.content_width;
+        let mut p = std::mem::take(&mut self.scratch);
+        self.layout_uncached_into(&words, runs, &params, &mut p);
+        let w = p.content_width;
+        (self.scratch, self.words) = (p, words);
         self.shaped_entry(text, runs, line_height).min_content = Some(w);
         w
     }

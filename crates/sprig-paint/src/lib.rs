@@ -588,8 +588,9 @@ pub struct PaintIndex {
     boxes: Vec<BoxCmds>,
     /// Parallel to the layout's texts: all of a text's commands (inline decorations, then glyph runs).
     texts: Vec<Range<usize>>,
-    /// The texts whose runs or inline spans take their style from an element.
-    node_texts: HashMap<NodeId, Vec<u32>>,
+    /// Which texts' runs or inline spans take their style from which element, as (element, text) pairs in order:
+    /// one list, searched, rather than a list per element.
+    node_texts: Vec<(NodeId, u32)>,
     propagated: Option<NodeId>,
     /// Glyph runs that were replaced, emptied, to fill again.
     glyphs: Vec<Vec<GlyphPos>>,
@@ -705,9 +706,7 @@ pub fn rebuild(
     index_now.boxes.resize(layout.boxes.len(), BoxCmds::default());
     index_now.texts.clear();
     index_now.texts.resize(layout.texts.len(), 0..0);
-    for v in index_now.node_texts.values_mut() {
-        v.clear();
-    }
+    index_now.node_texts.clear();
     index_now.propagated = propagated;
     let svg_cache = std::mem::take(&mut index_now.svg);
     let svg_text = std::mem::take(&mut index_now.svg_text);
@@ -741,7 +740,8 @@ pub fn rebuild(
         b.item(item);
     }
     *index = b.index.take().unwrap_or_default();
-    index.node_texts.retain(|_, v| !v.is_empty());
+    index.node_texts.sort_unstable();
+    index.node_texts.dedup();
     index.glyphs = b.pool;
     index.lottie = b.lottie;
     index.svg_text = b.svg_text;
@@ -844,7 +844,8 @@ fn patch_with(
     redraw.extend(texts.iter().map(|&t| t as u32));
     let texts = redraw;
     for &node in nodes {
-        texts.extend(index.node_texts.get(&node).into_iter().flatten());
+        let from = index.node_texts.partition_point(|&(n, _)| n < node);
+        texts.extend(index.node_texts[from..].iter().take_while(|&&(n, _)| n == node).map(|&(_, t)| t));
         let Some(i) = layout.box_index(node) else { continue };
         let bc = &index.boxes[i];
         let style = styles.get(node)?;
@@ -1278,12 +1279,7 @@ impl Builder<'_> {
                 .iter()
                 .map(|r| r.node)
                 .chain(t.content.spans.iter().map(|s| s.node));
-            for node in nodes {
-                let v = index.node_texts.entry(node).or_default();
-                if v.last() != Some(&(i as u32)) {
-                    v.push(i as u32);
-                }
-            }
+            index.node_texts.extend(nodes.map(|node| (node, i as u32)));
         }
     }
 

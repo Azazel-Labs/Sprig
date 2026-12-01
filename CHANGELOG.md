@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1 — Lighter first frames
+
+- Measuring text keeps one paragraph to lay out into for its sizes, a paragraph wrapped at a new width fills the
+  layout it replaces, a text leaf remembers its sizes without a list, and the paint index finds a node's text in
+  one sorted list: the first frame of a page allocates about a seventh less.
 ## 0.11.0 — Svg text
 
 - **Svg text:** `text` and `tspan` draw, at `x`, `y`, `dx` and `dy` (the first of a list), in the page's fonts:

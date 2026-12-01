@@ -250,7 +250,9 @@ struct Leaf {
     line_height: f32,
     min_content: Option<f32>,
     /// Recent measurements: wrap width (as bits, `None` for unwrapped) to size.
-    cache: Vec<(Option<u32>, f32, f32)>,
+    cache: [Option<(Option<u32>, f32, f32)>; 4],
+    /// The cache slot the next measurement goes in.
+    cache_next: u8,
     /// Set when the leaf is a flex row's lone item, laid out as the row.
     place: Option<Place>,
 }
@@ -287,7 +289,8 @@ impl Leaf {
         self.align = c.align;
         self.line_height = c.line_height;
         self.min_content = None;
-        self.cache.clear();
+        self.cache = [None; 4];
+        self.cache_next = 0;
     }
 
     fn measure(
@@ -338,7 +341,7 @@ impl Leaf {
     /// The size of the text wrapped at `limit` (or not wrapped), remembering the last few.
     fn measured(&mut self, engine: &mut TextEngine, limit: Option<f32>) -> (f32, f32) {
         let key = limit.map(f32::to_bits);
-        match self.cache.iter().find(|c| c.0 == key) {
+        match self.cache.iter().flatten().find(|c| c.0 == key) {
             Some(&(_, w, h)) => (w, h),
             None => {
                 let (content_width, height) = engine.measure(
@@ -347,10 +350,8 @@ impl Leaf {
                     &self.params(limit, sprig_text::TextAlign::Start),
                 );
                 let w = limit.map_or(content_width, |l| content_width.min(l));
-                if self.cache.len() >= 4 {
-                    self.cache.remove(0);
-                }
-                self.cache.push((key, w, height));
+                self.cache[usize::from(self.cache_next)] = Some((key, w, height));
+                self.cache_next = (self.cache_next + 1) % 4;
                 (w, height)
             }
         }
@@ -1026,7 +1027,8 @@ impl Builder<'_> {
             align: c.align,
             line_height: c.line_height,
             min_content: None,
-            cache: Vec::new(),
+            cache: [None; 4],
+            cache_next: 0,
             place: None,
         });
         n
