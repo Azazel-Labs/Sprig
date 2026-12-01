@@ -24,7 +24,10 @@ use sprig_style::computed::{
 };
 use sprig_style::values::{Breadth, GridLine, Length, LengthAuto, LengthCtx, Repeat, Size, Track, TrackSize};
 use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextEngine, TextRun};
-use taffy::{AvailableSpace, CheapCloneStr, TaffyTree};
+use taffy::{AvailableSpace, CheapCloneStr};
+
+mod boxes;
+use boxes::Boxes;
 
 /// A rectangle in page pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -397,7 +400,7 @@ pub struct Layouter {
 }
 
 struct Built {
-    taffy: TaffyTree<Kind>,
+    boxes: Boxes,
     doc: taffy::NodeId,
     leaves: Vec<Leaf>,
     /// Leaf contents that were replaced, oldest first, to fill again once the layouts that shared them are gone
@@ -443,7 +446,8 @@ impl Layouter {
             _ => false,
         };
         if !kept {
-            self.built = Some(Built::new(tree, atoms, styles, engine, viewport, self.plain_flex));
+            let old = self.built.take();
+            self.built = Some(Built::new(tree, atoms, styles, engine, viewport, self.plain_flex, old));
         }
         let out = self.spare.take().unwrap_or_default();
         let stacks = (&mut self.flow, &mut self.positioned);
@@ -484,21 +488,33 @@ impl Built {
         engine: &mut TextEngine,
         viewport: Viewport,
         plain_flex: bool,
+        old: Option<Built>,
     ) -> Built {
-        let mut taffy = TaffyTree::new();
-        taffy.disable_rounding();
+        // A tree built before is cleared and filled again, its leaves' contents kept to fill.
+        let (mut boxes, mut leaves, mut spare, mut info, dirty) = match old {
+            Some(b) => (b.boxes, b.leaves, b.spare, b.info, b.dirty),
+            None => Default::default(),
+        };
+        boxes.clear();
+        for leaf in leaves.drain(..) {
+            if spare.len() < SPARE_TEXTS {
+                spare.push_back(leaf.content);
+            }
+        }
+        info.clear();
+        info.resize(tree.capacity(), NodeInfo::default());
         // The document node is the initial containing block.
-        let doc = taffy.new_leaf(doc_style(viewport)).expect("taffy node");
+        let doc = boxes.leaf(doc_style(viewport), Kind::Document);
         let mut built = Built {
-            taffy,
+            boxes,
             doc,
-            leaves: Vec::new(),
-            spare: VecDeque::new(),
-            info: vec![NodeInfo::default(); tree.capacity()],
+            leaves,
+            spare,
+            info,
             viewport,
             root_font_size: styles.root_font_size,
             plain_flex,
-            dirty: Vec::new(),
+            dirty,
         };
         let mut b = Builder {
             tree,
@@ -517,7 +533,7 @@ impl Built {
             }
         }
         let kids = std::mem::take(&mut b.kids);
-        built.taffy.set_children(doc, &kids).expect("taffy node");
+        built.boxes.set_children(doc, &kids);
         built
     }
 
@@ -538,7 +554,7 @@ impl Built {
             if styles.viewport_dependent {
                 return false;
             }
-            self.taffy.set_style(self.doc, doc_style(viewport)).expect("taffy node");
+            self.boxes.set_style(self.doc, doc_style(viewport));
             self.viewport = viewport;
         }
         let mut dirty = std::mem::take(&mut self.dirty);
@@ -564,7 +580,7 @@ impl Built {
                     if let Some(t) = info.taffy {
                         let ctx = style.length_ctx(styles.root_font_size, (viewport.width, viewport.height));
                         let ts = Replaced::new(atoms).style(tree, n, style, &ctx);
-                        self.taffy.set_style(t, ts).expect("taffy node");
+                        self.boxes.set_style(t, ts);
                         dirty.extend(info.leaves.clone().filter(|&l| self.leaves[l as usize].owner == n));
                     }
                     if info.leaf.is_none() && info.taffy.is_none() {
@@ -598,7 +614,7 @@ impl Built {
             if leaf.place.is_some() {
                 leaf.place = b.styles.get(owner).and_then(flex_place);
             }
-            b.built.taffy.mark_dirty(node).expect("taffy node");
+            b.built.boxes.mark_dirty(node);
         }
         self.dirty = dirty;
         true
@@ -623,21 +639,17 @@ impl Built {
             },
         };
         let leaves = &mut self.leaves;
-        self.taffy
-            .compute_layout_with_measure(self.doc, avail, |inputs, _, ctx, style| {
-                taffy::compute_leaf_layout(
-                    inputs,
-                    style,
-                    |_, _| 0.0,
-                    |known, avail| match ctx {
-                        Some(&mut (Kind::Text(leaf) | Kind::TextBox(_, leaf))) => {
-                            leaves[leaf].measure(engine, known, avail)
-                        }
-                        _ => taffy::Size::ZERO,
-                    },
-                )
-            })
-            .expect("taffy layout");
+        self.boxes.compute(self.doc, avail, |inputs, kind, style| {
+            taffy::compute_leaf_layout(
+                inputs,
+                style,
+                |_, _| 0.0,
+                |known, avail| match kind {
+                    Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail),
+                    _ => taffy::Size::ZERO,
+                },
+            )
+        });
 
         out.boxes.clear();
         out.texts.clear();
@@ -647,7 +659,7 @@ impl Built {
         flow.clear();
         positioned.clear();
         let mut walk = Walk {
-            taffy: &self.taffy,
+            boxes: &self.boxes,
             leaves: &self.leaves,
             engine: &mut *engine,
             styles,
@@ -661,7 +673,7 @@ impl Built {
         out.top = top;
         // Every paragraph on the page was just laid out: the engine can forget the rest.
         engine.trim();
-        let doc_height = self.taffy.layout(self.doc).expect("doc layout").size.height;
+        let doc_height = self.boxes.layout(self.doc).size.height;
         out.size = (
             viewport.width,
             if viewport.auto_height {
@@ -779,7 +791,7 @@ fn svg_length(v: &str) -> Option<taffy::Dimension> {
 
 /// Reads the computed taffy tree back out into page coordinates.
 struct Walk<'a> {
-    taffy: &'a TaffyTree<Kind>,
+    boxes: &'a Boxes,
     leaves: &'a [Leaf],
     engine: &'a mut TextEngine,
     styles: &'a Styles,
@@ -795,9 +807,9 @@ impl Walk<'_> {
     /// Records `node`'s descendants, and its children in paint order as a run of items, which it returns.
     fn collect(&mut self, node: taffy::NodeId, origin: (f32, f32)) -> Range<u32> {
         let (flow, positioned) = (self.flow.len(), self.positioned.len());
-        let taffy = self.taffy;
-        for child in (0..).map_while(|i| taffy.child_at_index(node, i).ok()) {
-            let l = self.taffy.layout(child).expect("layout");
+        let boxes = self.boxes;
+        for &child in boxes.kids_of(node) {
+            let l = boxes.layout(child);
             let rect = Rect::new(
                 origin.0 + l.location.x,
                 origin.1 + l.location.y,
@@ -805,7 +817,7 @@ impl Walk<'_> {
                 l.size.height,
             );
             self.bottom = self.bottom.max(rect.bottom() + l.margin.bottom.max(0.0));
-            let kind = self.taffy.get_node_context(child).copied().unwrap_or(Kind::Document);
+            let kind = boxes.kind(child);
             match kind {
                 Kind::Document => {}
                 Kind::Text(i) => {
@@ -967,16 +979,12 @@ impl Builder<'_> {
         }
         self.flush(node, run.take());
 
-        let n = self
-            .built
-            .taffy
-            .new_with_children(self.replaced.style(self.tree, node, style, &ctx), &self.kids[base..])
-            .expect("taffy node");
+        let n = self.built.boxes.node(
+            self.replaced.style(self.tree, node, style, &ctx),
+            Kind::Element(node),
+            &self.kids[base..],
+        );
         self.kids.truncate(base);
-        self.built
-            .taffy
-            .set_node_context(n, Some(Kind::Element(node)))
-            .expect("taffy node");
         if let Some(info) = self.built.info.get_mut(node.index()) {
             info.taffy = Some(n);
             info.display = Some(style.display);
@@ -1013,11 +1021,7 @@ impl Builder<'_> {
                 self.mark(n, leaf as u32);
             }
         }
-        let n = self
-            .built
-            .taffy
-            .new_leaf_with_context(style, kind(leaf))
-            .expect("taffy leaf");
+        let n = self.built.boxes.leaf(style, kind(leaf));
         self.built.leaves.push(Leaf {
             owner,
             node: n,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.2 — A box tree of Sprig's own
+
+- Layout keeps its boxes in flat arrays with every node's children in one list, instead of taffy's tree of maps
+  and per-node lists, and a rebuild clears and fills the arrays again: building a page allocates less, and a
+  rebuild after a change allocates almost nothing for its boxes.
+- The bench takes `--library` and `--repeat`, and a Profile workflow samples the bench scenes with perf on a
+  runner and reports the hottest functions.
 ## 0.11.1 — Lighter first frames
 
 - Measuring text keeps one paragraph to lay out into for its sizes, a paragraph wrapped at a new width fills the

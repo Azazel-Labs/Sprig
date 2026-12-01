@@ -845,7 +845,12 @@ fn patch_with(
     let texts = redraw;
     for &node in nodes {
         let from = index.node_texts.partition_point(|&(n, _)| n < node);
-        texts.extend(index.node_texts[from..].iter().take_while(|&&(n, _)| n == node).map(|&(_, t)| t));
+        texts.extend(
+            index.node_texts[from..]
+                .iter()
+                .take_while(|&&(n, _)| n == node)
+                .map(|&(_, t)| t),
+        );
         let Some(i) = layout.box_index(node) else { continue };
         let bc = &index.boxes[i];
         let style = styles.get(node)?;

@@ -4,6 +4,7 @@
 //! cargo run --release                  # every scene, a markdown table on stdout
 //! cargo run --release -- --json out.json
 //! cargo run --release -- --scene hover # one scene
+//! cargo run --release -- --library sprig --repeat 10 # one library, ten times the frames (for a profiler)
 //! cargo run --release -- --smoke       # a few frames of each, to check they run; no timings
 //! ```
 //!
@@ -99,10 +100,14 @@ fn main() {
         .iter()
         .position(|a| a == "--json")
         .and_then(|i| args.get(i + 1).cloned());
-    let only = args
-        .iter()
-        .position(|a| a == "--scene")
-        .and_then(|i| args.get(i + 1).cloned());
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1).cloned())
+    };
+    let only = value("--scene");
+    let library_only = value("--library");
+    let repeat: usize = value("--repeat").and_then(|r| r.parse().ok()).unwrap_or(1).max(1);
 
     let gpu = sprig_wgpu::headless_device();
     eprintln!(
@@ -123,9 +128,16 @@ fn main() {
         let frames = if smoke {
             Frames { warmup: 1, timed: 3 }
         } else {
-            scene.frames()
+            let f = scene.frames();
+            Frames {
+                warmup: f.warmup,
+                timed: f.timed * repeat,
+            }
         };
         for library in Library::ALL {
+            if library_only.as_deref().is_some_and(|o| o != library.key()) {
+                continue;
+            }
             let stats = match library {
                 Library::Sprig => sprig.run(scene, frames),
                 Library::DearImGui => imgui_scenes::run(scene, frames),
