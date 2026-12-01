@@ -117,7 +117,33 @@ pub struct Styles {
     seen: HashSet<(SourceId, u32, &'static str)>,
     /// Styles of elements that went away, to hold changed styles instead of allocating.
     spare: Vec<Arc<ComputedStyle>>,
+    /// What a restyle keeps for the next.
+    scratch: Scratch,
 }
+
+/// What restyling keeps from one restyle to the next, so a steady one allocates next to nothing: its lists, and
+/// the work of resolving `var()`s, which elements share across restyles as well as within one.
+#[derive(Clone, Debug, Default)]
+struct Scratch {
+    candidates: Vec<Entry>,
+    matched: Vec<(u32, u32)>,
+    resolved: Vec<Decl>,
+    stack: Vec<(NodeId, bool)>,
+    roots: Vec<RestyleRoot>,
+    svg_tags: Vec<Atom>,
+    presentation: Vec<(Atom, &'static str)>,
+    /// See [`Work`].
+    vars: HashMap<VarKey, Resolved>,
+    /// Every set of custom properties an element has had, so an element that's back to a set it had (a theme
+    /// toggled back) shares it, and its `var()`s are already resolved for it.
+    customs: HashSet<CustomProperties>,
+    custom: Vec<(Arc<str>, Arc<str>)>,
+    document: Option<Arc<ComputedStyle>>,
+}
+
+/// How many resolved `var()`s, or sets of custom properties, [`Scratch`] keeps before starting over.
+const SCRATCH_VARS: usize = 4096;
+const SCRATCH_CUSTOMS: usize = 1024;
 
 /// How many spare styles [`Styles`] keeps.
 const SPARE_STYLES: usize = 8192;
@@ -219,12 +245,13 @@ pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
         viewport_dependent: false,
         seen: HashSet::new(),
         spare: Vec::new(),
+        scratch: Scratch::default(),
     };
     let root = input.tree.root();
-    let mut c = Cascader::new(input);
-    let mut stack: Vec<(NodeId, bool)> = c.tree.children(root).map(|n| (n, true)).collect();
-    stack.reverse();
-    c.run(&mut styles, stack, diags, None);
+    let mut c = Cascader::new(input, Scratch::default());
+    let start: Vec<(NodeId, bool)> = c.tree.children(root).map(|n| (n, true)).collect();
+    c.run(&mut styles, &start, diags, None);
+    styles.scratch = c.scratch;
     styles
 }
 
@@ -238,12 +265,26 @@ pub fn restyle(
     roots: &[RestyleRoot],
     diags: &mut Vec<Diagnostic>,
 ) -> Vec<StyleChange> {
-    let mut c = Cascader::new(input);
     let mut changes = Vec::new();
+    restyle_into(input, styles, roots, diags, &mut changes);
+    changes
+}
+
+/// [`restyle`], adding the changes to `changes`, so a caller can keep one list from restyle to restyle.
+pub fn restyle_into(
+    input: CascadeInput<'_>,
+    styles: &mut Styles,
+    roots: &[RestyleRoot],
+    diags: &mut Vec<Diagnostic>,
+    changes: &mut Vec<StyleChange>,
+) {
+    let mut c = Cascader::new(input, std::mem::take(&mut styles.scratch));
     // Outermost first, so a root inside another's subtree sees its ancestors' new styles.
-    let mut roots: Vec<RestyleRoot> = roots.to_vec();
-    roots.sort_by_key(|r| c.tree.ancestors(r.node).count());
-    for r in roots {
+    let mut sorted = std::mem::take(&mut c.scratch.roots);
+    sorted.clear();
+    sorted.extend_from_slice(roots);
+    sorted.sort_by_key(|r| c.tree.ancestors(r.node).count());
+    for r in &sorted {
         if c.tree.get(r.node).is_none() {
             continue;
         }
@@ -252,9 +293,10 @@ pub fn restyle(
         if parent.is_some_and(|p| p != c.tree.root() && styles.get(p).is_none()) {
             continue;
         }
-        c.run(styles, vec![(r.node, r.deep)], diags, Some(&mut changes));
+        c.run(styles, &[(r.node, r.deep)], diags, Some(&mut *changes));
     }
-    changes
+    c.scratch.roots = sorted;
+    styles.scratch = c.scratch;
 }
 
 /// Elements of an svg drawing.
@@ -310,21 +352,15 @@ struct Cascader<'a> {
     viewport: (f32, f32),
     ma: MatchAtoms,
     style_attr: Atom,
-    /// Svg elements, whose presentation attributes are declarations (see [`PRESENTATION`]).
-    svg_tags: Vec<Atom>,
-    /// The presentation attributes in this document, with their property names.
-    presentation: Vec<(Atom, &'static str)>,
     document: Arc<ComputedStyle>,
-    candidates: Vec<Entry>,
-    /// Matched rules as (sheet, rule), in cascade order.
-    matched: Vec<(u32, u32)>,
-    /// See [`Work`].
-    vars: HashMap<(usize, usize), Resolved>,
-    resolved: Vec<Decl>,
+    /// Its lists: `svg_tags`, the svg elements, whose presentation attributes are declarations (see
+    /// [`PRESENTATION`]); `presentation`, the presentation attributes in this document, with their property names;
+    /// `matched`, the rules an element matches as (sheet, rule), in cascade order.
+    scratch: Scratch,
 }
 
 impl<'a> Cascader<'a> {
-    fn new(input: CascadeInput<'a>) -> Cascader<'a> {
+    fn new(input: CascadeInput<'a>, mut scratch: Scratch) -> Cascader<'a> {
         let CascadeInput {
             tree,
             atoms,
@@ -333,6 +369,24 @@ impl<'a> Cascader<'a> {
             source,
             viewport,
         } = input;
+        scratch.svg_tags.clear();
+        if atoms.get("svg").is_some() {
+            scratch
+                .svg_tags
+                .extend(SVG_ELEMENTS.iter().filter_map(|n| atoms.get(n)));
+        }
+        scratch.presentation.clear();
+        scratch
+            .presentation
+            .extend(PRESENTATION.iter().filter_map(|&n| Some((atoms.get(n)?, n))));
+        if scratch.vars.len() > SCRATCH_VARS || scratch.customs.len() > SCRATCH_CUSTOMS {
+            scratch.vars.clear();
+            scratch.customs.clear();
+        }
+        let document = scratch
+            .document
+            .get_or_insert_with(|| Arc::new(ComputedStyle::initial()))
+            .clone();
         Cascader {
             tree,
             sheets,
@@ -341,30 +395,24 @@ impl<'a> Cascader<'a> {
             viewport,
             ma: MatchAtoms::new(atoms),
             style_attr: atoms.intern("style"),
-            svg_tags: if atoms.get("svg").is_some() {
-                SVG_ELEMENTS.iter().filter_map(|n| atoms.get(n)).collect()
-            } else {
-                Vec::new()
-            },
-            presentation: PRESENTATION.iter().filter_map(|&n| Some((atoms.get(n)?, n))).collect(),
-            document: Arc::new(ComputedStyle::initial()),
-            candidates: Vec::new(),
-            matched: Vec::new(),
-            vars: HashMap::new(),
-            resolved: Vec::new(),
+            document,
+            scratch,
         }
     }
 
-    /// Styles the elements on `stack` (node, and whether its whole subtree must be restyled) and, in document
-    /// order, their descendants as needed. With `changes`, only differences are recorded and unchanged subtrees
-    /// are skipped; without, every element is styled.
+    /// Styles the elements in `start` (node, and whether its whole subtree must be restyled), in order, and, in
+    /// document order, their descendants as needed. With `changes`, only differences are recorded and unchanged
+    /// subtrees are skipped; without, every element is styled.
     fn run(
         &mut self,
         styles: &mut Styles,
-        mut stack: Vec<(NodeId, bool)>,
+        start: &[(NodeId, bool)],
         diags: &mut Vec<Diagnostic>,
         mut changes: Option<&mut Vec<StyleChange>>,
     ) {
+        let mut stack = std::mem::take(&mut self.scratch.stack);
+        stack.clear();
+        stack.extend(start.iter().rev());
         while let Some((node, deep)) = stack.pop() {
             let n = self.tree.node(node);
             let NodeKind::Element(_) = &n.kind else { continue };
@@ -413,6 +461,7 @@ impl<'a> Cascader<'a> {
                 stack[start..].reverse();
             }
         }
+        self.scratch.stack = stack;
     }
 
     /// The computed style of one element, given its parent's.
@@ -425,27 +474,28 @@ impl<'a> Cascader<'a> {
     ) -> ComputedStyle {
         let (tree, sheets, index) = (self.tree, self.sheets, self.index);
         let element = tree.element(node).expect("an element");
-        self.candidates.clear();
+        let s = &mut self.scratch;
+        s.candidates.clear();
         if let Some(id) = element.id
             && let Some(v) = index.by_id.get(&id)
         {
-            self.candidates.extend_from_slice(v);
+            s.candidates.extend_from_slice(v);
         }
         for c in &element.classes {
             if let Some(v) = index.by_class.get(c) {
-                self.candidates.extend_from_slice(v);
+                s.candidates.extend_from_slice(v);
             }
         }
         if let Some(v) = index.by_tag.get(&element.tag) {
-            self.candidates.extend_from_slice(v);
+            s.candidates.extend_from_slice(v);
         }
-        self.candidates.extend_from_slice(&index.universal);
-        self.candidates.sort_by_key(|e| e.key);
-        self.candidates.dedup_by_key(|e| (e.sheet, e.rule, e.selector));
+        s.candidates.extend_from_slice(&index.universal);
+        s.candidates.sort_by_key(|e| e.key);
+        s.candidates.dedup_by_key(|e| (e.sheet, e.rule, e.selector));
 
-        self.matched.clear();
+        s.matched.clear();
         let mut last_rule = None;
-        for e in &self.candidates {
+        for e in &s.candidates {
             let sheet = &sheets[e.sheet as usize];
             let rule = &sheet.rules[e.rule as usize];
             let sel: &Selector = &rule.selectors[e.selector as usize];
@@ -456,7 +506,7 @@ impl<'a> Cascader<'a> {
             }
             if matches(sel, tree, node, &self.ma) {
                 last_rule = Some((e.sheet, e.rule));
-                self.matched.push((e.sheet, e.rule));
+                s.matched.push((e.sheet, e.rule));
             }
         }
         let mut ctx = Ctx {
@@ -474,7 +524,17 @@ impl<'a> Cascader<'a> {
             }
             None => Vec::new(),
         };
-        let matched = &self.matched;
+        let Scratch {
+            matched,
+            svg_tags,
+            presentation,
+            vars,
+            resolved,
+            customs,
+            custom,
+            ..
+        } = &mut self.scratch;
+        let matched = &*matched;
         let decls = || {
             matched
                 .iter()
@@ -489,9 +549,9 @@ impl<'a> Cascader<'a> {
         };
         let mut style = ComputedStyle::inherit(parent_style);
         // An svg element's presentation attributes come before every author rule, as if they were the first.
-        if !self.svg_tags.is_empty() && self.svg_tags.contains(&element.tag) {
+        if !svg_tags.is_empty() && svg_tags.contains(&element.tag) {
             for a in &element.attrs {
-                if let Some(&(_, name)) = self.presentation.iter().find(|(n, _)| *n == a.name)
+                if let Some(&(_, name)) = presentation.iter().find(|(n, _)| *n == a.name)
                     && let Ok(decls) = props::parse(name, &tokenize(&a.value))
                 {
                     for d in &decls {
@@ -501,8 +561,10 @@ impl<'a> Cascader<'a> {
             }
         }
         let mut work = Work {
-            vars: &mut self.vars,
-            resolved: &mut self.resolved,
+            vars,
+            resolved,
+            customs,
+            custom,
             ctx: &mut ctx,
         };
         cascade_into(
@@ -536,9 +598,14 @@ impl Ctx<'_> {
 
 type CustomProperties = Arc<[(Arc<str>, Arc<str>)]>;
 
+/// A `var()` declaration's property, value and custom properties, by address.
+type VarKey = (usize, usize, usize);
+
 /// A `var()` declaration resolved against a set of custom properties: its declarations, or `None` if it failed
-/// (and was reported). The properties are kept so their address, part of the key, stays theirs.
+/// (and was reported). Its value and the properties are kept so their addresses, the key, stay theirs.
+#[derive(Clone, Debug)]
 struct Resolved {
+    _value: Arc<str>,
     _custom: CustomProperties,
     decls: Option<Vec<Decl>>,
 }
@@ -547,9 +614,13 @@ struct Resolved {
 struct Work<'a, 'c> {
     /// `var()` declarations resolved so far, by the declaration's and the custom properties' addresses:
     /// elements that inherit the same custom properties share the work of substituting and parsing.
-    vars: &'a mut HashMap<(usize, usize), Resolved>,
+    vars: &'a mut HashMap<VarKey, Resolved>,
     /// The element's declarations with `var()`s substituted, in cascade order.
     resolved: &'a mut Vec<Decl>,
+    /// See [`Scratch`].
+    customs: &'a mut HashSet<CustomProperties>,
+    /// The element's custom properties, as they're cascaded.
+    custom: &'a mut Vec<(Arc<str>, Arc<str>)>,
     ctx: &'a mut Ctx<'c>,
 }
 
@@ -566,14 +637,24 @@ fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration, bool)>>(
     let ctx = &mut *work.ctx;
     // Custom properties first: everything after may refer to them.
     if matched().any(|(_, d, _)| matches!(d.decl, Decl::Custom(..))) {
-        let mut custom: Vec<(Arc<str>, Arc<str>)> = style.custom.to_vec();
+        let custom = &mut *work.custom;
+        custom.clear();
+        custom.extend(style.custom.iter().cloned());
         for (_, d, _) in matched() {
             if let Decl::Custom(name, value) = &d.decl {
                 custom.retain(|(n, _)| n != name);
                 custom.push((name.clone(), value.clone()));
             }
         }
-        style.custom = custom.into();
+        style.custom = match work.customs.get(&custom[..]) {
+            Some(c) => c.clone(),
+            None => {
+                let c: CustomProperties = custom[..].into();
+                work.customs.insert(c.clone());
+                c
+            }
+        };
+        custom.clear();
     }
     // Substitute `var()`s, keeping cascade order.
     let resolved = &mut *work.resolved;
@@ -582,7 +663,8 @@ fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration, bool)>>(
         match &d.decl {
             Decl::Pending { name, value } => {
                 let key = (
-                    std::ptr::from_ref(d) as usize,
+                    name.as_ptr() as usize,
+                    Arc::as_ptr(value).cast::<()>() as usize,
                     Arc::as_ptr(&style.custom).cast::<()>() as usize,
                 );
                 if kept && let Some(r) = work.vars.get(&key) {
@@ -595,6 +677,7 @@ fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration, bool)>>(
                     work.vars.insert(
                         key,
                         Resolved {
+                            _value: value.clone(),
                             _custom: style.custom.clone(),
                             decls,
                         },
@@ -821,6 +904,54 @@ mod tests {
         assert_eq!(d.by_id("b").color, Color::WHITE);
         // A class no rule mentions changes nothing.
         assert!(d.add_class("e", "nothing").is_empty());
+    }
+
+    #[test]
+    fn restyled_themes_match_a_fresh_cascade() {
+        let html = r#"<div id="a"><p id="b" style="--x: 3px; border: var(--x) solid var(--line)">x</p>
+            <p id="c">y</p></div>"#;
+        let css = ":root { --fg: black; --line: gray } .dark { --fg: white; --line: #333 }                    div { color: var(--fg); padding: var(--pad, 2px) } p { border-color: var(--line) }                    .dark p { --pad: 5px; padding: var(--pad) }";
+        let mut d = doc(html, css);
+        // Back and forth, so what a restyle keeps (resolved `var()`s, sets of custom properties) is used again.
+        for k in 0..6 {
+            let a = d.node("a");
+            let dark = d.atoms.intern("dark");
+            let classes = &mut d.tree.element_mut(a).unwrap().classes;
+            if k % 2 == 0 {
+                classes.push(dark);
+            } else {
+                classes.clear();
+            }
+            restyle(
+                CascadeInput {
+                    tree: &d.tree,
+                    atoms: &mut d.atoms,
+                    sheets: &d.sheets,
+                    index: &d.index,
+                    source: SourceId(0),
+                    viewport: (800.0, 600.0),
+                },
+                &mut d.styles,
+                &[RestyleRoot { node: a, deep: true }],
+                &mut d.diags,
+            );
+            let fresh = compute(
+                CascadeInput {
+                    tree: &d.tree,
+                    atoms: &mut d.atoms,
+                    sheets: &d.sheets,
+                    index: &d.index,
+                    source: SourceId(0),
+                    viewport: (800.0, 600.0),
+                },
+                &mut d.diags,
+            );
+            for n in d.tree.descendants(d.tree.root()) {
+                assert_eq!(d.styles.get(n), fresh.get(n), "step {k}");
+            }
+            let b = d.by_id("b");
+            assert_eq!(b.color, if k % 2 == 0 { Color::WHITE } else { Color::BLACK });
+        }
     }
 
     #[test]

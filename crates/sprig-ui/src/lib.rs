@@ -90,10 +90,12 @@ struct UpdateWork {
     moved: Vec<NodeId>,
     nodes: Vec<NodeId>,
     texts: Vec<usize>,
+    changes: Vec<sprig_style::StyleChange>,
 }
 
 impl UpdateWork {
     fn clear(&mut self) {
+        self.changes.clear();
         self.roots.clear();
         self.texts_changed.clear();
         self.svgs_changed.clear();
@@ -408,6 +410,7 @@ impl Document {
             moved,
             nodes,
             texts,
+            changes,
         } = work;
         let Some((frame, paint_index)) = self.current.as_mut().filter(|_| self.index.is_some()) else {
             self.current = Some(self.run(viewport, true));
@@ -418,10 +421,8 @@ impl Document {
             self.current = Some(self.run(viewport, true));
             return Damage::Full;
         }
-        let changes = if roots.is_empty() {
-            Vec::new()
-        } else {
-            sprig_style::restyle(
+        if !roots.is_empty() {
+            sprig_style::restyle_into(
                 CascadeInput {
                     tree: &self.tree,
                     atoms: &mut self.atoms,
@@ -433,8 +434,9 @@ impl Document {
                 &mut frame.styles,
                 roots,
                 &mut frame.diagnostics,
-            )
-        };
+                changes,
+            );
+        }
         // What layout has to take in: styles that change it (or that appeared or went away), and text.
         moved.extend(changes.iter().filter(|c| c.layout).map(|c| c.node));
         moved.append(texts_changed);

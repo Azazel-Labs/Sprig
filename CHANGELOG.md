@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.2 — Restyles that keep their work
+
+- A restyle keeps its lists and its resolved `var()`s for the next, and an element whose custom properties are
+  back to a set it had (a theme toggled back) shares that set, so its `var()`s aren't substituted and parsed
+  again: toggling a theme on a page allocates almost nothing once it has been both ways.
+- `restyle_into` restyles into a list the caller keeps.
+
 ## 0.10.1 — Restyles in place
 
 - A restyle writes a changed style into the element's old one when nothing else holds it, and a patch writes

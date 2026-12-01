@@ -12,7 +12,7 @@ pub mod sheet;
 pub mod token;
 pub mod values;
 
-pub use cascade::{CascadeInput, Feature, RestyleRoot, RuleIndex, StyleChange, Styles, compute, restyle};
+pub use cascade::{CascadeInput, Feature, RestyleRoot, RuleIndex, StyleChange, Styles, compute, restyle, restyle_into};
 pub use computed::ComputedStyle;
 pub use sheet::{Origin, StyleSheet, parse_inline, parse_sheet};
 
