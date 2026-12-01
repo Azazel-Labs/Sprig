@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
 
-use crate::computed::{ComputedStyle, Display};
+use crate::computed::{ComputedStyle, Display, affects_layout};
 use crate::props::{self, Decl};
 use crate::selector::{MatchAtoms, Pseudo, Selector, matches};
 use crate::sheet::{Declaration, Origin, StyleSheet, decl_error, parse_inline};
@@ -115,11 +115,11 @@ pub struct Styles {
     pub viewport_dependent: bool,
     /// Diagnostics already reported, so restyling doesn't report them again.
     seen: HashSet<(SourceId, u32, &'static str)>,
-    /// Styles handed back by [`Styles::recycle`], to hold changed styles instead of allocating.
+    /// Styles of elements that went away, to hold changed styles instead of allocating.
     spare: Vec<Arc<ComputedStyle>>,
 }
 
-/// How many styles [`Styles::recycle`] keeps.
+/// How many spare styles [`Styles`] keeps.
 const SPARE_STYLES: usize = 8192;
 
 impl Styles {
@@ -132,21 +132,33 @@ impl Styles {
         self.by_slot.get(node.index())?.as_ref()
     }
 
-    /// Takes back the changes of a [`restyle`] once they're read, keeping the old styles that nothing else holds
-    /// for the next restyle to fill.
-    pub fn recycle(&mut self, changes: impl IntoIterator<Item = StyleChange>) {
-        for c in changes {
-            if let Some(old) = c.old
-                && Arc::strong_count(&old) == 1
-                && Arc::weak_count(&old) == 0
-                && self.spare.len() < SPARE_STYLES
-            {
-                self.spare.push(old);
-            }
+    /// Keeps a style nothing else holds, for a later one to fill.
+    fn release(&mut self, old: Arc<ComputedStyle>) {
+        if Arc::strong_count(&old) == 1 && Arc::weak_count(&old) == 0 && self.spare.len() < SPARE_STYLES {
+            self.spare.push(old);
         }
     }
 
-    /// A style to store: in a recycled one when there's one to fill.
+    /// Stores `style` as an element's new style: in `old`, its old one, when nothing else holds that, or else in
+    /// a spare one, so a restyle allocates nothing once there are styles to fill.
+    fn replace(&mut self, old: Option<Arc<ComputedStyle>>, style: ComputedStyle) -> Arc<ComputedStyle> {
+        match old {
+            Some(mut a) => match Arc::get_mut(&mut a) {
+                Some(s) => {
+                    *s = style;
+                    a
+                }
+                None => self.share(style),
+            },
+            None => self.share(style),
+        }
+    }
+
+    fn take(&mut self, node: NodeId) -> Option<Arc<ComputedStyle>> {
+        self.by_slot.get_mut(node.index())?.take()
+    }
+
+    /// A style to store: in a spare one when there's one to fill.
     fn share(&mut self, style: ComputedStyle) -> Arc<ComputedStyle> {
         match self.spare.pop() {
             Some(mut a) => match Arc::get_mut(&mut a) {
@@ -181,12 +193,12 @@ pub struct CascadeInput<'a> {
     pub viewport: (f32, f32),
 }
 
-/// An element whose style changed in [`restyle`]: its style before and after (`None` when it isn't rendered).
-#[derive(Clone, Debug)]
+/// An element whose style changed in [`restyle`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StyleChange {
     pub node: NodeId,
-    pub old: Option<Arc<ComputedStyle>>,
-    pub new: Option<Arc<ComputedStyle>>,
+    /// Whether layout has to take it in: it [`affects_layout`], or the element started or stopped being rendered.
+    pub layout: bool,
 }
 
 /// Where [`restyle`] starts.
@@ -366,35 +378,28 @@ impl<'a> Cascader<'a> {
                 styles.root_font_size = style.font_size;
             }
             let hidden = style.display == Display::None;
-            let old = styles.get_arc(node).cloned();
+            let old = styles.take(node);
             let same = old.as_deref() == Some(&style);
-            let new = if same { old.clone() } else { Some(styles.share(style)) };
-            styles.set(node, new.clone());
+            // Children inherit from this element, so they're restyled when it changed; a subtree that was hidden
+            // has no styles yet and is styled whole.
+            let was_hidden = old.as_ref().is_none_or(|o| o.display == Display::None);
+            let layout = !same && old.as_deref().is_none_or(|o| affects_layout(o, &style));
+            let new = if same { old } else { Some(styles.replace(old, style)) };
+            styles.set(node, new);
             if let Some(changes) = changes.as_deref_mut() {
                 if !same {
-                    changes.push(StyleChange {
-                        node,
-                        old: old.clone(),
-                        new: new.clone(),
-                    });
+                    changes.push(StyleChange { node, layout });
                 }
                 if hidden {
                     // Nothing under `display: none` is styled.
                     for d in self.tree.descendants(node).skip(1) {
-                        if let Some(old) = styles.get_arc(d).cloned() {
-                            styles.set(d, None);
-                            changes.push(StyleChange {
-                                node: d,
-                                old: Some(old),
-                                new: None,
-                            });
+                        if let Some(old) = styles.take(d) {
+                            styles.release(old);
+                            changes.push(StyleChange { node: d, layout: true });
                         }
                     }
                     continue;
                 }
-                // Children inherit from this element, so they're restyled when it changed; a subtree that was
-                // hidden has no styles yet and is styled whole.
-                let was_hidden = old.as_ref().is_none_or(|o| o.display == Display::None);
                 if !(deep || !same) {
                     continue;
                 }

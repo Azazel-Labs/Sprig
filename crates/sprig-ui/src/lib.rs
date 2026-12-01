@@ -436,15 +436,7 @@ impl Document {
             )
         };
         // What layout has to take in: styles that change it (or that appeared or went away), and text.
-        moved.extend(
-            changes
-                .iter()
-                .filter(|c| match (&c.old, &c.new) {
-                    (Some(a), Some(b)) => sprig_layout::affects_layout(a, b),
-                    _ => true,
-                })
-                .map(|c| c.node),
-        );
+        moved.extend(changes.iter().filter(|c| c.layout).map(|c| c.node));
         moved.append(texts_changed);
         let relayout = resized || !moved.is_empty();
         let size = (viewport.width, viewport.height);
@@ -465,7 +457,6 @@ impl Document {
         }
         let restyled = !changes.is_empty() || !svgs_changed.is_empty();
         nodes.append(svgs_changed);
-        frame.styles.recycle(changes);
         let mut patchable = true;
         if relayout {
             frame.viewport = viewport;

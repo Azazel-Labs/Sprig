@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.1 — Restyles in place
+
+- A restyle writes a changed style into the element's old one when nothing else holds it, and a patch writes
+  glyph runs into the display list's runs in place, so a steady restyle allocates about a tenth of what it did.
+- `StyleChange` is now `{ node, layout }`: whether layout has to take the change in, worked out during the
+  restyle. `Styles::recycle` is gone (there's nothing to hand back), and `affects_layout` lives in
+  `sprig_style::computed` (sprig-layout still re-exports it).
+
 ## 0.10.0 — Masks
 
 - **Svg masks:** `mask="url(#id)"` (or the `mask` property) on an svg element draws it through a `mask` element:

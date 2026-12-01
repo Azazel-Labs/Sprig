@@ -544,10 +544,21 @@ struct Builder<'a> {
     index: Option<PaintIndex>,
     /// Emptied glyph runs to fill again.
     pool: Vec<Vec<GlyphPos>>,
+    /// When patching, where glyph runs go instead of runs of their own, to be copied into the list's runs.
+    runs: Option<PatchRuns>,
     /// The boxes whose drawing reads an element outside their own svg (a used symbol, a clip path, a gradient).
     readers: Vec<NodeId>,
     /// Set when an svg lookup found its element outside the svg it searched first.
     read_outside: std::cell::Cell<bool>,
+}
+
+/// The glyph runs a patch draws, all in one buffer: each [`Cmd::Glyphs`] it makes has an empty run, and an entry
+/// here (its index in the builder's commands, and where its glyphs are in `glyphs`), so a run whose glyphs didn't
+/// change, or did and still fit, is written into the list's run in place with nothing allocated.
+#[derive(Clone, Debug, Default)]
+struct PatchRuns {
+    glyphs: Vec<GlyphPos>,
+    runs: Vec<[u32; 3]>,
 }
 
 /// How many emptied glyph runs a [`PaintIndex`] keeps.
@@ -582,6 +593,8 @@ pub struct PaintIndex {
     glyphs: Vec<Vec<GlyphPos>>,
     /// The commands a patch builds, kept for the next.
     scratch: Vec<Cmd>,
+    /// The glyph runs a patch draws, kept for the next.
+    runs: PatchRuns,
     /// Svg elements' parsed attributes, and the build that last used them.
     svg: HashMap<NodeId, svg::Parsed>,
     svg_gen: u32,
@@ -703,6 +716,7 @@ pub fn rebuild(
         svg_tag: atoms.get("svg"),
         lottie_tag: atoms.get("lottie"),
         media,
+        runs: None,
         svg: svg_cache,
         svg_gen,
         styles,
@@ -767,6 +781,7 @@ pub fn patch(
         svg_tag: atoms.get("svg"),
         lottie_tag: atoms.get("lottie"),
         media,
+        runs: Some(std::mem::take(&mut index.runs)),
         svg: std::mem::take(&mut index.svg),
         svg_gen: index.svg_gen,
         styles,
@@ -787,6 +802,11 @@ pub fn patch(
     // Whatever happened, the builder's memory goes back for the next patch.
     recycle_glyphs(&mut b.pool, &mut b.lottie, b.cmds.drain(..));
     (index.glyphs, index.scratch, index.svg, index.lottie) = (b.pool, b.cmds, b.svg, b.lottie);
+    if let Some(mut runs) = b.runs {
+        runs.glyphs.clear();
+        runs.runs.clear();
+        index.runs = runs;
+    }
     index.readers = b.readers;
     result
 }
@@ -886,8 +906,57 @@ fn patch_with(
     }
     list.canvas = canvas;
     list.size = layout.size;
+    let runs = b.runs.take().unwrap_or_default();
+    let mut next_run = 0;
     for (range, from) in edits.drain(..) {
         for (k, at) in range.enumerate() {
+            if let Some(&[i, start, end]) = runs.runs.get(next_run)
+                && i as usize == from + k
+            {
+                next_run += 1;
+                let new = &runs.glyphs[start as usize..end as usize];
+                let Cmd::Glyphs {
+                    font,
+                    size,
+                    color,
+                    skew,
+                    ..
+                } = b.cmds[from + k]
+                else {
+                    unreachable!("a patch run is a glyph run")
+                };
+                match &mut list.cmds[at] {
+                    Cmd::Glyphs {
+                        font: f,
+                        size: s,
+                        color: c,
+                        skew: sk,
+                        glyphs,
+                    } => {
+                        if (*f, *s, *c, *sk) != (font, size, color, skew) || glyphs[..] != *new {
+                            (*f, *s, *c, *sk) = (font, size, color, skew);
+                            glyphs.clear();
+                            glyphs.extend_from_slice(new);
+                            changed.push(at..at + 1);
+                        }
+                    }
+                    old => {
+                        let mut glyphs = b.pool.pop().unwrap_or_default();
+                        glyphs.extend_from_slice(new);
+                        let cmd = Cmd::Glyphs {
+                            font,
+                            size,
+                            color,
+                            skew,
+                            glyphs,
+                        };
+                        // The replaced command goes back to be emptied with the rest.
+                        b.cmds[from + k] = std::mem::replace(old, cmd);
+                        changed.push(at..at + 1);
+                    }
+                }
+                continue;
+            }
             let cmd = &mut b.cmds[from + k];
             if list.cmds[at] != *cmd {
                 // The replaced command goes back to be emptied with the rest.
@@ -896,6 +965,7 @@ fn patch_with(
             }
         }
     }
+    b.runs = Some(runs);
     changed.sort_unstable_by_key(|r| r.start);
     // The one list a patch hands out, sized once.
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(changed.len());
@@ -1288,8 +1358,7 @@ impl Builder<'_> {
                 && style.visibility == Visibility::Visible
                 && !style.color.is_transparent()
             {
-                let mut glyphs = self.pool.pop().unwrap_or_default();
-                glyphs.extend(p.glyphs[i..j].iter().enumerate().map(|(k, g)| {
+                let positions = p.glyphs[i..j].iter().enumerate().map(|(k, g)| {
                     while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
                         line += 1;
                         shift = t.shift(&p.lines[line]);
@@ -1299,7 +1368,21 @@ impl Builder<'_> {
                         x: ox + (g.x + shift),
                         y: oy + g.y,
                     }
-                }));
+                });
+                let glyphs = match &mut self.runs {
+                    Some(runs) => {
+                        let start = runs.glyphs.len() as u32;
+                        runs.glyphs.extend(positions);
+                        runs.runs
+                            .push([self.cmds.len() as u32, start, runs.glyphs.len() as u32]);
+                        Vec::new()
+                    }
+                    None => {
+                        let mut glyphs = self.pool.pop().unwrap_or_default();
+                        glyphs.extend(positions);
+                        glyphs
+                    }
+                };
                 self.cmds.push(Cmd::Glyphs {
                     font: first.font,
                     size: first.size,
