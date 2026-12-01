@@ -536,11 +536,22 @@ impl TextEngine {
             align: TextAlign::Start,
             line_height,
         };
-        let mut s = self.spare.pop_front().unwrap_or_default();
-        let mut p = match s.unwrapped.take() {
-            Some(p) if Arc::strong_count(&p) == 1 && Arc::weak_count(&p) == 0 => p,
-            _ => Arc::default(),
+        // The oldest spare entry, unless a layout still holds its paragraph: then it goes to the back, and the
+        // spares grow until the oldest are let go by the time they come round.
+        let free = |s: &Shaped| {
+            s.unwrapped
+                .as_ref()
+                .is_none_or(|p| Arc::strong_count(p) == 1 && Arc::weak_count(p) == 0)
         };
+        let mut s = match self.spare.pop_front() {
+            Some(s) if free(&s) => s,
+            Some(s) => {
+                self.spare.push_back(s);
+                Shaped::default()
+            }
+            None => Shaped::default(),
+        };
+        let mut p = s.unwrapped.take().unwrap_or_default();
         let rtl = self.layout_uncached_into(text, runs, &params, Arc::get_mut(&mut p).expect("not shared"));
         s.text.clear();
         s.text.push_str(text);

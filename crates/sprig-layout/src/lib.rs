@@ -1354,11 +1354,12 @@ impl Builder<'_> {
             }
         }
         // Copied into a spare content when there's one nothing else holds: the builder keeps its buffers for the
-        // next leaf.
+        // next leaf. One still held goes to the back, and the spares grow until the oldest are let go by the time
+        // they come round.
         let mut content = match self.built.spare.pop_front() {
             Some(c) if Arc::strong_count(&c) == 1 && Arc::weak_count(&c) == 0 => c,
             Some(c) => {
-                self.built.spare.push_front(c);
+                self.built.spare.push_back(c);
                 Arc::default()
             }
             None => Arc::default(),
