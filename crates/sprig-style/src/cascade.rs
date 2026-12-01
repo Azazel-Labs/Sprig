@@ -318,6 +318,8 @@ const SVG_ELEMENTS: &[&str] = &[
     "mask",
     "symbol",
     "use",
+    "text",
+    "tspan",
 ];
 
 /// SVG's presentation attributes Sprig reads: each sets the CSS property of the same name, below every author
@@ -341,6 +343,12 @@ const PRESENTATION: &[&str] = &[
     "stop-color",
     "stop-opacity",
     "opacity",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "text-anchor",
+    "dominant-baseline",
 ];
 
 /// Matches and cascades one element at a time.
@@ -552,7 +560,7 @@ impl<'a> Cascader<'a> {
         if !svg_tags.is_empty() && svg_tags.contains(&element.tag) {
             for a in &element.attrs {
                 if let Some(&(_, name)) = presentation.iter().find(|(n, _)| *n == a.name)
-                    && let Ok(decls) = props::parse(name, &tokenize(&a.value))
+                    && let Ok(decls) = props::parse_presentation(name, &tokenize(&a.value))
                 {
                     for d in &decls {
                         props::apply(&mut style, d, parent_style, styles.root_font_size, self.viewport);

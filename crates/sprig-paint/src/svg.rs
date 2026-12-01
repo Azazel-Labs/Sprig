@@ -8,24 +8,29 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use sprig_dom::{Atoms, NodeId, Tree};
+use sprig_dom::{Atoms, NodeId, NodeKind, Tree};
 use sprig_layout::{BoxLayout, Rect};
 use sprig_style::computed::{
-    self, ClipPathValue, ComputedStyle, Display, MaskType, MaskValue, SvgFill, SvgPaint, Visibility,
+    self, ClipPathValue, ComputedStyle, Display, DominantBaseline, FontStyle, MaskType, MaskValue, SvgFill, SvgPaint,
+    TextAnchor, Visibility,
 };
 use sprig_style::values::{Color, ColorValue, Length};
+use sprig_text::{FontId, OutlineSegment, ParagraphParams, TextAlign, TextRun};
 
 use crate::clip::{fill_rule, shape_path};
 use crate::vector::{
     self, Dash, FillRule, Fnv, IDENTITY, LineCap, LineJoin, Path, PathBuilder, PathStyle, Point, Seg, Stroke, Transform,
 };
-use crate::{Brush, Builder, ClipPart, ClipPath, Cmd, PathGradient, Spread, Stop};
+use crate::{Brush, Builder, ClipPart, ClipPath, Cmd, GlyphPos, ITALIC_SKEW, PathGradient, Spread, Stop};
 
 /// How many gradients a `href` chain follows before it gives up (on a loop, say).
 const MAX_HREFS: usize = 8;
 
 /// How many `use` elements deep a drawing goes before it stops (on one that draws itself, say).
 const MAX_USES: u32 = 8;
+
+/// How many `tspan` elements deep svg text goes.
+const MAX_TSPANS: u32 = 16;
 
 /// What an element of an svg is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +49,8 @@ enum Role {
     ClipPath,
     /// A `mask`: what it draws masks what names it.
     Mask,
+    /// A `text`: its text, and its `tspan`s', draws.
+    Text,
     /// Anything else: neither it nor its children draw.
     Other,
 }
@@ -76,6 +83,9 @@ pub(crate) struct Parsed {
     bbox_units: bool,
     /// A `mask`'s own attributes.
     mask: Option<MaskDef>,
+    /// A `text`'s or a `tspan`'s `x` and `y` where it sets them (the first of a list), and its `dx` and `dy`.
+    placed: [Option<f32>; 2],
+    shift: [f32; 2],
     /// When it was last used, so a rebuild can drop what's gone.
     pub(crate) seen: u32,
 }
@@ -171,6 +181,14 @@ fn length(v: &str, basis: f32) -> Option<f32> {
 }
 
 /// `preserveAspectRatio`.
+/// The first length of a list of them (svg text's `x`, `y`, `dx` and `dy` can give one per character).
+fn first_length(v: &str, basis: f32) -> Option<f32> {
+    let first = v
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .find(|s| !s.is_empty())?;
+    length(first, basis)
+}
+
 fn fit(v: &str) -> Option<Option<([f32; 2], bool)>> {
     let mut words = v.split_ascii_whitespace();
     let align = words.next()?;
@@ -225,6 +243,7 @@ fn parse(tag: &str, attrs: &[(&str, &str)], hash: u64, basis: [f32; 2]) -> Parse
         "symbol" => Role::Symbol,
         "clippath" => Role::ClipPath,
         "mask" => Role::Mask,
+        "text" => Role::Text,
         _ => Role::Other,
     };
     let get = |name: &str| attrs.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
@@ -333,6 +352,14 @@ fn parse(tag: &str, attrs: &[(&str, &str)], hash: u64, basis: [f32; 2]) -> Parse
             region: ["x", "y", "width", "height"].map(|n| get(n).and_then(coord)),
         }),
         view_box,
+        placed: [
+            get("x").and_then(|v| first_length(v, basis[0])),
+            get("y").and_then(|v| first_length(v, basis[1])),
+        ],
+        shift: [
+            get("dx").and_then(|v| first_length(v, basis[0])).unwrap_or(0.0),
+            get("dy").and_then(|v| first_length(v, basis[1])).unwrap_or(0.0),
+        ],
         fit: get("preserveaspectratio")
             .and_then(fit)
             .unwrap_or(Some(([0.5, 0.5], false))),
@@ -628,6 +655,7 @@ impl Builder<'_> {
         let inner = if layered { opacity } else { opacity * own };
         match p.role {
             Role::Other | Role::ClipPath | Role::Mask | Role::Symbol => {}
+            Role::Text => self.svg_text(root, node, &t, inner, basis, via),
             Role::Group => self.svg_children(root, node, t, inner, basis, via, depth),
             Role::Viewport if is_root => self.svg_children(root, node, t, inner, basis, via, depth),
             Role::Viewport => {
@@ -782,6 +810,7 @@ impl Builder<'_> {
     fn svg_bbox(&mut self, root: NodeId, node: NodeId, p: &Parsed, basis: [f32; 2], depth: u32) -> Option<[f32; 4]> {
         match p.role {
             Role::Shape => p.bbox,
+            Role::Text => self.svg_text_layout(node, basis),
             Role::Group => self.svg_children_bounds(root, node, &IDENTITY, basis, depth),
             Role::Viewport => {
                 let size = [p.size[0].unwrap_or(basis[0]), p.size[1].unwrap_or(basis[1])];
@@ -1079,6 +1108,327 @@ impl Builder<'_> {
     }
 }
 
+/// What laying out an svg `text` fills, kept between builds.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TextScratch {
+    /// Its characters, white space collapsed, its segments one after another.
+    text: String,
+    /// Each segment's runs, their ranges in the segment's text.
+    runs: Vec<TextRun>,
+    /// For each run style: the element it's from, and whether its font is slanted for an italic.
+    styles: Vec<(NodeId, bool)>,
+    segments: Vec<TextSegment>,
+    glyphs: Vec<PlacedGlyph>,
+}
+
+/// Svg text set in one go: the `text` element's, or what follows a `tspan` that moves it.
+#[derive(Clone, Copy, Debug)]
+struct TextSegment {
+    /// Where its text and its runs start.
+    text: usize,
+    runs: usize,
+    /// Its `x` and `y`, where it sets them (and so starts a chunk, which `text-anchor` places), and its `dx` and
+    /// `dy`.
+    placed: [Option<f32>; 2],
+    shift: [f32; 2],
+    anchor: TextAnchor,
+}
+
+/// A glyph of svg text, its origin on the baseline in user units.
+#[derive(Clone, Copy, Debug)]
+struct PlacedGlyph {
+    font: FontId,
+    glyph: u32,
+    size: f32,
+    /// Its run's style, in [`TextScratch::styles`].
+    style: u32,
+    x: f32,
+    y: f32,
+    advance: f32,
+}
+
+/// Moves a chunk's glyphs (from `first`, set from `x0` to `x1`) by its `text-anchor`.
+fn anchor_chunk(glyphs: &mut [PlacedGlyph], (first, x0, anchor): (usize, f32, TextAnchor), x1: f32) {
+    let shift = match anchor {
+        TextAnchor::Start => return,
+        TextAnchor::Middle => 0.5 * (x1 - x0),
+        TextAnchor::End => x1 - x0,
+    };
+    for g in &mut glyphs[first..] {
+        g.x -= shift;
+    }
+}
+
+impl Builder<'_> {
+    /// Draws an svg `text`: each run of its glyphs as a glyph run when it's filled with a color in a drawing that's
+    /// only moved and scaled, and otherwise (a gradient, a stroke, a turned or skewed drawing) as their outlines,
+    /// painted like a shape.
+    fn svg_text(
+        &mut self,
+        root: NodeId,
+        node: NodeId,
+        t: &Transform,
+        opacity: f32,
+        basis: [f32; 2],
+        via: Option<&Through>,
+    ) {
+        let Some(bbox) = self.svg_text_layout(node, basis) else {
+            return;
+        };
+        let s = std::mem::take(&mut self.svg_text);
+        let styles = self.styles;
+        let t = *t;
+        let simple = t[1] == 0.0 && t[2] == 0.0 && t[0] == t[3] && t[0] > 0.0;
+        let mut i = 0;
+        while i < s.glyphs.len() {
+            let first = s.glyphs[i];
+            let mut j = i + 1;
+            while j < s.glyphs.len() {
+                let g = &s.glyphs[j];
+                if (g.font, g.size, g.style) != (first.font, first.size, first.style) {
+                    break;
+                }
+                j += 1;
+            }
+            let piece = &s.glyphs[i..j];
+            i = j;
+            let (element, slanted) = s.styles[first.style as usize];
+            let Some(style) = styles.get(element) else { continue };
+            if style.visibility != Visibility::Visible {
+                continue;
+            }
+            let (color, mut svg) = paint_through(style, via);
+            let skew = if slanted { ITALIC_SKEW } else { 0.0 };
+            if simple && svg.stroke == SvgFill::None {
+                let alpha = svg.fill_opacity * opacity;
+                match self.svg_brush(&svg.fill, color, alpha, root, Some(bbox), &t, basis) {
+                    Some(Brush::Solid(c)) => {
+                        let k = t[0];
+                        let positions = piece.iter().map(|g| GlyphPos {
+                            glyph: g.glyph,
+                            x: k * g.x + t[4],
+                            y: k * g.y + t[5],
+                        });
+                        self.push_glyphs(first.font, first.size * k, c, skew, positions);
+                        continue;
+                    }
+                    None => continue,
+                    Some(Brush::Gradient(_)) => {}
+                }
+            }
+            let mut b = PathBuilder::new();
+            for g in piece {
+                let outline = self.engine.outline(g.font, g.glyph);
+                // Em units, y up, to user units.
+                let at = |p: [f32; 2]| [g.x + (p[0] + skew * p[1]) * g.size, g.y - p[1] * g.size];
+                for contour in outline.iter() {
+                    let start = match contour.first() {
+                        Some(OutlineSegment::Line(p)) => p[0],
+                        Some(OutlineSegment::Quad(p)) => p[0],
+                        Some(OutlineSegment::Cubic(p)) => p[0],
+                        None => continue,
+                    };
+                    b.move_to(at(start));
+                    for seg in contour {
+                        match *seg {
+                            OutlineSegment::Line([_, p]) => b.line_to(at(p)),
+                            OutlineSegment::Quad([_, c, p]) => b.quad_to(at(c), at(p)),
+                            OutlineSegment::Cubic([_, c1, c2, p]) => b.cubic_to(at(c1), at(c2), at(p)),
+                        }
+                    }
+                    b.close();
+                }
+            }
+            // A font's outlines are drawn nonzero, whatever `fill-rule` says.
+            if svg.fill_rule != computed::FillRule::NonZero {
+                svg.to_mut().fill_rule = computed::FillRule::NonZero;
+            }
+            self.svg_shape(
+                root,
+                style,
+                Some(Arc::new(b.finish())),
+                Some(bbox),
+                color,
+                &svg,
+                &t,
+                opacity,
+                basis,
+            );
+        }
+        self.svg_text = s;
+    }
+
+    /// Lays out the svg `text` at `node` into [`Builder::svg_text`], in its user units, and returns its bounds there:
+    /// its glyphs' advances, from their fonts' ascent to their descent. `None` when it has no glyphs.
+    fn svg_text_layout(&mut self, node: NodeId, basis: [f32; 2]) -> Option<[f32; 4]> {
+        let mut s = std::mem::take(&mut self.svg_text);
+        s.text.clear();
+        s.runs.clear();
+        s.styles.clear();
+        s.segments.clear();
+        s.glyphs.clear();
+        // White space collapses to one space, and none at either end.
+        let mut space = true;
+        self.svg_text_collect(&mut s, node, basis, &mut space, 0);
+        if s.text.ends_with(' ') {
+            s.text.pop();
+            // The last character is always the last run's.
+            if let Some(r) = s.runs.last_mut() {
+                r.range.end -= 1;
+                if r.range.is_empty() {
+                    s.runs.pop();
+                }
+            }
+        }
+        let params = ParagraphParams {
+            width: None,
+            wrap: false,
+            align: TextAlign::Start,
+            line_height: None,
+        };
+        let styles = self.styles;
+        let mut pen = [0.0f32; 2];
+        // The chunk being set: its first glyph, where it starts, and its anchor.
+        let mut chunk = (0, 0.0, TextAnchor::Start);
+        for k in 0..s.segments.len() {
+            let seg = s.segments[k];
+            let text_end = s.segments.get(k + 1).map_or(s.text.len(), |n| n.text);
+            let runs_end = s.segments.get(k + 1).map_or(s.runs.len(), |n| n.runs);
+            let starts_chunk = seg.placed.iter().any(Option::is_some);
+            if starts_chunk {
+                anchor_chunk(&mut s.glyphs, chunk, pen[0]);
+            }
+            pen = [
+                seg.placed[0].unwrap_or(pen[0]) + seg.shift[0],
+                seg.placed[1].unwrap_or(pen[1]) + seg.shift[1],
+            ];
+            if starts_chunk {
+                chunk = (s.glyphs.len(), pen[0], seg.anchor);
+            }
+            if seg.runs >= runs_end {
+                continue;
+            }
+            let p = self
+                .engine
+                .layout_shared(&s.text[seg.text..text_end], &s.runs[seg.runs..runs_end], &params);
+            let baseline = p.lines.first().map_or(0.0, |l| l.baseline);
+            let mut end = 0.0f32;
+            for g in &p.glyphs {
+                let element = s.styles[g.style as usize].0;
+                let dominant = styles
+                    .get(element)
+                    .map_or(DominantBaseline::Alphabetic, |st| st.svg.dominant_baseline);
+                let (ascent, descent, _) = self.engine.metrics(g.font);
+                // How far below `y` the baseline goes, in em.
+                let drop = match dominant {
+                    DominantBaseline::Alphabetic => 0.0,
+                    DominantBaseline::Middle => 0.25,
+                    DominantBaseline::Central => 0.5 * (ascent - descent),
+                    DominantBaseline::Hanging => 0.8 * ascent,
+                    DominantBaseline::TextTop => ascent,
+                    DominantBaseline::TextBottom => -descent,
+                };
+                s.glyphs.push(PlacedGlyph {
+                    font: g.font,
+                    glyph: g.glyph,
+                    size: g.size,
+                    style: g.style,
+                    x: pen[0] + g.x,
+                    y: pen[1] + (g.y - baseline) + drop * g.size,
+                    advance: g.advance,
+                });
+                end = end.max(g.x + g.advance);
+            }
+            pen[0] += end;
+        }
+        anchor_chunk(&mut s.glyphs, chunk, pen[0]);
+        let mut bounds: Option<[f32; 4]> = None;
+        for g in &s.glyphs {
+            let (ascent, descent, _) = self.engine.metrics(g.font);
+            let b = [g.x, g.y - ascent * g.size, g.x + g.advance, g.y + descent * g.size];
+            bounds = Some(match bounds {
+                Some(o) => [o[0].min(b[0]), o[1].min(b[1]), o[2].max(b[2]), o[3].max(b[3])],
+                None => b,
+            });
+        }
+        self.svg_text = s;
+        bounds
+    }
+
+    /// Adds the text of `node` (the `text`, or a `tspan` in it, `depth` deep) and of its `tspan`s to `s`, in
+    /// document order: a `tspan` that moves starts a segment, and each element's text is a run in its own font.
+    fn svg_text_collect(&mut self, s: &mut TextScratch, node: NodeId, basis: [f32; 2], space: &mut bool, depth: u32) {
+        let (tree, styles) = (self.tree, self.styles);
+        let Some(style) = styles.get(node) else { return };
+        if style.display == Display::None || depth > MAX_TSPANS {
+            return;
+        }
+        let (placed, shift) = self
+            .svg_parsed(node, basis)
+            .map_or(([None; 2], [0.0; 2]), |p| (p.placed, p.shift));
+        if depth == 0 || placed.iter().any(Option::is_some) || shift != [0.0; 2] {
+            s.segments.push(TextSegment {
+                text: s.text.len(),
+                runs: s.runs.len(),
+                // The text starts a chunk at its `x` and `y`, which are 0 where it doesn't set them.
+                placed: if depth == 0 {
+                    placed.map(|v| Some(v.unwrap_or(0.0)))
+                } else {
+                    placed
+                },
+                shift,
+                anchor: style.svg.text_anchor,
+            });
+        }
+        let choice = self.engine.choose(
+            &style.font_family,
+            style.font_weight,
+            style.font_style == FontStyle::Italic,
+        );
+        let index = s.styles.len() as u32;
+        s.styles.push((node, choice.synthetic_italic));
+        let tspan = self.atoms.get("tspan");
+        for child in tree.children(node) {
+            match &tree.node(child).kind {
+                NodeKind::Text(text) => {
+                    let Some(&seg) = s.segments.last() else { return };
+                    let start = s.text.len();
+                    for c in text.chars() {
+                        if c.is_whitespace() {
+                            if !*space {
+                                s.text.push(' ');
+                                *space = true;
+                            }
+                        } else {
+                            s.text.push(c);
+                            *space = false;
+                        }
+                    }
+                    let end = s.text.len();
+                    if end == start {
+                        continue;
+                    }
+                    let (a, b) = (start - seg.text, end - seg.text);
+                    let in_segment = s.runs.len() > seg.runs;
+                    match s.runs.last_mut() {
+                        Some(r) if in_segment && r.style == index && r.range.end == a => r.range.end = b,
+                        _ => s.runs.push(TextRun {
+                            range: a..b,
+                            font: choice.font,
+                            size: style.font_size,
+                            style: index,
+                        }),
+                    }
+                }
+                NodeKind::Element(e) if Some(e.tag) == tspan => {
+                    self.svg_text_collect(s, child, basis, space, depth + 1);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// What a `use` passes the element it draws: the color and svg paint it inherits from the use, and those it would
 /// inherit where it is, to tell what it inherits from what it sets.
 pub(crate) struct Through {
@@ -1120,6 +1470,8 @@ fn paint_through<'s>(style: &'s ComputedStyle, via: Option<&Through>) -> (Color,
         stroke_dashoffset,
         stop_color,
         stop_opacity,
+        text_anchor,
+        dominant_baseline,
     );
     (color, Cow::Owned(svg))
 }
@@ -1143,6 +1495,21 @@ mod tests {
         assert_eq!(fit("xMidYMax"), Some(Some(([0.5, 1.0], false))));
         assert_eq!(fit("none"), Some(None));
         assert_eq!(fit("xMidYMad"), None);
+    }
+
+    #[test]
+    fn text_positions_take_the_first_of_a_list() {
+        let p = parse(
+            "text",
+            &[("x", "10 20 30"), ("dx", "3,4"), ("y", "50%")],
+            0,
+            [100.0, 80.0],
+        );
+        assert_eq!(p.role, Role::Text);
+        assert_eq!(p.placed, [Some(10.0), Some(40.0)]);
+        assert_eq!(p.shift, [3.0, 0.0]);
+        let t = parse("tspan", &[], 0, [100.0, 80.0]);
+        assert_eq!((t.role, t.placed), (Role::Other, [None, None]));
     }
 
     #[test]

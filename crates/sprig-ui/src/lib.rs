@@ -488,7 +488,7 @@ impl Document {
                 &self.atoms,
                 &frame.styles,
                 &frame.layout,
-                &self.engine,
+                &mut self.engine,
                 size,
                 &self.media,
             ) {
@@ -506,7 +506,7 @@ impl Document {
             &self.atoms,
             &frame.styles,
             &frame.layout,
-            &self.engine,
+            &mut self.engine,
             size,
             &self.media,
         );
@@ -654,13 +654,15 @@ impl Document {
     pub fn set_text(&mut self, node: NodeId, text: &str) -> bool {
         let Some(n) = self.tree.get_mut(node) else { return false };
         match &mut n.kind {
-            NodeKind::Text(t) if t != text => {
-                text.clone_into(t);
-                self.texts_changed.push(node);
-                true
-            }
-            _ => false,
+            NodeKind::Text(t) if t != text => text.clone_into(t),
+            _ => return false,
         }
+        // Text in an svg is part of its drawing, which repaints; layout doesn't see it.
+        match svg_root(&self.tree, &self.atoms, node) {
+            Some(svg) => self.svgs_changed.push(svg),
+            None => self.texts_changed.push(node),
+        }
+        true
     }
 
     /// The topmost element at a point of the live frame, in page pixels; `None` outside every box, or when
@@ -745,7 +747,7 @@ impl Document {
             &self.atoms,
             &styles,
             &layout,
-            &self.engine,
+            &mut self.engine,
             (viewport.width, viewport.height),
             &self.media,
         );
@@ -1658,6 +1660,60 @@ mod tests {
         step(&mut doc, |d| _ = d.set_class(h, "holes", false));
         step(&mut doc, |d| _ = d.set_class(h, "solid", true));
         step(&mut doc, |d| _ = d.set_class(f, "solid", false));
+    }
+
+    const SVG_TEXT: &str = r##"<html><head><style>
+        body { margin: 0 }
+        .pic { display: block; width: 200px; height: 100px }
+    </style></head><body>
+        <svg class="pic" viewBox="0 0 200 100">
+            <defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/>
+            </linearGradient></defs>
+            <text id="a" x="100" y="30" text-anchor="end" font-size="20" fill="#000">
+                Left <tspan id="s" fill="#f00">Red</tspan></text>
+            <text id="b" x="100" y="70" font-size="20" fill="url(#g)">Right</text>
+        </svg>
+    </body></html>"##;
+
+    #[test]
+    fn svg_text_paints_and_patches() {
+        let mut doc = Document::from_html("text.html", SVG_TEXT);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let frame = doc.frame(viewport());
+        let image = doc.render(&frame, 1.0);
+        let any = |x0: u32, x1: u32, y0: u32, y1: u32, f: &dyn Fn([u8; 4]) -> bool| {
+            (y0..y1).any(|y| (x0..x1).any(|x| f(image.pixel(x, y))))
+        };
+        let dark = |p: [u8; 4]| p[0] < 100 && p[1] < 100 && p[2] < 100;
+        let red = |p: [u8; 4]| p[0] > 200 && p[1] < 80 && p[2] < 80;
+        let colored = |p: [u8; 4]| p[1] < 120 && (p[0] > 120 || p[2] > 120);
+        // Anchored at its end: all of it left of x = 100, the tspan in its own fill.
+        assert!(any(0, 100, 12, 32, &dark));
+        assert!(any(0, 100, 12, 32, &red));
+        assert!(!any(102, 200, 8, 34, &|p| p != [255, 255, 255, 255]));
+        // A gradient fill, from x = 100 on.
+        assert!(any(100, 200, 52, 72, &colored));
+        assert!(!any(0, 98, 48, 74, &|p| p != [255, 255, 255, 255]));
+
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (a, b, s) = (id(&doc, "a"), id(&doc, "b"), id(&doc, "s"));
+        let word = doc.tree().children(b).next().unwrap();
+        // A tspan's fill, and text inside an svg, repaint in place.
+        let d = step(&mut doc, |d| _ = d.set_attr(s, "fill", Some("#00ff00")));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        let d = step(&mut doc, |d| _ = d.set_text(word, "Changed"));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        step(&mut doc, |d| _ = d.set_attr(a, "text-anchor", Some("middle")));
+        step(&mut doc, |d| _ = d.set_attr(a, "font-size", Some("30")));
+        step(&mut doc, |d| _ = d.set_attr(s, "x", Some("20")));
+        step(&mut doc, |d| _ = d.set_attr(s, "dy", Some("-5")));
+        // Turned, or stroked, text draws its outlines.
+        step(&mut doc, |d| _ = d.set_attr(a, "transform", Some("rotate(10 100 30)")));
+        step(&mut doc, |d| _ = d.set_attr(b, "stroke", Some("#000")));
+        step(&mut doc, |d| _ = d.set_attr(b, "dominant-baseline", Some("central")));
+        step(&mut doc, |d| _ = d.set_text(word, "   "));
+        step(&mut doc, |d| _ = d.set_attr(s, "style", Some("display: none")));
     }
 
     #[test]

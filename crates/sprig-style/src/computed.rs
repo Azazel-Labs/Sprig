@@ -141,6 +141,31 @@ pub enum FillRule {
     EvenOdd,
 }
 
+/// Where an svg `text` chunk sits on its `x`: its start, middle or end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAnchor {
+    Start,
+    Middle,
+    End,
+}
+
+/// Which line of svg text sits on its `y`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DominantBaseline {
+    /// The alphabetic baseline (`auto`, `alphabetic`).
+    Alphabetic,
+    /// Half the x-height above the baseline, taken as a quarter of an em (an x-height of half an em).
+    Middle,
+    /// Midway between the ascent and the descent.
+    Central,
+    /// The hanging baseline, taken as 80% of the ascent.
+    Hanging,
+    /// The top of the ascent (`text-top`, `text-before-edge`).
+    TextTop,
+    /// The bottom of the descent (`text-bottom`, `text-after-edge`, `ideographic`).
+    TextBottom,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineCap {
     Butt,
@@ -257,6 +282,8 @@ pub struct SvgPaint {
     /// stop inside an element that sets them.)
     pub stop_color: ColorValue,
     pub stop_opacity: f32,
+    pub text_anchor: TextAnchor,
+    pub dominant_baseline: DominantBaseline,
 }
 
 impl SvgPaint {
@@ -276,6 +303,8 @@ impl SvgPaint {
             stroke_dashoffset: Length::ZERO,
             stop_color: ColorValue::Color(Color::BLACK),
             stop_opacity: 1.0,
+            text_anchor: TextAnchor::Start,
+            dominant_baseline: DominantBaseline::Alphabetic,
         }
     }
 }

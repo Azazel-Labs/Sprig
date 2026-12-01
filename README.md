@@ -80,6 +80,10 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
 - **Masks:** `mask` or `mask-image` on boxes, with a gradient (its alpha) or `url(#id)` of an svg `mask`, and
   `mask="url(#id)"` on svg elements: by luminance or alpha (`mask-type`), in a region (`maskUnits`, `x`, `y`,
   `width`, `height`), with `maskContentUnits`. What a mask draws, and what it masks, repaint in place.
+- **Svg text:** `text` and `tspan` at `x`, `y`, `dx` and `dy`, in the page's fonts (`font-family`, `font-size` in
+  user units, `font-weight`, `font-style`), placed by `text-anchor` and `dominant-baseline`, and painted like a
+  shape: filled with a color it's glyph runs, as crisp as the page's text; in a gradient, stroked, or turned, it
+  draws its glyphs' outlines. Clip paths, masks and `use` work on it, and changing its text repaints in place.
 - **Lottie:** `<lottie src="spinner.json" loop>` plays a Lottie (Bodymovin) animation, fitted into its box:
   shape layers (paths, rectangles, ellipses, stars, groups), fills, strokes with dashes, linear and radial
   gradients, trim paths, solids, precomps with time remapping, parenting, layer masks (every mode, inverted,

@@ -567,6 +567,23 @@ fn lottie_frames_match_the_cpu_reference() {
     }
 }
 
+/// Svg text: anchored and baseline-shifted runs, tspans that move, in a symbol, italic, as glyph runs and (in a
+/// gradient, outlined, turned, clipped) as outlines, at two scales.
+#[test]
+fn svg_text_matches_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/text.html");
+    let mut doc = Document::open(&page).unwrap();
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let viewport = Viewport {
+        width: 1100.0,
+        height: 500.0,
+        auto_height: true,
+    };
+    compare("text", &mut doc, &mut gpu, viewport, 1.0);
+    compare("text", &mut doc, &mut gpu, viewport, 2.0);
+}
+
 /// Lottie layer masks (adding, subtracting at an animated opacity, inverted, differences), drawn whole at several
 /// moments, then ticked with GPU patches that rewrite the mask clips in place.
 #[test]

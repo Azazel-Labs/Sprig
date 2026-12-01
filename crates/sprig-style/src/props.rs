@@ -229,6 +229,12 @@ pub const PROPERTIES: &[PropSpec] = &[
     ),
     inh("stroke-dashoffset", "svg", "<length> | <percentage> | <number>"),
     inh("stroke-opacity", "svg", "<number> | <percentage>"),
+    inh("text-anchor", "svg", "start | middle | end"),
+    inh(
+        "dominant-baseline",
+        "svg",
+        "auto | alphabetic | middle | central | hanging | text-top | text-bottom | ...",
+    ),
     // Planned.
     later("letter-spacing", "text", "normal | <length>", "M1"),
     later("text-overflow", "text", "clip | ellipsis", "M1"),
@@ -399,6 +405,8 @@ pub enum Decl {
     StopOpacity(f32),
     StrokeWidth(Length),
     StrokeLinecap(LineCap),
+    TextAnchor(TextAnchor),
+    DominantBaseline(DominantBaseline),
     StrokeLinejoin(LineJoin),
     StrokeMiterlimit(f32),
     ClipRule(FillRule),
@@ -453,6 +461,18 @@ pub fn lookup(name: &str) -> Result<&'static PropSpec, DeclError> {
 
 /// Parses `name: value` into longhand declarations. The name is lowercase; the value has no `var()` (see
 /// [`Decl::Pending`]).
+/// [`parse`] for an svg presentation attribute, where a length can be a bare number of user units (`font-size="12"`).
+pub fn parse_presentation(name: &str, toks: &[Token<'_>]) -> Result<Vec<Decl>, DeclError> {
+    if name == "font-size"
+        && let [t] = toks
+        && let Tok::Number(v) = t.tok
+        && v >= 0.0
+    {
+        return Ok(vec![Decl::FontSize(FontSizeValue::Length(Length::Px(v)))]);
+    }
+    parse(name, toks)
+}
+
 pub fn parse(name: &str, toks: &[Token<'_>]) -> Result<Vec<Decl>, DeclError> {
     let spec = lookup(name)?;
     let invalid = || DeclError::Invalid { syntax: spec.syntax };
@@ -952,6 +972,27 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             }
         }
         "stroke-dashoffset" => push(out, Decl::StrokeDashoffset(user_length(i).ok_or(None)?)),
+        "text-anchor" => push(
+            out,
+            Decl::TextAnchor(
+                kw!("start" => TextAnchor::Start, "middle" => TextAnchor::Middle, "end" => TextAnchor::End),
+            ),
+        ),
+        "dominant-baseline" => push(
+            out,
+            Decl::DominantBaseline(kw!(
+                "auto" => DominantBaseline::Alphabetic,
+                "alphabetic" => DominantBaseline::Alphabetic,
+                "middle" => DominantBaseline::Middle,
+                "central" => DominantBaseline::Central,
+                "hanging" => DominantBaseline::Hanging,
+                "text-top" => DominantBaseline::TextTop,
+                "text-before-edge" => DominantBaseline::TextTop,
+                "text-bottom" => DominantBaseline::TextBottom,
+                "text-after-edge" => DominantBaseline::TextBottom,
+                "ideographic" => DominantBaseline::TextBottom
+            )),
+        ),
         "stroke-linecap" => push(
             out,
             Decl::StrokeLinecap(kw!("butt" => LineCap::Butt, "round" => LineCap::Round, "square" => LineCap::Square)),
@@ -1499,6 +1540,8 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_
         Decl::MaskType(v) => s.mask_type = *v,
         Decl::StrokeWidth(v) => Arc::make_mut(&mut s.svg).stroke_width = *v,
         Decl::StrokeLinecap(v) => Arc::make_mut(&mut s.svg).stroke_linecap = *v,
+        Decl::TextAnchor(v) => Arc::make_mut(&mut s.svg).text_anchor = *v,
+        Decl::DominantBaseline(v) => Arc::make_mut(&mut s.svg).dominant_baseline = *v,
         Decl::StrokeLinejoin(v) => Arc::make_mut(&mut s.svg).stroke_linejoin = *v,
         Decl::StrokeMiterlimit(v) => Arc::make_mut(&mut s.svg).stroke_miterlimit = *v,
         Decl::StrokeDasharray(v) => Arc::make_mut(&mut s.svg).stroke_dasharray = v.clone(),
@@ -1560,6 +1603,8 @@ mod tests {
             ("clip-path", "circle(50%)"),
             ("mask-type", "alpha"),
             ("stroke-linecap", "round"),
+            ("text-anchor", "middle"),
+            ("dominant-baseline", "central"),
             ("stroke-linejoin", "bevel"),
             ("transform", "rotate(45deg)"),
             ("transform-origin", "left top"),

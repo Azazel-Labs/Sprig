@@ -1,0 +1,70 @@
+<!doctype html>
+<html>
+<head>
+<title>Svg text</title>
+<style>
+body { margin: 0; padding: 24px; background: #f4f2ee; font-family: inter; color: #223 }
+h1 { font-size: 20px; margin: 0 0 16px }
+.row { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px }
+.card { padding: 12px; background: #fff; border-radius: 10px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2) }
+.badges { width: 260px; height: 80px }
+.chart { width: 360px; height: 220px }
+.title { width: 360px; height: 120px }
+.badge text { font-size: 13px; font-weight: 600; fill: #fff; text-anchor: middle; dominant-baseline: central }
+.badge:hover rect { fill: #333 }
+.axis { font-size: 10px; fill: #667 }
+</style>
+</head>
+<body>
+<h1>Svg text</h1>
+<div class="row">
+  <div class="card">
+    <svg class="badges" viewBox="0 0 260 80">
+      <defs>
+        <symbol id="pill" viewBox="0 0 80 28">
+          <rect width="80" height="28" rx="14" fill="currentColor"/>
+          <text x="40" y="14" font-size="12" fill="#fff" text-anchor="middle" dominant-baseline="central">symbol</text>
+        </symbol>
+      </defs>
+      <g class="badge"><rect x="4" y="6" width="76" height="28" rx="14" fill="#2a6"/><text x="42" y="20">passing</text></g>
+      <g class="badge"><rect x="90" y="6" width="76" height="28" rx="14" fill="#d83"/><text x="128" y="20">flaky</text></g>
+      <g class="badge"><rect x="176" y="6" width="76" height="28" rx="14" fill="#c33"/><text x="214" y="20">failing</text></g>
+      <use href="#pill" x="4" y="46" width="80" height="28" style="color: #46c"/>
+      <use href="#pill" x="90" y="46" width="80" height="28" style="color: #a4c"/>
+      <text x="176" y="60" font-size="12" font-style="italic" dominant-baseline="central">italic <tspan font-weight="bold">bold</tspan></text>
+    </svg>
+  </div>
+  <div class="card">
+    <svg class="chart" viewBox="0 0 360 220">
+      <line x1="40" y1="180" x2="340" y2="180" stroke="#99a"/>
+      <line x1="40" y1="20" x2="40" y2="180" stroke="#99a"/>
+      <rect x="60" y="80" width="40" height="100" fill="#4a7bd0"/>
+      <rect x="130" y="40" width="40" height="140" fill="#4a7bd0"/>
+      <rect x="200" y="110" width="40" height="70" fill="#4a7bd0"/>
+      <rect x="270" y="60" width="40" height="120" fill="#4a7bd0"/>
+      <g class="axis" text-anchor="middle">
+        <text x="80" y="196">Mon</text><text x="150" y="196">Tue</text><text x="220" y="196">Wed</text><text x="290" y="196">Thu</text>
+      </g>
+      <g class="axis" text-anchor="end" dominant-baseline="central">
+        <text x="34" y="180">0</text><text x="34" y="100">50</text><text x="34" y="20">100</text>
+      </g>
+      <text x="80" y="74" font-size="11" text-anchor="middle">71<tspan font-size="8" dy="-3">%</tspan></text>
+      <text transform="rotate(-90)" x="-100" y="12" class="axis" text-anchor="middle">requests</text>
+      <text x="200" y="14" font-size="12" font-weight="600" text-anchor="middle">Per <tspan fill="#d04a8a">day</tspan></text>
+    </svg>
+  </div>
+  <div class="card">
+    <svg class="title" viewBox="0 0 360 120">
+      <defs>
+        <linearGradient id="warm" x1="0" x2="1"><stop offset="0" stop-color="#e94"/><stop offset="1" stop-color="#d04a8a"/></linearGradient>
+        <clipPath id="band"><rect x="0" y="72" width="360" height="12"/></clipPath>
+      </defs>
+      <text x="180" y="44" font-size="36" font-weight="bold" text-anchor="middle" fill="url(#warm)">Sprig</text>
+      <text x="180" y="82" font-size="26" text-anchor="middle" fill="none" stroke="#4a7bd0" stroke-width="1">outlined</text>
+      <text x="180" y="82" font-size="26" text-anchor="middle" fill="#4a7bd0" clip-path="url(#band)">outlined</text>
+      <text x="20" y="108" font-size="11" fill="#667">x <tspan x="60">at 60</tspan> <tspan dx="20" fill="#2a6">then 20 more</tspan></text>
+    </svg>
+  </div>
+</div>
+</body>
+</html>

@@ -529,13 +529,15 @@ struct Builder<'a> {
     media: &'a Media,
     /// Working memory for drawing animations, with spare paths.
     lottie: lottie::Scratch,
+    /// Working memory for laying out svg text.
+    svg_text: svg::TextScratch,
     /// Svg elements' parsed attributes.
     svg: HashMap<NodeId, svg::Parsed>,
     /// Which build this is, for dropping what a rebuild didn't use from `svg`.
     svg_gen: u32,
     styles: &'a Styles,
     layout: &'a LayoutResult,
-    engine: &'a TextEngine,
+    engine: &'a mut TextEngine,
     viewport: (f32, f32),
     /// The element whose background became the canvas, so it is not painted twice.
     propagated: Option<NodeId>,
@@ -600,6 +602,8 @@ pub struct PaintIndex {
     svg_gen: u32,
     /// Working memory for drawing animations, kept between builds.
     lottie: lottie::Scratch,
+    /// Working memory for laying out svg text, kept between builds.
+    svg_text: svg::TextScratch,
     /// A patch's lists, kept for the next.
     work: PatchWork,
     /// The boxes whose drawing reads an element outside their own svg.
@@ -649,7 +653,7 @@ pub fn build(
     atoms: &Atoms,
     styles: &Styles,
     layout: &LayoutResult,
-    engine: &TextEngine,
+    engine: &mut TextEngine,
     viewport: (f32, f32),
 ) -> DisplayList {
     build_indexed(tree, atoms, styles, layout, engine, viewport, &NO_MEDIA).0
@@ -661,7 +665,7 @@ pub fn build_indexed(
     atoms: &Atoms,
     styles: &Styles,
     layout: &LayoutResult,
-    engine: &TextEngine,
+    engine: &mut TextEngine,
     viewport: (f32, f32),
     media: &Media,
 ) -> (DisplayList, PaintIndex) {
@@ -687,7 +691,7 @@ pub fn rebuild(
     atoms: &Atoms,
     styles: &Styles,
     layout: &LayoutResult,
-    engine: &TextEngine,
+    engine: &mut TextEngine,
     viewport: (f32, f32),
     media: &Media,
 ) {
@@ -706,6 +710,7 @@ pub fn rebuild(
     }
     index_now.propagated = propagated;
     let svg_cache = std::mem::take(&mut index_now.svg);
+    let svg_text = std::mem::take(&mut index_now.svg_text);
     let svg_gen = index_now.svg_gen.wrapping_add(1);
     let mut readers = std::mem::take(&mut index_now.readers);
     readers.clear();
@@ -728,6 +733,7 @@ pub fn rebuild(
         index: Some(index_now),
         pool,
         lottie,
+        svg_text,
         readers,
         read_outside: std::cell::Cell::new(false),
     };
@@ -738,6 +744,7 @@ pub fn rebuild(
     index.node_texts.retain(|_, v| !v.is_empty());
     index.glyphs = b.pool;
     index.lottie = b.lottie;
+    index.svg_text = b.svg_text;
     index.readers = b.readers;
     b.svg.retain(|_, p| p.seen == svg_gen);
     (index.svg, index.svg_gen) = (b.svg, svg_gen);
@@ -763,7 +770,7 @@ pub fn patch(
     atoms: &Atoms,
     styles: &Styles,
     layout: &LayoutResult,
-    engine: &TextEngine,
+    engine: &mut TextEngine,
     viewport: (f32, f32),
     media: &Media,
 ) -> Option<Vec<Range<usize>>> {
@@ -793,6 +800,7 @@ pub fn patch(
         index: None,
         pool: std::mem::take(&mut index.glyphs),
         lottie: std::mem::take(&mut index.lottie),
+        svg_text: std::mem::take(&mut index.svg_text),
         readers: std::mem::take(&mut index.readers),
         read_outside: std::cell::Cell::new(false),
     };
@@ -808,6 +816,7 @@ pub fn patch(
         index.runs = runs;
     }
     index.readers = b.readers;
+    index.svg_text = b.svg_text;
     result
 }
 
@@ -1369,34 +1378,48 @@ impl Builder<'_> {
                         y: oy + g.y,
                     }
                 });
-                let glyphs = match &mut self.runs {
-                    Some(runs) => {
-                        let start = runs.glyphs.len() as u32;
-                        runs.glyphs.extend(positions);
-                        runs.runs
-                            .push([self.cmds.len() as u32, start, runs.glyphs.len() as u32]);
-                        Vec::new()
-                    }
-                    None => {
-                        let mut glyphs = self.pool.pop().unwrap_or_default();
-                        glyphs.extend(positions);
-                        glyphs
-                    }
+                let skew = if run.is_some_and(|r| r.synthetic_italic) {
+                    ITALIC_SKEW
+                } else {
+                    0.0
                 };
-                self.cmds.push(Cmd::Glyphs {
-                    font: first.font,
-                    size: first.size,
-                    color: style.color,
-                    skew: if run.is_some_and(|r| r.synthetic_italic) {
-                        ITALIC_SKEW
-                    } else {
-                        0.0
-                    },
-                    glyphs,
-                });
+                self.push_glyphs(first.font, first.size, style.color, skew, positions);
             }
             i = j;
         }
+    }
+
+    /// Pushes a glyph run: when patching, its glyphs go in the patch's buffer (see [`PatchRuns`]); otherwise in a
+    /// run of its own, from the pool.
+    pub(crate) fn push_glyphs(
+        &mut self,
+        font: FontId,
+        size: f32,
+        color: Color,
+        skew: f32,
+        positions: impl Iterator<Item = GlyphPos>,
+    ) {
+        let glyphs = match &mut self.runs {
+            Some(runs) => {
+                let start = runs.glyphs.len() as u32;
+                runs.glyphs.extend(positions);
+                runs.runs
+                    .push([self.cmds.len() as u32, start, runs.glyphs.len() as u32]);
+                Vec::new()
+            }
+            None => {
+                let mut glyphs = self.pool.pop().unwrap_or_default();
+                glyphs.extend(positions);
+                glyphs
+            }
+        };
+        self.cmds.push(Cmd::Glyphs {
+            font,
+            size,
+            color,
+            skew,
+            glyphs,
+        });
     }
 }
 
@@ -1591,7 +1614,7 @@ mod tests {
             auto_height: false,
         };
         let layout = sprig_layout::layout(&m.tree, &atoms, &styles, &mut engine, viewport);
-        let list = build(&m.tree, &atoms, &styles, &layout, &engine, (w, h));
+        let list = build(&m.tree, &atoms, &styles, &layout, &mut engine, (w, h));
         let image = cpu::render(&list, &mut engine);
         (list, image)
     }

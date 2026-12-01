@@ -110,6 +110,14 @@ pub const ELEMENTS: &[ElementSpec] = &[
         "An svg mask: what it draws shows what names it with `mask=\"url(#id)\"`, by luminance or alpha (`mask-type`), in a region (`maskUnits`, `x`, `y`, `width`, `height`, `maskContentUnits`)",
     ),
     el(
+        "text",
+        "Svg text at `x`, `y` (moved by `dx`, `dy`), in its font properties, set by `text-anchor` and `dominant-baseline`, painted like a shape",
+    ),
+    el(
+        "tspan",
+        "A run of svg text in its own paint and font; `x`, `y`, `dx` or `dy` start it somewhere else",
+    ),
+    el(
         "symbol",
         "An svg drawing drawn only where a `use` names it, in a viewport of the use's size (`viewBox`)",
     ),
@@ -240,6 +248,20 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
         "Transform of an svg shape or group (`translate`, `scale`, `rotate`, `skewX`, `skewY`, `matrix`)",
     ),
     ("d", "Path data of an svg path"),
+    ("dx", "How far svg text or a tspan moves right from where it would be"),
+    ("dy", "How far svg text or a tspan moves down from where it would be"),
+    (
+        "text-anchor",
+        "Where svg text sits on its `x`: `start`, `middle` or `end`; inherited",
+    ),
+    (
+        "dominant-baseline",
+        "Which line of svg text sits on its `y`: `auto`, `middle`, `central`, `hanging`, `text-top` or `text-bottom`; inherited",
+    ),
+    ("font-family", "Font of svg text; inherited"),
+    ("font-size", "Size of svg text, in user units; inherited"),
+    ("font-weight", "Weight of svg text; inherited"),
+    ("font-style", "`normal` or `italic` svg text; inherited"),
     (
         "x",
         "Left of an svg rect, a nested svg or a mask's region, or how far a use moves right",

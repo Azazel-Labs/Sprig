@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.0 — Svg text
+
+- **Svg text:** `text` and `tspan` draw, at `x`, `y`, `dx` and `dy` (the first of a list), in the page's fonts:
+  `font-family`, `font-size` (a bare number is user units), `font-weight` and `font-style`, as properties or
+  presentation attributes. `text-anchor` places each chunk; `dominant-baseline` (`auto`, `middle`, `central`,
+  `hanging`, `text-top`, `text-bottom`) sets it on its `y`. White space collapses as in SVG.
+- Text filled with a color, in a drawing that's only moved and scaled, is glyph runs from the atlas, as crisp as
+  the page's text; text in a gradient, stroked, or turned draws its glyphs' outlines. Clip paths, masks, `use` and
+  `objectBoundingBox` gradients take its bounds.
+- Changing the text in an svg repaints the svg in place, instead of laying out the page again.
+- `sprig_paint::build`, `build_indexed`, `rebuild` and `patch` take the text engine as `&mut`, to shape svg text.
+- `examples/text.html` shows badges, a chart's labels and a title in svg text.
+
 ## 0.10.3 — Hover without allocating
 
 - `set_hovered` walks the old and new hover chains instead of collecting them, and a layout update keeps its
