@@ -33,7 +33,7 @@ sprig-paint = { path = "crates/sprig-paint", version = "0.12.4" }
 sprig-ui = { path = "crates/sprig-ui", version = "0.12.4" }
 sprig-wgpu = { path = "crates/sprig-wgpu", version = "0.12.4" }
 sprig-host = { path = "crates/sprig-host", version = "0.12.4" }
-taffy = { version = "0.16", default-features = false, features = ["std", "block_layout", "flexbox", "grid", "content_size"] }
+taffy = { version = "0.16", default-features = false, features = ["std", "block_layout", "flexbox", "grid"] }
 glyphux-gpu = { version = "0.5.2", default-features = false, features = ["shaping"] }
 png = "0.18"
 # The version Glyphux's GPU crates use.

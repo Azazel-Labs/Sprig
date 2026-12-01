@@ -22,7 +22,37 @@ struct Node {
     /// Out-of-flow boxes it's the containing block of.
     hoisted: Vec<NodeId>,
     detailed: DetailedLayoutInfo,
+    /// What a leaf was asked since it was last marked dirty, and what it answered: everything laid out since
+    /// was laid out from these answers. Kept for up to [`ASKED`] different questions; past that, `full` is set.
+    asked: Vec<(LayoutInput, LayoutOutput)>,
+    full: bool,
+    /// The widths it was given since what it measured was last dropped.
+    widths: Widths,
 }
+
+/// The widths a box was laid out at.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Widths {
+    #[default]
+    None,
+    /// Always this one.
+    One(f32),
+    /// Different ones, or one of its own choosing.
+    Many,
+}
+
+impl Widths {
+    fn see(&mut self, width: Option<f32>) {
+        *self = match (*self, width) {
+            (Widths::None, Some(w)) => Widths::One(w),
+            (Widths::One(v), Some(w)) if v == w => Widths::One(v),
+            _ => Widths::Many,
+        };
+    }
+}
+
+/// How many different questions a leaf's answers are kept for.
+const ASKED: usize = 8;
 
 /// The tree of boxes for taffy, by index.
 #[derive(Default)]
@@ -41,11 +71,9 @@ impl Boxes {
     /// Forgets every node, keeping the memory.
     pub(crate) fn clear(&mut self) {
         // Keep the nodes whose lists have memory; the rest drop their styles now.
-        self.spare.extend(
-            self.nodes
-                .drain(..)
-                .filter(|n| n.hoisted.capacity() > 0 || matches!(n.detailed, DetailedLayoutInfo::Grid(_))),
-        );
+        self.spare.extend(self.nodes.drain(..).filter(|n| {
+            n.hoisted.capacity() > 0 || n.asked.capacity() > 0 || matches!(n.detailed, DetailedLayoutInfo::Grid(_))
+        }));
         self.kids.clear();
     }
 
@@ -61,6 +89,9 @@ impl Boxes {
                 n.cache.clear();
                 n.layout = Layout::new();
                 n.hoisted.clear();
+                n.asked.clear();
+                n.full = false;
+                n.widths = Widths::None;
                 n
             }
             None => Node {
@@ -74,6 +105,9 @@ impl Boxes {
                 layout: Layout::new(),
                 hoisted: Vec::new(),
                 detailed: DetailedLayoutInfo::None,
+                asked: Vec::new(),
+                full: false,
+                widths: Widths::None,
             },
         };
         self.nodes.push(node);
@@ -127,19 +161,64 @@ impl Boxes {
         self.nodes[index(n)].kind
     }
 
+    pub(crate) fn style(&self, n: NodeId) -> &Style {
+        &self.nodes[index(n)].style
+    }
+
+    pub(crate) fn parent(&self, n: NodeId) -> Option<NodeId> {
+        self.nodes[index(n)].parent
+    }
+
+    pub(crate) fn detailed(&self, n: NodeId) -> &DetailedLayoutInfo {
+        &self.nodes[index(n)].detailed
+    }
+
+    /// The width `n` was always given since what it measured was last dropped, if it was given one width and
+    /// never left to choose its own.
+    pub(crate) fn given_width(&self, n: NodeId) -> Option<f32> {
+        match self.nodes[index(n)].widths {
+            Widths::One(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// What leaf `n` was asked since it was last marked dirty, with its answers; `None` when that's more than
+    /// it keeps.
+    pub(crate) fn asked(&self, n: NodeId) -> Option<&[(LayoutInput, LayoutOutput)]> {
+        let node = &self.nodes[index(n)];
+        (!node.full).then_some(&node.asked[..])
+    }
+
+    /// Takes leaf `n`'s new answers to what it was asked, in order, where they leave every box laid out from
+    /// the old ones as it is: the boxes holding it keep what they measured, and it measures afresh when next
+    /// asked.
+    pub(crate) fn answered(&mut self, n: NodeId, answers: &mut Vec<LayoutOutput>) {
+        let node = &mut self.nodes[index(n)];
+        for (asked, answer) in node.asked.iter_mut().zip(answers.drain(..)) {
+            asked.1 = answer;
+        }
+        node.cache.clear();
+    }
+
     pub(crate) fn layout(&self, n: NodeId) -> &Layout {
         &self.nodes[index(n)].layout
     }
 
     /// Drops what was measured of `n` and the boxes holding it.
     pub(crate) fn mark_dirty(&mut self, n: NodeId) {
-        // Boxes already emptied have had their ancestors emptied too.
+        // Boxes already emptied have had their ancestors emptied too, but for a leaf that took new answers (see
+        // [`Boxes::answered`]): its own box may be empty when the boxes holding it aren't.
         let mut next = Some(n);
+        let mut first = true;
         while let Some(n) = next {
             let node = &mut self.nodes[index(n)];
-            if matches!(node.cache.clear(), taffy::ClearState::AlreadyEmpty) {
+            node.asked.clear();
+            node.full = false;
+            node.widths = Widths::None;
+            if matches!(node.cache.clear(), taffy::ClearState::AlreadyEmpty) && !first {
                 break;
             }
+            first = false;
             next = node.parent;
         }
     }
@@ -178,6 +257,7 @@ where
             return taffy::compute_hidden_layout(self, n);
         }
         taffy::compute_cached_layout(self, n, inputs, |tree, n, inputs| {
+            tree.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
             let node = tree.node(n);
             let mut output = match (node.style.display, node.len > 0) {
                 (taffy::Display::None, _) => taffy::compute_hidden_layout(tree, n),
@@ -187,7 +267,16 @@ where
                 (taffy::Display::Grid, true) => taffy::compute_grid_layout(tree, n, inputs),
                 (_, false) => {
                     let node = &tree.boxes.nodes[index(n)];
-                    (tree.measure)(inputs, node.kind, &node.style)
+                    let output = (tree.measure)(inputs, node.kind, &node.style);
+                    let node = &mut tree.boxes.nodes[index(n)];
+                    if let Some(asked) = node.asked.iter_mut().find(|a| a.0 == inputs) {
+                        asked.1.clone_from(&output);
+                    } else if node.asked.len() < ASKED {
+                        node.asked.push((inputs, output.clone()));
+                    } else {
+                        node.full = true;
+                    }
+                    output
                 }
             };
             if inputs.run_mode == RunMode::PerformLayout {
@@ -284,7 +373,9 @@ where
     }
 
     fn cache_clear(&mut self, n: NodeId) {
-        self.boxes.nodes[index(n)].cache.clear();
+        let node = &mut self.boxes.nodes[index(n)];
+        node.cache.clear();
+        node.widths = Widths::None;
     }
 }
 

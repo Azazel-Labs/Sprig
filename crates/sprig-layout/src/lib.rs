@@ -413,6 +413,19 @@ struct Built {
     plain_flex: bool,
     /// The leaves an update takes in, kept for the next.
     dirty: Vec<u32>,
+    /// Kept for [`Built::neutral`].
+    replay: Replay,
+    /// How many leaves took new content without moving anything.
+    #[cfg(test)]
+    kept: usize,
+}
+
+/// What [`Built::neutral`] works in: a leaf's new answers, and the grids whose columns it has looked at, with
+/// what [`shared_column`] made of them.
+#[derive(Default)]
+struct Replay {
+    answers: Vec<taffy::LayoutOutput>,
+    grids: Vec<(taffy::NodeId, Option<f32>)>,
 }
 
 /// Lays out a styled document from scratch.
@@ -491,8 +504,8 @@ impl Built {
         old: Option<Built>,
     ) -> Built {
         // A tree built before is cleared and filled again, its leaves' contents kept to fill.
-        let (mut boxes, mut leaves, mut spare, mut info, dirty) = match old {
-            Some(b) => (b.boxes, b.leaves, b.spare, b.info, b.dirty),
+        let (mut boxes, mut leaves, mut spare, mut info, dirty, replay) = match old {
+            Some(b) => (b.boxes, b.leaves, b.spare, b.info, b.dirty, b.replay),
             None => Default::default(),
         };
         boxes.clear();
@@ -515,6 +528,9 @@ impl Built {
             root_font_size: styles.root_font_size,
             plain_flex,
             dirty,
+            replay,
+            #[cfg(test)]
+            kept: 0,
         };
         let mut b = Builder {
             tree,
@@ -605,7 +621,7 @@ impl Built {
         };
         for &l in &dirty {
             let leaf = &b.built.leaves[l as usize];
-            let (owner, node) = (leaf.owner, leaf.node);
+            let owner = leaf.owner;
             let content = b.leaf_content(owner, leaf.run);
             let leaf = &mut b.built.leaves[l as usize];
             // A leaf that's now only collapsible whitespace goes away: that's a new tree.
@@ -614,9 +630,51 @@ impl Built {
             if leaf.place.is_some() {
                 leaf.place = b.styles.get(owner).and_then(flex_place);
             }
-            b.built.boxes.mark_dirty(node);
         }
+        // A leaf whose new content answers what it was asked as the old did moves nothing; the rest are measured
+        // again, with the boxes holding them.
+        for &l in &dirty {
+            if !self.neutral(l as usize, engine) {
+                let node = self.leaves[l as usize].node;
+                self.boxes.mark_dirty(node);
+            }
+        }
+        self.replay.grids.clear();
         self.dirty = dirty;
+        true
+    }
+
+    /// Whether leaf `l`'s new content leaves every box where it was. It does when the leaf answers everything it
+    /// was asked since it was last measured from scratch as it did, or with a min- or max-content width that
+    /// still fits its grid column (see [`grid_column`]): every box was laid out from those answers. Then the
+    /// leaf takes its new answers, and the boxes holding it keep what they measured.
+    fn neutral(&mut self, l: usize, engine: &mut TextEngine) -> bool {
+        let Built {
+            boxes, leaves, replay, ..
+        } = self;
+        let node = leaves[l].node;
+        let Some(asked) = boxes.asked(node).filter(|a| !a.is_empty()) else {
+            return false;
+        };
+        let (kind, style) = (boxes.kind(node), boxes.style(node));
+        replay.answers.clear();
+        let mut column = None;
+        for (input, old) in asked {
+            let new = measure_box(leaves, engine, *input, kind, style);
+            let mut fits = || {
+                let width = *column.get_or_insert_with(|| grid_column(boxes, node, &mut replay.grids));
+                width.is_some_and(|w| new.size.width <= w)
+            };
+            if new != *old && !(intrinsic_width(input) && fits()) {
+                return false;
+            }
+            replay.answers.push(new);
+        }
+        boxes.answered(node, &mut replay.answers);
+        #[cfg(test)]
+        {
+            self.kept += 1;
+        }
         true
     }
 
@@ -640,15 +698,7 @@ impl Built {
         };
         let leaves = &mut self.leaves;
         self.boxes.compute(self.doc, avail, |inputs, kind, style| {
-            taffy::compute_leaf_layout(
-                inputs,
-                style,
-                |_, _| 0.0,
-                |known, avail| match kind {
-                    Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail),
-                    _ => taffy::Size::ZERO,
-                },
-            )
+            measure_box(leaves, engine, inputs, kind, style)
         });
 
         out.boxes.clear();
@@ -684,6 +734,122 @@ impl Built {
         );
         out
     }
+}
+
+/// Lays out a box with no children: a text leaf, measured, or an empty element.
+fn measure_box(
+    leaves: &mut [Leaf],
+    engine: &mut TextEngine,
+    inputs: taffy::LayoutInput,
+    kind: Kind,
+    style: &taffy::Style,
+) -> taffy::LayoutOutput {
+    taffy::compute_leaf_layout(
+        inputs,
+        style,
+        |_, _| 0.0,
+        |known, avail| match kind {
+            Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail),
+            _ => taffy::Size::ZERO,
+        },
+    )
+}
+
+/// Whether a box is asked for its min- or max-content width: a grid item's contribution to its column.
+fn intrinsic_width(input: &taffy::LayoutInput) -> bool {
+    input.run_mode == taffy::RunMode::ComputeSize
+        && input.axis == taffy::RequestedAxis::Horizontal
+        && input.known_dimensions.width.is_none()
+        && matches!(
+            input.available_space.width,
+            AvailableSpace::MinContent | AvailableSpace::MaxContent
+        )
+}
+
+/// How wide grid item `n`'s min- and max-content width may be without moving anything: its column's width, less
+/// its margins, when the grid's columns are shared out whatever its items' widths, as long as each fits its
+/// column (see [`shared_column`]).
+fn grid_column(boxes: &Boxes, n: taffy::NodeId, grids: &mut Vec<(taffy::NodeId, Option<f32>)>) -> Option<f32> {
+    let grid = boxes.parent(n)?;
+    let width = match grids.iter().find(|g| g.0 == grid) {
+        Some(g) => g.1,
+        None => {
+            let w = shared_column(boxes, grid);
+            grids.push((grid, w));
+            w
+        }
+    }?;
+    let margin = boxes.layout(n).margin;
+    Some(width - margin.left - margin.right)
+}
+
+/// How far apart a grid's columns may be, and how far from filling it, as their positions add up, to be taken as
+/// its fr shares. (Were every column instead held this little wider than its share by its items, this is about
+/// the most that taking them as shares could put one out.)
+const COLUMN_SLACK: f32 = 0.01;
+
+/// The width of each of `grid`'s columns, when the columns are shared out whatever its items' widths, as long as
+/// each item's minimum contribution fits its column. That's so when the columns are all the same
+/// `minmax(auto, Nfr)` (`1fr` and the like), the grid was always given the width it has, and every item spans one
+/// column: then the columns take the fr share unless an item's minimum contribution is wider, so if they came
+/// out equal and filled the grid, they took it, and do again with any contributions that fit.
+fn shared_column(boxes: &Boxes, grid: taffy::NodeId) -> Option<f32> {
+    let style = boxes.style(grid);
+    if style.display != taffy::Display::Grid {
+        return None;
+    }
+    let mut first = None;
+    let mut shared = |t: &taffy::TrackSizingFunction| {
+        *first.get_or_insert(*t) == *t && t.min.is_auto() && t.max.is_fr() && t.max.into_raw().value() >= 1.0
+    };
+    for c in &style.grid_template_columns {
+        let ok = match c {
+            taffy::GridTemplateComponent::Single(t) => shared(t),
+            taffy::GridTemplateComponent::Repeat(r) => {
+                matches!(r.count, taffy::RepetitionCount::Count(_)) && r.tracks.iter().all(&mut shared)
+            }
+        };
+        if !ok {
+            return None;
+        }
+    }
+    let one_column = |p: &taffy::Line<taffy::GridPlacement>| {
+        use taffy::GridPlacement::{Auto, Line, Span};
+        matches!(
+            (&p.start, &p.end),
+            (Auto | Line(_) | Span(1), Auto) | (Auto | Line(_), Span(1)) | (Auto, Line(_))
+        )
+    };
+    let in_flow = |s: &taffy::Style| s.position != taffy::Position::Absolute && s.display != taffy::Display::None;
+    if !boxes
+        .kids_of(grid)
+        .iter()
+        .map(|&k| boxes.style(k))
+        .all(|s| !in_flow(s) || one_column(&s.grid_column))
+    {
+        return None;
+    }
+    let taffy::DetailedLayoutInfo::Grid(info) = boxes.detailed(grid) else {
+        return None;
+    };
+    let columns = &info.columns;
+    if columns.negative_implicit_tracks != 0
+        || columns.positive_implicit_tracks != 0
+        || !columns.collapsed_tracks.is_empty()
+    {
+        return None;
+    }
+    let (start, end) = (columns.positions.first()?.start, columns.positions.last()?.end);
+    let (mut narrowest, mut widest) = (f32::INFINITY, f32::NEG_INFINITY);
+    for p in &columns.positions {
+        narrowest = narrowest.min(p.end - p.start);
+        widest = widest.max(p.end - p.start);
+    }
+    let l = boxes.layout(grid);
+    let content =
+        l.size.width - l.border.left - l.border.right - l.padding.left - l.padding.right - l.scrollbar_size.width;
+    let given = boxes.given_width(grid).is_some_and(|w| w == l.size.width);
+    (given && widest - narrowest <= COLUMN_SLACK && (end - start - content).abs() <= COLUMN_SLACK).then_some(narrowest)
 }
 
 struct Builder<'a> {
@@ -1736,6 +1902,18 @@ mod tests {
     /// Lays a page out twice with one engine: as a [`Layouter`] does, and with flex rows of text laid out as
     /// flex containers.
     fn fast_and_plain(html: &str, css: &str, viewport: Viewport, engine: &mut TextEngine) -> [LayoutResult; 2] {
+        let (tree, atoms, styles) = styled(html, css, viewport);
+        [false, true].map(|plain_flex| {
+            let mut l = Layouter {
+                plain_flex,
+                ..Default::default()
+            };
+            l.layout(&tree, &atoms, &styles, engine, viewport, None)
+        })
+    }
+
+    /// A page in `body`, styled.
+    fn styled(html: &str, css: &str, viewport: Viewport) -> (Tree, Atoms, Styles) {
         let mut atoms = Atoms::default();
         let html = format!("<html><body>{html}</body></html>");
         let m = parse(SourceId(0), &html, &mut atoms);
@@ -1763,13 +1941,7 @@ mod tests {
             &mut diags,
         );
         assert!(diags.is_empty(), "{diags:?}");
-        [false, true].map(|plain_flex| {
-            let mut l = Layouter {
-                plain_flex,
-                ..Default::default()
-            };
-            l.layout(&m.tree, &atoms, &styles, engine, viewport, None)
-        })
+        (m.tree, atoms, styles)
     }
 
     fn assert_same_layout(a: &LayoutResult, b: &LayoutResult, what: &str) {
@@ -1918,5 +2090,79 @@ mod tests {
         let b = p.by_id("b");
         assert_eq!(b.rect.w, 160.0);
         assert!(p.result.texts.last().unwrap().paragraph.lines.len() > 1);
+    }
+
+    #[test]
+    fn text_that_moves_nothing_keeps_the_boxes() {
+        let mut cells = String::new();
+        for i in 0..8 {
+            cells += &format!(r#"<span class="n" id="n{i}">{i}.00</span>"#);
+        }
+        let html = format!(
+            r#"<div class="grid">{cells}</div><div class="fixed" id="f">label</div><p id="p">A paragraph</p>
+            <div class="row"><span class="n" id="r">1.00</span><span>after</span></div>"#
+        );
+        let css = ".grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px 8px; padding: 8px }
+            .n { text-align: right } .fixed { width: 120px } .row { display: flex; gap: 4px }";
+        let vp = fixed(400.0, 300.0);
+        let (mut tree, atoms, styles) = styled(&html, css, vp);
+        let text = |tree: &Tree, id: &str| {
+            let a = atoms.get(id).unwrap();
+            let el = tree
+                .descendants(tree.root())
+                .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                .unwrap();
+            tree.children(el).next().unwrap()
+        };
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        // Each change, whether it should move nothing, in order: the kept tree carries every one into the next.
+        let changes = [
+            ("n2", "9.99", true),
+            ("n3", "12345.67", true),
+            ("n2", "a cell long enough to wrap onto more lines", false),
+            ("n2", "3.00", false),
+            ("n2", "4.00", true),
+            // Wider than its column: the columns move, and aren't the fr share until it's gone.
+            ("n5", "WWWWWWWWWWWWWWWWWWWW", false),
+            ("n5", "5.00", false),
+            ("n6", "6.50", true),
+            ("f", "other", true),
+            ("p", "Another paragraph", true),
+            (
+                "p",
+                "A paragraph that is long enough to wrap onto a second line in this page",
+                false,
+            ),
+            (
+                "p",
+                "And one more paragraph that is long enough to wrap onto a second line in this page",
+                true,
+            ),
+            // A flex item's width is its text's.
+            ("r", "22.00", false),
+        ];
+        for (id, new, kept) in changes {
+            let t = text(&tree, id);
+            let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                panic!("text")
+            };
+            *s = new.to_string();
+            let before = live.built.as_ref().unwrap().kept;
+            let result = live.layout(&tree, &atoms, &styles, &mut engine, vp, Some(&[t]));
+            let what = format!("{id} = {new:?}");
+            assert_eq!(
+                live.built.as_ref().unwrap().kept - before,
+                kept as usize,
+                "{what}: kept"
+            );
+            assert_same_layout(
+                &result,
+                &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
+                &what,
+            );
+            live.recycle(result);
+        }
     }
 }
