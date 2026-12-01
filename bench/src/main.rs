@@ -70,19 +70,28 @@ pub struct Stats {
 }
 
 /// Runs `frame` for `frames` and summarizes it. `frame` gets the frame number and returns the bytes it produced.
-pub fn measure(frames: Frames, mut frame: impl FnMut(usize) -> u64) -> Stats {
+pub fn measure(frames: Frames, frame: impl FnMut(usize) -> u64) -> Stats {
+    measure_with(frames, frame, || {})
+}
+
+/// [`measure`], calling `after` after each frame, untimed and uncounted: the host's part of a frame, such as
+/// submitting to the GPU.
+pub fn measure_with(frames: Frames, mut frame: impl FnMut(usize) -> u64, mut after: impl FnMut()) -> Stats {
     for i in 0..frames.warmup {
         frame(i);
+        after();
     }
     let mut times = Vec::with_capacity(frames.timed);
     let mut bytes = 0u64;
-    let allocations = ALLOCATIONS.load(Ordering::Relaxed);
+    let mut allocations = 0;
     for i in 0..frames.timed {
+        let before = ALLOCATIONS.load(Ordering::Relaxed);
         let start = Instant::now();
         bytes += frame(frames.warmup + i);
         times.push(start.elapsed().as_secs_f64() * 1e6);
+        allocations += ALLOCATIONS.load(Ordering::Relaxed) - before;
+        after();
     }
-    let allocations = ALLOCATIONS.load(Ordering::Relaxed) - allocations;
     times.sort_by(f64::total_cmp);
     let n = times.len().max(1);
     Stats {

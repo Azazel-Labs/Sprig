@@ -14,7 +14,8 @@
 //!
 //! Upload happens in [`Renderer::prepare`], which a host calls only when the display list changed; drawing an
 //! unchanged frame again is [`Renderer::render`] alone. When only some commands changed in place (a hover, a
-//! color), [`Renderer::patch`] rewrites just their instances.
+//! color), [`Renderer::patch`] rewrites just their instances. Both stage what they write in memory the renderer
+//! keeps from frame to frame, and the copies are recorded into the encoder of the next render.
 //!
 //! The target must be a non-sRGB format (`Rgba8Unorm`, `Bgra8Unorm`): Sprig blends in sRGB, as browsers do, and
 //! an sRGB target would convert its colors.
@@ -495,7 +496,7 @@ impl GpuBuffer {
 
     /// Writes `data` at the start, growing the buffer first if it's too small. Returns whether it was
     /// replaced (so bind groups that use it must be made again).
-    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8]) -> bool {
+    fn write(&mut self, device: &wgpu::Device, up: &mut Uploads, data: &[u8]) -> bool {
         let needed = (data.len() as u64).max(16);
         let grew = needed > self.capacity;
         if grew {
@@ -507,10 +508,67 @@ impl GpuBuffer {
                 mapped_at_creation: false,
             });
         }
-        if !data.is_empty() {
-            queue.write_buffer(&self.buffer, 0, data);
-        }
+        up.write(&self.buffer, 0, data);
         grew
+    }
+}
+
+/// Buffer writes staged in memory kept from frame to frame, copied over at the start of the next render. A
+/// write straight to the queue stages through a buffer of its own, new every time.
+struct Uploads {
+    belt: wgpu::util::StagingBelt,
+    copies: Vec<Copy>,
+}
+
+/// A staged write: `size` bytes from `at` in a staging buffer to `offset` in `to`.
+struct Copy {
+    from: wgpu::Buffer,
+    at: u64,
+    to: wgpu::Buffer,
+    offset: u64,
+    size: u64,
+}
+
+impl Uploads {
+    /// The memory staging grows in.
+    const CHUNK: u64 = 256 * 1024;
+
+    fn new(device: &wgpu::Device) -> Uploads {
+        Uploads {
+            belt: wgpu::util::StagingBelt::new(device.clone(), Self::CHUNK),
+            copies: Vec::new(),
+        }
+    }
+
+    /// Stages `data` to land at `offset` in `buffer`. Both are multiples of four bytes.
+    fn write(&mut self, buffer: &wgpu::Buffer, offset: u64, data: &[u8]) {
+        let Some(size) = wgpu::BufferSize::new(data.len() as u64) else {
+            return;
+        };
+        let slice = self.belt.allocate(size, wgpu::BufferSize::MIN);
+        slice
+            .get_mapped_range_mut()
+            .expect("staging is mapped")
+            .copy_from_slice(data);
+        self.copies.push(Copy {
+            from: slice.buffer().clone(),
+            at: slice.offset(),
+            to: buffer.clone(),
+            offset,
+            size: size.get(),
+        });
+    }
+
+    /// Records the copies staged into `encoder`; their memory comes back once it's submitted and the GPU is
+    /// done with it.
+    fn record(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if self.copies.is_empty() {
+            return;
+        }
+        for c in self.copies.drain(..) {
+            encoder.copy_buffer_to_buffer(&c.from, c.at, &c.to, c.offset, c.size);
+        }
+        self.belt.finish_and_recall_on_submit(encoder);
     }
 }
 
@@ -526,6 +584,7 @@ pub struct Renderer {
     stops: GpuBuffer,
     xforms: GpuBuffer,
     globals: GpuBuffer,
+    uploads: Uploads,
     bind0: Option<wgpu::BindGroup>,
     /// Bound at group 1 when nothing samples a layer.
     no_layer: wgpu::BindGroup,
@@ -695,6 +754,7 @@ impl Renderer {
             stops: GpuBuffer::new(device, "sprig stops", wgpu::BufferUsages::STORAGE, 1024),
             xforms: GpuBuffer::new(device, "sprig transforms", wgpu::BufferUsages::STORAGE, 1024),
             globals: GpuBuffer::new(device, "sprig globals", wgpu::BufferUsages::UNIFORM, 4 * GLOBALS_STRIDE),
+            uploads: Uploads::new(device),
             layout0,
             layout1,
             bind0: None,
@@ -725,6 +785,10 @@ impl Renderer {
     /// Uploads a display list (in device pixels: see [`DisplayList::scaled`]) to draw with [`Renderer::render`].
     /// Glyphs not drawn before are rasterized into the atlas with `engine`.
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, list: &DisplayList, engine: &mut TextEngine) {
+        self.build(device, queue, list, engine);
+    }
+
+    fn build(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, list: &DisplayList, engine: &mut TextEngine) {
         let mut built = Build::run(list, &mut self.atlas, queue, engine);
         let mut grown = false;
         if built.full {
@@ -790,11 +854,12 @@ impl Renderer {
             let at = i * GLOBALS_STRIDE as usize;
             globals[at..at + size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(&g));
         }
-        let mut rebind = self.instances.write(device, queue, bytemuck::cast_slice(&instances));
-        rebind |= self.clips.write(device, queue, bytemuck::cast_slice(&clips));
-        rebind |= self.stops.write(device, queue, bytemuck::cast_slice(&stops));
-        rebind |= self.xforms.write(device, queue, bytemuck::cast_slice(&xforms));
-        rebind |= self.globals.write(device, queue, &globals);
+        let up = &mut self.uploads;
+        let mut rebind = self.instances.write(device, up, bytemuck::cast_slice(&instances));
+        rebind |= self.clips.write(device, up, bytemuck::cast_slice(&clips));
+        rebind |= self.stops.write(device, up, bytemuck::cast_slice(&stops));
+        rebind |= self.xforms.write(device, up, bytemuck::cast_slice(&xforms));
+        rebind |= self.globals.write(device, up, &globals);
         if rebind || grown || self.bind0.is_none() {
             self.bind(device);
         }
@@ -832,7 +897,7 @@ impl Renderer {
     ) -> bool {
         let patched = self.try_patch(device, queue, list, ranges, engine);
         if !patched {
-            self.prepare(device, queue, list, engine);
+            self.build(device, queue, list, engine);
         }
         patched
     }
@@ -1033,7 +1098,7 @@ impl Renderer {
         if ok {
             for &k in &clip_writes {
                 let record = &self.cpu_clips[k];
-                queue.write_buffer(
+                self.uploads.write(
                     &self.clips.buffer,
                     (k * size_of::<ClipRecord>()) as u64,
                     bytemuck::bytes_of(record),
@@ -1078,7 +1143,7 @@ impl Renderer {
         self.uploaded = clips_written as u64;
         for r in writes.iter().cloned() {
             let data = &self.cpu_instances[r.start as usize..r.end as usize];
-            queue.write_buffer(
+            self.uploads.write(
                 &self.instances.buffer,
                 r.start as u64 * size,
                 bytemuck::cast_slice(data),
@@ -1091,7 +1156,7 @@ impl Renderer {
         }
         if xforms_changed {
             let data = &self.cpu_xforms[xforms_from..];
-            queue.write_buffer(
+            self.uploads.write(
                 &self.xforms.buffer,
                 (xforms_from * size_of::<XformRecord>()) as u64,
                 bytemuck::cast_slice(data),
@@ -1099,7 +1164,9 @@ impl Renderer {
             self.uploaded += size_of_val(data) as u64;
         }
         if self.cpu_stops.len() > self.prepared_stops
-            && self.stops.write(device, queue, bytemuck::cast_slice(&self.cpu_stops))
+            && self
+                .stops
+                .write(device, &mut self.uploads, bytemuck::cast_slice(&self.cpu_stops))
         {
             self.bind(device);
         }
@@ -1115,7 +1182,7 @@ impl Renderer {
             }
             if self.view.is_none() {
                 let g = self.root_globals(list);
-                queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&g));
+                self.uploads.write(&self.globals.buffer, 0, bytemuck::bytes_of(&g));
                 self.uploaded += size_of::<Globals>() as u64;
             }
         }
@@ -1166,14 +1233,14 @@ impl Renderer {
 
     /// Sets the size of the target [`Renderer::render`] draws into and the page pixel at its top-left corner.
     /// It's one small write: scrolling and resizing the target don't need a new [`Renderer::prepare`].
-    pub fn set_view(&mut self, queue: &wgpu::Queue, size: (u32, u32), origin: (f32, f32)) {
+    pub fn set_view(&mut self, size: (u32, u32), origin: (f32, f32)) {
         self.view = Some((size, origin));
         if self.bind0.is_some() {
             let g = Globals {
                 size: [size.0.max(1) as f32, size.1.max(1) as f32],
                 origin: [origin.0, origin.1],
             };
-            queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&g));
+            self.uploads.write(&self.globals.buffer, 0, bytemuck::bytes_of(&g));
         }
     }
 
@@ -1251,8 +1318,15 @@ impl Renderer {
     /// Draws the prepared list into `target`, whose top-left corner shows page pixel (0, 0) unless
     /// [`Renderer::set_view`] moved it. The target is cleared to the page's canvas color first. Canvases show
     /// what's under them; [`Renderer::render_with`] lets the host draw into them.
-    pub fn render(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+    pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
         self.draw(encoder, target, None);
+    }
+
+    /// Records what [`Renderer::prepare`], [`Renderer::patch`] and [`Renderer::set_view`] staged into
+    /// `encoder`, to land when it's submitted. Rendering does this first; a host that submits uploads apart
+    /// from drawing calls it itself.
+    pub fn record_uploads(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        self.uploads.record(encoder);
     }
 
     /// Draws the prepared list into `target` as [`Renderer::render`] does, calling `host` once for each
@@ -1261,7 +1335,7 @@ impl Renderer {
     /// keeps to [`HostDraw::scissor`]. A rectangular canvas costs a render pass break; a rounded one, a pass
     /// into its own texture (those are called first, before the passes they're composited into).
     pub fn render_with(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         mut host: impl FnMut(&HostDraw<'_>, &mut wgpu::CommandEncoder),
@@ -1284,7 +1358,13 @@ impl Renderer {
         }
     }
 
-    fn draw(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, mut host: Option<&mut HostFn<'_>>) {
+    fn draw(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        mut host: Option<&mut HostFn<'_>>,
+    ) {
+        self.uploads.record(encoder);
         let Some(bind0) = &self.bind0 else { return };
         // Children have higher indices than their parents, so drawing from the last pass to the first
         // finishes every layer before the pass that composites it.
@@ -1401,14 +1481,14 @@ impl Renderer {
 
     /// Renders what was last prepared or patched into a new RGBA8 image of `size`, from the page's top left
     /// unless [`Renderer::set_view`] moved it. The renderer must have been made for `Rgba8Unorm`.
-    pub fn capture(&self, device: &wgpu::Device, queue: &wgpu::Queue, size: (u32, u32)) -> Image {
+    pub fn capture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: (u32, u32)) -> Image {
         self.capture_with(device, queue, size, |_, _| {})
     }
 
     /// [`Renderer::capture`] with a host drawing into the canvases, as in [`Renderer::render_with`]. Targets
     /// can be copied into.
     pub fn capture_with(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         size: (u32, u32),

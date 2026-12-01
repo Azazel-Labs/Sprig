@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.0 — Uploads in memory kept
+
+- `prepare`, `patch` and `set_view` stage what they write in memory the renderer keeps from frame to frame, and
+  `render` records the copies into its encoder first, instead of each write staging through a new buffer of its
+  own. A frame's uploads allocate less and touch no fresh memory.
+- `render`, `render_with`, `capture` and `capture_with` take `&mut self`; `set_view` no longer takes the queue.
+  `record_uploads` records the staged copies into an encoder for a host that submits them apart from drawing.
+- The bench submits each Sprig frame outside its timing, as a host does every frame: before, uploads piled up
+  unsubmitted from frame to frame, which made the upload-heavy scenes look slower and the light ones faster than
+  they are.
+- The Profile workflow annotates the hottest functions by source line.
+
 ## 0.11.2 — A box tree of Sprig's own
 
 - Layout keeps its boxes in flat arrays with every node's children in one list, instead of taffy's tree of maps
@@ -7,6 +19,7 @@
   rebuild after a change allocates almost nothing for its boxes.
 - The bench takes `--library` and `--repeat`, and a Profile workflow samples the bench scenes with perf on a
   runner and reports the hottest functions.
+
 ## 0.11.1 — Lighter first frames
 
 - Measuring text keeps one paragraph to lay out into for its sizes, a paragraph wrapped at a new width fills the

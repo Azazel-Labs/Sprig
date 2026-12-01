@@ -952,7 +952,7 @@ impl Polylines {
 }
 
 /// Flattens `path` into polylines: points through `out_t`, with as many as the curves need to stay within
-/// [`TOLERANCE`] once drawn through `device`. Each polyline comes with whether its subpath was closed; they go after
+/// `TOLERANCE` once drawn through `device`. Each polyline comes with whether its subpath was closed; they go after
 /// what `out` holds.
 pub fn flatten(path: &Path, device: &Transform, out_t: &Transform, out: &mut Polylines) {
     let cur = out;

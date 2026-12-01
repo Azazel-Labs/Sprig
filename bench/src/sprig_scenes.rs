@@ -1,4 +1,8 @@
-//! The scenes in Sprig, the way a host runs them: change the document, update, upload what changed.
+//! The scenes in Sprig, the way a host runs them: change the document, update, upload what changed. The
+//! host's submission, which it makes every frame to draw anyway, is left out of the time.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use sprig_ui::{Damage, Document, NodeId, Viewport};
 use sprig_wgpu::{Renderer, wgpu};
@@ -7,12 +11,14 @@ use crate::scenes::{
     BUTTONS_HEIGHT, DASHBOARD_HEIGHT, NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT, Scene, WIDTH,
     buttons_html, dashboard_html, live_number, numbers_html, spinner_time, spinners_html,
 };
-use crate::{Frames, Stats, measure};
+use crate::{Frames, Stats, measure_with};
 
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
+    /// The frame's command encoder, which the uploads are recorded into.
+    encoder: Rc<RefCell<Option<wgpu::CommandEncoder>>>,
 }
 
 impl Gpu {
@@ -47,6 +53,9 @@ fn upload(gpu: &mut Option<Gpu>, doc: &mut Document, damage: Damage) -> u64 {
         }
         Damage::Full => g.renderer.prepare(&g.device, &g.queue, &frame.display_list, engine),
     }
+    let mut encoder = g.encoder.borrow_mut();
+    let encoder = encoder.get_or_insert_with(|| g.device.create_command_encoder(&Default::default()));
+    g.renderer.record_uploads(encoder);
     g.renderer.uploaded()
 }
 
@@ -67,12 +76,27 @@ impl Sprig {
                     device,
                     queue,
                     renderer,
+                    encoder: Rc::default(),
                 }
             }),
         }
     }
 
     pub fn run(&mut self, scene: Scene, frames: Frames) -> Stats {
+        // The host submits the frame and starts the next.
+        let host = self
+            .gpu
+            .as_ref()
+            .map(|g| (g.device.clone(), g.queue.clone(), g.encoder.clone()));
+        let mut submit = || {
+            if let Some((device, queue, encoder)) = &host {
+                let mut encoder = encoder.borrow_mut();
+                if let Some(e) = encoder.take() {
+                    queue.submit([e.finish()]);
+                }
+                *encoder = Some(device.create_command_encoder(&Default::default()));
+            }
+        };
         let gpu = &mut self.gpu;
         match scene {
             Scene::ColdStart => {
@@ -83,23 +107,31 @@ impl Sprig {
                     .as_ref()
                     .map(|g| (0..frames.warmup + frames.timed).map(|_| g.renderer()).collect())
                     .unwrap_or_default();
-                measure(frames, |_| {
-                    let mut doc = Document::from_html("dashboard.html", &html);
-                    let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
-                    if let (Some(g), Some(r)) = (gpu.as_mut(), fresh.pop()) {
-                        g.renderer = r;
-                    }
-                    upload(gpu, &mut doc, damage)
-                })
+                measure_with(
+                    frames,
+                    |_| {
+                        let mut doc = Document::from_html("dashboard.html", &html);
+                        let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                        if let (Some(g), Some(r)) = (gpu.as_mut(), fresh.pop()) {
+                            g.renderer = r;
+                        }
+                        upload(gpu, &mut doc, damage)
+                    },
+                    &mut submit,
+                )
             }
             Scene::Idle => {
                 let mut doc = Document::from_html("dashboard.html", &dashboard_html());
                 let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
                 upload(gpu, &mut doc, damage);
-                measure(frames, |_| {
-                    let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
-                    upload(gpu, &mut doc, damage)
-                })
+                measure_with(
+                    frames,
+                    |_| {
+                        let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                        upload(gpu, &mut doc, damage)
+                    },
+                    &mut submit,
+                )
             }
             Scene::Hover => {
                 let mut doc = Document::from_html("buttons.html", &buttons_html());
@@ -112,14 +144,18 @@ impl Sprig {
                     .map(|b| (b.rect.x + b.rect.w / 2.0, b.rect.y + b.rect.h / 2.0))
                     .collect();
                 let mut hovered = None;
-                measure(frames, |i| {
-                    let (x, y) = centers[i % centers.len()];
-                    let target = doc.hit_test(x, y);
-                    doc.set_hovered(hovered, target);
-                    hovered = target;
-                    let damage = doc.update(viewport(WIDTH, BUTTONS_HEIGHT));
-                    upload(gpu, &mut doc, damage)
-                })
+                measure_with(
+                    frames,
+                    |i| {
+                        let (x, y) = centers[i % centers.len()];
+                        let target = doc.hit_test(x, y);
+                        doc.set_hovered(hovered, target);
+                        hovered = target;
+                        let damage = doc.update(viewport(WIDTH, BUTTONS_HEIGHT));
+                        upload(gpu, &mut doc, damage)
+                    },
+                    &mut submit,
+                )
             }
             Scene::LiveNumbers => {
                 let mut doc = Document::from_html("numbers.html", &numbers_html());
@@ -130,25 +166,33 @@ impl Sprig {
                     .filter_map(|n| doc.tree().children(n).next())
                     .collect();
                 let mut buf = String::new();
-                measure(frames, |i| {
-                    for (k, &t) in texts.iter().enumerate() {
-                        live_number(k, i + 1, &mut buf);
-                        doc.set_text(t, &buf);
-                    }
-                    let damage = doc.update(viewport(WIDTH, NUMBERS_HEIGHT));
-                    upload(gpu, &mut doc, damage)
-                })
+                measure_with(
+                    frames,
+                    |i| {
+                        for (k, &t) in texts.iter().enumerate() {
+                            live_number(k, i + 1, &mut buf);
+                            doc.set_text(t, &buf);
+                        }
+                        let damage = doc.update(viewport(WIDTH, NUMBERS_HEIGHT));
+                        upload(gpu, &mut doc, damage)
+                    },
+                    &mut submit,
+                )
             }
             Scene::Restyle => {
                 let mut doc = Document::from_html("dashboard.html", &dashboard_html());
                 let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
                 upload(gpu, &mut doc, damage);
                 let html = elements(&doc, "html")[0];
-                measure(frames, |i| {
-                    doc.set_class(html, "dark", i % 2 == 0);
-                    let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
-                    upload(gpu, &mut doc, damage)
-                })
+                measure_with(
+                    frames,
+                    |i| {
+                        doc.set_class(html, "dark", i % 2 == 0);
+                        let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                        upload(gpu, &mut doc, damage)
+                    },
+                    &mut submit,
+                )
             }
             Scene::Spinners => {
                 let mut doc = Document::from_html("spinners.html", &spinners_html());
@@ -156,21 +200,29 @@ impl Sprig {
                     .expect("the spinner parses");
                 let damage = doc.update(viewport(WIDTH, SPINNERS_HEIGHT));
                 upload(gpu, &mut doc, damage);
-                measure(frames, |i| {
-                    doc.set_time(spinner_time(i));
-                    let damage = doc.update(viewport(WIDTH, SPINNERS_HEIGHT));
-                    upload(gpu, &mut doc, damage)
-                })
+                measure_with(
+                    frames,
+                    |i| {
+                        doc.set_time(spinner_time(i));
+                        let damage = doc.update(viewport(WIDTH, SPINNERS_HEIGHT));
+                        upload(gpu, &mut doc, damage)
+                    },
+                    &mut submit,
+                )
             }
             Scene::Resize => {
                 let mut doc = Document::from_html("dashboard.html", &dashboard_html());
                 let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
                 upload(gpu, &mut doc, damage);
-                measure(frames, |i| {
-                    let width = if i % 2 == 0 { NARROW } else { WIDTH };
-                    let damage = doc.update(viewport(width, DASHBOARD_HEIGHT));
-                    upload(gpu, &mut doc, damage)
-                })
+                measure_with(
+                    frames,
+                    |i| {
+                        let width = if i % 2 == 0 { NARROW } else { WIDTH };
+                        let damage = doc.update(viewport(width, DASHBOARD_HEIGHT));
+                        upload(gpu, &mut doc, damage)
+                    },
+                    &mut submit,
+                )
             }
         }
     }

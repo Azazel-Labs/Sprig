@@ -37,10 +37,10 @@ jobs:
           sudo apt-get install -y mesa-vulkan-drivers linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y mesa-vulkan-drivers linux-tools-common linux-tools-azure
           sudo sysctl kernel.perf_event_paranoid=-1
           sudo sysctl kernel.kptr_restrict=0
-      - name: Build the bench with frame pointers
+      - name: Build the bench with frame pointers and line tables
         working-directory: bench
         env:
-          RUSTFLAGS: -C force-frame-pointers=yes
+          RUSTFLAGS: -C force-frame-pointers=yes -C debuginfo=line-tables-only
         run: cargo build --release --locked
       - name: Profile each scene
         working-directory: bench
@@ -70,6 +70,17 @@ jobs:
               perf report -i "$data" --stdio --children --sort symbol --percent-limit 3 -g none 2>/dev/null | grep -v '^#' | grep -v '^$' | head -60
               echo '```'
               echo
+              # The source lines inside the hottest functions, which inlining hides from the lists above.
+              perf report -i "$data" --stdio --no-children --sort symbol -g none --percent-limit 4 2>/dev/null |
+                grep '%' | grep -v '^#' | sed -E 's/^ *[0-9.]+% +\[[^]]*\] +//; s/ +$//' | head -3 |
+                while IFS= read -r sym; do
+                    echo "Lines in $sym:"
+                    echo
+                    echo '```'
+                    perf annotate -i "$data" --stdio -l "$sym" 2>/dev/null | sed -n '/Sorted summary/,/^ *Percent/p' | head -30
+                    echo '```'
+                    echo
+                  done
             } | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - uses: actions/upload-artifact@v7

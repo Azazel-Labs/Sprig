@@ -130,8 +130,8 @@ On the GPU, with your own wgpu device and a non-sRGB target:
 let mut renderer = sprig_wgpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
 renderer.prepare(&device, &queue, &frame.display_list.scaled(2.0), doc.engine_mut()); // when the page changed
 renderer.patch(&device, &queue, &list, &ranges, engine); // after Damage::Paint: only those commands' instances
-renderer.set_view(&queue, (width, height), (0.0, scroll_y)); // a resize or scroll: one small write
-renderer.render(&mut encoder, &target_view); // every frame you present
+renderer.set_view((width, height), (0.0, scroll_y)); // a resize or scroll: one small write
+renderer.render(&mut encoder, &target_view); // every frame you present; it records the uploads first
 ```
 
 A `<canvas>` is where your engine draws: a game view, a forward-rendered model, video. Sprig draws what's under

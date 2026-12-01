@@ -307,11 +307,8 @@ impl App {
         let scale = g.window.scale_factor() as f32;
         let h = g.config.height as f32 / scale;
         self.scroll = self.scroll.clamp(0.0, (self.page_height - h).max(0.0));
-        g.renderer.set_view(
-            &g.queue,
-            (g.config.width, g.config.height),
-            (0.0, (self.scroll * scale).round()),
-        );
+        g.renderer
+            .set_view((g.config.width, g.config.height), (0.0, (self.scroll * scale).round()));
     }
 
     fn draw(&mut self) {

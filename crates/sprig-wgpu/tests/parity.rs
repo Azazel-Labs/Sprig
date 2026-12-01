@@ -457,7 +457,7 @@ fn cpu_with_host(doc: &mut Document, scale: f32) -> Image {
 }
 
 /// The GPU renderer with the test host, which copies its pattern into each canvas's scissor.
-fn gpu_with_host(gpu: &Gpu, size: (u32, u32), canvases: &mut usize) -> Image {
+fn gpu_with_host(gpu: &mut Gpu, size: (u32, u32), canvases: &mut usize) -> Image {
     let device = &gpu.device;
     gpu.renderer.capture_with(device, &gpu.queue, size, |draw, encoder| {
         *canvases += 1;
@@ -522,7 +522,7 @@ fn host_canvases_match_the_cpu_reference() {
     gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
     let size = |list: &sprig_paint::DisplayList| (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
     let mut canvases = 0;
-    let gpu_image = gpu_with_host(&gpu, size(&list), &mut canvases);
+    let gpu_image = gpu_with_host(&mut gpu, size(&list), &mut canvases);
     assert_eq!(canvases, 4, "every canvas is drawn once");
     check("canvases", &cpu_with_host(&mut doc, scale), &gpu_image, scale);
 
@@ -544,7 +544,7 @@ fn host_canvases_match_the_cpu_reference() {
         gpu.renderer
             .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut())
     );
-    let gpu_image = gpu_with_host(&gpu, size(&list), &mut canvases);
+    let gpu_image = gpu_with_host(&mut gpu, size(&list), &mut canvases);
     check("canvases-moved", &cpu_with_host(&mut doc, scale), &gpu_image, scale);
 }
 
