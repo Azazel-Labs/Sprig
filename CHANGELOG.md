@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.5 — Text that moves nothing keeps the layout
+
+- When a text changes, its leaf answers again everything layout asked it since it was last measured. If the
+  answers are the same (or, in a grid of equal `fr` columns, its width still fits its column), no box moves: the
+  boxes holding it keep their layout, and only the text is laid out again, in place, in the last frame's layout.
+  A grid of live numbers updates with no layout pass at all.
+- The text cache looks a paragraph up with one hash, drops a text's old content as soon as it changes, and keeps
+  buffers that a frame still holds for later instead of dropping them. Font choices are remembered per family list.
+- Taffy's `content_size` feature, which Sprig never read, is off.
+- Live numbers in the bench take about a third less time.
+
 ## 0.12.4 — Numbers shaped without the shaper
 
 - Glyphux 0.5.2: printable ASCII that a font only kerns (in Inter, letters but i and j, digits and most
