@@ -224,7 +224,7 @@ fn patched_frames_match_the_cpu_reference() {
     let (icon, icon_path) = (doc.element_by_id("i").unwrap(), doc.element_by_id("ip").unwrap());
     let tilt = doc.element_by_id("t").unwrap();
     type Step = (&'static str, Box<dyn Fn(&mut Document)>);
-    let steps: [Step; 11] = [
+    let steps: [Step; 13] = [
         // A transform that changes moves everything in it by rewriting one record.
         ("tilt-hover", Box::new(move |d| d.set_hovered(None, Some(tilt)))),
         ("tilt-leave", Box::new(move |d| d.set_hovered(Some(tilt), None))),
@@ -237,7 +237,10 @@ fn patched_frames_match_the_cpu_reference() {
         ("svg-leave", Box::new(move |d| d.set_hovered(Some(icon), None))),
         ("hover-a", Box::new(move |d| d.set_hovered(None, Some(a)))),
         ("hover-b", Box::new(move |d| d.set_hovered(Some(a), Some(b)))),
+        // Text that only changes color keeps its glyphs' instances and takes the new color, there and back.
         ("dark", Box::new(move |d| _ = d.set_class(a, "dark", true))),
+        ("light", Box::new(move |d| _ = d.set_class(a, "dark", false))),
+        ("dark-again", Box::new(move |d| _ = d.set_class(a, "dark", true))),
         ("leave", Box::new(move |d| d.set_hovered(Some(b), None))),
         // Geometry: the last card grows, and its text moves. (Moving what's in a layer, like the faded card,
         // can leave the layer's texture: that's a full upload.)

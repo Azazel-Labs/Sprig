@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.3 — Text recolored in place
+
+- When a patch changes only a glyph run's color (a theme toggled, a hovered link), the GPU renderer rewrites the
+  color of the run's instances instead of building them again: no glyph is snapped or looked up in the atlas.
+  Restyling the bench's dashboard takes about a fifth less time.
+- The Profile workflow lists the hottest source lines with full paths, inlined code at the line it came from.
+
 ## 0.12.2 — Shared styles
 
 - An element that matches the same rules as one styled before it, under the same parent style, with no `style`

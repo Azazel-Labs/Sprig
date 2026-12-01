@@ -20,7 +20,8 @@
 //! The target must be a non-sRGB format (`Rgba8Unorm`, `Bgra8Unorm`): Sprig blends in sRGB, as browsers do, and
 //! an sRGB target would convert its colors.
 
-use sprig_hash::FastMap;
+use sprig_hash::{FastHasher, FastMap};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use sprig_paint::cpu::{
@@ -157,6 +158,23 @@ struct CmdRecord {
     pass: u32,
     /// The transform it was drawn through. (A `PushTransform`'s own record is in `first`.)
     xform: u32,
+    /// A glyph run's [`glyph_key`]: one with the same key draws the same instances, but for their color.
+    key: u64,
+}
+
+/// What a glyph run's instances are made from, besides its color: its font, size, skew and glyphs.
+fn glyph_key(font: FontId, size: f32, skew: f32, glyphs: &[sprig_paint::GlyphPos]) -> u64 {
+    let mut h = FastHasher::default();
+    font.hash(&mut h);
+    h.write_u32(size.to_bits());
+    h.write_u32(skew.to_bits());
+    h.write_usize(glyphs.len());
+    for g in glyphs {
+        h.write_u32(g.glyph);
+        h.write_u32(g.x.to_bits());
+        h.write_u32(g.y.to_bits());
+    }
+    h.finish()
 }
 
 const EVERYWHERE: Bounds = [-1e9, -1e9, 1e9, 1e9];
@@ -1063,6 +1081,34 @@ impl Renderer {
                 }
                 _ => {}
             }
+            // A glyph run that only changed color (a theme, a hover) keeps its instances and takes the new color.
+            // Inside a mask clip that changed, it's culled against the clip's new bounds again.
+            let mut key = 0;
+            if let Cmd::Glyphs {
+                font,
+                size,
+                color,
+                skew,
+                glyphs,
+            } = cmd
+            {
+                key = glyph_key(*font, *size, *skew, glyphs);
+                if key == rec.key && closes.is_none() {
+                    let color = pack(*color);
+                    let range = rec.first as usize..(rec.first + rec.count) as usize;
+                    let mut recolored = false;
+                    for inst in &mut self.cpu_instances[range] {
+                        if inst.kind == GLYPH && inst.color != color {
+                            inst.color = color;
+                            recolored = true;
+                        }
+                    }
+                    if recolored {
+                        writes.push(rec.first..rec.first + rec.count);
+                    }
+                    continue;
+                }
+            }
             b.clip = rec.clip;
             b.xform = rec.xform;
             b.cmd(cmd, &mut self.atlas, queue, engine);
@@ -1089,6 +1135,7 @@ impl Renderer {
             if rec.count > 0 {
                 writes.push(rec.first..rec.first + rec.count);
             }
+            self.records[i].key = key;
         }
         self.cpu_clips = b.clips;
         self.cpu_stops = b.stops;
@@ -1646,12 +1693,23 @@ impl Build {
                 Cmd::PushTransform(_) => (b.xform, 0),
                 _ => (first, b.instances.len() as u32 - first),
             };
+            let key = match cmd {
+                Cmd::Glyphs {
+                    font,
+                    size,
+                    skew,
+                    glyphs,
+                    ..
+                } => glyph_key(*font, *size, *skew, glyphs),
+                _ => 0,
+            };
             b.records.push(CmdRecord {
                 first,
                 count,
                 clip,
                 pass,
                 xform,
+                key,
             });
         }
         while b.open.len() > 1 {
