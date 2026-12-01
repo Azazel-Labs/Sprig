@@ -552,9 +552,9 @@ dependencies = [
 
 [[package]]
 name = "glyphux"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bbb8165c26734f8c79873b2f5958762bba90156c21d20bc1e39971966abe7a5"
+checksum = "1441df57b268e3b180eb1af804b2e4d10037346387d48d55f241f4e65ecb51a4"
 dependencies = [
  "bytemuck",
  "ttf-parser",
@@ -562,13 +562,14 @@ dependencies = [
 
 [[package]]
 name = "glyphux-gpu"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4182bbe85a590e4b289b5292f5e0370f990df6b1ee291158d04c55ca99d508be"
+checksum = "1364cf2d9aba41e423d8345d0bd02f186cdd56719a89ec697e4deee679c7a242"
 dependencies = [
  "bytemuck",
  "glyphux",
  "harfrust",
+ "read-fonts",
  "unicode-bidi",
  "unicode-linebreak",
 ]
@@ -1706,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-cli"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "png",
  "sprig-host",
@@ -1716,18 +1717,18 @@ dependencies = [
 
 [[package]]
 name = "sprig-dom"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "sprig-hash",
 ]
 
 [[package]]
 name = "sprig-hash"
-version = "0.12.3"
+version = "0.12.4"
 
 [[package]]
 name = "sprig-host"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "sprig-ui",
  "sprig-wgpu",
@@ -1736,7 +1737,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-layout"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "sprig-dom",
  "sprig-style",
@@ -1746,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-paint"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1757,7 +1758,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-style"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1765,7 +1766,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-text"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "glyphux-gpu",
  "sprig-hash",
@@ -1773,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-ui"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "sprig-dom",
  "sprig-layout",
@@ -1784,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-wgpu"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "bytemuck",
  "png",

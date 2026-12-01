@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.4 — Numbers shaped without the shaper
+
+- Glyphux 0.5.2: printable ASCII that a font only kerns (in Inter, letters but i and j, digits and most
+  punctuation) is laid out from the character map, the advances and kerning pairs measured once, instead of going
+  through HarfRust each time it changes. A table of a thousand live numbers updates in about half the time.
+
 ## 0.12.3 — Text recolored in place
 
 - When a patch changes only a glyph run's color (a theme toggled, a hovered link), the GPU renderer rewrites the
