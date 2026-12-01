@@ -198,7 +198,21 @@ pub struct TextEngine {
     /// A paragraph to lay out into when only its size is kept, and text to set it from.
     scratch: Paragraph,
     words: String,
+    /// Recent [`TextEngine::choose`] calls and what they chose, the newest last: elements styled alike ask with
+    /// the same family list.
+    chosen: Vec<Chosen>,
 }
+
+/// A [`TextEngine::choose`] call and what it chose.
+struct Chosen {
+    families: Box<[Arc<str>]>,
+    weight: u16,
+    italic: bool,
+    choice: FontChoice,
+}
+
+/// How many [`TextEngine::choose`] calls are remembered.
+const CHOSEN_KEPT: usize = 8;
 
 /// How many distinct fonts a paragraph's font lists are kept on the stack for.
 const STACK_FONTS: usize = 8;
@@ -266,6 +280,7 @@ impl TextEngine {
             builtin: 0,
             shaped: FastMap::default(),
             spare: VecDeque::new(),
+            chosen: Vec::new(),
             ids: Vec::new(),
             spans: Vec::new(),
             laid: Paragraphs::default(),
@@ -300,6 +315,8 @@ impl TextEngine {
         let data = Arc::new(data);
         // Check it parses before keeping it.
         ShapingFont::new(u32::MAX, data.clone(), 0)?;
+        // A family may now have a better face.
+        self.chosen.clear();
         self.faces.push(Face {
             family: family.trim().to_ascii_lowercase(),
             data,
@@ -312,6 +329,31 @@ impl TextEngine {
     /// The font for the first family in `families` that's registered (generic names fall back to the built-in),
     /// at the nearest weight, italic if asked and available.
     pub fn choose(&mut self, families: &[Arc<str>], weight: u16, italic: bool) -> FontChoice {
+        let same = |k: &[Arc<str>]| {
+            k.len() == families.len() && k.iter().zip(families).all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+        };
+        if let Some(c) = self
+            .chosen
+            .iter()
+            .rev()
+            .find(|c| c.weight == weight && c.italic == italic && same(&c.families))
+        {
+            return c.choice;
+        }
+        let choice = self.choose_uncached(families, weight, italic);
+        if self.chosen.len() == CHOSEN_KEPT {
+            self.chosen.remove(0);
+        }
+        self.chosen.push(Chosen {
+            families: families.into(),
+            weight,
+            italic,
+            choice,
+        });
+        choice
+    }
+
+    fn choose_uncached(&mut self, families: &[Arc<str>], weight: u16, italic: bool) -> FontChoice {
         let face = families
             .iter()
             .find_map(|f| self.best_face(f.trim(), weight, italic))
@@ -428,12 +470,13 @@ impl TextEngine {
     /// The paragraph's start-aligned layout at the width `params` asks for, from the cache, made if need be;
     /// `None` for paragraphs with right-to-left lines.
     fn cached(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> Option<&Arc<Paragraph>> {
-        let entry = self.shaped_entry(text, runs, params.line_height);
+        let key = self.shaped_entry(text, runs, params.line_height);
+        let entry = &self.shaped[&key];
         let content_width = entry.unwrapped.as_ref()?.content_width;
         let width = match params.width {
             Some(w) if params.wrap && w + fit_slack(w) < content_width => w,
             // It fits unbroken.
-            _ => return self.shaped_entry(text, runs, params.line_height).unwrapped.as_ref(),
+            _ => return self.shaped[&key].unwrapped.as_ref(),
         };
         let bits = width.to_bits();
         if !entry.wrapped.iter().any(|(b, _)| *b == bits) {
@@ -444,55 +487,76 @@ impl TextEngine {
                 line_height: params.line_height,
             };
             // The oldest layout makes way, its buffers filled again when nothing else holds it.
-            let entry = self.shaped_entry(text, runs, params.line_height);
+            let entry = self.entry(key);
             let mut p = match (entry.wrapped.len() >= WRAPPED_KEPT).then(|| entry.wrapped.remove(0).1) {
                 Some(p) if Arc::strong_count(&p) == 1 && Arc::weak_count(&p) == 0 => p,
                 _ => Arc::default(),
             };
             self.layout_uncached_into(text, runs, &start, Arc::get_mut(&mut p).expect("not shared"));
-            let entry = self.shaped_entry(text, runs, params.line_height);
-            entry.wrapped.push((bits, p));
+            self.entry(key).wrapped.push((bits, p));
         }
-        let entry = self.shaped_entry(text, runs, params.line_height);
-        entry.wrapped.iter().find(|(b, _)| *b == bits).map(|(_, p)| p)
+        self.shaped[&key]
+            .wrapped
+            .iter()
+            .find(|(b, _)| *b == bits)
+            .map(|(_, p)| p)
     }
 
-    /// The cache entry for a paragraph, with its unwrapped layout, made if it's new.
-    fn shaped_entry(&mut self, text: &str, runs: &[TextRun], line_height: Option<f32>) -> &mut Shaped {
+    /// Drops a paragraph from the cache: it's laid out no more. (The next [`TextEngine::trim`] would, but a host
+    /// that lays out only what changed may not call it.)
+    pub fn forget(&mut self, text: &str, runs: &[TextRun], line_height: Option<f32>) {
         let bits = line_height.map(f32::to_bits);
         let key = shaped_key(text, runs, bits);
-        let fresh = !self.shaped.get(&key).is_some_and(|s| s.is(text, runs, bits));
-        if fresh {
-            let params = ParagraphParams {
-                width: None,
-                wrap: false,
-                align: TextAlign::Start,
-                line_height,
-            };
-            let mut s = self.spare.pop_front().unwrap_or_default();
-            let mut p = match s.unwrapped.take() {
-                Some(p) if Arc::strong_count(&p) == 1 && Arc::weak_count(&p) == 0 => p,
-                _ => Arc::default(),
-            };
-            let rtl = self.layout_uncached_into(text, runs, &params, Arc::get_mut(&mut p).expect("not shared"));
-            s.text.clear();
-            s.text.push_str(text);
-            s.runs.clear();
-            s.runs.extend_from_slice(runs);
-            s.line_height = bits;
-            s.unwrapped = (!rtl).then_some(p);
-            s.min_content = None;
-            s.wrapped.clear();
-            s.used = true;
-            if let Some(old) = self.shaped.insert(key, s)
-                && self.spare.len() < SPARE_KEPT
-            {
-                self.spare.push_back(old);
-            }
+        if self.shaped.get(&key).is_some_and(|s| s.is(text, runs, bits))
+            && let Some(s) = self.shaped.remove(&key)
+            && self.spare.len() < SPARE_KEPT
+        {
+            self.spare.push_back(s);
         }
-        let entry = self.shaped.get_mut(&key).expect("just made");
-        entry.used = true;
-        entry
+    }
+
+    /// The cache entry [`TextEngine::shaped_entry`] made or found.
+    fn entry(&mut self, key: u64) -> &mut Shaped {
+        self.shaped.get_mut(&key).expect("shaped")
+    }
+
+    /// The key of the cache entry for a paragraph, with its unwrapped layout, made if it's new.
+    fn shaped_entry(&mut self, text: &str, runs: &[TextRun], line_height: Option<f32>) -> u64 {
+        let bits = line_height.map(f32::to_bits);
+        let key = shaped_key(text, runs, bits);
+        if let Some(s) = self.shaped.get_mut(&key)
+            && s.is(text, runs, bits)
+        {
+            s.used = true;
+            return key;
+        }
+        let params = ParagraphParams {
+            width: None,
+            wrap: false,
+            align: TextAlign::Start,
+            line_height,
+        };
+        let mut s = self.spare.pop_front().unwrap_or_default();
+        let mut p = match s.unwrapped.take() {
+            Some(p) if Arc::strong_count(&p) == 1 && Arc::weak_count(&p) == 0 => p,
+            _ => Arc::default(),
+        };
+        let rtl = self.layout_uncached_into(text, runs, &params, Arc::get_mut(&mut p).expect("not shared"));
+        s.text.clear();
+        s.text.push_str(text);
+        s.runs.clear();
+        s.runs.extend_from_slice(runs);
+        s.line_height = bits;
+        s.unwrapped = (!rtl).then_some(p);
+        s.min_content = None;
+        s.wrapped.clear();
+        s.used = true;
+        if let Some(old) = self.shaped.insert(key, s)
+            && self.spare.len() < SPARE_KEPT
+        {
+            self.spare.push_back(old);
+        }
+        key
     }
 
     /// Forgets the paragraphs not laid out (or measured) since the last call. A host that lays out every
@@ -620,7 +684,8 @@ impl TextEngine {
         if runs.is_empty() {
             return 0.0;
         }
-        let entry = self.shaped_entry(text, runs, line_height);
+        let key = self.shaped_entry(text, runs, line_height);
+        let entry = self.entry(key);
         if let Some(w) = entry.min_content {
             return w;
         }
@@ -647,7 +712,7 @@ impl TextEngine {
         self.layout_uncached_into(&words, runs, &params, &mut p);
         let w = p.content_width;
         (self.scratch, self.words) = (p, words);
-        self.shaped_entry(text, runs, line_height).min_content = Some(w);
+        self.entry(key).min_content = Some(w);
         w
     }
 

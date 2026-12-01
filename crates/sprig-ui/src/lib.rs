@@ -462,17 +462,22 @@ impl Document {
         let mut patchable = true;
         if relayout {
             frame.viewport = viewport;
-            let layout = self.layouter.layout(
+            // Texts that move nothing are laid out again in place; anything else makes a new layout, compared
+            // with the old for what moved.
+            if let Some(layout) = self.layouter.update(
                 &self.tree,
                 &self.atoms,
                 &frame.styles,
                 &mut self.engine,
                 viewport,
-                Some(moved),
-            );
-            let old = std::mem::replace(&mut frame.layout, layout);
-            patchable = layout_moves(&old, &frame.layout, nodes, texts);
-            self.layouter.recycle(old);
+                moved,
+                &mut frame.layout,
+                texts,
+            ) {
+                let old = std::mem::replace(&mut frame.layout, layout);
+                patchable = layout_moves(&old, &frame.layout, nodes, texts);
+                self.layouter.recycle(old);
+            }
         } else if !restyled {
             return Damage::None;
         }
@@ -1714,6 +1719,47 @@ mod tests {
         step(&mut doc, |d| _ = d.set_attr(b, "dominant-baseline", Some("central")));
         step(&mut doc, |d| _ = d.set_text(word, "   "));
         step(&mut doc, |d| _ = d.set_attr(s, "style", Some("display: none")));
+    }
+
+    #[test]
+    fn live_numbers_match_a_fresh_frame() {
+        let mut html = String::from(
+            r#"<html><head><style>
+            .grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px 8px; padding: 8px }
+            .n { text-align: right }
+            </style></head><body><div class="grid">"#,
+        );
+        for i in 0..20 {
+            html += &format!(r#"<span class="n">{i}.00</span>"#);
+        }
+        html += "</div></body></html>";
+        let mut doc = Document::from_html("numbers.html", &html);
+        doc.update(viewport());
+        let span = doc.atoms.get("span").unwrap();
+        let texts: Vec<NodeId> = doc
+            .tree()
+            .descendants(doc.tree().root())
+            .filter(|&n| doc.tree().element(n).is_some_and(|e| e.tag == span))
+            .map(|n| doc.tree().children(n).next().unwrap())
+            .collect();
+        // Every number changes every frame; they move nothing, but for the wide one, which widens its column.
+        for frame in 1..6 {
+            let d = step(&mut doc, |d| {
+                for (k, &t) in texts.iter().enumerate() {
+                    let v = ((k * 7919 + frame * 104_729) % 100_000) as f64 / 100.0;
+                    let text = if frame == 3 && k == 7 {
+                        "a wide 123456789012345678901234567890".to_string()
+                    } else {
+                        format!("{v:.2}")
+                    };
+                    d.set_text(t, &text);
+                }
+            });
+            assert!(
+                matches!(d, Damage::Paint(_)) || frame == 3 || frame == 4,
+                "frame {frame}: {d:?}"
+            );
+        }
     }
 
     #[test]
