@@ -1,6 +1,6 @@
 //! Interned names: tags, classes, ids and attribute names compare as integers.
 
-use std::collections::HashMap;
+use sprig_hash::FastMap;
 
 /// An interned string; compare atoms from the same [`Atoms`] only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -9,7 +9,7 @@ pub struct Atom(u32);
 /// The intern table a document's tree and style sheets share.
 #[derive(Clone, Debug, Default)]
 pub struct Atoms {
-    map: HashMap<Box<str>, Atom>,
+    map: FastMap<Box<str>, Atom>,
     names: Vec<Box<str>>,
 }
 

@@ -1,6 +1,6 @@
 //! The cascade: which declarations apply to each element, in which order, and the computed styles they make.
 
-use std::collections::{HashMap, HashSet};
+use sprig_hash::{FastMap, FastSet};
 use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
@@ -25,15 +25,15 @@ struct Entry {
 /// rules that could match it.
 #[derive(Clone, Debug, Default)]
 pub struct RuleIndex {
-    by_id: HashMap<Atom, Vec<Entry>>,
-    by_class: HashMap<Atom, Vec<Entry>>,
-    by_tag: HashMap<Atom, Vec<Entry>>,
+    by_id: FastMap<Atom, Vec<Entry>>,
+    by_class: FastMap<Atom, Vec<Entry>>,
+    by_tag: FastMap<Atom, Vec<Entry>>,
     universal: Vec<Entry>,
     /// What selectors test in compounds other than their subject (`.dark p` tests `dark` there): a change to
     /// one of these on an element can change its descendants' styles.
-    ancestor_classes: HashSet<Atom>,
-    ancestor_ids: HashSet<Atom>,
-    ancestor_attrs: HashSet<Atom>,
+    ancestor_classes: FastSet<Atom>,
+    ancestor_ids: FastSet<Atom>,
+    ancestor_attrs: FastSet<Atom>,
     ancestor_states: bool,
 }
 
@@ -114,7 +114,7 @@ pub struct Styles {
     /// so a resize must restyle.
     pub viewport_dependent: bool,
     /// Diagnostics already reported, so restyling doesn't report them again.
-    seen: HashSet<(SourceId, u32, &'static str)>,
+    seen: FastSet<(SourceId, u32, &'static str)>,
     /// Styles of elements that went away, to hold changed styles instead of allocating.
     spare: Vec<Arc<ComputedStyle>>,
     /// What a restyle keeps for the next.
@@ -133,10 +133,10 @@ struct Scratch {
     svg_tags: Vec<Atom>,
     presentation: Vec<(Atom, &'static str)>,
     /// See [`Work`].
-    vars: HashMap<VarKey, Resolved>,
+    vars: FastMap<VarKey, Resolved>,
     /// Every set of custom properties an element has had, so an element that's back to a set it had (a theme
     /// toggled back) shares it, and its `var()`s are already resolved for it.
-    customs: HashSet<CustomProperties>,
+    customs: FastSet<CustomProperties>,
     custom: Vec<(Arc<str>, Arc<str>)>,
     document: Option<Arc<ComputedStyle>>,
 }
@@ -243,7 +243,7 @@ pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
         by_slot: vec![None; input.tree.capacity()],
         root_font_size: 16.0,
         viewport_dependent: false,
-        seen: HashSet::new(),
+        seen: FastSet::default(),
         spare: Vec::new(),
         scratch: Scratch::default(),
     };
@@ -592,7 +592,7 @@ impl<'a> Cascader<'a> {
 
 struct Ctx<'a> {
     diags: &'a mut Vec<Diagnostic>,
-    seen: &'a mut HashSet<(SourceId, u32, &'static str)>,
+    seen: &'a mut FastSet<(SourceId, u32, &'static str)>,
     viewport_dependent: bool,
 }
 
@@ -622,11 +622,11 @@ struct Resolved {
 struct Work<'a, 'c> {
     /// `var()` declarations resolved so far, by the declaration's and the custom properties' addresses:
     /// elements that inherit the same custom properties share the work of substituting and parsing.
-    vars: &'a mut HashMap<VarKey, Resolved>,
+    vars: &'a mut FastMap<VarKey, Resolved>,
     /// The element's declarations with `var()`s substituted, in cascade order.
     resolved: &'a mut Vec<Decl>,
     /// See [`Scratch`].
-    customs: &'a mut HashSet<CustomProperties>,
+    customs: &'a mut FastSet<CustomProperties>,
     /// The element's custom properties, as they're cascaded.
     custom: &'a mut Vec<(Arc<str>, Arc<str>)>,
     ctx: &'a mut Ctx<'c>,

@@ -8,8 +8,10 @@
 //! again at any width it fits in, aligned any way, reuses it without shaping. Only text that changed, or that
 //! actually wraps, is shaped again. [`TextEngine::trim`] forgets paragraphs that are no longer laid out.
 
-use std::collections::{HashMap, VecDeque};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
+
+use sprig_hash::{FastHasher, FastMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -180,12 +182,12 @@ pub type Outline = Arc<[Vec<OutlineSegment>]>;
 pub struct TextEngine {
     faces: Vec<Face>,
     fonts: Vec<ShapingFont>,
-    instances: HashMap<(usize, u16), FontId>,
+    instances: FastMap<(usize, u16), FontId>,
     shaper: Shaper,
-    outlines: HashMap<(FontId, u32), Outline>,
+    outlines: FastMap<(FontId, u32), Outline>,
     builtin: usize,
     /// Shaped paragraphs, by a hash of their text, runs and line height.
-    shaped: HashMap<u64, Shaped>,
+    shaped: FastMap<u64, Shaped>,
     /// Entries [`TextEngine::trim`] dropped, oldest first, kept to fill again: their buffers, and their
     /// paragraphs once nothing else holds them (by the next pass, when the last layout is gone).
     spare: VecDeque<Shaped>,
@@ -224,7 +226,7 @@ impl Shaped {
 }
 
 fn shaped_key(text: &str, runs: &[TextRun], line_height: Option<u32>) -> u64 {
-    let mut h = DefaultHasher::new();
+    let mut h = FastHasher::default();
     text.hash(&mut h);
     line_height.hash(&mut h);
     for r in runs {
@@ -258,11 +260,11 @@ impl TextEngine {
         let mut e = TextEngine {
             faces: Vec::new(),
             fonts: Vec::new(),
-            instances: HashMap::new(),
+            instances: FastMap::default(),
             shaper: Shaper::new(),
-            outlines: HashMap::new(),
+            outlines: FastMap::default(),
             builtin: 0,
-            shaped: HashMap::new(),
+            shaped: FastMap::default(),
             spare: VecDeque::new(),
             ids: Vec::new(),
             spans: Vec::new(),

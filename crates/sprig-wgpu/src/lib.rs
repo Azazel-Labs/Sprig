@@ -20,7 +20,7 @@
 //! The target must be a non-sRGB format (`Rgba8Unorm`, `Bgra8Unorm`): Sprig blends in sRGB, as browsers do, and
 //! an sRGB target would convert its colors.
 
-use std::collections::HashMap;
+use sprig_hash::FastMap;
 use std::ops::Range;
 
 use sprig_paint::cpu::{
@@ -289,9 +289,9 @@ struct Atlas {
     view: wgpu::TextureView,
     /// Its side, in texels.
     size: u32,
-    slots: HashMap<(FontId, u32, u32, u8, u32), Option<AtlasSlot>>,
+    slots: FastMap<(FontId, u32, u32, u8, u32), Option<AtlasSlot>>,
     /// Vector paths' masks, by [`vector::mask_key`].
-    paths: HashMap<MaskKey, Option<AtlasSlot>>,
+    paths: FastMap<MaskKey, Option<AtlasSlot>>,
     /// The shelf being filled: its top, height, and the next free x.
     shelf_y: u32,
     shelf_h: u32,
@@ -323,8 +323,8 @@ impl Atlas {
             texture,
             view,
             size,
-            slots: HashMap::new(),
-            paths: HashMap::new(),
+            slots: FastMap::default(),
+            paths: FastMap::default(),
             shelf_y: 0,
             shelf_h: 0,
             next_x: 0,

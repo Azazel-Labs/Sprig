@@ -17,6 +17,8 @@ pub mod vector;
 pub use sprig_dom::NodeId;
 
 use std::collections::HashMap;
+
+use sprig_hash::FastMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -532,7 +534,7 @@ struct Builder<'a> {
     /// Working memory for laying out svg text.
     svg_text: svg::TextScratch,
     /// Svg elements' parsed attributes.
-    svg: HashMap<NodeId, svg::Parsed>,
+    svg: FastMap<NodeId, svg::Parsed>,
     /// Which build this is, for dropping what a rebuild didn't use from `svg`.
     svg_gen: u32,
     styles: &'a Styles,
@@ -599,7 +601,7 @@ pub struct PaintIndex {
     /// The glyph runs a patch draws, kept for the next.
     runs: PatchRuns,
     /// Svg elements' parsed attributes, and the build that last used them.
-    svg: HashMap<NodeId, svg::Parsed>,
+    svg: FastMap<NodeId, svg::Parsed>,
     svg_gen: u32,
     /// Working memory for drawing animations, kept between builds.
     lottie: lottie::Scratch,

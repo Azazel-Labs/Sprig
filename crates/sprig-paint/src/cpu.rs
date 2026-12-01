@@ -5,7 +5,7 @@
 //! Evan Wallace's closed-form gaussian for rounded boxes. Glyph outlines are filled with a signed-area
 //! accumulation rasterizer and cached per glyph, size and quarter-pixel offset.
 
-use std::collections::HashMap;
+use sprig_hash::FastMap;
 
 use sprig_style::values::Color;
 use sprig_text::{FontId, OutlineSegment, TextEngine};
@@ -70,8 +70,8 @@ pub fn render_with(
         }],
         clips: Vec::new(),
         xfs: vec![Xf::IDENTITY],
-        glyphs: HashMap::new(),
-        paths: HashMap::new(),
+        glyphs: FastMap::default(),
+        paths: FastMap::default(),
     };
     for cmd in &list.cmds {
         match cmd {
@@ -244,8 +244,8 @@ struct Raster {
     clips: Vec<Clip>,
     /// The transforms open, outermost first; the page's identity is always at the bottom.
     xfs: Vec<Xf>,
-    glyphs: HashMap<(FontId, u32, u32, u8, u32), GlyphMask>,
-    paths: HashMap<vector::MaskKey, GlyphMask>,
+    glyphs: FastMap<(FontId, u32, u32, u8, u32), GlyphMask>,
+    paths: FastMap<vector::MaskKey, GlyphMask>,
 }
 
 /// An integer pixel region: x0..x1, y0..y1.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.1 — Fast hashing
+
+- Sprig's own maps (atoms, the cascade's rule indices and `var()`s, the text cache, glyph and mask atlases) hash
+  with a multiply-and-add hasher from the new `sprig-hash` crate instead of the standard library's, which is
+  several times the cost per key and guards against inputs chosen to collide that Sprig's keys never are.
+
 ## 0.12.0 — Uploads in memory kept
 
 - `prepare`, `patch` and `set_view` stage what they write in memory the renderer keeps from frame to frame, and
