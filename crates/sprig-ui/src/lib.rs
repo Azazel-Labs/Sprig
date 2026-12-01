@@ -573,15 +573,20 @@ impl Document {
     /// Moves the hover from one element to another (either can be `None`): the element and its ancestors are
     /// hovered, and what's no longer under the pointer isn't.
     pub fn set_hovered(&mut self, from: Option<NodeId>, to: Option<NodeId>) {
-        let chain = |n: Option<NodeId>| -> Vec<NodeId> {
-            n.map(|n| std::iter::once(n).chain(self.tree.ancestors(n)).collect())
-                .unwrap_or_default()
+        // The chains are walked, not collected: they're only as long as the tree is deep.
+        let on_chain = |tree: &Tree, top: Option<NodeId>, n: NodeId| {
+            top.is_some_and(|t| t == n || tree.get(t).is_some() && tree.ancestors(t).any(|a| a == n))
         };
-        let (old, new) = (chain(from), chain(to));
-        for &n in old.iter().filter(|n| !new.contains(n)) {
-            self.set_state(n, ElementState::HOVER, false);
+        let mut next = from;
+        while let Some(n) = next {
+            next = self.tree.get(n).and_then(|x| x.parent());
+            if !on_chain(&self.tree, to, n) {
+                self.set_state(n, ElementState::HOVER, false);
+            }
         }
-        for &n in &new {
+        let mut next = to;
+        while let Some(n) = next {
+            next = self.tree.get(n).and_then(|x| x.parent());
             self.set_state(n, ElementState::HOVER, true);
         }
     }

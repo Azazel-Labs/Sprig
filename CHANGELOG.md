@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.3 — Hover without allocating
+
+- `set_hovered` walks the old and new hover chains instead of collecting them, and a layout update keeps its
+  list of changed text, so moving the hover over a page of buttons allocates about a fifth of what it did.
+
 ## 0.10.2 — Restyles that keep their work
 
 - A restyle keeps its lists and its resolved `var()`s for the next, and an element whose custom properties are

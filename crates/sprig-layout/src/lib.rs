@@ -407,6 +407,8 @@ struct Built {
     viewport: Viewport,
     root_font_size: f32,
     plain_flex: bool,
+    /// The leaves an update takes in, kept for the next.
+    dirty: Vec<u32>,
 }
 
 /// Lays out a styled document from scratch.
@@ -495,6 +497,7 @@ impl Built {
             viewport,
             root_font_size: styles.root_font_size,
             plain_flex,
+            dirty: Vec::new(),
         };
         let mut b = Builder {
             tree,
@@ -537,7 +540,8 @@ impl Built {
             self.taffy.set_style(self.doc, doc_style(viewport)).expect("taffy node");
             self.viewport = viewport;
         }
-        let mut dirty: Vec<u32> = Vec::new();
+        let mut dirty = std::mem::take(&mut self.dirty);
+        dirty.clear();
         for &n in changed {
             let Some(info) = self.info.get(n.index()) else {
                 return false;
@@ -582,7 +586,7 @@ impl Built {
             kids: Vec::new(),
             scratch: InlineBuilder::default(),
         };
-        for l in dirty {
+        for &l in &dirty {
             let leaf = &b.built.leaves[l as usize];
             let (owner, node) = (leaf.owner, leaf.node);
             let content = b.leaf_content(owner, leaf.run);
@@ -595,6 +599,7 @@ impl Built {
             }
             b.built.taffy.mark_dirty(node).expect("taffy node");
         }
+        self.dirty = dirty;
         true
     }
 
