@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.2 — Shared styles
+
+- An element that matches the same rules as one styled before it, under the same parent style, with no `style`
+  attribute or presentation attributes, takes that element's computed style instead of cascading its own: siblings
+  and cousins in lists, grids and tables share one style. Restyling a page (a theme toggled) takes about half the
+  time it did, and a first frame less.
+
 ## 0.12.1 — Fast hashing
 
 - Sprig's own maps (atoms, the cascade's rule indices and `var()`s, the text cache, glyph and mask atlases) hash

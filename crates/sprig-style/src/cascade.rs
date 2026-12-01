@@ -1,6 +1,7 @@
 //! The cascade: which declarations apply to each element, in which order, and the computed styles they make.
 
-use sprig_hash::{FastMap, FastSet};
+use sprig_hash::{FastHasher, FastMap, FastSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
@@ -139,6 +140,34 @@ struct Scratch {
     customs: FastSet<CustomProperties>,
     custom: Vec<(Arc<str>, Arc<str>)>,
     document: Option<Arc<ComputedStyle>>,
+    /// Styles made in this run, to share with the elements that would make the same one.
+    shared: Vec<Shared>,
+    /// Makes every style anew, for the tests to compare sharing with.
+    no_share: bool,
+}
+
+/// A style an element made from its parent's and the rules it matched: another element with the same parent
+/// style matching the same rules makes the same style, so it takes this one instead. The parent's style is held,
+/// so its address, in the key, can't be another's while this lasts.
+#[derive(Clone, Debug, Default)]
+struct Shared {
+    hash: u64,
+    parent: Option<Arc<ComputedStyle>>,
+    root_font_size: u32,
+    matched: Vec<(u32, u32)>,
+    style: Option<Arc<ComputedStyle>>,
+    viewport_dependent: bool,
+}
+
+/// How many styles a run keeps to share, by the hash of what made them.
+const SHARED_SLOTS: usize = 64;
+
+/// What [`Cascader::style_of`] made: a new style, or one an element made before to share.
+// A new style moves into its element's `Arc` once; boxing it would allocate.
+#[allow(clippy::large_enum_variant)]
+enum Styled {
+    Fresh(ComputedStyle, Option<usize>),
+    Shared(Arc<ComputedStyle>),
 }
 
 /// How many resolved `var()`s, or sets of custom properties, [`Scratch`] keeps before starting over.
@@ -239,6 +268,10 @@ pub struct RestyleRoot {
 /// Computes every element's style. Diagnostics found only now (values that are invalid once `var()` is substituted,
 /// `style` attributes) are appended to `diags`, once each.
 pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
+    compute_with(input, diags, Scratch::default())
+}
+
+fn compute_with(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>, scratch: Scratch) -> Styles {
     let mut styles = Styles {
         by_slot: vec![None; input.tree.capacity()],
         root_font_size: 16.0,
@@ -248,7 +281,7 @@ pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
         scratch: Scratch::default(),
     };
     let root = input.tree.root();
-    let mut c = Cascader::new(input, Scratch::default());
+    let mut c = Cascader::new(input, scratch);
     let start: Vec<(NodeId, bool)> = c.tree.children(root).map(|n| (n, true)).collect();
     c.run(&mut styles, &start, diags, None);
     styles.scratch = c.scratch;
@@ -429,19 +462,44 @@ impl<'a> Cascader<'a> {
                 .and_then(|p| styles.get_arc(p).cloned())
                 .unwrap_or_else(|| self.document.clone());
             let is_root = n.parent() == Some(self.tree.root());
-            let style = self.style_of(node, &parent_style, styles, diags);
+            let styled = self.style_of(node, &parent_style, styles, diags);
+            let style = match &styled {
+                Styled::Fresh(s, _) => s,
+                Styled::Shared(a) => &**a,
+            };
             if is_root {
                 styles.root_font_size = style.font_size;
             }
             let hidden = style.display == Display::None;
             let old = styles.take(node);
-            let same = old.as_deref() == Some(&style);
+            let same = old
+                .as_ref()
+                .is_some_and(|o| matches!(&styled, Styled::Shared(a) if Arc::ptr_eq(o, a)) || **o == *style);
             // Children inherit from this element, so they're restyled when it changed; a subtree that was hidden
             // has no styles yet and is styled whole.
             let was_hidden = old.as_ref().is_none_or(|o| o.display == Display::None);
-            let layout = !same && old.as_deref().is_none_or(|o| affects_layout(o, &style));
-            let new = if same { old } else { Some(styles.replace(old, style)) };
-            styles.set(node, new);
+            let layout = !same && old.as_deref().is_none_or(|o| affects_layout(o, style));
+            let new = match styled {
+                // A shared style takes the place of an equal one, so the elements share it from now on.
+                Styled::Shared(a) => {
+                    if let Some(o) = old {
+                        styles.release(o);
+                    }
+                    a
+                }
+                Styled::Fresh(style, slot) => {
+                    let a = if same {
+                        old.expect("same as the old style")
+                    } else {
+                        styles.replace(old, style)
+                    };
+                    if let Some(slot) = slot {
+                        self.scratch.shared[slot].style = Some(a.clone());
+                    }
+                    a
+                }
+            };
+            styles.set(node, Some(new));
             if let Some(changes) = changes.as_deref_mut() {
                 if !same {
                     changes.push(StyleChange { node, layout });
@@ -470,16 +528,23 @@ impl<'a> Cascader<'a> {
             }
         }
         self.scratch.stack = stack;
+        // Let go of the styles, so the next restyle can fill the ones nothing shares in place.
+        for e in &mut self.scratch.shared {
+            e.parent = None;
+            e.style = None;
+        }
     }
 
-    /// The computed style of one element, given its parent's.
+    /// The computed style of one element, given its parent's: one made before when it can share it, else a new
+    /// one, with the slot to share it in.
     fn style_of(
         &mut self,
         node: NodeId,
-        parent_style: &ComputedStyle,
+        parent: &Arc<ComputedStyle>,
         styles: &mut Styles,
         diags: &mut Vec<Diagnostic>,
-    ) -> ComputedStyle {
+    ) -> Styled {
+        let parent_style = &**parent;
         let (tree, sheets, index) = (self.tree, self.sheets, self.index);
         let element = tree.element(node).expect("an element");
         let s = &mut self.scratch;
@@ -517,6 +582,41 @@ impl<'a> Cascader<'a> {
                 s.matched.push((e.sheet, e.rule));
             }
         }
+        // What else the style comes from: inline declarations, and an svg element's presentation attributes.
+        let svg = !s.svg_tags.is_empty() && s.svg_tags.contains(&element.tag);
+        let slot = if svg || s.no_share || element.attr(self.style_attr).is_some() {
+            None
+        } else {
+            let mut h = FastHasher::default();
+            s.matched.hash(&mut h);
+            (Arc::as_ptr(parent) as usize).hash(&mut h);
+            styles.root_font_size.to_bits().hash(&mut h);
+            let hash = h.finish();
+            if s.shared.is_empty() {
+                s.shared.resize(SHARED_SLOTS, Shared::default());
+            }
+            let slot = (hash as usize) % SHARED_SLOTS;
+            let e = &mut s.shared[slot];
+            if let Some(style) = &e.style
+                && e.hash == hash
+                && e.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, parent))
+                && e.root_font_size == styles.root_font_size.to_bits()
+                && e.matched == s.matched
+            {
+                if e.viewport_dependent {
+                    styles.viewport_dependent = true;
+                }
+                return Styled::Shared(style.clone());
+            }
+            // This element's style takes the slot, once it's made.
+            e.hash = hash;
+            e.parent = Some(parent.clone());
+            e.root_font_size = styles.root_font_size.to_bits();
+            e.matched.clear();
+            e.matched.extend_from_slice(&s.matched);
+            e.style = None;
+            Some(slot)
+        };
         let mut ctx = Ctx {
             diags,
             seen: &mut styles.seen,
@@ -534,7 +634,6 @@ impl<'a> Cascader<'a> {
         };
         let Scratch {
             matched,
-            svg_tags,
             presentation,
             vars,
             resolved,
@@ -557,7 +656,7 @@ impl<'a> Cascader<'a> {
         };
         let mut style = ComputedStyle::inherit(parent_style);
         // An svg element's presentation attributes come before every author rule, as if they were the first.
-        if !svg_tags.is_empty() && svg_tags.contains(&element.tag) {
+        if svg {
             for a in &element.attrs {
                 if let Some(&(_, name)) = presentation.iter().find(|(n, _)| *n == a.name)
                     && let Ok(decls) = props::parse_presentation(name, &tokenize(&a.value))
@@ -586,7 +685,10 @@ impl<'a> Cascader<'a> {
         if ctx.viewport_dependent {
             styles.viewport_dependent = true;
         }
-        style
+        if let Some(slot) = slot {
+            self.scratch.shared[slot].viewport_dependent = ctx.viewport_dependent;
+        }
+        Styled::Fresh(style, slot)
     }
 }
 
@@ -894,6 +996,74 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    /// Every element's style, cascaded again without sharing.
+    fn unshared(d: &mut Doc) -> Styles {
+        let scratch = Scratch {
+            no_share: true,
+            ..Scratch::default()
+        };
+        let input = CascadeInput {
+            tree: &d.tree,
+            atoms: &mut d.atoms,
+            sheets: &d.sheets,
+            index: &d.index,
+            source: SourceId(0),
+            viewport: (800.0, 600.0),
+        };
+        compute_with(input, &mut Vec::new(), scratch)
+    }
+
+    fn assert_same_as_unshared(d: &mut Doc) {
+        let fresh = unshared(d);
+        for n in d.tree.descendants(d.tree.root()) {
+            assert_eq!(d.styles.get(n), fresh.get(n), "{n:?}");
+        }
+    }
+
+    #[test]
+    fn shared_styles_match_unshared_ones() {
+        let html = r#"<ul id="l"><li>a</li><li class="x">b</li><li>c</li><li style="color: red">d</li><li>e</li></ul>
+            <div id="p1" style="font-size: 20px"><span>f</span><span>g</span></div>
+            <div id="p2"><span>h</span><span>i</span></div>
+            <div id="p3" class="x"><span>j</span><span class="x">k</span></div>"#;
+        let css = ":root { --c: blue } .dark { --c: white } li { color: var(--c); padding: 1em }
+                   li:first-child { margin: 2px } .x { font-size: 1.5em } span { border: 1px solid var(--c) }
+                   .dark .x span { padding: 3px }";
+        let mut d = doc(html, css);
+        assert_same_as_unshared(&mut d);
+        // Siblings that match the same rules under the same parent share one style.
+        let l = d.node("l");
+        let items: Vec<NodeId> = d.tree.children(l).filter(|&n| d.tree.element(n).is_some()).collect();
+        let arc = |d: &Doc, n| d.styles.get_arc(n).unwrap().clone();
+        assert!(Arc::ptr_eq(&arc(&d, items[2]), &arc(&d, items[4])));
+        assert!(!Arc::ptr_eq(&arc(&d, items[0]), &arc(&d, items[2])));
+        // After restyles, too.
+        let root = d
+            .tree
+            .children(d.tree.root())
+            .find(|&n| d.tree.element(n).is_some())
+            .unwrap();
+        let dark = d.atoms.intern("dark");
+        d.tree.element_mut(root).unwrap().classes.push(dark);
+        let input = CascadeInput {
+            tree: &d.tree,
+            atoms: &mut d.atoms,
+            sheets: &d.sheets,
+            index: &d.index,
+            source: SourceId(0),
+            viewport: (800.0, 600.0),
+        };
+        restyle(
+            input,
+            &mut d.styles,
+            &[RestyleRoot { node: root, deep: true }],
+            &mut d.diags,
+        );
+        assert_same_as_unshared(&mut d);
+        d.add_class("p2", "x");
+        assert_same_as_unshared(&mut d);
     }
 
     #[test]
