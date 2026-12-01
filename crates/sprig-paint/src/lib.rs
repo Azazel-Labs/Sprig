@@ -845,8 +845,18 @@ fn patch_with(
     changed.clear();
     redraw.extend(texts.iter().map(|&t| t as u32));
     let texts = redraw;
+    // Nodes in order (as they usually are) find their texts from where the last left off.
+    let (mut from, mut last) = (0, None);
     for &node in nodes {
-        let from = index.node_texts.partition_point(|&(n, _)| n < node);
+        if last.is_some_and(|l| node < l) {
+            from = 0;
+        }
+        last = Some(node);
+        let rest = &index.node_texts[from..];
+        from += match rest.iter().take(4).position(|&(n, _)| n >= node) {
+            Some(k) => k,
+            None => rest.partition_point(|&(n, _)| n < node),
+        };
         texts.extend(
             index.node_texts[from..]
                 .iter()

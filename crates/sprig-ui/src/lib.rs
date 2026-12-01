@@ -91,6 +91,8 @@ struct UpdateWork {
     nodes: Vec<NodeId>,
     texts: Vec<usize>,
     changes: Vec<sprig_style::StyleChange>,
+    /// For [`svg_roots`].
+    path: Vec<(NodeId, Option<NodeId>)>,
 }
 
 impl UpdateWork {
@@ -411,6 +413,7 @@ impl Document {
             nodes,
             texts,
             changes,
+            path,
         } = work;
         let Some((frame, paint_index)) = self.current.as_mut().filter(|_| self.index.is_some()) else {
             self.current = Some(self.run(viewport, true));
@@ -446,7 +449,7 @@ impl Document {
         nodes.extend(changes.iter().map(|c| c.node));
         // What's drawn in an svg is painted with the svg's box.
         if let Some(svg) = self.atoms.get("svg") {
-            svgs_changed.extend(nodes.iter().filter_map(|&n| svg_root(&self.tree, &self.atoms, n)));
+            svg_roots(&self.tree, svg, nodes, path, svgs_changed);
             // What reads from an svg (a use, a clip path, a gradient) is repainted when any svg changes.
             let readers = paint_index.readers();
             if !readers.is_empty()
@@ -948,19 +951,60 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
-/// Adds to `nodes` the boxes whose geometry changed from `old` to `new`, and to `texts` the texts whose layout
-/// did, when the two have the same shape: the same boxes and texts in the same order, styled by the same
-/// elements, so a display list built from `old` can be patched. Returns `false` when the shape changed, or when
-/// so much moved that building the list again is cheaper.
 /// The outermost `svg` that `node` is or is in, whose box draws it.
 fn svg_root(tree: &Tree, atoms: &Atoms, node: NodeId) -> Option<NodeId> {
     let svg = atoms.get("svg")?;
+    outermost_svg(tree, svg, node)
+}
+
+fn outermost_svg(tree: &Tree, svg: Atom, node: NodeId) -> Option<NodeId> {
     std::iter::once(node)
         .chain(tree.ancestors(node))
         .filter(|&n| tree.element(n).is_some_and(|e| e.tag == svg))
         .last()
 }
 
+/// Adds to `out` [`svg_root`] of each of `nodes`. Nodes in document order (as a restyle lists them) cost one step
+/// each: `path` keeps the last node's ancestors, each with its svg root.
+fn svg_roots(
+    tree: &Tree,
+    svg: Atom,
+    nodes: &[NodeId],
+    path: &mut Vec<(NodeId, Option<NodeId>)>,
+    out: &mut Vec<NodeId>,
+) {
+    path.clear();
+    for &n in nodes {
+        let is_svg = tree.element(n).is_some_and(|e| e.tag == svg);
+        let root = match tree.get(n).and_then(|node| node.parent()) {
+            Some(parent) => {
+                while path.last().is_some_and(|&(p, _)| p != parent) {
+                    path.pop();
+                }
+                let above = match path.last() {
+                    Some(&(_, r)) => r,
+                    None => {
+                        let r = outermost_svg(tree, svg, parent);
+                        path.push((parent, r));
+                        r
+                    }
+                };
+                above.or(is_svg.then_some(n))
+            }
+            None => {
+                path.clear();
+                is_svg.then_some(n)
+            }
+        };
+        path.push((n, root));
+        out.extend(root);
+    }
+}
+
+/// Adds to `nodes` the boxes whose geometry changed from `old` to `new`, and to `texts` the texts whose layout
+/// did, when the two have the same shape: the same boxes and texts in the same order, styled by the same
+/// elements, so a display list built from `old` can be patched. Returns `false` when the shape changed, or when
+/// so much moved that building the list again is cheaper.
 fn layout_moves(old: &LayoutResult, new: &LayoutResult, nodes: &mut Vec<NodeId>, texts: &mut Vec<usize>) -> bool {
     if old.root() != new.root() || old.boxes.len() != new.boxes.len() || old.texts.len() != new.texts.len() {
         return false;
@@ -1914,5 +1958,31 @@ mod tests {
             doc.dump_json(&frame)
                 .contains("\"tag\":\"p\",\"id\":null,\"classes\":[\"x\"]")
         );
+    }
+
+    #[test]
+    fn svg_roots_are_each_nodes_svg_root() {
+        let doc = Document::from_html(
+            "svg.html",
+            r#"<body><div><p>a</p><svg id="o"><g><svg id="i"><rect/></svg><circle/></g></svg><span>b</span></div>
+            <svg id="s"><rect/></svg><p>c</p></body>"#,
+        );
+        let (tree, atoms) = (&doc.tree, &doc.atoms);
+        let svg = atoms.get("svg").unwrap();
+        let all: Vec<NodeId> = tree.descendants(tree.root()).collect();
+        // In document order, in reverse, every other node, and each alone.
+        let mut orders = vec![
+            all.clone(),
+            all.iter().rev().copied().collect(),
+            all.iter().step_by(2).copied().collect(),
+        ];
+        orders.extend(all.iter().map(|&n| vec![n]));
+        let mut path = Vec::new();
+        for nodes in orders {
+            let mut got = Vec::new();
+            svg_roots(tree, svg, &nodes, &mut path, &mut got);
+            let want: Vec<NodeId> = nodes.iter().filter_map(|&n| svg_root(tree, atoms, n)).collect();
+            assert_eq!(got, want);
+        }
     }
 }
