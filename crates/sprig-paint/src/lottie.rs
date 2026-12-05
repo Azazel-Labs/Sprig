@@ -136,14 +136,29 @@ impl Animation {
                         k
                     }
                 });
-                let mut cmds = std::mem::take(&mut scratch.drawn[k].cmds);
-                for c in cmds.drain(..) {
+                let mut old = std::mem::take(&mut scratch.drawn[k].cmds);
+                let mut cmds = std::mem::take(&mut scratch.spare_cmds);
+                scratch.frame = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|p| vector::apply(&linear, p));
+                self.draw_comp(&self.layers, frame, &linear, 1.0, 0, &mut cmds, scratch);
+                // A path drawn just as the last frame drew it is that frame's: lists holding both then compare
+                // it by identity, once per copy of the animation, instead of point by point.
+                if found == Some(k) {
+                    for (new, was) in cmds.iter_mut().zip(&old) {
+                        if let (Cmd::Path { path, .. }, Cmd::Path { path: last, .. }) = (new, was)
+                            && !Arc::ptr_eq(path, last)
+                            && **path == **last
+                        {
+                            let fresh = std::mem::replace(path, Arc::clone(last));
+                            recycle(&mut scratch.work.paths, fresh);
+                        }
+                    }
+                }
+                for c in old.drain(..) {
                     if let Cmd::Path { path, .. } = c {
                         recycle(&mut scratch.work.paths, path);
                     }
                 }
-                scratch.frame = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|p| vector::apply(&linear, p));
-                self.draw_comp(&self.layers, frame, &linear, 1.0, 0, &mut cmds, scratch);
+                scratch.spare_cmds = old;
                 scratch.drawn[k] = Drawn { id: self.id, key, cmds };
                 k
             }
@@ -260,6 +275,8 @@ pub struct Scratch {
     /// The last frame drawn of each of the last few animations, the oldest replaced first.
     drawn: Vec<Drawn>,
     next_drawn: usize,
+    /// An emptied frame's command list, to draw the next new frame into.
+    spare_cmds: Vec<Cmd>,
 }
 
 /// A frame of an animation drawn without being moved into place: the animation's id, the frame, its size and
@@ -2111,6 +2128,49 @@ mod tests {
             }
         }
         assert!(trimmed >= 80, "{trimmed}");
+    }
+
+    /// A frame that draws a path just as the last frame did keeps the last frame's path, so the lists holding
+    /// them compare it by identity; it still draws what the frame drawn alone does. A spinning arc whose trim
+    /// holds still: only its transform changes from frame to frame.
+    #[test]
+    fn unchanged_paths_are_last_frames() {
+        let a = anim(
+            r#"{"ty":4,"ind":1,"ip":0,"op":10,"st":0,
+                "ks":{"p":{"a":0,"k":[50,50]},"r":{"a":1,"k":[{"t":0,"s":[0]},{"t":10,"s":[360]}]}},
+                "shapes":[{"ty":"el","p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[40,40]}},
+                          {"ty":"st","c":{"a":0,"k":[0,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":3}},
+                          {"ty":"tm","s":{"a":1,"k":[{"t":0,"s":[0]},{"t":4,"s":[30]},{"t":10,"s":[30]}]},
+                           "e":{"a":0,"k":75},"o":{"a":0,"k":0},"m":1}]}"#,
+        );
+        let path_of = |cmds: &[Cmd]| {
+            cmds.iter()
+                .find_map(|c| match c {
+                    Cmd::Path { path, .. } => Some(Arc::clone(path)),
+                    _ => None,
+                })
+                .expect("a path")
+        };
+        let mut scratch = Scratch::default();
+        let mut last: Option<(Vec<Cmd>, f32)> = None;
+        let mut kept = 0;
+        for i in 0..10 {
+            let f = i as f32;
+            let to_page = [1.0, 0.0, 0.0, 1.0, 5.0, 0.0];
+            let mut again = Vec::new();
+            a.draw_with(f, &to_page, &mut again, &mut scratch);
+            let mut fresh = Vec::new();
+            a.draw_with(f, &to_page, &mut fresh, &mut Scratch::default());
+            assert_eq!(again, fresh, "frame {f}");
+            if let Some((was, wf)) = &last {
+                let (p, q) = (path_of(&again), path_of(was));
+                // From frame 4 on, the trim holds: the same path, drawn again.
+                assert_eq!(Arc::ptr_eq(&p, &q), *wf >= 4.0, "frame {f}");
+                kept += usize::from(Arc::ptr_eq(&p, &q));
+            }
+            last = Some((again, f));
+        }
+        assert_eq!(kept, 5);
     }
 
     /// Copies of an animation, drawn at the same frame and size with one scratch, draw what each draws alone,

@@ -87,7 +87,8 @@ pub struct Path {
 /// Paths with different keys differ, found without reading their segments.
 impl PartialEq for Path {
     fn eq(&self, other: &Path) -> bool {
-        self.key == other.key && self.segs == other.segs
+        // The same path (one `Arc` in two lists) is equal without reading its points.
+        std::ptr::eq(self, other) || (self.key == other.key && self.segs == other.segs)
     }
 }
 

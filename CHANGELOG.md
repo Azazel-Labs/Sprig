@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.30 — Paths compared by identity
+
+- Comparing a repaint with the last one no longer reads a shared path point by point: one path held by both
+  lists is equal at once. A Lottie frame that draws a path just as the frame before did keeps that frame's
+  path, so a screen of spinners compares each unchanged shape once per copy by identity alone.
+
 ## 0.15.29 — Room made up front
 
 - A first build makes room up front for what it's about to hold: the page's nodes (about one per `<` in its
