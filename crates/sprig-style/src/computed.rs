@@ -115,6 +115,29 @@ pub enum TextAlign {
     Center,
 }
 
+/// The lines `text-decoration-line` draws through text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DecorationLines {
+    pub underline: bool,
+    pub overline: bool,
+    pub line_through: bool,
+}
+
+/// The decoration lines drawn through an element's text: its own and those its ancestors propagate to it, each
+/// in the color of the element that declared it (the innermost, when two declare the same line).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Decorations {
+    pub underline: Option<Color>,
+    pub overline: Option<Color>,
+    pub line_through: Option<Color>,
+}
+
+impl Decorations {
+    pub fn is_none(&self) -> bool {
+        self.underline.is_none() && self.overline.is_none() && self.line_through.is_none()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -381,6 +404,12 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    /// The element's own `text-decoration-line` (not inherited; see `decorations`).
+    pub text_decoration_line: DecorationLines,
+    /// The element's own `text-decoration-color` (not inherited).
+    pub text_decoration_color: ColorValue,
+    /// The lines drawn through the element's text, set by [`ComputedStyle::finish_decorations`].
+    pub decorations: Decorations,
     // Interaction.
     pub visibility: Visibility,
     pub cursor: Arc<str>,
@@ -462,6 +491,9 @@ impl ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
             white_space: WhiteSpace::Normal,
+            text_decoration_line: DecorationLines::default(),
+            text_decoration_color: ColorValue::CurrentColor,
+            decorations: Decorations::default(),
             visibility: Visibility::Visible,
             cursor: Arc::from("auto"),
             pointer_events: PointerEvents::Auto,
@@ -481,12 +513,34 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            decorations: parent.decorations,
             visibility: parent.visibility,
             cursor: parent.cursor.clone(),
             pointer_events: parent.pointer_events,
             svg: parent.svg.clone(),
             custom: parent.custom.clone(),
             ..ComputedStyle::initial()
+        }
+    }
+
+    /// Adds the element's own decoration lines, in its `text-decoration-color`, to those it inherited, once its
+    /// declarations are applied. An absolutely positioned box's text isn't decorated by its ancestors' lines, as
+    /// in CSS: they reach only in-flow descendants.
+    pub fn finish_decorations(&mut self) {
+        if self.position == Position::Absolute {
+            self.decorations = Decorations::default();
+        }
+        let lines = self.text_decoration_line;
+        let color = self.text_decoration_color.resolve(self.color);
+        let d = &mut self.decorations;
+        for (on, slot) in [
+            (lines.underline, &mut d.underline),
+            (lines.overline, &mut d.overline),
+            (lines.line_through, &mut d.line_through),
+        ] {
+            if on {
+                *slot = Some(color);
+            }
         }
     }
 

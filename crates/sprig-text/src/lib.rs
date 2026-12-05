@@ -473,6 +473,13 @@ impl TextEngine {
         (m.ascender as f32, -m.descender as f32, m.line_height as f32)
     }
 
+    /// Where a font's underline goes and how thick it is, in em: its center above the baseline (negative,
+    /// below it) and its thickness, from the font's `post` table.
+    pub fn underline(&self, font: FontId) -> (f32, f32) {
+        let m = self.fonts[font.0 as usize].metrics();
+        (m.underline_y as f32, m.underline_thickness as f32)
+    }
+
     /// Lays out `text` in `runs` (which should cover it, in order). Reuses the paragraph's shaping from an
     /// earlier call whenever its lines fit the width unbroken.
     pub fn layout(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> Paragraph {

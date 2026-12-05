@@ -1253,7 +1253,7 @@ fn recolor_runs(styles: &Styles, runs: &[TextRun], cmds: Range<usize>, out: &mut
             }
             TextRun::Glyphs { node, drawn, .. } => {
                 let style = styles.get(node).filter(|s| drawn_in(s));
-                if style.is_some() != drawn {
+                if style.is_some() != drawn || styles.get(node).is_some_and(decorated) {
                     out.truncate(mark);
                     return false;
                 }
@@ -1315,6 +1315,11 @@ fn merge_changes(changed: &mut Vec<Range<usize>>, marks: &mut Vec<u64>, len: usi
         }
     }
     merged
+}
+
+/// Whether text in this style has decoration lines drawn through it (which only drawing it again makes).
+fn decorated(style: &ComputedStyle) -> bool {
+    !style.decorations.is_none()
 }
 
 /// Whether text in this style is drawn: visible, and not transparent.
@@ -1742,10 +1747,23 @@ impl<'a> Builder<'a> {
         // Glyph runs: consecutive glyphs of one font, size and style, each moved by its line's alignment.
         let mut line = 0;
         let mut shift = p.lines.first().map_or(0.0, |l| t.shift(l));
+        // The font and size the text's decoration lines are placed by: its first decorated run's, so one line
+        // stays one line through bold or smaller words.
+        let mut placed_by = None;
         for (i, j) in glyph_runs(p) {
             let first = p.glyphs[i];
             let run = t.content.run_styles.get(first.style as usize);
             let style = self.run_style(t, first.style);
+            // Lines through the text, drawn even where its color is transparent: underlines and overlines go
+            // under the glyphs, and line-throughs over them.
+            let decorations = run
+                .and_then(|r| self.styles.get(r.node))
+                .filter(|s| s.visibility == Visibility::Visible && decorated(s))
+                .map(|s| s.decorations);
+            if let Some(d) = decorations {
+                let by = *placed_by.get_or_insert((first.font, first.size));
+                self.decoration(t, i..j, by, [d.underline, d.overline, None]);
+            }
             if let Some(run) = run {
                 self.text_runs.push(TextRun::Glyphs {
                     node: run.node,
@@ -1771,6 +1789,49 @@ impl<'a> Builder<'a> {
                     0.0
                 };
                 self.push_glyphs(first.font, first.size, style.color, skew, [ox, oy], positions);
+            }
+            if let Some((d, by)) = decorations.zip(placed_by) {
+                self.decoration(t, i..j, by, [None, None, d.line_through]);
+            }
+        }
+    }
+
+    /// Draws decoration lines (underline, overline, line-through, each in its color if drawn) through the glyphs
+    /// `glyphs` of text `t`, placed by the metrics of font `by` at its size, on each line they're on: from the
+    /// first glyph's start to the last's end, without the spaces that end a line. Each is snapped to whole
+    /// pixels, so a thin line is crisp.
+    fn decoration(&mut self, t: &TextLayout, glyphs: Range<usize>, by: (FontId, f32), lines: [Option<Color>; 3]) {
+        let p = &t.paragraph;
+        let (font, size) = by;
+        let (under_y, thickness) = self.engine.underline(font);
+        let (ascent, _, _) = self.engine.metrics(font);
+        let h = (thickness * size).round().max(1.0);
+        // Above the baseline: the underline's center from the font; the overline's top at the ascent; the
+        // line-through a third of the ascent up, about half the x-height.
+        let centers = [under_y * size, ascent * size - 0.5 * h, ascent * size / 3.0];
+        for line in p.lines.iter() {
+            let (a, b) = (line.glyphs.start.max(glyphs.start), line.glyphs.end.min(glyphs.end));
+            if a >= b {
+                continue;
+            }
+            let (mut x0, mut x1) = (f32::INFINITY, f32::NEG_INFINITY);
+            for g in &p.glyphs[a..b] {
+                x0 = x0.min(g.x);
+                x1 = x1.max(g.x + g.advance);
+            }
+            let (x0, x1) = (x0.max(line.x), x1.min(line.x + line.width));
+            if x0 >= x1 {
+                continue;
+            }
+            let shift = t.shift(line);
+            for (color, center) in lines.iter().zip(centers) {
+                let Some(color) = *color else { continue };
+                let top = (t.rect.y + line.baseline - center - 0.5 * h).round();
+                let rect = Rect::new(t.rect.x + x0 + shift, top, x1 - x0, h);
+                self.cmds.push(Cmd::Fill {
+                    shape: RRect::new(rect, [0.0; 4]),
+                    paint: Paint::Solid(color),
+                });
             }
         }
     }
@@ -1802,6 +1863,11 @@ impl<'a> Builder<'a> {
         let mut drawn = 0;
         let same = same
             && !spans.clone().any(|s| styles.get(s.node).is_some_and(span_decorated))
+            && !t
+                .content
+                .run_styles
+                .iter()
+                .any(|r| styles.get(r.node).is_some_and(decorated))
             && old.iter().all(|r| match *r {
                 TextRun::Span(_) => true,
                 TextRun::Glyphs { drawn: was, style, .. } => {
@@ -1874,7 +1940,11 @@ impl<'a> Builder<'a> {
             .content
             .spans
             .iter()
-            .any(|span| !span.range.is_empty() && self.styles.get(span.node).is_some_and(span_decorated));
+            .any(|span| !span.range.is_empty() && self.styles.get(span.node).is_some_and(span_decorated))
+            || t.content
+                .run_styles
+                .iter()
+                .any(|r| self.styles.get(r.node).is_some_and(decorated));
         if decorated {
             return false;
         }

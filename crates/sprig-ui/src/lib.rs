@@ -1497,6 +1497,121 @@ mod tests {
         assert!(matches!(toggle(&mut doc, "dark", false), Damage::Paint(_)));
     }
 
+    /// Decoration lines reach the text of an element and its in-flow descendants, in the color of the element
+    /// that declared them, are drawn under (or, for line-through, over) the glyphs, and repaint as a fresh frame
+    /// draws them when they come, go or change color, and when the text changes.
+    #[test]
+    fn text_decorations_draw_and_update() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 20px; color: #000; background: #fff }
+            p { width: 300px }
+            .u { text-decoration: underline #f00 }
+            .u.alt { text-decoration-color: #0f0 }
+            .s { text-decoration-line: line-through }
+            .o { text-decoration: overline }
+            .dark { color: #00f }
+            .abs { position: absolute; top: 100px; left: 0 }
+        </style></head><body>
+            <p id="t">plain <a id="a" class="u">link <b id="b">bold</b></a> <i id="s" class="s">gone</i> end</p>
+            <div class="u"><span class="abs" id="free">free</span></div>
+        </body></html>"#;
+        let mut doc = Document::from_html("deco.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        assert!(doc.current().unwrap().diagnostics.is_empty());
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (t, a, b, s) = (id(&doc, "t"), id(&doc, "a"), id(&doc, "b"), id(&doc, "s"));
+        use sprig_paint::Paint;
+        use sprig_style::values::Color;
+        let red = Color::from_hex(0xff0000);
+        let fills = |doc: &Document, color: Color| -> Vec<Rect> {
+            doc.current()
+                .unwrap()
+                .display_list
+                .cmds
+                .iter()
+                .filter_map(|c| match c {
+                    Cmd::Fill {
+                        shape,
+                        paint: Paint::Solid(c),
+                    } if *c == color => Some(shape.rect),
+                    _ => None,
+                })
+                .collect()
+        };
+        // "link " and "bold" are two runs, each underlined in the link's red; "free" is out of flow, so isn't.
+        let under = fills(&doc, red);
+        assert_eq!(under.len(), 2, "{under:?}");
+        let text = doc.current().unwrap().layout.box_of(t).unwrap().rect;
+        for r in &under {
+            assert!(r.h >= 1.0 && r.y == r.y.round(), "{r:?} is whole pixels");
+            assert!(
+                r.y > text.y + 0.7 * 20.0 && r.y + r.h < text.y + text.h + 1.0,
+                "{r:?} under {text:?}"
+            );
+        }
+        assert_eq!(under[0].y, under[1].y);
+        assert!(
+            (under[0].x + under[0].w - under[1].x).abs() < 0.5,
+            "the runs' lines meet"
+        );
+        // The line-through, in the text's own color, crosses the middle of its letters.
+        let through = fills(&doc, Color::from_hex(0x000000));
+        assert_eq!(through.len(), 1, "{through:?}");
+        assert!(through[0].y < under[0].y - 4.0);
+        // Underlines go under the glyphs and line-throughs over them.
+        let cmds = &doc.current().unwrap().display_list.cmds;
+        let at = |rect: Rect| {
+            cmds.iter()
+                .position(|c| matches!(c, Cmd::Fill { shape, .. } if shape.rect == rect))
+                .unwrap()
+        };
+        assert!(matches!(cmds[at(under[0]) + 1], Cmd::Glyphs { .. }));
+        assert!(matches!(cmds[at(through[0]) - 1], Cmd::Glyphs { .. }));
+        let frame = doc.frame(viewport());
+        let image = doc.render(&frame, 1.0);
+        let r = under[0];
+        assert_eq!(image.pixel((r.x + 0.5 * r.w) as u32, r.y as u32), [255, 0, 0, 255]);
+
+        // Coming, going and changing color, and over text laid out again, they repaint as a fresh frame draws.
+        let class = |doc: &mut Document, n, c: &str, on| step(doc, |d| assert!(d.set_class(n, c, on)));
+        assert!(matches!(class(&mut doc, a, "alt", true), Damage::Paint(_)));
+        assert_eq!(fills(&doc, Color::from_hex(0x00ff00)).len(), 2);
+        class(&mut doc, a, "alt", false);
+        class(&mut doc, a, "u", false);
+        assert!(fills(&doc, red).is_empty());
+        class(&mut doc, a, "u", true);
+        class(&mut doc, t, "dark", true);
+        assert_eq!(
+            fills(&doc, Color::from_hex(0x0000ff)).len(),
+            1,
+            "the line-through follows the color"
+        );
+        class(&mut doc, t, "dark", false);
+        class(&mut doc, s, "o", true);
+        class(&mut doc, s, "s", false);
+        let bold = doc.tree().children(b).next().unwrap();
+        let d = step(&mut doc, |d| _ = d.set_text(bold, "bolder"));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        step(&mut doc, |d| d.set_hovered(None, Some(a)));
+        step(&mut doc, |d| {
+            _ = d.set_text(bold, "a much longer bold text that wraps onto a second line, or more")
+        });
+        assert!(fills(&doc, red).len() > 2, "each line it's on is underlined");
+    }
+
+    /// Svg text doesn't draw decoration lines, so declaring one there is a warning.
+    #[test]
+    fn svg_text_decorations_are_reported() {
+        let html = r#"<html><body><svg viewBox="0 0 10 10">
+            <text x="0" y="8" style="text-decoration: underline">x</text>
+        </svg></body></html>"#;
+        let mut doc = Document::from_html("svgdeco.html", html);
+        doc.update(viewport());
+        let d = &doc.current().unwrap().diagnostics;
+        assert!(d.iter().any(|d| d.code == "unsupported-value"), "{d:?}");
+    }
+
     #[test]
     fn updates_match_a_fresh_frame() {
         let mut doc = Document::from_html("live.html", LIVE);

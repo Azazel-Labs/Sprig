@@ -202,6 +202,14 @@ pub const PROPERTIES: &[PropSpec] = &[
     inh("line-height", "text", "normal | <number> | <length> | <percentage>"),
     inh("text-align", "text", "start | end | left | right | center"),
     inh("white-space", "text", "normal | nowrap | pre | pre-wrap"),
+    p("text-decoration", "text", "<text-decoration-line> || solid || <color>"),
+    p(
+        "text-decoration-line",
+        "text",
+        "none | [underline || overline || line-through]",
+    ),
+    p("text-decoration-color", "text", "<color>"),
+    p("text-decoration-style", "text", "solid"),
     // Interaction.
     inh("visibility", "interaction", "visible | hidden"),
     inh(
@@ -238,7 +246,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     // Planned.
     later("letter-spacing", "text", "normal | <length>", "M1"),
     later("text-overflow", "text", "clip | ellipsis", "M1"),
-    later("text-decoration", "text", "none | underline | line-through", "M1"),
     later("text-shadow", "text", "none | <x> <y> <blur>? <color>?", "M1"),
     later(
         "text-transform",
@@ -394,6 +401,8 @@ pub enum Decl {
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     WhiteSpace(WhiteSpace),
+    TextDecorationLine(DecorationLines),
+    TextDecorationColor(ColorValue),
     Visibility(Visibility),
     Cursor(Arc<str>),
     PointerEvents(PointerEvents),
@@ -1089,6 +1098,36 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             "justify" => return Err(Some(DeclError::Planned { milestone: "M1" }))),
             ),
         ),
+        "text-decoration" => {
+            let (mut lines, mut color) = (None, None);
+            while !i.at_end() {
+                if let Some(l) = decoration_lines_opt(i)? {
+                    if lines.replace(l).is_some() {
+                        return Err(None);
+                    }
+                } else if decoration_style_opt(i)? {
+                } else if let Some(c) = i.color() {
+                    if color.replace(c).is_some() {
+                        return Err(None);
+                    }
+                } else {
+                    return Err(None);
+                }
+            }
+            push(out, Decl::TextDecorationLine(lines.unwrap_or_default()));
+            push(
+                out,
+                Decl::TextDecorationColor(color.unwrap_or(ColorValue::CurrentColor)),
+            );
+        }
+        "text-decoration-line" => push(out, Decl::TextDecorationLine(decoration_lines_opt(i)?.ok_or(None)?)),
+        "text-decoration-color" => push(out, Decl::TextDecorationColor(i.color().ok_or(None)?)),
+        // Solid is the one style, and it's the initial one: nothing to set.
+        "text-decoration-style" => {
+            if !decoration_style_opt(i)? {
+                return Err(None);
+            }
+        }
         "white-space" => push(
             out,
             Decl::WhiteSpace(kw!("normal" => WhiteSpace::Normal, "nowrap" => WhiteSpace::NoWrap,
@@ -1443,6 +1482,51 @@ fn border_style_opt(i: &mut Input<'_, '_>) -> Result<Option<BorderStyle>, Option
     Ok(Some(v))
 }
 
+/// `none`, or any of `underline`, `overline` and `line-through` once each, if next.
+fn decoration_lines_opt(i: &mut Input<'_, '_>) -> Result<Option<DecorationLines>, Option<DeclError>> {
+    if i.eat_ident("none") {
+        return Ok(Some(DecorationLines::default()));
+    }
+    let mut lines = DecorationLines::default();
+    let mut any = false;
+    while let Some(Tok::Ident(s)) = i.peek() {
+        let slot = match lowercase(s).as_str() {
+            "underline" => &mut lines.underline,
+            "overline" => &mut lines.overline,
+            "line-through" => &mut lines.line_through,
+            "blink" => {
+                return Err(Some(DeclError::UnsupportedValue {
+                    reason: "Sprig doesn't blink text",
+                }));
+            }
+            _ => break,
+        };
+        if std::mem::replace(slot, true) {
+            return Err(None);
+        }
+        any = true;
+        i.next();
+    }
+    Ok(any.then_some(lines))
+}
+
+/// Consumes `solid` if it's next; true if it did. Every other decoration style is reported.
+fn decoration_style_opt(i: &mut Input<'_, '_>) -> Result<bool, Option<DeclError>> {
+    let Some(Tok::Ident(s)) = i.peek() else {
+        return Ok(false);
+    };
+    match lowercase(s).as_str() {
+        "solid" => {
+            i.next();
+            Ok(true)
+        }
+        "double" | "dotted" | "dashed" | "wavy" => Err(Some(DeclError::UnsupportedValue {
+            reason: "Sprig draws solid decoration lines only",
+        })),
+        _ => Ok(false),
+    }
+}
+
 /// Whether a declaration resolves before the others: font size (other lengths' `em` depends on it) and custom
 /// properties.
 pub fn is_early(d: &Decl) -> bool {
@@ -1556,6 +1640,8 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         }
         Decl::TextAlign(v) => s.text_align = *v,
         Decl::WhiteSpace(v) => s.white_space = *v,
+        Decl::TextDecorationLine(v) => s.text_decoration_line = *v,
+        Decl::TextDecorationColor(v) => s.text_decoration_color = *v,
         Decl::Visibility(v) => s.visibility = *v,
         Decl::Cursor(v) => s.cursor = v.clone(),
         Decl::PointerEvents(v) => s.pointer_events = *v,
@@ -1661,6 +1747,65 @@ mod tests {
                 candidates.iter().any(|v| parse_str(p.name, v).is_ok()),
                 "{} accepts none of {candidates:?}",
                 p.name
+            );
+        }
+    }
+
+    #[test]
+    fn text_decoration_parses() {
+        let lines = |underline, overline, line_through| DecorationLines {
+            underline,
+            overline,
+            line_through,
+        };
+        let red = ColorValue::Color(Color::from_hex(0xff0000));
+        assert_eq!(
+            parse_str("text-decoration", "underline").unwrap(),
+            [
+                Decl::TextDecorationLine(lines(true, false, false)),
+                Decl::TextDecorationColor(ColorValue::CurrentColor)
+            ]
+        );
+        assert_eq!(
+            parse_str("text-decoration", "red solid overline UNDERLINE").unwrap(),
+            [
+                Decl::TextDecorationLine(lines(true, true, false)),
+                Decl::TextDecorationColor(red)
+            ]
+        );
+        assert_eq!(
+            parse_str("text-decoration", "none").unwrap()[0],
+            Decl::TextDecorationLine(lines(false, false, false))
+        );
+        assert_eq!(
+            parse_str("text-decoration-line", "line-through").unwrap(),
+            [Decl::TextDecorationLine(lines(false, false, true))]
+        );
+        assert_eq!(
+            parse_str("text-decoration-color", "red").unwrap(),
+            [Decl::TextDecorationColor(red)]
+        );
+        assert_eq!(parse_str("text-decoration-style", "solid").unwrap(), []);
+        for (name, value) in [
+            ("text-decoration", "underline underline"),
+            ("text-decoration", "underline red blue"),
+            ("text-decoration", "none underline"),
+            ("text-decoration-line", "red"),
+            ("text-decoration-style", "thick"),
+        ] {
+            assert!(
+                matches!(parse_str(name, value), Err(DeclError::Invalid { .. })),
+                "{name}: {value}"
+            );
+        }
+        for (name, value) in [
+            ("text-decoration", "underline wavy"),
+            ("text-decoration-style", "dotted"),
+            ("text-decoration-line", "blink"),
+        ] {
+            assert!(
+                matches!(parse_str(name, value), Err(DeclError::UnsupportedValue { .. })),
+                "{name}: {value}"
             );
         }
     }

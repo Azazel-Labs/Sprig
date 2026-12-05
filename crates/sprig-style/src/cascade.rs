@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
 
-use crate::computed::{ComputedStyle, Display, affects_layout};
+use crate::computed::{ComputedStyle, DecorationLines, Display, affects_layout};
 use crate::props::{self, Decl};
 use crate::selector::{MatchAtoms, Pseudo, Selector, matches};
 use crate::sheet::{Declaration, InlineScratch, Origin, StyleSheet, decl_error, parse_inline_into};
@@ -786,6 +786,7 @@ impl<'a> Cascader<'a> {
         let s = &mut self.scratch;
         // What else the style comes from: inline declarations, and an svg element's presentation attributes.
         let svg = element.is_some_and(|e| !s.svg_tags.is_empty() && s.svg_tags.contains(&e.tag));
+        let in_svg = !s.svg_tags.is_empty() && tree.element(node).is_some_and(|e| s.svg_tags.contains(&e.tag));
         let slot = if own || s.no_share {
             None
         } else {
@@ -905,6 +906,23 @@ impl<'a> Cascader<'a> {
             ctx: &mut ctx,
         };
         cascade_into(&mut style, parent_style, decls, style_root, self.viewport, &mut work);
+        style.finish_decorations();
+        // Svg text doesn't draw decoration lines: one an svg element declares is reported.
+        let none = DecorationLines::default();
+        if in_svg && style.text_decoration_line != none {
+            let declared = decls().rfind(|(_, d, _)| matches!(d.decl, Decl::TextDecorationLine(l) if l != none));
+            if let Some((src, d, _)) = declared {
+                ctx.report(
+                    Diagnostic::warning(
+                        "unsupported-value",
+                        src,
+                        d.span,
+                        "svg text doesn't draw decoration lines",
+                    )
+                    .with_help("draw the line as a `line` or `rect` in the svg, or decorate html text instead"),
+                );
+            }
+        }
         if ctx.viewport_dependent {
             *viewport_dependent = true;
         }

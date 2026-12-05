@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.33 — Text decoration
+
+- `text-decoration` draws underlines, overlines and line-throughs: the shorthand (lines, `solid`, a color) and
+  the `text-decoration-line`, `-color` and `-style` longhands. As in CSS, an element's lines reach the text of
+  its in-flow descendants in the color it declared them in, and not an absolutely positioned box's.
+  Underlines and overlines go under the glyphs and line-throughs over them, each snapped to whole pixels; the
+  underline's position and thickness come from the font. A text's lines changing color repaint in place;
+  lines that come or go draw the text again. Other line styles and `blink` are warnings, as is a decoration
+  declared on an svg element, whose text doesn't draw them.
+
 ## 0.15.32 — One line held in place
 
 - A paragraph's lines are held like its runs: a single line in place, more in a list (`Paragraph::lines` is now
