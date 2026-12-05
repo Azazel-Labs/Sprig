@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.49 — Conic gradients
+
+- `conic-gradient()` and `repeating-conic-gradient()`, with `from <angle>`, `at <position>` and stops at angles or percentages, in backgrounds (tiled like any layer) and `mask-image`, where they were warnings. The shader takes an angle per pixel, so a cooldown sweep or a pie of any size is one item. New `GradientKind::Conic` and `Paint::Conic`.
+
 ## 0.15.48 — Dotted borders
 
 - `border-style: dotted` and `outline-style: dotted`, where they were warnings: round, antialiased dots a border width across, one at each end of a side and a whole number of steps of about two widths between. `Cmd::Border`'s `dashed: [bool; 4]` is now `dash: [Dash; 4]` (`Solid`, `Dashed`, `Dotted`).

@@ -27,6 +27,8 @@ const BARE_GLYPH: u32 = 16u;
 const LAYER: u32 = 7u;
 const HOST: u32 = 8u;
 const MASKED: u32 = 9u;
+const CONIC: u32 = 10u;
+const TAU: f32 = 6.2831855;
 
 struct Globals {
     // The target's size in pixels, and the page pixel at its top-left corner.
@@ -432,6 +434,18 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
             cov = coverage_x(v.rect, v.radii, x, p);
             let q = tiled(v.aux1, param, lc);
             var t = length((q.xy - v.aux0.xy) / v.aux0.zw);
+            if (v.aux1.x & REPEATING) != 0u {
+                t = wrap(v.tail.y, v.tail.w, t);
+            }
+            src = sample(v.tail.y, v.tail.w, t) * q.z;
+        }
+        case CONIC: {
+            cov = coverage_x(v.rect, v.radii, x, p);
+            let q = tiled(v.aux1, param, lc);
+            // Clockwise from up, in turns from aux0.z (cpu.rs `paint_at`).
+            let a = atan2(q.x - v.aux0.x, v.aux0.y - q.y);
+            var t = (a - v.aux0.z) / TAU;
+            t = t - floor(t);
             if (v.aux1.x & REPEATING) != 0u {
                 t = wrap(v.tail.y, v.tail.w, t);
             }

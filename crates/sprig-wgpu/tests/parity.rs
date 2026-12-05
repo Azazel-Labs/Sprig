@@ -147,6 +147,8 @@ body { margin: 0; padding: 16px; background: #f4f1ea; font-family: inter; displa
          linear-gradient(rgba(0, 0, 80, 0.4), transparent); }
 .border { border: 3px solid #222; border-left-color: #e63946; border-top-width: 7px; border-radius: 14px; }
 .dashed { border: 2px dashed #555; border-radius: 0; }
+.conic { background: conic-gradient(from 30deg at 30% 60%, #e63946, #ffb703 120deg, #219ebc 0.6turn, #e63946),
+         repeating-conic-gradient(#0002 0 15deg, #0000 0 30deg) center / 24px 24px; }
 .dotted { border: 3px dotted #2a9d8f; border-radius: 0; border-left: 5px dotted #e76f51; outline: 2px dotted #264653; outline-offset: 2px; }
 .mixed { border-width: 4px 1px 6px 10px; border-style: solid dashed solid dashed;
          border-color: #2a9d8f #e9c46a #f4a261 #264653; }
@@ -179,6 +181,7 @@ body { margin: 0; padding: 16px; background: #f4f1ea; font-family: inter; displa
 <div class="tile rings"></div>
 <div class="tile border">Borders per side</div>
 <div class="tile dashed">Dashed</div>
+<div class="tile conic"></div>
 <div class="tile dotted">Dotted</div>
 <div class="tile mixed">Mixed sides</div>
 <div class="tile shadow">Shadow and ring</div>

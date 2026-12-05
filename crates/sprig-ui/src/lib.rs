@@ -1518,6 +1518,33 @@ mod tests {
         assert!(matches!(toggle(&mut doc, "dark", false), Damage::Paint(_)));
     }
 
+    /// Conic gradients: stops clockwise from up around the center, or from the `from` angle; turning it draws as a
+    /// fresh frame does.
+    #[test]
+    fn conic_gradients_draw() {
+        let html = r#"<html><head><style>
+            body { margin: 0; background: #fff }
+            #c { width: 40px; height: 40px; background: conic-gradient(#f00 25%, #00f 0 50%, #0f0 0 75%, #000 0) }
+            #c.turned { background: conic-gradient(from 90deg, #f00 90deg, #00f 0 180deg, #0f0 0 270deg, #000 0) }
+        </style></head><body><div id="c"></div></body></html>"#;
+        let mut doc = Document::from_html("conic.html", html);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let c = doc.element_by_id("c").unwrap();
+        let quadrants = |doc: &mut Document| {
+            let frame = doc.frame(viewport());
+            let image = doc.render(&frame, 1.0);
+            [(30, 10), (30, 30), (10, 30), (10, 10)].map(|(x, y)| image.pixel(x, y))
+        };
+        let (red, blue, green, black) = ([255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255], [0, 0, 0, 255]);
+        // Top right, bottom right, bottom left, top left.
+        assert_eq!(quadrants(&mut doc), [red, blue, green, black]);
+        step(&mut doc, |doc| assert!(doc.set_class(c, "turned", true)));
+        assert_eq!(quadrants(&mut doc), [black, red, blue, green]);
+        step(&mut doc, |doc| assert!(doc.set_class(c, "turned", false)));
+        assert_eq!(quadrants(&mut doc), [red, blue, green, black]);
+    }
+
     /// Dotted borders: round dots a border width across, one at each end of a side and a whole number of steps
     /// between, its pixels between them clear; switching to and from solid draws as a fresh frame does.
     #[test]

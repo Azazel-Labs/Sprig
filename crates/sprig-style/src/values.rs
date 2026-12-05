@@ -329,6 +329,9 @@ pub enum GradientKind {
         size: RadialSize,
         center: (Length, Length),
     },
+    /// Around `center`, from `from` degrees, CSS style: 0 points up, 90 right. Its stops are at percentages of a
+    /// turn, angles made percentages.
+    Conic { from: f32, center: (Length, Length) },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -766,7 +769,8 @@ fn hsl_function(a: &mut Input<'_, '_>) -> Option<Color> {
     ))
 }
 
-/// `linear-gradient(...)` or `radial-gradient(...)`, or either's `repeating-` form, after its function token.
+/// `linear-gradient(...)`, `radial-gradient(...)` or `conic-gradient(...)`, or a `repeating-` form, after its
+/// function token.
 pub fn gradient(name: &str, args: &mut Input<'_, '_>) -> Option<Gradient> {
     let name = lowercase(name);
     let (repeating, name) = match name.strip_prefix("repeating-") {
@@ -852,14 +856,52 @@ pub fn gradient(name: &str, args: &mut Input<'_, '_>) -> Option<Gradient> {
             }
             GradientKind::Radial { circle, size, center }
         }
+        "conic-gradient" => {
+            let save = args.pos;
+            let mut head = args.until_comma();
+            let mut from = 0.0;
+            let mut center = (Length::Percent(50.0), Length::Percent(50.0));
+            let mut any = false;
+            if head.eat_ident("from") {
+                from = head.angle()?;
+                any = true;
+            }
+            if head.eat_ident("at") {
+                center = position(&mut head)?;
+                any = true;
+            }
+            if !any {
+                args.pos = save;
+            } else if !head.at_end() {
+                return None;
+            }
+            GradientKind::Conic { from, center }
+        }
         _ => return None,
+    };
+    let conic = matches!(kind, GradientKind::Conic { .. });
+    // A conic stop is at an angle or a percentage of a turn; any other at a length or a percentage of the line.
+    let at = |part: &mut Input<'_, '_>| -> Option<Length> {
+        if !conic {
+            return part.length();
+        }
+        if let Some(a) = part.angle() {
+            return Some(Length::Percent(a / 3.6));
+        }
+        match part.peek()? {
+            Tok::Percentage(v) => {
+                part.next();
+                Some(Length::Percent(v))
+            }
+            _ => None,
+        }
     };
     let mut stops = Vec::new();
     while !args.at_end() {
         let mut part = args.until_comma();
         let color = part.color()?;
-        let position = part.length();
-        let second = part.length();
+        let position = at(&mut part);
+        let second = at(&mut part);
         if !part.at_end() {
             return None;
         }
@@ -1270,7 +1312,8 @@ mod tests {
                 .unwrap()
                 .repeating
         );
-        assert!(g("repeating-conic-gradient(red, blue)").is_none());
+        assert!(g("repeating-conic-gradient(red, blue)").unwrap().repeating);
+        assert!(g("conic-gradient(red)").is_none());
         assert!(g("linear-gradient(red)").is_none());
     }
 

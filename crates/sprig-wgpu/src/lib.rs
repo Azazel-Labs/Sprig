@@ -46,6 +46,7 @@ const GLYPH: u32 = 6;
 const LAYER: u32 = 7;
 const HOST: u32 = 8;
 const MASKED: u32 = 9;
+const CONIC: u32 = 10;
 /// A glyph with nothing but its atlas corner (a text glyph, or a solid path's mask), in the instance buffer only:
 /// the shader draws it as a [`GLYPH`] (`BARE_GLYPH` in `paint.wgsl`).
 const BARE_GLYPH: u32 = 16;
@@ -2485,6 +2486,18 @@ impl Build {
                     } => {
                         inst.kind = RADIAL;
                         inst.aux0 = [center[0], center[1], radius[0], radius[1]];
+                        gradient_tile(&mut inst, *repeat, tile);
+                        (inst.stops, inst.flags) = self.stops(stops);
+                    }
+                    Paint::Conic {
+                        center,
+                        from,
+                        stops,
+                        repeat,
+                        tile,
+                    } => {
+                        inst.kind = CONIC;
+                        inst.aux0 = [center[0], center[1], *from, 0.0];
                         gradient_tile(&mut inst, *repeat, tile);
                         (inst.stops, inst.flags) = self.stops(stops);
                     }

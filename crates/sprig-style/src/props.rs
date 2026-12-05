@@ -50,9 +50,6 @@ const MAX_SIZE: &str = "<length> | <percentage> | none | min-content | max-conte
 const CONTENT: &str =
     "start | end | flex-start | flex-end | center | stretch | space-between | space-around | space-evenly | normal";
 const ITEMS: &str = "start | end | flex-start | flex-end | center | baseline | stretch | normal";
-/// Why a conic gradient is refused.
-const CONIC: &str = "conic gradients would need a shader of their own; Sprig paints linear and radial gradients, \
-                     repeating or not";
 
 const BORDER_STYLE: &str = "none | solid | dashed | dotted | double | groove | ridge | inset | outset";
 const TRACKS: &str = "none | <track>+ where <track> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>) | repeat(<count> | auto-fill | auto-fit, <track>+)";
@@ -811,9 +808,6 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 while !part.at_end() {
                     if let Some(Tok::Function(f)) = part.peek() {
                         let lower = lowercase(f);
-                        if lower.contains("conic") {
-                            return Err(Some(DeclError::UnsupportedValue { reason: CONIC }));
-                        }
                         if lower == "url" {
                             return Err(Some(DeclError::Planned { milestone: "M1" }));
                         }
@@ -1406,9 +1400,6 @@ fn mask(i: &mut Input<'_, '_>) -> Result<MaskValue, Option<DeclError>> {
         } else {
             Err(None)
         };
-    }
-    if lower.contains("conic") {
-        return Err(Some(DeclError::UnsupportedValue { reason: CONIC }));
     }
     if !lower.ends_with("gradient") {
         return Err(None);
@@ -2474,7 +2465,6 @@ mod tests {
             "url(icon.png)",
             "red",
             "linear-gradient(red, blue), linear-gradient(red, blue)",
-            "conic-gradient(red, blue)",
         ] {
             assert!(parse_str("mask", bad).is_err(), "{bad}");
         }
@@ -2611,22 +2601,53 @@ mod tests {
     }
 
     #[test]
-    fn repeating_gradients_parse_and_conic_ones_warn() {
+    fn repeating_and_conic_gradients_parse() {
+        let first = |name, v| match &parse_str(name, v).unwrap()[0] {
+            Decl::BackgroundImage(Some(g)) => g[0].clone(),
+            Decl::Mask(MaskValue::Image(g)) => (**g).clone(),
+            other => panic!("{name}: {other:?}"),
+        };
         for name in ["background", "background-image", "mask-image"] {
-            let d = parse_str(name, "repeating-linear-gradient(red 0 4px, blue 4px 8px)").unwrap();
-            let repeating = match &d[0] {
-                Decl::BackgroundImage(Some(g)) => g[0].repeating,
-                Decl::Mask(MaskValue::Image(g)) => g.repeating,
-                other => panic!("{name}: {other:?}"),
-            };
-            assert!(repeating, "{name}");
-            for conic in ["conic-gradient(red, blue)", "repeating-conic-gradient(red, blue)"] {
-                assert_eq!(
-                    parse_str(name, conic),
-                    Err(DeclError::UnsupportedValue { reason: CONIC }),
-                    "{name}: {conic}"
-                );
+            assert!(
+                first(name, "repeating-linear-gradient(red 0 4px, blue 4px 8px)").repeating,
+                "{name}"
+            );
+            let g = first(name, "conic-gradient(red, blue)");
+            assert_eq!(
+                (g.kind, g.repeating),
+                (
+                    GradientKind::Conic {
+                        from: 0.0,
+                        center: (Length::Percent(50.0), Length::Percent(50.0))
+                    },
+                    false
+                ),
+                "{name}"
+            );
+            assert!(first(name, "repeating-conic-gradient(red 0 10deg, blue 10deg 20deg)").repeating);
+        }
+        // From an angle, at a position; stops at angles and percentages, all percentages of a turn.
+        let g = first(
+            "background",
+            "conic-gradient(from 0.25turn at 10px top, red 90deg, blue 50% 75%, green)",
+        );
+        assert_eq!(
+            g.kind,
+            GradientKind::Conic {
+                from: 90.0,
+                center: (Length::Px(10.0), Length::Percent(0.0))
             }
+        );
+        let at: Vec<_> = g.stops.iter().map(|s| s.position).collect();
+        let pc = |v| Some(Length::Percent(v));
+        assert_eq!(at, [pc(25.0), pc(50.0), pc(75.0), None]);
+        for v in [
+            "conic-gradient(red 10px, blue)",
+            "conic-gradient(from 10px, red, blue)",
+            "conic-gradient(at left left left, red, blue)",
+            "conic-gradient(from 10deg red, blue)",
+        ] {
+            assert!(parse_str("background-image", v).is_err(), "{v}");
         }
     }
 

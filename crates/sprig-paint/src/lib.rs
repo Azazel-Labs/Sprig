@@ -240,6 +240,14 @@ pub enum Paint {
         repeat: bool,
         tile: Option<Tile>,
     },
+    /// Around `center` clockwise, from `from` radians (0 points up), its stops at fractions of a turn.
+    Conic {
+        center: [f32; 2],
+        from: f32,
+        stops: Arc<[Stop]>,
+        repeat: bool,
+        tile: Option<Tile>,
+    },
 }
 
 /// A tile a gradient is drawn in, as a background layer's: from `origin`, `size` big, repeated on each axis
@@ -479,6 +487,23 @@ impl Cmd {
                     } => Paint::Radial {
                         center: p(*center),
                         radius: p(*radius),
+                        stops: stops.clone(),
+                        repeat: *repeat,
+                        tile: tile.map(|t| Tile {
+                            origin: p(t.origin),
+                            size: p(t.size),
+                            ..t
+                        }),
+                    },
+                    Paint::Conic {
+                        center,
+                        from,
+                        stops,
+                        repeat,
+                        tile,
+                    } => Paint::Conic {
+                        center: p(*center),
+                        from: *from,
                         stops: stops.clone(),
                         repeat: *repeat,
                         tile: tile.map(|t| Tile {
@@ -2731,6 +2756,17 @@ fn gradient(g: &Gradient, rect: Rect, current: Color, ctx: &LengthCtx, tile: Opt
                 tile,
             }
         }
+        GradientKind::Conic { from, center } => Paint::Conic {
+            center: [
+                rect.x + center.0.resolve(rect.w, ctx),
+                rect.y + center.1.resolve(rect.h, ctx),
+            ],
+            from: from.to_radians(),
+            // Its stops are percentages of a turn.
+            stops: stops(g, 1.0, current, ctx),
+            repeat,
+            tile,
+        },
     }
 }
 
