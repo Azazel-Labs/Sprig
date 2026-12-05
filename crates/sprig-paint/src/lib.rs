@@ -510,6 +510,9 @@ const ITALIC_SKEW: f32 = 0.2;
 #[derive(Clone, Debug, Default)]
 pub struct Media {
     pub animations: FastMap<String, Arc<lottie::Animation>>,
+    /// The `lottie` elements whose `src` is loaded, with what they play: what's drawn. Kept up to date with
+    /// their attributes and `animations` by whoever changes those.
+    pub playing: FastMap<NodeId, Playing>,
     /// Seconds since the animations started.
     pub time: f64,
     /// Each scrolled scroll container's offset, `(x, y)`: how far its content is moved left and up. Those
@@ -517,6 +520,13 @@ pub struct Media {
     pub scroll: FastMap<NodeId, (f32, f32)>,
     /// Boxes the host moves, `(x, y)`, by a translate before their `transform` (see [`element_transform`]).
     pub translate: FastMap<NodeId, (f32, f32)>,
+}
+
+/// What a `lottie` element plays: its animation, and whether it loops (its `loop` attribute isn't `false`).
+#[derive(Clone, Debug)]
+pub struct Playing {
+    pub animation: Arc<lottie::Animation>,
+    pub looping: bool,
 }
 
 impl Media {
@@ -552,10 +562,6 @@ struct Builder<'a> {
     canvas_tag: Option<Atom>,
     /// The `svg` tag.
     svg_tag: Option<Atom>,
-    /// The `lottie` tag, and what its elements draw.
-    lottie_tag: Option<Atom>,
-    /// The attributes a `lottie` element is drawn by: `src` and `loop`.
-    lottie_attrs: [Option<Atom>; 2],
     media: &'a Media,
     /// Working memory for drawing animations, with spare paths.
     lottie: lottie::Scratch,
@@ -781,8 +787,6 @@ pub fn rebuild(
         atoms,
         canvas_tag: atoms.get("canvas"),
         svg_tag: atoms.get("svg"),
-        lottie_tag: atoms.get("lottie"),
-        lottie_attrs: [atoms.get("src"), atoms.get("loop")],
         media,
         runs: None,
         text_runs,
@@ -855,8 +859,6 @@ pub fn patch(
         atoms,
         canvas_tag: atoms.get("canvas"),
         svg_tag: atoms.get("svg"),
-        lottie_tag: atoms.get("lottie"),
-        lottie_attrs: [atoms.get("src"), atoms.get("loop")],
         media,
         runs: Some(std::mem::take(&mut index.runs)),
         text_runs: std::mem::take(&mut index.work.text_runs),
@@ -1442,22 +1444,21 @@ impl<'a> Builder<'a> {
     /// A `lottie` element's animation, at the media's time, fitted into its content box and centered. It plays
     /// once and holds its last frame, or loops with a `loop` attribute.
     fn lottie_content(&mut self, b: &BoxLayout, style: &ComputedStyle) {
-        if style.visibility != Visibility::Visible || self.lottie_tag.is_none() {
+        if style.visibility != Visibility::Visible {
             return;
         }
-        let Some(e) = self.tree.element(b.node).filter(|e| Some(e.tag) == self.lottie_tag) else {
+        let Some(Playing {
+            animation: anim,
+            looping,
+        }) = self.media.playing.get(&b.node)
+        else {
             return;
         };
-        let [src, looping] = self.lottie_attrs;
-        let attr = |name: Option<Atom>| name.and_then(|a| e.attr(a)).map(|a| a.value.as_str());
-        let Some(anim) = attr(src).and_then(|s| self.media.animations.get(s)) else {
-            return;
-        };
+        let looping = *looping;
         let content = b.rect.inset(b.border).inset(b.padding);
         if content.w <= 0.0 || content.h <= 0.0 {
             return;
         }
-        let looping = attr(looping).is_some_and(|v| v != "false");
         let s = (content.w / anim.width).min(content.h / anim.height);
         let to_page = [
             s,

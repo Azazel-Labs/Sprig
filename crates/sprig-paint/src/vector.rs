@@ -78,10 +78,17 @@ pub enum Seg {
 }
 
 /// A path in its own coordinates, with a hash of its segments that renderers key cached masks by.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Path {
     segs: Vec<Seg>,
     key: u64,
+}
+
+/// Paths with different keys differ, found without reading their segments.
+impl PartialEq for Path {
+    fn eq(&self, other: &Path) -> bool {
+        self.key == other.key && self.segs == other.segs
+    }
 }
 
 impl Path {
