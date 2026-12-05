@@ -627,7 +627,6 @@ pub struct Renderer {
     /// Bytes written to GPU buffers by the last prepare or patch.
     uploaded: u64,
     /// A patch's rebuilt instances and the instance ranges it writes, kept for the next.
-    patch_instances: Vec<(Instance, Bounds)>,
     patch_writes: Vec<Range<u32>>,
     /// A patch's commands to build again (its ranges, widened to whole mask clips) and the clip records it
     /// rewrites, kept for the next.
@@ -792,7 +791,6 @@ impl Renderer {
             records: Vec::new(),
             prepared_stops: 0,
             uploaded: 0,
-            patch_instances: Vec::new(),
             patch_writes: Vec::new(),
             patch_visit: Vec::new(),
             patch_clips: Vec::new(),
@@ -932,7 +930,7 @@ impl Renderer {
             return false;
         }
         let mut b = Build {
-            instances: Vec::new(),
+            instances: std::mem::take(&mut self.cpu_instances),
             clips: std::mem::take(&mut self.cpu_clips),
             stops: std::mem::take(&mut self.cpu_stops),
             xforms: std::mem::take(&mut self.cpu_xforms),
@@ -945,7 +943,7 @@ impl Renderer {
             xform: 0,
             full: false,
             records: Vec::new(),
-            scratch: Some(std::mem::take(&mut self.patch_instances)),
+            patch: Some(Patch::default()),
         };
         let mut writes = std::mem::take(&mut self.patch_writes);
         writes.clear();
@@ -972,7 +970,7 @@ impl Renderer {
         // The first transform record a changed transform altered: it and every one after it are composed again.
         let mut xforms_from = usize::MAX;
         let mut ok = true;
-        'cmds: for i in visit.iter().flat_map(|r| r.clone()) {
+        for i in visit.iter().flat_map(|r| r.clone()) {
             let (Some(cmd), Some(&rec)) = (list.cmds.get(i), self.records.get(i)) else {
                 ok = false;
                 break;
@@ -1022,7 +1020,7 @@ impl Renderer {
                 }
                 Cmd::PushLayer { opacity } => {
                     if rec.count == 1 {
-                        self.cpu_instances[rec.first as usize].param = *opacity;
+                        b.instances[rec.first as usize].param = *opacity;
                         writes.push(rec.first..rec.first + 1);
                     }
                     continue;
@@ -1097,7 +1095,7 @@ impl Renderer {
                     let color = pack(*color);
                     let range = rec.first as usize..(rec.first + rec.count) as usize;
                     let mut recolored = false;
-                    for inst in &mut self.cpu_instances[range] {
+                    for inst in &mut b.instances[range] {
                         if inst.kind == GLYPH && inst.color != color {
                             inst.color = color;
                             recolored = true;
@@ -1111,32 +1109,27 @@ impl Renderer {
             }
             b.clip = rec.clip;
             b.xform = rec.xform;
+            let end = (rec.first + rec.count) as usize;
+            b.patch = Some(Patch {
+                at: rec.first as usize,
+                end,
+                within: (rec.pass > 0).then(|| self.passes[rec.pass as usize].bounds.map(|v| v as f32)),
+                fits: true,
+            });
             b.cmd(cmd, &mut self.atlas, queue, engine);
-            let scratch = b.scratch.as_mut().expect("patching");
+            let patch = b.patch.expect("patching");
             // Fewer instances than it has room for is fine (the rest draw nothing); more isn't.
-            if b.full || scratch.len() > rec.count as usize {
+            if b.full || !patch.fits {
                 ok = false;
                 break;
             }
-            if rec.pass > 0 {
-                let [x0, y0, x1, y1] = self.passes[rec.pass as usize].bounds.map(|v| v as f32);
-                for (_, v) in scratch.iter() {
-                    if !is_empty(*v) && (v[0] < x0 || v[1] < y0 || v[2] > x1 || v[3] > y1) {
-                        ok = false;
-                        break 'cmds;
-                    }
-                }
-            }
-            let at = rec.first as usize;
-            scratch.resize(rec.count as usize, (Instance::default(), [0.0; 4]));
-            for (k, (inst, _)) in scratch.drain(..).enumerate() {
-                self.cpu_instances[at + k] = inst;
-            }
+            b.instances[patch.at..end].fill(Instance::default());
             if rec.count > 0 {
                 writes.push(rec.first..rec.first + rec.count);
             }
             self.records[i].key = key;
         }
+        self.cpu_instances = b.instances;
         self.cpu_clips = b.clips;
         self.cpu_stops = b.stops;
         self.cpu_xforms = b.xforms;
@@ -1154,10 +1147,6 @@ impl Renderer {
         }
         let clips_written = clip_writes.len() * size_of::<ClipRecord>();
         self.patch_clips = clip_writes;
-        if let Some(mut instances) = b.scratch {
-            instances.clear();
-            self.patch_instances = instances;
-        }
         let xforms_changed = ok && xforms_from < self.xf_info.len();
         if xforms_changed {
             for k in xforms_from..self.xf_info.len() {
@@ -1640,8 +1629,18 @@ struct Build {
     full: bool,
     /// Parallel to the display list's commands.
     records: Vec<CmdRecord>,
-    /// When patching: where instances go instead, with their visible bounds, and nothing else is recorded.
-    scratch: Option<Vec<(Instance, Bounds)>>,
+    /// When patching: where the command's instances go, and nothing else is recorded.
+    patch: Option<Patch>,
+}
+
+/// The instances a patched command is drawn into, in place: `at` up to `end`, which it doesn't `fit` when it
+/// draws more, or (in a pass with a texture of its own) outside `within`, that texture's bounds.
+#[derive(Clone, Copy, Default)]
+struct Patch {
+    at: usize,
+    end: usize,
+    within: Option<[f32; 4]>,
+    fits: bool,
 }
 
 impl Build {
@@ -1680,7 +1679,7 @@ impl Build {
             xform: 0,
             full: false,
             records: Vec::with_capacity(list.cmds.len()),
-            scratch: None,
+            patch: None,
         };
         for cmd in &list.cmds {
             let first = b.instances.len() as u32;
@@ -1786,8 +1785,17 @@ impl Build {
         }
         inst.clip = self.clip;
         inst.transform = xform;
-        if let Some(scratch) = &mut self.scratch {
-            scratch.push((inst, visible));
+        if let Some(p) = &mut self.patch {
+            let v = visible;
+            let inside = p
+                .within
+                .is_none_or(|[x0, y0, x1, y1]| is_empty(v) || (v[0] >= x0 && v[1] >= y0 && v[2] <= x1 && v[3] <= y1));
+            if p.at < p.end && inside {
+                self.instances[p.at] = inst;
+                p.at += 1;
+            } else {
+                p.fits = false;
+            }
             return;
         }
         let index = self.instances.len() as u32;
@@ -1836,7 +1844,7 @@ impl Build {
     /// Reserves `n` empty instances (a zero-sized rectangle draws nothing) after the last one, for the command
     /// being built to grow into when it's patched. Patching pads its own instances instead.
     fn push_spare(&mut self, n: u32) {
-        if self.scratch.is_some() {
+        if self.patch.is_some() {
             return;
         }
         let pass = self.open.last().expect("the root pass is open").0;
@@ -2060,7 +2068,7 @@ impl Build {
                 self.bounds_through_transforms();
             }
             Cmd::PushTransform(t) => {
-                if self.scratch.is_some() {
+                if self.patch.is_some() {
                     return;
                 }
                 let outer = self.xf();
@@ -2123,7 +2131,7 @@ impl Build {
     /// A canvas: drawn straight into the pass it's in, or into a texture of its own that's composited with its
     /// rounded corners and clips.
     fn host(&mut self, node: NodeId, shape: &RRect) {
-        if self.scratch.is_some() {
+        if self.patch.is_some() {
             return;
         }
         self.bounds_through_transforms();
@@ -2208,7 +2216,7 @@ impl Build {
 
     /// Ends the innermost mask's drawing, and opens a pass for what it masks, over the same rectangle.
     fn mask_content(&mut self) {
-        if self.scratch.is_some() || self.open.len() < 2 {
+        if self.patch.is_some() || self.open.len() < 2 {
             return;
         }
         let Some(m) = self.masks.last_mut().filter(|m| !m.content) else {
@@ -2224,7 +2232,7 @@ impl Build {
 
     /// Closes what the innermost mask masks, and composites it through the mask.
     fn pop_mask(&mut self) {
-        if self.scratch.is_some() || self.open.len() < 2 {
+        if self.patch.is_some() || self.open.len() < 2 {
             return;
         }
         let Some(m) = self.masks.pop() else { return };
