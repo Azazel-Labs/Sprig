@@ -2200,6 +2200,53 @@ impl Build {
         }
     }
 
+    /// Places the bare glyphs a run put on the end of the records from `start`, whose union is `bounds`, as
+    /// [`Build::push_glyph`] would each: all at once when the clip holds them all with no transform, or else one by
+    /// one, leaving out those outside the clip.
+    fn place_run(&mut self, start: usize, bounds: Bounds, color: u32) {
+        let end = self.hot.len();
+        if start == end {
+            return;
+        }
+        let c = self.clip_bounds();
+        if self.xform == 0 && bounds[0] >= c[0] && bounds[1] >= c[1] && bounds[2] <= c[2] && bounds[3] <= c[3] {
+            // Each is visible whole, so together they draw `bounds`.
+            self.colors.resize(end, color);
+            let pass = self.grow_drawn(bounds);
+            let items = &mut self.passes[pass].items;
+            let (from, to) = (start as u32, end as u32);
+            match items.last_mut() {
+                Some(PassItem::Instances(r)) if r.end == from => r.end = to,
+                _ => items.push(PassItem::Instances(from..to)),
+            }
+            return;
+        }
+        // Kept in place, in order, without those `push` would leave out.
+        let mut kept = start;
+        for k in start..end {
+            let hot = self.hot[k];
+            let [x, y, w, h] = hot.rect;
+            let Some(visible) = self.visible(hot.transform, [x, y, x + w, y + h]) else {
+                continue;
+            };
+            self.hot[kept] = hot;
+            self.colors.push(color);
+            let pass = if is_empty(visible) {
+                self.open.last().expect("the root pass is open").0
+            } else {
+                self.grow_drawn(visible)
+            };
+            let index = kept as u32;
+            let items = &mut self.passes[pass].items;
+            match items.last_mut() {
+                Some(PassItem::Instances(r)) if r.end == index => r.end += 1,
+                _ => items.push(PassItem::Instances(index..index + 1)),
+            }
+            kept += 1;
+        }
+        self.hot.truncate(kept);
+    }
+
     /// Grows what the innermost open pass drew by `visible`, and returns the pass.
     fn grow_drawn(&mut self, visible: Bounds) -> usize {
         let (pass, _, drawn, _) = self.open.last_mut().expect("the root pass is open");
@@ -2366,6 +2413,10 @@ impl Build {
             } => {
                 let color = pack(*color);
                 let start = self.hot.len();
+                // Built afresh, the run's records go straight on the end, and are placed in a pass all at once
+                // when the clip holds every one (most text); patched, each goes in its slot.
+                let bulk = self.patch.is_none();
+                let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
                 for g in glyphs {
                     let (ox, oy, sub) = snap_glyph(g.x, g.y);
                     let slot = match atlas.glyph(queue, engine, *font, g.glyph, *size, *skew, sub) {
@@ -2378,7 +2429,26 @@ impl Build {
                     };
                     let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
                     let (w, h) = (slot.w as f32, slot.h as f32);
-                    self.push_glyph([x, y, w, h], slot.u, slot.v, color);
+                    if bulk {
+                        self.hot.push(Hot {
+                            rect: [x, y, w, h],
+                            kind: BARE_GLYPH,
+                            clip: self.clip,
+                            transform: self.xform,
+                            more: slot.u | slot.v << 16,
+                        });
+                        bounds = [
+                            bounds[0].min(x),
+                            bounds[1].min(y),
+                            bounds[2].max(x + w),
+                            bounds[3].max(y + h),
+                        ];
+                    } else {
+                        self.push_glyph([x, y, w, h], slot.u, slot.v, color);
+                    }
+                }
+                if bulk {
+                    self.place_run(start, bounds, color);
                 }
                 // Room to grow: text that changes (a counter, a clock) is patched in place while it fits. Text
                 // that has changed before gets as much again, and a few glyphs at least.

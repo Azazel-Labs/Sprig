@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.21 — Glyph runs placed at once
+
+- A glyph run built afresh is placed in its pass all at once when its clip holds every glyph, instead of one
+  glyph at a time: one bounds check, one drawn-area update and one draw range per run.
+
 ## 0.15.20 — Direct glyph records
 
 - Glyphs go straight to their compact GPU record instead of being built as a full instance and split, so building
