@@ -129,8 +129,17 @@ pub struct Styles {
 struct Scratch {
     candidates: Vec<Entry>,
     matched: Vec<(u32, u32)>,
+    /// Each element's matched rules as of its last match, by node slot: the element, and the set's index in
+    /// `matched_sets`. An element restyled only because its parent's style changed matches as it did, and
+    /// reuses them.
+    matched_of: Vec<Option<(NodeId, u32)>>,
+    /// The different sets of matched rules elements have had, each once, and the index of each.
+    matched_sets: Vec<Box<[(u32, u32)]>>,
+    matched_ids: FastMap<Box<[(u32, u32)]>, u32>,
     resolved: Vec<Decl>,
-    stack: Vec<(NodeId, bool)>,
+    /// Elements to style: each with whether its subtree is styled whatever its style does, and whether it's
+    /// matched again (or reuses its matched rules).
+    stack: Vec<(NodeId, bool, bool)>,
     roots: Vec<RestyleRoot>,
     svg_tags: Vec<Atom>,
     presentation: Vec<(Atom, &'static str)>,
@@ -171,6 +180,9 @@ struct Shared {
     /// When it was last made or shared (see `Scratch::shared_clock`).
     used: u64,
 }
+
+/// How many different sets of matched rules a document's styles keep (see `Scratch::matched_of`).
+const MATCHED_SETS: usize = 4096;
 
 /// How many styles a run keeps to share, by the hash of what made them.
 const SHARED_SLOTS: usize = 64;
@@ -290,8 +302,9 @@ pub struct StyleChange {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RestyleRoot {
     pub node: NodeId,
-    /// Restyle the whole subtree, not only the descendants whose inherited values changed: what a change needs
-    /// when selectors could test it from an ancestor's position ([`RuleIndex::affects_descendants`]).
+    /// Restyle the whole subtree, matching it again, not only the descendants whose inherited values changed
+    /// (which match as they did): what a change needs when selectors could test it from an ancestor's position
+    /// ([`RuleIndex::affects_descendants`]).
     pub deep: bool,
 }
 
@@ -311,6 +324,11 @@ fn compute_with(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>, scratch: S
         scratch: Scratch::default(),
     };
     let root = input.tree.root();
+    let mut scratch = scratch;
+    // The sheets may be new: everything is matched afresh.
+    scratch.matched_of.clear();
+    scratch.matched_sets.clear();
+    scratch.matched_ids.clear();
     let mut c = Cascader::new(input, scratch);
     let start: Vec<(NodeId, bool)> = c.tree.children(root).map(|n| (n, true)).collect();
     c.run(&mut styles, &start, diags, None);
@@ -483,8 +501,10 @@ impl<'a> Cascader<'a> {
     ) {
         let mut stack = std::mem::take(&mut self.scratch.stack);
         stack.clear();
-        stack.extend(start.iter().rev());
-        while let Some((node, deep)) = stack.pop() {
+        // What a restyle starts from changed itself, so it's matched again; below it, what's styled whatever its
+        // style does is matched again too, and the rest is only restyled for its parent's sake.
+        stack.extend(start.iter().rev().map(|&(node, deep)| (node, deep, true)));
+        while let Some((node, deep, rematch)) = stack.pop() {
             let n = self.tree.node(node);
             let NodeKind::Element(_) = &n.kind else { continue };
             let parent_style = n
@@ -492,7 +512,7 @@ impl<'a> Cascader<'a> {
                 .and_then(|p| styles.get_arc(p).cloned())
                 .unwrap_or_else(|| self.document.clone());
             let is_root = n.parent() == Some(self.tree.root());
-            let styled = self.style_of(node, &parent_style, styles, diags);
+            let styled = self.style_of(node, &parent_style, rematch, styles, diags);
             let style = match &styled {
                 Styled::Fresh(s, _) => s,
                 Styled::Shared(a) => &**a,
@@ -556,11 +576,11 @@ impl<'a> Cascader<'a> {
                 }
                 let deep = deep || was_hidden;
                 let start = stack.len();
-                stack.extend(self.tree.children(node).map(|c| (c, deep)));
+                stack.extend(self.tree.children(node).map(|c| (c, deep, deep)));
                 stack[start..].reverse();
             } else if !hidden {
                 let start = stack.len();
-                stack.extend(self.tree.children(node).map(|c| (c, true)));
+                stack.extend(self.tree.children(node).map(|c| (c, true, true)));
                 stack[start..].reverse();
             }
         }
@@ -611,15 +631,33 @@ impl<'a> Cascader<'a> {
     }
 
     /// The computed style of one element, given its parent's: one made before when it can share it, else a new
-    /// one, with the slot to share it in.
+    /// one, with the slot to share it in. Unless it's to be matched again (`rematch`), it reuses the rules it
+    /// matched last time.
     fn style_of(
         &mut self,
         node: NodeId,
         parent: &Arc<ComputedStyle>,
+        rematch: bool,
         styles: &mut Styles,
         diags: &mut Vec<Diagnostic>,
     ) -> Styled {
-        let parent_style = &**parent;
+        let s = &mut self.scratch;
+        let reuse = match s.matched_of.get(node.index()) {
+            Some(&Some((n, set))) if !rematch && n == node => Some(set),
+            _ => None,
+        };
+        match reuse {
+            Some(set) => {
+                s.matched.clear();
+                s.matched.extend_from_slice(&s.matched_sets[set as usize]);
+            }
+            None => self.match_rules(node),
+        }
+        self.styled(node, parent, styles, diags)
+    }
+
+    /// Matches an element's rules into `matched`, in cascade order, and keeps them for the next restyle.
+    fn match_rules(&mut self, node: NodeId) {
         let (tree, sheets, index) = (self.tree, self.sheets, self.index);
         let element = tree.element(node).expect("an element");
         let s = &mut self.scratch;
@@ -657,6 +695,36 @@ impl<'a> Cascader<'a> {
                 s.matched.push((e.sheet, e.rule));
             }
         }
+        // Kept for the next restyle, as one of the sets elements have.
+        let set = match s.matched_ids.get(&s.matched[..]) {
+            Some(&set) => Some(set),
+            None if s.matched_sets.len() < MATCHED_SETS => {
+                let set = s.matched_sets.len() as u32;
+                let rules: Box<[(u32, u32)]> = s.matched.as_slice().into();
+                s.matched_ids.insert(rules.clone(), set);
+                s.matched_sets.push(rules);
+                Some(set)
+            }
+            None => None,
+        };
+        if s.matched_of.len() <= node.index() {
+            s.matched_of.resize(tree.capacity().max(node.index() + 1), None);
+        }
+        s.matched_of[node.index()] = set.map(|set| (node, set));
+    }
+
+    /// The style of one element, given its parent's and its matched rules, in `matched`.
+    fn styled(
+        &mut self,
+        node: NodeId,
+        parent: &Arc<ComputedStyle>,
+        styles: &mut Styles,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Styled {
+        let parent_style = &**parent;
+        let (tree, sheets) = (self.tree, self.sheets);
+        let element = tree.element(node).expect("an element");
+        let s = &mut self.scratch;
         // What else the style comes from: inline declarations, and an svg element's presentation attributes.
         let svg = !s.svg_tags.is_empty() && s.svg_tags.contains(&element.tag);
         let slot = if svg || s.no_share || element.attr(self.style_attr).is_some() {
@@ -1149,6 +1217,46 @@ mod tests {
         assert_same_as_unshared(&mut d);
     }
 
+    /// Elements restyled only for their parent's sake reuse the rules they matched; one that changed itself
+    /// too, in the same restyle, is matched again.
+    #[test]
+    fn restyles_reuse_matched_rules_only_where_nothing_else_changed() {
+        let html = r#"<div id="a"><p id="b">x<span id="c">y</span></p><p id="d">z</p></div>"#;
+        let css = ".warm { color: orange; --c: red } span { border: 1px solid var(--c, blue) } .big { font-size: 2em }
+                   p { padding: 1em }";
+        let mut d = doc(html, css);
+        for k in 0..4 {
+            let (a, c) = (d.node("a"), d.node("c"));
+            let (warm, big) = (d.atoms.intern("warm"), d.atoms.intern("big"));
+            let toggle = |e: &mut sprig_dom::Element, class| match e.classes.iter().position(|&x| x == class) {
+                Some(i) => _ = e.classes.remove(i),
+                None => e.classes.push(class),
+            };
+            toggle(d.tree.element_mut(a).unwrap(), warm);
+            if k % 2 == 0 {
+                toggle(d.tree.element_mut(c).unwrap(), big);
+            }
+            // The outer root isn't deep: its children are restyled for its sake; the span is a root of its own.
+            restyle(
+                CascadeInput {
+                    tree: &d.tree,
+                    atoms: &mut d.atoms,
+                    sheets: &d.sheets,
+                    index: &d.index,
+                    source: SourceId(0),
+                    viewport: (800.0, 600.0),
+                },
+                &mut d.styles,
+                &[
+                    RestyleRoot { node: c, deep: false },
+                    RestyleRoot { node: a, deep: false },
+                ],
+                &mut d.diags,
+            );
+            assert_same_as_unshared(&mut d);
+        }
+    }
+
     #[test]
     fn restyle_changes_only_what_a_class_reaches() {
         let html = r#"<div id="a"><p id="b">x</p><p id="c">y</p></div><div id="d"><p id="e">z</p></div>"#;
@@ -1407,7 +1515,10 @@ mod tests {
                     viewport: (800.0, 600.0),
                 },
                 &mut d.styles,
-                &[RestyleRoot { node: a, deep: false }],
+                &[RestyleRoot {
+                    node: a,
+                    deep: d.index.affects_descendants(Feature::Class(dark)),
+                }],
                 &mut d.diags,
             );
             let mut want = Vec::new();
