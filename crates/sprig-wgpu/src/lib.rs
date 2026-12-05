@@ -307,12 +307,31 @@ struct AtlasSlot {
     h: u32,
 }
 
+/// A glyph mask's font, glyph, size, subpixel offset and skew.
+type GlyphKey = (FontId, u32, u32, u8, u32);
+
+/// A glyph [`Atlas::recent`] holds, and its slot.
+type Recent = (GlyphKey, Option<AtlasSlot>);
+
+/// How many glyphs [`Atlas::recent`] holds.
+const RECENT: usize = 256;
+
+/// Where a glyph goes in [`Atlas::recent`].
+fn recent_slot(key: &GlyphKey) -> usize {
+    let (_, glyph, size, sub, skew) = *key;
+    let h = (glyph.wrapping_mul(4) | u32::from(sub)) ^ size.rotate_right(13) ^ skew.rotate_right(7);
+    h.wrapping_mul(0x9e37_79b9) as usize >> 24 & (RECENT - 1)
+}
+
 struct Atlas {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     /// Its side, in texels.
     size: u32,
-    slots: FastMap<(FontId, u32, u32, u8, u32), Option<AtlasSlot>>,
+    slots: FastMap<GlyphKey, Option<AtlasSlot>>,
+    /// The glyphs last looked up, in a slot each by their glyph, subpixel offset and size, ahead of `slots`: a
+    /// run of text asks for the same few again and again.
+    recent: Box<[Option<Recent>; RECENT]>,
     /// Vector paths' masks, by [`vector::mask_key`].
     paths: FastMap<MaskKey, Option<AtlasSlot>>,
     /// The shelf being filled: its top, height, and the next free x.
@@ -347,6 +366,7 @@ impl Atlas {
             view,
             size,
             slots: FastMap::default(),
+            recent: Box::new([None; RECENT]),
             paths: FastMap::default(),
             shelf_y: 0,
             shelf_h: 0,
@@ -374,6 +394,7 @@ impl Atlas {
 
     fn clear(&mut self) {
         self.slots.clear();
+        self.recent.fill(None);
         self.paths.clear();
         self.shelf_y = 0;
         self.shelf_h = 0;
@@ -413,12 +434,22 @@ impl Atlas {
         sub: u8,
     ) -> Result<Option<AtlasSlot>, ()> {
         let key = (font, glyph, size.to_bits(), sub, skew.to_bits());
-        if let Some(slot) = self.slots.get(&key) {
-            return Ok(*slot);
+        let at = recent_slot(&key);
+        if let Some((k, slot)) = self.recent[at]
+            && k == key
+        {
+            return Ok(slot);
         }
-        let mask: GlyphMask = glyph_mask(engine, font, glyph, size, skew, sub);
-        let slot = self.upload(queue, &mask)?;
-        self.slots.insert(key, slot);
+        let slot = match self.slots.get(&key) {
+            Some(slot) => *slot,
+            None => {
+                let mask: GlyphMask = glyph_mask(engine, font, glyph, size, skew, sub);
+                let slot = self.upload(queue, &mask)?;
+                self.slots.insert(key, slot);
+                slot
+            }
+        };
+        self.recent[at] = Some((key, slot));
         Ok(slot)
     }
 
@@ -1169,7 +1200,8 @@ impl Renderer {
                 end,
                 within: (rec.pass > 0).then(|| self.passes[rec.pass as usize].bounds.map(|v| v as f32)),
                 fits: true,
-                changed: false,
+                // A glyph run with other glyphs draws other instances: they're written without comparing each.
+                changed: matches!(cmd, Cmd::Glyphs { .. }) && key != rec.key,
                 recolored: false,
             });
             if self.changing.len() < list.cmds.len() {
@@ -1187,9 +1219,13 @@ impl Renderer {
             // numbers) then make one copy, which costs less than a copy each without their room.
             let blank = Instance::default();
             let mut changed = patch.changed;
-            for inst in &mut b.instances[patch.at..end] {
-                changed |= !words(inst).iter().all(|&w| w == 0);
-                *inst = blank;
+            if changed {
+                b.instances[patch.at..end].fill(blank);
+            } else {
+                for inst in &mut b.instances[patch.at..end] {
+                    changed |= !words(inst).iter().all(|&w| w == 0);
+                    *inst = blank;
+                }
             }
             // What draws the same is left as it is on the GPU; what's only another color has its colors written.
             if rec.count > 0 && changed {
@@ -1977,11 +2013,13 @@ impl Build {
                 .within
                 .is_none_or(|[x0, y0, x1, y1]| is_empty(v) || (v[0] >= x0 && v[1] >= y0 && v[2] <= x1 && v[3] <= y1));
             if p.at < p.end && inside {
-                let old = &self.instances[p.at];
-                if !same_but_color(old, &inst) {
-                    p.changed = true;
-                } else if old.color != inst.color {
-                    p.recolored = true;
+                if !p.changed {
+                    let old = &self.instances[p.at];
+                    if !same_but_color(old, &inst) {
+                        p.changed = true;
+                    } else if old.color != inst.color {
+                        p.recolored = true;
+                    }
                 }
                 self.instances[p.at] = inst;
                 p.at += 1;

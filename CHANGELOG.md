@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.16 — Glyph runs patched without comparing
+
+- A glyph run patched with other glyphs writes its instances without comparing each with the one it replaces,
+  and empties the room it no longer fills in one go.
+- The glyph atlas keeps the glyphs it last looked up in a small table ahead of its map: a run of text asks
+  for the same few again and again.
+
 ## 0.15.15 — Numbers within their envelope
 
 - A number that changes again within its envelope (still one line, as tall, and within its grid column) takes
