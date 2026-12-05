@@ -199,6 +199,11 @@ pub const PROPERTIES: &[PropSpec] = &[
         "normal | bold | bolder | lighter | <number 1-1000>",
     ),
     inh("font-style", "text", "normal | italic | oblique"),
+    inh(
+        "font",
+        "text",
+        "[<font-style> || <font-weight> || normal]? <font-size>[/<line-height>]? <font-family>",
+    ),
     inh("line-height", "text", "normal | <number> | <length> | <percentage>"),
     inh("text-align", "text", "start | end | left | right | center"),
     inh("white-space", "text", "normal | nowrap | pre | pre-wrap"),
@@ -248,12 +253,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     later("letter-spacing", "text", "normal | <length>", "M1"),
     later("text-overflow", "text", "clip | ellipsis", "M1"),
     later("text-shadow", "text", "none | <x> <y> <blur>? <color>?", "M1"),
-    later(
-        "font",
-        "text",
-        "<font-style>? <font-weight>? <font-size>[/<line-height>]? <font-family>",
-        "M1",
-    ),
     later("outline", "paint", "<length> || <outline-style> || <color>", "M2"),
     later("z-index", "box", "auto | <integer>", "M3"),
     later(
@@ -1076,6 +1075,62 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 kw!("normal" => FontStyle::Normal, "italic" => FontStyle::Italic, "oblique" => FontStyle::Italic),
             ),
         ),
+        "font" => {
+            // Style and weight in either order, or `normal`s, then the size, line height and family. What
+            // isn't given is reset, as CSS has it.
+            let (mut style, mut weight) = (None, None);
+            for _ in 0..4 {
+                match i.peek() {
+                    Some(Tok::Ident(v)) => {
+                        match lowercase(v).as_str() {
+                            "normal" => {}
+                            "italic" | "oblique" if style.is_none() => style = Some(FontStyle::Italic),
+                            "bold" if weight.is_none() => weight = Some(FontWeightValue::Absolute(700)),
+                            "bolder" if weight.is_none() => weight = Some(FontWeightValue::Bolder),
+                            "lighter" if weight.is_none() => weight = Some(FontWeightValue::Lighter),
+                            "small-caps" => {
+                                return Err(Some(DeclError::UnsupportedValue {
+                                    reason: "Sprig doesn't draw small capitals; use text-transform: uppercase and a smaller font-size",
+                                }));
+                            }
+                            "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed"
+                            | "semi-expanded" | "expanded" | "extra-expanded" | "ultra-expanded" => {
+                                return Err(Some(DeclError::UnsupportedValue {
+                                    reason: "Sprig doesn't stretch fonts; name a condensed or expanded family instead",
+                                }));
+                            }
+                            "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar" => {
+                                return Err(Some(DeclError::UnsupportedValue {
+                                    reason: "system fonts aren't read; give a size and a family",
+                                }));
+                            }
+                            _ => break,
+                        }
+                        i.next();
+                    }
+                    Some(Tok::Number(n)) if weight.is_none() && n != 0.0 => {
+                        if !(1.0..=1000.0).contains(&n) {
+                            return Err(None);
+                        }
+                        weight = Some(FontWeightValue::Absolute(n as u16));
+                        i.next();
+                    }
+                    _ => break,
+                }
+            }
+            push(out, Decl::FontStyle(style.unwrap_or(FontStyle::Normal)));
+            push(out, Decl::FontWeight(weight.unwrap_or(FontWeightValue::Absolute(400))));
+            parse_into("font-size", i, out)?;
+            if i.eat(Tok::Delim('/')) {
+                parse_into("line-height", i, out)?;
+            } else {
+                push(out, Decl::LineHeight(LineHeightValue::Normal));
+            }
+            if i.at_end() {
+                return Err(None);
+            }
+            parse_into("font-family", i, out)?;
+        }
         "line-height" => {
             let v = if i.eat_ident("normal") {
                 LineHeightValue::Normal
@@ -1760,6 +1815,55 @@ mod tests {
                 candidates.iter().any(|v| parse_str(p.name, v).is_ok()),
                 "{} accepts none of {candidates:?}",
                 p.name
+            );
+        }
+    }
+
+    #[test]
+    fn font_shorthand_expands() {
+        let family = |s| parse_str("font-family", s).unwrap().remove(0);
+        assert_eq!(
+            parse_str("font", "bold 14px/1.5 Inter, sans-serif").unwrap(),
+            [
+                Decl::FontStyle(FontStyle::Normal),
+                Decl::FontWeight(FontWeightValue::Absolute(700)),
+                Decl::FontSize(FontSizeValue::Length(Length::Px(14.0))),
+                Decl::LineHeight(LineHeightValue::Number(1.5)),
+                family("Inter, sans-serif"),
+            ]
+        );
+        assert_eq!(
+            parse_str("font", "600 italic 1.25em \"Fira Code\"").unwrap(),
+            [
+                Decl::FontStyle(FontStyle::Italic),
+                Decl::FontWeight(FontWeightValue::Absolute(600)),
+                Decl::FontSize(FontSizeValue::Length(Length::Em(1.25))),
+                Decl::LineHeight(LineHeightValue::Normal),
+                family("\"Fira Code\""),
+            ]
+        );
+        assert_eq!(
+            parse_str("font", "normal normal normal normal small serif").unwrap()[2],
+            Decl::FontSize(FontSizeValue::Px(13.0))
+        );
+        assert_eq!(
+            parse_str("font", "0 serif").unwrap()[2],
+            Decl::FontSize(FontSizeValue::Length(Length::Px(0.0)))
+        );
+        for v in [
+            "14px",
+            "bold serif",
+            "italic italic 12px serif",
+            "bold 12px/ serif",
+            "1001 12px serif",
+            "x 12px serif",
+        ] {
+            assert!(matches!(parse_str("font", v), Err(DeclError::Invalid { .. })), "{v}");
+        }
+        for v in ["small-caps 12px serif", "condensed 12px serif", "caption"] {
+            assert!(
+                matches!(parse_str("font", v), Err(DeclError::UnsupportedValue { .. })),
+                "{v}"
             );
         }
     }

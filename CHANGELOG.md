@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.35 — Font shorthand
+
+- The `font` shorthand: style and weight in either order (or `normal`), then the size, an optional
+  `/line-height` and the family list, resetting what it leaves out as CSS does. `small-caps`, font stretches
+  and system fonts (`caption`, `menu`...) are warnings saying why.
+
 ## 0.15.34 — Text transform
 
 - `text-transform: uppercase | lowercase | capitalize` draws text in another case, in page and svg text. A word
