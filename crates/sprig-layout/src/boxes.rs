@@ -1,5 +1,7 @@
 //! The box tree taffy lays out: flat arrays that a rebuild clears and fills again, with every node's children in
-//! one shared list, so building and laying out allocate only while the arrays grow.
+//! one shared list, so building and laying out allocate only while the arrays grow. What taffy reads most, styles,
+//! caches and layouts, each have an array of their own, so going through a box's children reads them close
+//! together rather than a whole node apart.
 
 use taffy::{
     AvailableSpace, BlockContext, Cache, CacheTree, DetailedGridInfo, DetailedLayoutInfo, Layout, LayoutBlockContainer,
@@ -11,16 +13,15 @@ use sprig_style::values::{Calc, LengthCtx};
 
 use crate::Kind;
 
+/// A box's bookkeeping; its style, cache and layout are at its index in [`Boxes::styles`], [`Boxes::caches`] and
+/// [`Boxes::layouts`].
 struct Node {
-    style: Style,
     kind: Kind,
     parent: Option<NodeId>,
     /// Its children: `len` of them from `at` in [`Boxes::kids`], with room for `room`.
     at: u32,
     len: u32,
     room: u32,
-    cache: Cache,
-    layout: Layout,
     /// Out-of-flow boxes it's the containing block of.
     hoisted: Vec<NodeId>,
     detailed: DetailedLayoutInfo,
@@ -89,6 +90,9 @@ struct Asked {
 /// The tree of boxes for taffy, by index.
 pub(crate) struct Boxes {
     nodes: Vec<Node>,
+    styles: Vec<Style>,
+    caches: Vec<Cache>,
+    layouts: Vec<Layout>,
     kids: Vec<NodeId>,
     /// Nodes cleared away whose hoisted lists are kept to fill again.
     spare: Vec<Node>,
@@ -116,6 +120,9 @@ impl Default for Boxes {
     fn default() -> Boxes {
         Boxes {
             nodes: Vec::new(),
+            styles: Vec::new(),
+            caches: Vec::new(),
+            layouts: Vec::new(),
             kids: Vec::new(),
             spare: Vec::new(),
             asked: Vec::new(),
@@ -151,12 +158,15 @@ fn index(n: NodeId) -> usize {
 impl Boxes {
     /// Forgets every node, keeping the memory.
     pub(crate) fn clear(&mut self) {
-        // Keep the nodes whose lists have memory; the rest drop their styles now.
+        // Keep the nodes whose lists have memory.
         self.spare.extend(
             self.nodes
                 .drain(..)
                 .filter(|n| n.hoisted.capacity() > 0 || matches!(n.detailed, DetailedLayoutInfo::Grid(_))),
         );
+        self.styles.clear();
+        self.caches.clear();
+        self.layouts.clear();
         self.kids.clear();
         self.asked.clear();
         self.relayout.clear();
@@ -206,12 +216,9 @@ impl Boxes {
         let id = NodeId::from(self.nodes.len());
         let node = match self.spare.pop() {
             Some(mut n) => {
-                n.style = style;
                 n.kind = kind;
                 n.parent = None;
                 (n.at, n.len, n.room) = (0, 0, 0);
-                n.cache.clear();
-                n.layout = Layout::new();
                 n.hoisted.clear();
                 (n.asked, n.asked_len) = (NONE, 0);
                 n.full = false;
@@ -221,14 +228,11 @@ impl Boxes {
                 n
             }
             None => Node {
-                style,
                 kind,
                 parent: None,
                 at: 0,
                 len: 0,
                 room: 0,
-                cache: Cache::new(),
-                layout: Layout::new(),
                 hoisted: Vec::new(),
                 detailed: DetailedLayoutInfo::None,
                 asked: NONE,
@@ -240,6 +244,9 @@ impl Boxes {
             },
         };
         self.nodes.push(node);
+        self.styles.push(style);
+        self.caches.push(Cache::new());
+        self.layouts.push(Layout::new());
         id
     }
 
@@ -282,7 +289,7 @@ impl Boxes {
     }
 
     pub(crate) fn set_style(&mut self, n: NodeId, style: Style) {
-        self.nodes[index(n)].style = style;
+        self.styles[index(n)] = style;
         self.mark_dirty(n);
     }
 
@@ -291,7 +298,7 @@ impl Boxes {
     }
 
     pub(crate) fn style(&self, n: NodeId) -> &Style {
-        &self.nodes[index(n)].style
+        &self.styles[index(n)]
     }
 
     pub(crate) fn parent(&self, n: NodeId) -> Option<NodeId> {
@@ -329,14 +336,13 @@ impl Boxes {
     /// every box laid out from the old ones as it is: the boxes holding it keep what they measured, and it
     /// measures afresh when next asked.
     pub(crate) fn answered(&mut self, n: NodeId, answers: &mut Vec<LayoutOutput>) {
-        let node = &mut self.nodes[index(n)];
-        let mut at = node.asked;
+        let mut at = self.nodes[index(n)].asked;
         for answer in answers.drain(..) {
             let r = &mut self.asked[at as usize];
             r.output = answer;
             at = r.next;
         }
-        node.cache.clear();
+        self.caches[index(n)].clear();
     }
 
     /// Lets go of leaf node `i`'s records.
@@ -399,7 +405,7 @@ impl Boxes {
     }
 
     pub(crate) fn layout(&self, n: NodeId) -> &Layout {
-        &self.nodes[index(n)].layout
+        &self.layouts[index(n)]
     }
 
     /// Drops what was measured of `n` and the boxes holding it, up to the first that has a fixed size (see
@@ -414,11 +420,11 @@ impl Boxes {
             self.forget_asked(index(n));
             let node = &mut self.nodes[index(n)];
             node.widths = Widths::None;
-            if matches!(node.cache.clear(), taffy::ClearState::AlreadyEmpty) && !first {
+            if matches!(self.caches[index(n)].clear(), taffy::ClearState::AlreadyEmpty) && !first {
                 break;
             }
             // `n` itself changed, maybe in how it's placed: only a box it's in can be laid out on its own.
-            if !first && node.input.is_some() && fixed_size(&node.style) {
+            if !first && node.input.is_some() && fixed_size(&self.styles[index(n)]) {
                 self.relayout.push(n);
                 break;
             }
@@ -434,7 +440,7 @@ impl Boxes {
             self.forget_asked(index(n));
             let node = &mut self.nodes[index(n)];
             node.widths = Widths::None;
-            node.cache.clear();
+            self.caches[index(n)].clear();
             next = node.parent;
         }
     }
@@ -452,12 +458,11 @@ impl Boxes {
         let mut relayout = std::mem::take(&mut view.boxes.relayout);
         let mut again = false;
         for &n in &relayout {
-            let node = view.node(n);
-            let Some(input) = node.input else { continue };
-            if node.cache.get(&input).is_some() {
+            let Some(input) = view.node(n).input else { continue };
+            if view.boxes.caches[index(n)].get(&input).is_some() {
                 continue;
             }
-            let size = node.layout.size;
+            let size = view.boxes.layouts[index(n)].size;
             let out = view.child_layout(n, input, None);
             if out.size != size || !out.oof_candidates.is_empty() {
                 view.boxes.mark_holders_dirty(n);
@@ -505,16 +510,15 @@ where
         }
         taffy::compute_cached_layout(self, n, inputs, |tree, n, inputs| {
             tree.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
-            let node = tree.node(n);
-            let mut output = match (node.style.display, node.len > 0) {
+            let mut output = match (tree.boxes.styles[index(n)].display, tree.node(n).len > 0) {
                 (taffy::Display::None, _) => taffy::compute_hidden_layout(tree, n),
                 (taffy::Display::Block, true) => taffy::compute_block_layout(tree, n, inputs, block_ctx),
                 (taffy::Display::FlowRoot, true) => taffy::compute_block_layout(tree, n, inputs, None),
                 (taffy::Display::Flex, true) => taffy::compute_flexbox_layout(tree, n, inputs),
                 (taffy::Display::Grid, true) => taffy::compute_grid_layout(tree, n, inputs),
                 (_, false) => {
-                    let node = &tree.boxes.nodes[index(n)];
-                    let output = (tree.measure)(inputs, node.kind, &node.style);
+                    let kind = tree.boxes.nodes[index(n)].kind;
+                    let output = (tree.measure)(inputs, kind, &tree.boxes.styles[index(n)]);
                     tree.boxes.record(index(n), inputs, &output);
                     output
                 }
@@ -562,7 +566,7 @@ where
     type CustomIdent = String;
 
     fn get_core_container_style(&self, n: NodeId) -> &Style {
-        &self.node(n).style
+        &self.boxes.styles[index(n)]
     }
 
     fn resolve_calc_value(&self, val: taffy::CalcHandle, basis: f32) -> f32 {
@@ -570,7 +574,7 @@ where
     }
 
     fn set_unrounded_layout(&mut self, n: NodeId, layout: &Layout) {
-        self.boxes.nodes[index(n)].layout = *layout;
+        self.boxes.layouts[index(n)] = *layout;
     }
 
     fn compute_child_layout(&mut self, n: NodeId, inputs: LayoutInput) -> LayoutOutput {
@@ -588,7 +592,7 @@ where
         Self: 'a;
 
     fn get_oof_item_style(&self, n: NodeId) -> &Style {
-        &self.node(n).style
+        &self.boxes.styles[index(n)]
     }
 
     fn clear_hoisted_children(&mut self, n: NodeId) {
@@ -609,17 +613,16 @@ where
     M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput,
 {
     fn cache_get(&self, n: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
-        self.node(n).cache.get(input)
+        self.boxes.caches[index(n)].get(input)
     }
 
     fn cache_store(&mut self, n: NodeId, input: &LayoutInput, output: LayoutOutput) {
-        self.boxes.nodes[index(n)].cache.store(input, output);
+        self.boxes.caches[index(n)].store(input, output);
     }
 
     fn cache_clear(&mut self, n: NodeId) {
-        let node = &mut self.boxes.nodes[index(n)];
-        node.cache.clear();
-        node.widths = Widths::None;
+        self.boxes.caches[index(n)].clear();
+        self.boxes.nodes[index(n)].widths = Widths::None;
     }
 }
 
@@ -637,11 +640,11 @@ where
         Self: 'a;
 
     fn get_block_container_style(&self, n: NodeId) -> &Style {
-        &self.node(n).style
+        &self.boxes.styles[index(n)]
     }
 
     fn get_block_child_style(&self, n: NodeId) -> &Style {
-        &self.node(n).style
+        &self.boxes.styles[index(n)]
     }
 
     fn compute_block_child_layout(
@@ -668,11 +671,11 @@ where
         Self: 'a;
 
     fn get_flexbox_container_style(&self, n: NodeId) -> &Style {
-        &self.node(n).style
+        &self.boxes.styles[index(n)]
     }
 
     fn get_flexbox_child_style(&self, n: NodeId) -> &Style {
-        &self.node(n).style
+        &self.boxes.styles[index(n)]
     }
 }
 
@@ -690,11 +693,11 @@ where
         Self: 'a;
 
     fn get_grid_container_style(&self, n: NodeId) -> &Style {
-        &self.node(n).style
+        &self.boxes.styles[index(n)]
     }
 
     fn get_grid_child_style(&self, n: NodeId) -> &Style {
-        &self.node(n).style
+        &self.boxes.styles[index(n)]
     }
 
     fn set_detailed_grid_info(&mut self, n: NodeId, info: DetailedGridInfo) {

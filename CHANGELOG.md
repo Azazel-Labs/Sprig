@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.1 — Styles side by side
+
+- Layout keeps the boxes' styles, caches and layouts in arrays of their own instead of in one record per box, so
+  going through a box's children reads them close together: laying out a page of many boxes again (a resize)
+  spends less time waiting on memory.
+
 ## 0.15.0 — Translates that don't restyle
 
 - `Document::set_translate` moves a box by an offset the host gives, before its own `transform`, as CSS's
