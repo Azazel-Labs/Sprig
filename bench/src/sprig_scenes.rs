@@ -51,6 +51,7 @@ fn upload(gpu: &mut Option<Gpu>, doc: &mut Document, damage: Damage) -> u64 {
         Damage::Paint(ranges) => {
             g.renderer
                 .patch(&g.device, &g.queue, &frame.display_list, &ranges, engine);
+            doc.give_back(ranges);
         }
         Damage::Full => g.renderer.prepare(&g.device, &g.queue, &frame.display_list, engine),
     }

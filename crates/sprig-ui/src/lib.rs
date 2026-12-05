@@ -514,6 +514,14 @@ impl Document {
         self.engine.add_face(family, data, info).is_some()
     }
 
+    /// Takes back the ranges a [`Damage::Paint`] handed out, once drawn, for the next update to fill rather
+    /// than allocate its own: a host that gives them back makes no allocation for them frame to frame.
+    pub fn give_back(&mut self, ranges: Vec<Range<usize>>) {
+        if let Some((_, index)) = &mut self.current {
+            index.give_back(ranges);
+        }
+    }
+
     /// The fonts and shaper, for a GPU renderer to rasterize glyphs with.
     pub fn engine_mut(&mut self) -> &mut TextEngine {
         &mut self.engine
@@ -2181,6 +2189,28 @@ mod tests {
         doc.update(viewport());
         let d = &doc.current().unwrap().diagnostics;
         assert!(d.iter().any(|d| d.code == "unsupported-value"), "{d:?}");
+    }
+
+    /// The ranges a host gives back are the ones the next patch fills.
+    #[test]
+    fn given_back_ranges_are_filled_again() {
+        let mut doc = Document::from_html("live.html", LIVE);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        let a = doc.element_by_id("a").unwrap();
+        let mut hovered = None;
+        let mut last = None;
+        for _ in 0..4 {
+            let now = if hovered.is_some() { None } else { Some(a) };
+            let Damage::Paint(ranges) = step(&mut doc, |d| d.set_hovered(hovered, now)) else {
+                panic!("a hover repaints in place");
+            };
+            hovered = now;
+            if let Some(last) = last {
+                assert_eq!(ranges.as_ptr(), last);
+            }
+            last = Some(ranges.as_ptr());
+            doc.give_back(ranges);
+        }
     }
 
     #[test]

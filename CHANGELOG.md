@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.43 — Pooled damage ranges
+
+- `Document::give_back` (and `PaintIndex::give_back`) take back the ranges a `Damage::Paint` handed out, once
+  drawn, for the next update to fill: a host that gives them back makes no allocation for them frame to frame.
+  The window host and the bench do. A spinning, steady page now allocates nothing per frame.
+
 ## 0.15.42 — Background layers
 
 - Background layers: `background` and `background-image` take any number of gradients, split by commas, the

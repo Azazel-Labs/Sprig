@@ -264,6 +264,7 @@ impl App {
                 list.size = (w * scale, h * scale);
                 g.renderer
                     .patch(&g.device, &g.queue, list, &ranges, self.doc.engine_mut());
+                self.doc.give_back(ranges);
             }
             _ => {
                 let list = frame.display_list.scaled(scale);

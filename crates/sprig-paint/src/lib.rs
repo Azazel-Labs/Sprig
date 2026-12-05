@@ -695,6 +695,15 @@ impl PaintIndex {
     pub fn readers(&self) -> &[NodeId] {
         &self.readers
     }
+
+    /// Takes back a list of changed commands that [`patch`] or [`scroll`] handed out, for the next to fill
+    /// rather than allocate its own.
+    pub fn give_back(&mut self, mut ranges: Vec<Range<usize>>) {
+        if ranges.capacity() > self.work.spare.capacity() {
+            ranges.clear();
+            self.work.spare = ranges;
+        }
+    }
 }
 
 /// The lists [`patch`] fills: the edits it makes (the range of the list each replaces, and where its commands
@@ -711,6 +720,9 @@ struct PatchWork {
     marks: Vec<u64>,
     /// The builder's list of what a text drew from, kept between builds.
     text_runs: Vec<TextRun>,
+    /// The list of changed commands the next patch or scroll hands out, given back with
+    /// [`PaintIndex::give_back`].
+    spare: Vec<Range<usize>>,
 }
 
 /// One thing a text drew from (see `PaintIndex::text_runs`).
@@ -1034,7 +1046,7 @@ pub fn patch(
 /// container in the list (then [`patch`] them instead).
 pub fn scroll(
     list: &mut DisplayList,
-    index: &PaintIndex,
+    index: &mut PaintIndex,
     layout: &LayoutResult,
     media: &Media,
     nodes: &[NodeId],
@@ -1044,7 +1056,9 @@ pub fn scroll(
         let i = index.boxes.get(layout.box_index(node)?)?.scroll?;
         matches!(list.cmds.get(i), Some(Cmd::PushTransform(_))).then_some(())?;
     }
-    let mut changed: Vec<Range<usize>> = Vec::with_capacity(nodes.len());
+    let mut changed = std::mem::take(&mut index.work.spare);
+    changed.clear();
+    changed.reserve(nodes.len());
     for &node in nodes {
         let i = index.boxes[layout.box_index(node)?].scroll?;
         let cmd = scroll_transform(media.scroll_offset(node));
@@ -1079,6 +1093,7 @@ fn patch_with(
         recolors,
         changed,
         marks,
+        spare,
         ..
     } = work;
     edits.clear();
@@ -1304,7 +1319,7 @@ fn patch_with(
             changed.push(at..at + 1);
         }
     }
-    Some(merge_changes(changed, marks, list.cmds.len()))
+    Some(merge_changes(changed, marks, list.cmds.len(), std::mem::take(spare)))
 }
 
 /// Recolors a text whose commands are `cmds` from what it drew from, `runs`, when its color is all that changed:
@@ -1351,9 +1366,15 @@ const SORTED_CHANGES: usize = 256;
 
 /// Merges changed ranges of a list of `len` commands into ranges in order, joining those that touch, emptying
 /// `changed`. Many are marked in `marks` and read back in order, rather than sorted.
-fn merge_changes(changed: &mut Vec<Range<usize>>, marks: &mut Vec<u64>, len: usize) -> Vec<Range<usize>> {
-    // The one list a patch hands out, sized once.
-    let mut merged: Vec<Range<usize>> = Vec::with_capacity(changed.len());
+fn merge_changes(
+    changed: &mut Vec<Range<usize>>,
+    marks: &mut Vec<u64>,
+    len: usize,
+    mut merged: Vec<Range<usize>>,
+) -> Vec<Range<usize>> {
+    // The one list a patch hands out, given back by the host to fill again, sized once.
+    merged.clear();
+    merged.reserve(changed.len());
     if changed.len() < SORTED_CHANGES {
         changed.sort_unstable_by_key(|r| r.start);
         for r in changed.drain(..) {
@@ -2849,12 +2870,15 @@ mod tests {
                 _ => want.push(r),
             }
         }
-        let got = merge_changes(&mut changed, &mut Vec::new(), len);
+        let got = merge_changes(&mut changed, &mut Vec::new(), len, vec![0..1, 2..3]);
         assert_eq!(got, want);
         assert!(changed.is_empty());
         // Few are sorted, and merge the same.
         let mut few = vec![5..6, 1..2, 2..3, 9..10, 6..7];
-        assert_eq!(merge_changes(&mut few, &mut Vec::new(), len), vec![1..3, 5..7, 9..10]);
+        assert_eq!(
+            merge_changes(&mut few, &mut Vec::new(), len, Vec::new()),
+            vec![1..3, 5..7, 9..10]
+        );
     }
 
     #[test]
