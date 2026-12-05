@@ -27,7 +27,7 @@ use sprig_layout::{BoxLayout, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{BorderStyle, ComputedStyle, Overflow, Visibility};
 use sprig_style::values::{Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn};
-use sprig_text::{FontId, TextEngine};
+use sprig_text::{FontId, Paragraph, TextEngine};
 
 /// A rectangle with circular corner radii, `[top-left, top-right, bottom-right, bottom-left]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -649,7 +649,10 @@ impl PaintIndex {
 #[derive(Clone, Debug, Default)]
 struct PatchWork {
     edits: Vec<(Range<usize>, usize)>,
-    texts: Vec<u32>,
+    /// The texts to repaint, and whether each was laid out again.
+    texts: Vec<(u32, bool)>,
+    /// Glyph runs recolored in place: the command, and its new color.
+    recolors: Vec<(usize, Color)>,
     changed: Vec<Range<usize>>,
 }
 
@@ -894,12 +897,14 @@ fn patch_with(
     let PatchWork {
         edits,
         texts: redraw,
+        recolors,
         changed,
     } = work;
     edits.clear();
     redraw.clear();
+    recolors.clear();
     changed.clear();
-    redraw.extend(texts.iter().map(|&t| t as u32));
+    redraw.extend(texts.iter().map(|&t| (t as u32, true)));
     let texts = redraw;
     // Nodes in order (as they usually are) find their texts from where the last left off.
     let (mut from, mut last) = (0, None);
@@ -917,7 +922,7 @@ fn patch_with(
             index.node_texts[from..]
                 .iter()
                 .take_while(|&&(n, _)| n == node)
-                .map(|&(_, t)| t),
+                .map(|&(_, t)| (t, false)),
         );
         let Some(i) = layout.box_index(node) else { continue };
         let bc = &index.boxes[i];
@@ -984,10 +989,15 @@ fn patch_with(
         }
         edits.push((bc.content.clone(), at));
     }
-    texts.sort_unstable();
-    texts.dedup();
-    for &mut t in texts {
+    // A text laid out again, and restyled too, is laid out again.
+    texts.sort_unstable_by_key(|&(t, laid_out)| (t, !laid_out));
+    texts.dedup_by_key(|t| t.0);
+    for &mut (t, laid_out) in texts {
         let range = index.texts.get(t as usize)?.clone();
+        // Text only restyled is where it was: when its color is all that changed, its runs are recolored.
+        if !laid_out && b.recolor(t as usize, &list.cmds[range.clone()], range.start, recolors) {
+            continue;
+        }
         let at = b.cmds.len();
         b.text(t as usize);
         if b.cmds.len() - at != range.len() {
@@ -1057,6 +1067,14 @@ fn patch_with(
         }
     }
     b.runs = Some(runs);
+    for &(at, color) in recolors.iter() {
+        if let Cmd::Glyphs { color: c, .. } = &mut list.cmds[at]
+            && *c != color
+        {
+            *c = color;
+            changed.push(at..at + 1);
+        }
+    }
     changed.sort_unstable_by_key(|r| r.start);
     // The one list a patch hands out, sized once.
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(changed.len());
@@ -1067,6 +1085,30 @@ fn patch_with(
         }
     }
     Some(merged)
+}
+
+/// Whether an inline element draws a background or border behind its text.
+fn span_decorated(style: &ComputedStyle) -> bool {
+    let decorated = !style.background_color.resolve(style.color).is_transparent()
+        || style.background_image.is_some()
+        || !style.box_shadow.is_empty()
+        || style.border_style.iter().any(|&s| s != BorderStyle::None);
+    decorated && style.visibility == Visibility::Visible
+}
+
+/// A paragraph's glyph runs, as `(start, end)` glyph indices: consecutive glyphs of one font, size and style.
+fn glyph_runs(p: &Paragraph) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        let first = p.glyphs.get(i)?;
+        let j = p.glyphs[i + 1..]
+            .iter()
+            .position(|g| g.font != first.font || g.size != first.size || g.style != first.style)
+            .map_or(p.glyphs.len(), |k| i + 1 + k);
+        let run = (i, j);
+        i = j;
+        Some(run)
+    })
 }
 
 /// The matrix a box's `transform` and `transform-origin` make, from the box's coordinates to its parent's (both
@@ -1123,7 +1165,7 @@ fn over_white(c: Color) -> Color {
     Color::rgba(c.r * a + (1.0 - a), c.g * a + (1.0 - a), c.b * a + (1.0 - a), 1.0)
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
     fn ctx(&self, style: &ComputedStyle) -> LengthCtx {
         style.length_ctx(self.styles.root, self.viewport)
     }
@@ -1387,11 +1429,7 @@ impl Builder<'_> {
             let Some(style) = self.styles.get(span.node) else {
                 continue;
             };
-            let decorated = !style.background_color.resolve(style.color).is_transparent()
-                || style.background_image.is_some()
-                || !style.box_shadow.is_empty()
-                || style.border_style.iter().any(|&s| s != BorderStyle::None);
-            if !decorated || style.visibility != Visibility::Visible || span.range.is_empty() {
+            if !span_decorated(style) || span.range.is_empty() {
                 continue;
             }
             let ctx = self.ctx(style);
@@ -1441,23 +1479,10 @@ impl Builder<'_> {
         // Glyph runs: consecutive glyphs of one font, size and style, each moved by its line's alignment.
         let mut line = 0;
         let mut shift = p.lines.first().map_or(0.0, |l| t.shift(l));
-        let mut i = 0;
-        while i < p.glyphs.len() {
+        for (i, j) in glyph_runs(p) {
             let first = p.glyphs[i];
-            let mut j = i + 1;
-            while j < p.glyphs.len() {
-                let g = &p.glyphs[j];
-                if g.font != first.font || g.size != first.size || g.style != first.style {
-                    break;
-                }
-                j += 1;
-            }
             let run = t.content.run_styles.get(first.style as usize);
-            let style = run.and_then(|r| self.styles.get(r.node));
-            if let Some(style) = style
-                && style.visibility == Visibility::Visible
-                && !style.color.is_transparent()
-            {
+            if let Some(style) = self.run_style(t, first.style) {
                 let positions = p.glyphs[i..j].iter().enumerate().map(|(k, g)| {
                     while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
                         line += 1;
@@ -1476,8 +1501,66 @@ impl Builder<'_> {
                 };
                 self.push_glyphs(first.font, first.size, style.color, skew, positions);
             }
-            i = j;
         }
+    }
+
+    /// The style a text's glyph run of style `style` is drawn in, if it's drawn: visible, and not transparent.
+    fn run_style(&self, t: &TextLayout, style: u32) -> Option<&'a ComputedStyle> {
+        let run = t.content.run_styles.get(style as usize)?;
+        let style = self.styles.get(run.node)?;
+        (style.visibility == Visibility::Visible && !style.color.is_transparent()).then_some(style)
+    }
+
+    /// Recolors text `i`, drawn as `old` (at `start` in the list) from the layout it has now, when its color is
+    /// all that can have changed: it draws the same glyph runs, and no inline element's background or border.
+    /// Pushes each run's command and color to `out`; returns false, pushing nothing, when it draws anything else.
+    fn recolor(&self, i: usize, old: &[Cmd], start: usize, out: &mut Vec<(usize, Color)>) -> bool {
+        let t = &self.layout.texts[i];
+        let p = &t.paragraph;
+        let decorated = t
+            .content
+            .spans
+            .iter()
+            .any(|span| !span.range.is_empty() && self.styles.get(span.node).is_some_and(span_decorated));
+        if decorated {
+            return false;
+        }
+        let mark = out.len();
+        let mut old = old.iter().enumerate();
+        for (g, end) in glyph_runs(p) {
+            let first = p.glyphs[g];
+            let Some(style) = self.run_style(t, first.style) else {
+                continue;
+            };
+            let skew = if t.content.run_styles[first.style as usize].synthetic_italic {
+                ITALIC_SKEW
+            } else {
+                0.0
+            };
+            match old.next() {
+                Some((
+                    k,
+                    Cmd::Glyphs {
+                        font,
+                        size,
+                        skew: s,
+                        glyphs,
+                        ..
+                    },
+                )) if (*font, *size, *s, glyphs.len()) == (first.font, first.size, skew, end - g) => {
+                    out.push((start + k, style.color));
+                }
+                _ => {
+                    out.truncate(mark);
+                    return false;
+                }
+            }
+        }
+        if old.next().is_some() {
+            out.truncate(mark);
+            return false;
+        }
+        true
     }
 
     /// Pushes a glyph run: when patching, its glyphs go in the patch's buffer (see [`PatchRuns`]); otherwise in a
