@@ -1728,12 +1728,57 @@ impl<'a> Builder<'a> {
         if width <= 0.0 || color.is_transparent() {
             return;
         }
-        self.cmds.push(Cmd::Border {
-            outer: shape.outset(px(style.outline_offset, ctx) + width),
-            widths: [width; 4],
-            colors: [color; 4],
-            dashed: [style.outline_style == BorderStyle::Dashed; 4],
+        let outer = shape.outset(px(style.outline_offset, ctx) + width);
+        self.border(outer, [width; 4], [color; 4], [style.outline_style; 4]);
+    }
+
+    /// A border inside `shape`, of `widths`, `colors` and `styles` per side (top, right, bottom, left): one ring,
+    /// and a second inside it where a side is double (thirds, with a gap) or a groove or ridge (halves shaded
+    /// opposite ways). Nothing when no side shows.
+    fn border(&mut self, shape: RRect, widths: [f32; 4], colors: [Color; 4], styles: [BorderStyle; 4]) {
+        use BorderStyle::{Double, Groove, Ridge};
+        let shows = |w: [f32; 4], c: [Color; 4]| w.iter().zip(c).any(|(&w, c)| w > 0.0 && !c.is_transparent());
+        let sides = [0, 1, 2, 3];
+        let outer = sides.map(|i| match styles[i] {
+            Double => widths[i] / 3.0,
+            Groove | Ridge => widths[i] / 2.0,
+            _ => widths[i],
         });
+        let outer_colors = sides.map(|i| side_color(colors[i], styles[i], i, false));
+        if shows(outer, outer_colors) {
+            self.cmds.push(Cmd::Border {
+                outer: shape,
+                widths: outer,
+                colors: outer_colors,
+                dashed: styles.map(|s| s == BorderStyle::Dashed),
+            });
+        }
+        if !styles
+            .iter()
+            .zip(widths)
+            .any(|(s, w)| w > 0.0 && matches!(s, Double | Groove | Ridge))
+        {
+            return;
+        }
+        let inset = sides.map(|i| match styles[i] {
+            Double => widths[i] * 2.0 / 3.0,
+            Groove | Ridge => widths[i] / 2.0,
+            _ => widths[i],
+        });
+        let inner = sides.map(|i| match styles[i] {
+            Double => widths[i] / 3.0,
+            Groove | Ridge => widths[i] / 2.0,
+            _ => 0.0,
+        });
+        let inner_colors = sides.map(|i| side_color(colors[i], styles[i], i, true));
+        if shows(inner, inner_colors) {
+            self.cmds.push(Cmd::Border {
+                outer: shape.inset(inset),
+                widths: inner,
+                colors: inner_colors,
+                dashed: [false; 4],
+            });
+        }
     }
 
     /// Shadows, background and border of one box (or one line fragment of an inline element).
@@ -1791,14 +1836,7 @@ impl<'a> Builder<'a> {
         }
         if border.iter().any(|&w| w > 0.0) {
             let colors = [0, 1, 2, 3].map(|i| style.border_color[i].resolve(current));
-            if colors.iter().zip(border).any(|(c, w)| w > 0.0 && !c.is_transparent()) {
-                self.cmds.push(Cmd::Border {
-                    outer: shape,
-                    widths: border,
-                    colors,
-                    dashed: style.border_style.map(|s| s == BorderStyle::Dashed),
-                });
-            }
+            self.border(shape, border, colors, style.border_style);
         }
     }
 
@@ -2353,6 +2391,44 @@ impl<'a> Builder<'a> {
             glyphs,
         });
     }
+}
+
+/// Side `side`'s color (top, right, bottom, left) in border style `style`: the 3D styles shade it darker or
+/// lighter, the inner ring of a groove or ridge (`inner`) the other way round.
+fn side_color(color: Color, style: BorderStyle, side: usize, inner: bool) -> Color {
+    let sunk = match style {
+        BorderStyle::Inset => true,
+        BorderStyle::Outset => false,
+        BorderStyle::Groove => !inner,
+        BorderStyle::Ridge => inner,
+        _ => return color,
+    };
+    let top_left = side == 0 || side == 3;
+    shade(color, top_left == sunk)
+}
+
+/// `color` a third darker or lighter in its brightest channel, for a 3D border's sides. Colors already near
+/// black aren't darkened, nor those near white lightened, and black lightens to a dark gray, so a bevel still
+/// shows on them.
+fn shade(color: Color, darker: bool) -> Color {
+    let distance = |c: Color, to: f32| (c.r - to).powi(2) + (c.g - to).powi(2) + (c.b - to).powi(2);
+    let v = color.r.max(color.g).max(color.b);
+    let scale = if darker {
+        if distance(color, 0.0) <= 3.0 * (32.0f32 / 255.0).powi(2) {
+            return color;
+        }
+        (v - 0.33).max(0.0) / v
+    } else {
+        if distance(color, 1.0) <= 3.0 * (20.0f32 / 255.0).powi(2) {
+            return color;
+        }
+        if v == 0.0 {
+            let gray = 84.0 / 255.0;
+            return Color::rgba(gray, gray, gray, color.a);
+        }
+        (v + 0.33).min(1.0) / v
+    };
+    Color::rgba(color.r * scale, color.g * scale, color.b * scale, color.a)
 }
 
 fn px(l: Length, ctx: &LengthCtx) -> f32 {

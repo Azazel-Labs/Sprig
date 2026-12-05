@@ -89,6 +89,16 @@ pub enum BorderStyle {
     None,
     Solid,
     Dashed,
+    /// Two lines, each a third of the width, with a third between.
+    Double,
+    /// Carved in: the outer half shaded as `Inset`, the inner as `Outset`.
+    Groove,
+    /// Raised: the outer half shaded as `Outset`, the inner as `Inset`.
+    Ridge,
+    /// The box looks sunk: top and left darker, bottom and right lighter.
+    Inset,
+    /// The box looks raised: top and left lighter, bottom and right darker.
+    Outset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

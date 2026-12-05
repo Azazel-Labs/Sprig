@@ -103,7 +103,7 @@ nodes.
 | Spacing | `margin`, `padding`, and their sides; `gap`, `row-gap`, `column-gap` |
 | Flex | `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content` |
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
-| Paint | `background` / `background-color`, `linear-gradient()`, `radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
+| Paint | `background` / `background-color`, `linear-gradient()`, `radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
 | Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style: solid`), `text-shadow` |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
@@ -442,6 +442,11 @@ from a browser today:
   with `…` after them, in the font, size and style of the glyph that crossed the edge (a browser uses the
   container's), and only at the end of left-to-right lines. Inline backgrounds and borders still reach past the
   cut to the clip. A string value is a warning.
+- **3D border styles shade a third darker or lighter.** `inset` and `outset` darken one pair of sides and
+  lighten the other; `groove` and `ridge` draw two halves shaded opposite ways; `double` draws two lines a
+  third of the width each. Browsers each pick their own shades; Sprig leaves near-black sides undarkened and
+  near-white ones unlightened, and lightens black to a dark gray so a bevel still shows. The sides meet on the
+  diagonal as solid borders do. `dotted` is a warning: dots would need a shape of their own in the border shader.
 - **Text shadows shadow the glyphs only**, not decoration lines, and a text's shadows all go under all of its
   text in one block of text, run by run, rather than under each element's text. Svg text doesn't draw them;
   declaring one on an svg element is a warning.

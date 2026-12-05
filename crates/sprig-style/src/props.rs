@@ -50,7 +50,7 @@ const MAX_SIZE: &str = "<length> | <percentage> | none | min-content | max-conte
 const CONTENT: &str =
     "start | end | flex-start | flex-end | center | stretch | space-between | space-around | space-evenly | normal";
 const ITEMS: &str = "start | end | flex-start | flex-end | center | baseline | stretch | normal";
-const BORDER_STYLE: &str = "none | solid | dashed";
+const BORDER_STYLE: &str = "none | solid | dashed | double | groove | ridge | inset | outset";
 const TRACKS: &str = "none | <track>+ where <track> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>) | repeat(<count> | auto-fill | auto-fit, <track>+)";
 const LINE: &str = "auto | <integer> | span <integer>";
 
@@ -135,7 +135,11 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("border", "paint", "<length> || <border-style> || <color>"),
     p("outline", "paint", "<length> || <outline-style> || <color>"),
     p("outline-width", "paint", "<length>"),
-    p("outline-style", "paint", "none | solid | dashed | auto"),
+    p(
+        "outline-style",
+        "paint",
+        "none | solid | dashed | double | groove | ridge | inset | outset | auto",
+    ),
     p("outline-color", "paint", "<color> | auto"),
     p("outline-offset", "paint", "<length>"),
     p("border-top", "paint", "<length> || <border-style> || <color>"),
@@ -143,7 +147,11 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("border-bottom", "paint", "<length> || <border-style> || <color>"),
     p("border-left", "paint", "<length> || <border-style> || <color>"),
     p("border-width", "paint", "<length>{1,4}"),
-    p("border-style", "paint", "[none | solid | dashed]{1,4}"),
+    p(
+        "border-style",
+        "paint",
+        "[none | solid | dashed | double | groove | ridge | inset | outset]{1,4}",
+    ),
     p("border-color", "paint", "<color>{1,4}"),
     p("border-top-width", "paint", "<length>"),
     p("border-right-width", "paint", "<length>"),
@@ -846,10 +854,15 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             .into_iter()
             .enumerate()
             .for_each(|(s, v)| out.push(Decl::BorderWidth(s, v))),
-        "border-style" => four(i, |i| border_style_opt(i).ok().flatten())?
-            .into_iter()
-            .enumerate()
-            .for_each(|(s, v)| out.push(Decl::BorderStyle(s, v))),
+        "border-style" => {
+            // Keeping why a keyword was refused, as the longhands do.
+            let mut refused = None;
+            let styles = four(i, |i| border_style_opt(i).map_err(|e| refused = e).ok().flatten());
+            let styles = styles.map_err(|e| refused.or(e))?;
+            for (s, v) in styles.into_iter().enumerate() {
+                out.push(Decl::BorderStyle(s, v));
+            }
+        }
         "border-color" => four(i, Input::color)?
             .into_iter()
             .enumerate()
@@ -1580,16 +1593,21 @@ fn item_align(i: &mut Input<'_, '_>) -> Result<Option<ItemAlign>, Option<DeclErr
     }))
 }
 
-/// A border style keyword if one is next; dotted, double and the 3D styles are refused with a reason.
+/// A border style keyword if one is next; dotted is refused with a reason.
 fn border_style_opt(i: &mut Input<'_, '_>) -> Result<Option<BorderStyle>, Option<DeclError>> {
     let Some(Tok::Ident(s)) = i.peek() else { return Ok(None) };
     let v = match lowercase(s).as_str() {
         "none" | "hidden" => BorderStyle::None,
         "solid" => BorderStyle::Solid,
         "dashed" => BorderStyle::Dashed,
-        "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" => {
+        "double" => BorderStyle::Double,
+        "groove" => BorderStyle::Groove,
+        "ridge" => BorderStyle::Ridge,
+        "inset" => BorderStyle::Inset,
+        "outset" => BorderStyle::Outset,
+        "dotted" => {
             return Err(Some(DeclError::UnsupportedValue {
-                reason: "Sprig's border styles are none, solid and dashed",
+                reason: "dots would need a shape of their own in the border shader; use dashed",
             }));
         }
         _ => return Ok(None),
@@ -1959,6 +1977,33 @@ mod tests {
                 "{v}"
             );
         }
+    }
+
+    #[test]
+    fn border_styles_parse() {
+        let styles = [
+            ("double", BorderStyle::Double),
+            ("groove", BorderStyle::Groove),
+            ("ridge", BorderStyle::Ridge),
+            ("inset", BorderStyle::Inset),
+            ("outset", BorderStyle::Outset),
+        ];
+        for (name, style) in styles {
+            assert_eq!(
+                parse_str("border-top-style", name).unwrap(),
+                [Decl::BorderStyle(0, style)]
+            );
+            assert_eq!(parse_str("outline-style", name).unwrap(), [Decl::OutlineStyle(style)]);
+        }
+        let border = parse_str("border", "3px RIDGE red").unwrap();
+        assert!(
+            (0..4).all(|i| border.contains(&Decl::BorderStyle(i, BorderStyle::Ridge))),
+            "{border:?}"
+        );
+        assert!(matches!(
+            parse_str("border-style", "dotted"),
+            Err(DeclError::UnsupportedValue { .. })
+        ));
     }
 
     #[test]

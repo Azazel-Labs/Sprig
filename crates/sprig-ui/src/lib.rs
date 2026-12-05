@@ -1702,6 +1702,111 @@ mod tests {
         class(&mut doc, s, "thick", false);
     }
 
+    /// Double borders are two rings of a third of the width each; inset and outset shade their sides darker and
+    /// lighter, grooves and ridges both ways in two halves, borders and outlines alike; and switching styles
+    /// draws as a fresh frame does.
+    #[test]
+    fn border_styles_draw() {
+        let html = r#"<html><head><style>
+            body { margin: 0; background: #fff }
+            div { width: 40px; height: 20px; margin: 10px }
+            #d { border: 6px double #000 }
+            #i { border: 4px inset #808080 }
+            #g { border: 4px groove #808080 }
+            #m { border: 3px solid #00f; border-top-style: double }
+            #o { outline: 4px ridge #808080 }
+            #d.flip, #i.flip, #g.flip { border-style: outset }
+            #o.flip { outline-style: outset }
+            #i.red, #g.red { border-color: #f00 }
+            #o.red { outline-color: #f00 }
+        </style></head><body>
+            <div id="d"></div><div id="i"></div><div id="g"></div><div id="m"></div><div id="o"></div>
+        </body></html>"#;
+        let mut doc = Document::from_html("borders.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        use sprig_style::values::Color;
+        // The rings drawn between `n`'s box's commands and the next box's: shape, widths and colors.
+        let rings = |doc: &Document, id: &str| -> Vec<(Rect, [f32; 4], [Color; 4])> {
+            let frame = doc.current().unwrap();
+            let n = doc.element_by_id(id).unwrap();
+            let r = frame.layout.box_of(n).unwrap().rect;
+            frame
+                .display_list
+                .cmds
+                .iter()
+                .filter_map(|c| match c {
+                    Cmd::Border {
+                        outer, widths, colors, ..
+                    } if outer.rect.y < r.y + r.h && outer.rect.y + outer.rect.h > r.y => {
+                        Some((outer.rect, *widths, *colors))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let rect = |doc: &Document, id: &str| {
+            doc.current()
+                .unwrap()
+                .layout
+                .box_of(doc.element_by_id(id).unwrap())
+                .unwrap()
+                .rect
+        };
+        let d = rings(&doc, "d");
+        let r = rect(&doc, "d");
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert_eq!((d[0].0, d[0].1), (r, [2.0; 4]));
+        assert_eq!((d[1].0, d[1].1), (r.inset([4.0; 4]), [2.0; 4]));
+        let frame = doc.frame(viewport());
+        let image = doc.render(&frame, 1.0);
+        let mid = (r.y + 0.5 * r.h) as u32;
+        assert_eq!(image.pixel(r.x as u32, mid), [0, 0, 0, 255]);
+        assert_eq!(image.pixel(r.x as u32 + 2, mid), [255, 255, 255, 255], "the gap");
+        assert_eq!(image.pixel(r.x as u32 + 4, mid), [0, 0, 0, 255]);
+
+        // Inset: top and left darker than the color, bottom and right lighter.
+        let i = rings(&doc, "i");
+        assert_eq!(i.len(), 1);
+        let [top, right, bottom, left] = i[0].2;
+        assert_eq!((top, right), (left, bottom));
+        assert!(top.r < 0.4 && bottom.r > 0.6, "{top:?} {bottom:?}");
+        // A groove: the outer half sunk, the inner raised.
+        let g = rings(&doc, "g");
+        assert_eq!(g.len(), 2);
+        assert_eq!((g[0].2[0], g[1].2[0]), (top, bottom));
+        assert_eq!((g[0].1, g[1].1), ([2.0; 4], [2.0; 4]));
+        // Mixed: only the top is double.
+        let m = rings(&doc, "m");
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].1, m[1].1), ([1.0, 3.0, 3.0, 3.0], [1.0, 0.0, 0.0, 0.0]));
+        assert_eq!(m[1].0, rect(&doc, "m").inset([2.0, 3.0, 3.0, 3.0]));
+        // An outline ridge: raised outside, sunk inside.
+        let o = rings(&doc, "o");
+        assert_eq!(o.len(), 2);
+        assert_eq!((o[0].2[0], o[1].2[0]), (bottom, top));
+        // Black lightens to a gray, so its inset still shows; it doesn't darken.
+        let black = Color::from_hex(0);
+        let d_now = |doc: &mut Document, on| {
+            step(doc, |doc| {
+                assert!(doc.set_class(doc.element_by_id("d").unwrap(), "flip", on))
+            })
+        };
+        d_now(&mut doc, true);
+        let flipped = rings(&doc, "d");
+        assert_eq!(flipped.len(), 1);
+        assert_eq!(flipped[0].2[0].r, 84.0 / 255.0, "outset black: top and left a gray");
+        assert_eq!(flipped[0].2[2], black);
+        d_now(&mut doc, false);
+        for id in ["i", "g", "o"] {
+            let n = doc.element_by_id(id).unwrap();
+            for class in ["red", "flip"] {
+                step(&mut doc, |doc| assert!(doc.set_class(n, class, true)));
+                step(&mut doc, |doc| assert!(doc.set_class(n, class, false)));
+            }
+        }
+    }
+
     /// A line that runs past the end of a clipping container asking for an ellipsis keeps what fits with `…`
     /// after it, shadowed as its text is, with decoration lines stopping where it's cut; text that fits draws
     /// no ellipsis, and changes to the container or the text draw as a fresh frame does.

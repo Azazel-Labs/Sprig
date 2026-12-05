@@ -67,7 +67,7 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   rewriting one GPU transform, however much it holds, and hit testing follows it. A `VirtualList` shows a list
   of any length with a screenful of rows, reused as it scrolls (see below).
 - **Paint:** colors (hex, `rgb()`, `hsl()`, named), `linear-gradient()` and `radial-gradient()`, borders per side
-  (solid, dashed), radii per corner, outer and inset `box-shadow`, `outline` and `outline-offset`, `opacity`,
+  (solid, dashed, double, groove, ridge, inset, outset), radii per corner, outer and inset `box-shadow`, `outline` and `outline-offset`, `opacity`,
   `visibility`.
 - **Transforms:** `transform` with `translate`, `scale`, `rotate`, `skew` (and their X and Y forms) and `matrix()`,
   and `transform-origin`. Edges stay antialiased at any angle, hit testing follows them, and changing one moves

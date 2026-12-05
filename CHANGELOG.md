@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.39 — Border styles
+
+- Border and outline styles `double`, `groove`, `ridge`, `inset` and `outset`, per side. Double draws two
+  lines a third of the width each; the 3D styles shade their sides a third darker or lighter, and black still
+  shows a bevel. `border-style: dotted` now gives the reason it's refused, as the longhands did.
+
 ## 0.15.38 — Text overflow
 
 - `text-overflow: ellipsis`: a line that runs past the end of a container with `overflow: hidden` or
