@@ -262,6 +262,12 @@ fn fit_slack(width: f32) -> f32 {
     1e-3 + width * 1e-6
 }
 
+/// Whether text whose widest line is `content_width` fits `width` unbroken, as the engine lays it out: then a
+/// wrapping layout at `width` is the unwrapped one.
+pub fn fits_unbroken(width: f32, content_width: f32) -> bool {
+    width + fit_slack(width) >= content_width
+}
+
 impl Default for TextEngine {
     fn default() -> Self {
         TextEngine::new()
@@ -474,7 +480,7 @@ impl TextEngine {
         let entry = &self.shaped[&key];
         let content_width = entry.unwrapped.as_ref()?.content_width;
         let width = match params.width {
-            Some(w) if params.wrap && w + fit_slack(w) < content_width => w,
+            Some(w) if params.wrap && !fits_unbroken(w, content_width) => w,
             // It fits unbroken.
             _ => return self.shaped[&key].unwrapped.as_ref(),
         };
@@ -508,6 +514,35 @@ impl TextEngine {
         let bits = line_height.map(f32::to_bits);
         let key = shaped_key(text, runs, bits);
         if self.shaped.get(&key).is_some_and(|s| s.is(text, runs, bits))
+            && let Some(s) = self.shaped.remove(&key)
+            && self.spare.len() < SPARE_KEPT
+        {
+            self.spare.push_back(s);
+        }
+    }
+
+    /// The paragraph laid out unwrapped and start-aligned, from the cache, made if need be, with its key there
+    /// (for [`TextEngine::forget_unwrapped`]); `None` with no runs, or with right-to-left lines. Wherever it
+    /// [`fits_unbroken`], it's what every layout of the paragraph is, and its content width the min-content
+    /// width of text without spaces: a caller that keeps it needn't ask again.
+    pub fn unwrapped(
+        &mut self,
+        text: &str,
+        runs: &[TextRun],
+        line_height: Option<f32>,
+    ) -> Option<(u64, Arc<Paragraph>)> {
+        if runs.is_empty() {
+            return None;
+        }
+        let key = self.shaped_entry(text, runs, line_height);
+        self.shaped[&key].unwrapped.clone().map(|p| (key, p))
+    }
+
+    /// [`TextEngine::forget`] for a paragraph [`TextEngine::unwrapped`] gave, by its key, without looking at
+    /// its text.
+    pub fn forget_unwrapped(&mut self, key: u64, paragraph: &Arc<Paragraph>) {
+        let same = |s: &Shaped| s.unwrapped.as_ref().is_some_and(|u| Arc::ptr_eq(u, paragraph));
+        if self.shaped.get(&key).is_some_and(same)
             && let Some(s) = self.shaped.remove(&key)
             && self.spare.len() < SPARE_KEPT
         {
@@ -570,16 +605,18 @@ impl TextEngine {
         key
     }
 
-    /// Forgets the paragraphs not laid out (or measured) since the last call. A host that lays out every
+    /// Forgets the paragraphs not laid out (or measured) since the last call, unless their unwrapped layout is
+    /// still held (by a caller that keeps it, see [`TextEngine::unwrapped`]). A host that lays out every
     /// paragraph each pass calls this after one, so the cache holds what's on the page.
     pub fn trim(&mut self) {
         let spare = &mut self.spare;
         self.shaped.retain(|_, s| {
             let used = std::mem::take(&mut s.used);
-            if !used && spare.len() < SPARE_KEPT {
+            let held = s.unwrapped.as_ref().is_some_and(|p| Arc::strong_count(p) > 1);
+            if !used && !held && spare.len() < SPARE_KEPT {
                 spare.push_back(std::mem::take(s));
             }
-            used
+            used || held
         });
     }
 

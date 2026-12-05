@@ -256,6 +256,10 @@ struct Leaf {
     align: sprig_text::TextAlign,
     line_height: f32,
     min_content: Option<f32>,
+    /// Its paragraph laid out unwrapped, with its key in the engine's cache, once asked (see
+    /// [`TextEngine::unwrapped`]): what it measures and lays out as wherever it fits unbroken, without asking the
+    /// engine again. `Some(None)` when the engine has none to give.
+    unwrapped: Option<Option<(u64, Arc<Paragraph>)>>,
     /// Recent measurements: wrap width (as bits, `None` for unwrapped) to size.
     cache: [Option<(Option<u32>, f32, f32)>; 4],
     /// The cache slot the next measurement goes in.
@@ -301,9 +305,32 @@ impl Leaf {
 
     /// Its paragraph laid out in `rect`, and the alignment still to apply to its lines (see
     /// [`TextLayout::shift`]).
-    fn paragraph(&self, engine: &mut TextEngine, rect: Rect) -> (Arc<Paragraph>, sprig_text::TextAlign) {
-        let params = self.params(Some(rect.w + 1e-3), self.align);
+    fn paragraph(&mut self, engine: &mut TextEngine, rect: Rect) -> (Arc<Paragraph>, sprig_text::TextAlign) {
+        let width = rect.w + 1e-3;
+        if let Some(p) = self.fitting(engine, Some(width)) {
+            return (p.clone(), self.align);
+        }
+        let params = self.params(Some(width), self.align);
         engine.layout_unaligned(&self.content.text, &self.content.runs, &params)
+    }
+
+    /// Its unwrapped paragraph, if that's how it's laid out at `limit` (or unwrapped): when it doesn't wrap, or
+    /// fits unbroken, as [`TextEngine`] has it.
+    fn fitting(&mut self, engine: &mut TextEngine, limit: Option<f32>) -> Option<&Arc<Paragraph>> {
+        let unwrapped = self
+            .unwrapped
+            .get_or_insert_with(|| engine.unwrapped(&self.content.text, &self.content.runs, Some(self.line_height)));
+        let p = &unwrapped.as_ref()?.1;
+        let fits = !self.wrap || limit.is_none_or(|l| sprig_text::fits_unbroken(l, p.content_width));
+        fits.then_some(p)
+    }
+
+    /// Lets the engine forget its paragraph: it's laid out no more (unless another leaf has it).
+    fn forget(&self, engine: &mut TextEngine) {
+        match &self.unwrapped {
+            Some(Some((key, p))) => engine.forget_unwrapped(*key, p),
+            _ => engine.forget(&self.content.text, &self.content.runs, Some(self.line_height)),
+        }
     }
 
     /// Takes new content, dropping what was measured of the old.
@@ -317,6 +344,7 @@ impl Leaf {
         self.align = c.align;
         self.line_height = c.line_height;
         self.min_content = None;
+        self.unwrapped = None;
         self.cache = [None; 4];
         self.cache_next = 0;
     }
@@ -368,6 +396,9 @@ impl Leaf {
 
     /// The size of the text wrapped at `limit` (or not wrapped), remembering the last few.
     fn measured(&mut self, engine: &mut TextEngine, limit: Option<f32>) -> (f32, f32) {
+        if let Some(p) = self.fitting(engine, limit) {
+            return (limit.map_or(p.content_width, |l| p.content_width.min(l)), p.height);
+        }
         let key = limit.map(f32::to_bits);
         match self.cache.iter().flatten().find(|c| c.0 == key) {
             Some(&(_, w, h)) => (w, h),
@@ -387,6 +418,14 @@ impl Leaf {
 
     fn min_content(&mut self, engine: &mut TextEngine) -> f32 {
         if let Some(w) = self.min_content {
+            return w;
+        }
+        // One word: as wide as the whole text, as the engine has it.
+        if !self.content.text.contains([' ', '\t'])
+            && let Some(p) = self.fitting(engine, None)
+        {
+            let w = p.content_width;
+            self.min_content = Some(w);
             return w;
         }
         let w = engine.min_content_width(&self.content.text, &self.content.runs, Some(self.line_height));
@@ -550,13 +589,13 @@ impl Layouter {
     /// where it was: each text where the pass put it, as tall as it was. Returns false, with `last` as it was,
     /// when that won't do.
     fn retext(&mut self, engine: &mut TextEngine, last: &mut LayoutResult, texts: &mut Vec<usize>) -> bool {
-        let Some(b) = self.built.as_ref().filter(|b| !b.moved) else {
+        let Some(b) = self.built.as_mut().filter(|b| !b.moved) else {
             return false;
         };
         let mut redo = std::mem::take(&mut self.retexts);
         redo.clear();
         let fits = b.dirty.iter().all(|&l| {
-            let leaf = &b.leaves[l as usize];
+            let leaf = &mut b.leaves[l as usize];
             let Walked::Text { index, rect } = leaf.walked else {
                 return false;
             };
@@ -773,9 +812,7 @@ impl Built {
             let leaf = &mut b.built.leaves[l as usize];
             // A leaf that's now only collapsible whitespace goes away: that's a new tree.
             let Some(content) = content else { return false };
-            // The old text is laid out no more (unless another leaf has it).
-            b.engine
-                .forget(&leaf.content.text, &leaf.content.runs, Some(leaf.line_height));
+            leaf.forget(b.engine);
             leaf.set(content, &mut b.built.spare);
             if leaf.place.is_some() {
                 leaf.place = b.styles.get(owner).and_then(flex_place);
@@ -1370,6 +1407,7 @@ impl Builder<'_> {
             align: c.align,
             line_height: c.line_height,
             min_content: None,
+            unwrapped: None,
             cache: [None; 4],
             cache_next: 0,
             place: None,
@@ -2497,6 +2535,46 @@ mod tests {
             let got = live.layout(&tree, &atoms, &styles, &mut engine, vp, Some(&[a]));
             let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp);
             assert_same_layout(&got, &fresh, width);
+        }
+    }
+
+    /// What a leaf answers from its unwrapped paragraph is what the engine answers, at every width.
+    #[test]
+    fn leaves_answer_as_the_engine_does() {
+        let html = r#"<span id="a">12.50</span><p>two words</p><p style="white-space: nowrap">no wrap here</p>
+            <p style="text-align: right">right aligned text</p><p>one-word-hyphenated</p><p>שלום עולם</p>"#;
+        let (tree, atoms, styles) = styled(html, "", fixed(400.0, 300.0));
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        live.layout(&tree, &atoms, &styles, &mut engine, fixed(400.0, 300.0), None);
+        let built = live.built.as_mut().unwrap();
+        assert!(built.leaves.len() >= 6);
+        for leaf in &mut built.leaves {
+            let (text, runs) = (leaf.content.text.clone(), leaf.content.runs.clone());
+            let start = sprig_text::TextAlign::Start;
+            let (max, _) = engine.measure(&text, &runs, &leaf.params(None, start));
+            for limit in [
+                None,
+                Some(0.0),
+                Some(max * 0.5),
+                Some(max - 0.5),
+                Some(max),
+                Some(max + 10.0),
+            ] {
+                leaf.cache = [None; 4];
+                let (w, h) = engine.measure(&text, &runs, &leaf.params(limit, start));
+                let want = (limit.map_or(w, |l| w.min(l)), h);
+                assert_eq!(leaf.measured(&mut engine, limit), want, "{text:?} at {limit:?}");
+                if let Some(l) = limit {
+                    let rect = Rect::new(0.0, 0.0, l, h);
+                    let (p, align) = leaf.paragraph(&mut engine, rect);
+                    let (q, align_q) = engine.layout_unaligned(&text, &runs, &leaf.params(Some(l + 1e-3), leaf.align));
+                    assert_eq!((&*p, align), (&*q, align_q), "{text:?} laid out at {l}");
+                }
+            }
+            leaf.min_content = None;
+            let min = engine.min_content_width(&text, &runs, Some(leaf.line_height));
+            assert_eq!(leaf.min_content(&mut engine), min, "{text:?} min-content");
         }
     }
 }
