@@ -109,7 +109,17 @@ impl RuleIndex {
 /// The computed styles of a document's elements, indexed by node slot.
 #[derive(Clone, Debug, Default)]
 pub struct Styles {
-    by_slot: Vec<Option<Arc<ComputedStyle>>>,
+    /// Each node slot's style in `slab`, or [`NO_STYLE`].
+    by_slot: Vec<u32>,
+    /// The styles elements hold: elements that share one hold the same. An entry nothing holds (`refs` 0, in
+    /// `free`) keeps its old style until a new one is moved in.
+    slab: Vec<ComputedStyle>,
+    /// How many hold each style in `slab`: elements, and what a restyle keeps to share or compare. Counted
+    /// plainly: a restyle of thousands of elements takes and lets go of a style for each.
+    refs: Vec<u32>,
+    free: Vec<u32>,
+    /// The style the outermost elements inherit from, made once.
+    document: Option<StyleId>,
     /// The root element's font size and line height, which `rem` and `rlh` are of.
     pub root: Root,
     /// Whether any computed value depends on the viewport's size (a font size or line height in `vw` or `vh`),
@@ -117,8 +127,6 @@ pub struct Styles {
     pub viewport_dependent: bool,
     /// Diagnostics already reported, so restyling doesn't report them again.
     seen: FastSet<(SourceId, u32, &'static str)>,
-    /// Styles of elements that went away, to hold changed styles instead of allocating.
-    spare: Vec<Arc<ComputedStyle>>,
     /// What a restyle keeps for the next.
     scratch: Scratch,
 }
@@ -152,7 +160,6 @@ struct Scratch {
     /// toggled back) shares it, and its `var()`s are already resolved for it.
     customs: FastSet<CustomProperties>,
     custom: Vec<(Arc<str>, Arc<str>)>,
-    document: Option<Arc<ComputedStyle>>,
     /// Styles made in this run, to share with the elements that would make the same one, in sets of
     /// [`SHARED_WAYS`] by hash.
     shared: Vec<Shared>,
@@ -171,14 +178,14 @@ struct Scratch {
 
 /// A style an element made from its parent's and the rules it matched: another element with the same parent
 /// style matching the same rules makes the same style, so it takes this one instead. The parent's style is held,
-/// so its address, in the key, can't be another's while this lasts.
+/// so its id, in the key, can't be another's while this lasts.
 #[derive(Clone, Debug, Default)]
 struct Shared {
     hash: u64,
-    parent: Option<Arc<ComputedStyle>>,
+    parent: Option<StyleId>,
     root: (u32, u32),
     matched: Vec<(u32, u32)>,
-    style: Option<Arc<ComputedStyle>>,
+    style: Option<StyleId>,
     viewport_dependent: bool,
     /// When it was last made or shared (see `Scratch::shared_clock`).
     used: u64,
@@ -202,11 +209,11 @@ const MATCHED_SETS: usize = 4096;
 const SHARED_SLOTS: usize = 64;
 
 /// A change from an element's old style to a shared one: whether they're the same, and if not, whether the
-/// change affects layout. Both styles are held, so their addresses can't be others' while this lasts.
+/// change affects layout. Both styles are held, so their ids can't be others' while this lasts.
 #[derive(Clone, Debug)]
 struct Diffed {
-    old: Arc<ComputedStyle>,
-    new: Arc<ComputedStyle>,
+    old: StyleId,
+    new: StyleId,
     same: bool,
     layout: bool,
 }
@@ -219,76 +226,110 @@ const DIFFED: usize = 8;
 const SHARED_WAYS: usize = 4;
 
 /// What [`Cascader::style_of`] made: a new style, or one an element made before to share.
-// A new style moves into its element's `Arc` once; boxing it would allocate.
+// A new style moves into the store once; boxing it would allocate.
 #[allow(clippy::large_enum_variant)]
 enum Styled {
     Fresh(ComputedStyle, Option<usize>),
-    Shared(Arc<ComputedStyle>),
+    Shared(StyleId),
 }
+
+/// A style in [`Styles`]' slab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StyleId(u32);
+
+/// A node slot without a style.
+const NO_STYLE: u32 = u32::MAX;
 
 /// How many resolved `var()`s, or sets of custom properties, [`Scratch`] keeps before starting over.
 const SCRATCH_VARS: usize = 4096;
 const SCRATCH_CUSTOMS: usize = 1024;
 
-/// How many spare styles [`Styles`] keeps.
-const SPARE_STYLES: usize = 8192;
-
 impl Styles {
     /// The style of an element; `None` for text, the document, stale ids and anything inside `display: none`.
     pub fn get(&self, node: NodeId) -> Option<&ComputedStyle> {
-        self.by_slot.get(node.index())?.as_deref()
+        self.id(node).map(|id| self.style(id))
     }
 
-    pub fn get_arc(&self, node: NodeId) -> Option<&Arc<ComputedStyle>> {
-        self.by_slot.get(node.index())?.as_ref()
+    fn id(&self, node: NodeId) -> Option<StyleId> {
+        let &i = self.by_slot.get(node.index())?;
+        (i != NO_STYLE).then_some(StyleId(i))
     }
 
-    /// Keeps a style nothing else holds, for a later one to fill.
-    fn release(&mut self, old: Arc<ComputedStyle>) {
-        if Arc::strong_count(&old) == 1 && Arc::weak_count(&old) == 0 && self.spare.len() < SPARE_STYLES {
-            self.spare.push(old);
+    fn style(&self, id: StyleId) -> &ComputedStyle {
+        &self.slab[id.0 as usize]
+    }
+
+    /// Holds `id` once more.
+    fn retain(&mut self, id: StyleId) -> StyleId {
+        self.refs[id.0 as usize] += 1;
+        id
+    }
+
+    /// Lets go of `id` once: held no more, its entry is filled again.
+    fn release(&mut self, id: StyleId) {
+        let r = &mut self.refs[id.0 as usize];
+        *r -= 1;
+        if *r == 0 {
+            self.free.push(id.0);
         }
     }
 
-    /// Stores `style` as an element's new style: in `old`, its old one, when nothing else holds that, or else in
-    /// a spare one, so a restyle allocates nothing once there are styles to fill.
-    fn replace(&mut self, old: Option<Arc<ComputedStyle>>, style: ComputedStyle) -> Arc<ComputedStyle> {
+    /// Stores `style`, held once.
+    fn add(&mut self, style: ComputedStyle) -> StyleId {
+        match self.free.pop() {
+            Some(i) => {
+                self.slab[i as usize] = style;
+                self.refs[i as usize] = 1;
+                StyleId(i)
+            }
+            None => {
+                self.slab.push(style);
+                self.refs.push(1);
+                StyleId(self.slab.len() as u32 - 1)
+            }
+        }
+    }
+
+    /// Stores `style` as an element's new style: in `old`, its old one, when nothing else holds that, so a restyle
+    /// allocates nothing once there are styles to fill.
+    fn replace(&mut self, old: Option<StyleId>, style: ComputedStyle) -> StyleId {
         match old {
-            Some(mut a) => match Arc::get_mut(&mut a) {
-                Some(s) => {
-                    *s = style;
-                    a
-                }
-                None => self.share(style),
-            },
-            None => self.share(style),
+            Some(id) if self.refs[id.0 as usize] == 1 => {
+                self.slab[id.0 as usize] = style;
+                id
+            }
+            Some(id) => {
+                self.release(id);
+                self.add(style)
+            }
+            None => self.add(style),
         }
     }
 
-    fn take(&mut self, node: NodeId) -> Option<Arc<ComputedStyle>> {
-        self.by_slot.get_mut(node.index())?.take()
+    fn take(&mut self, node: NodeId) -> Option<StyleId> {
+        let slot = self.by_slot.get_mut(node.index())?;
+        let i = std::mem::replace(slot, NO_STYLE);
+        (i != NO_STYLE).then_some(StyleId(i))
     }
 
-    /// A style to store: in a spare one when there's one to fill.
-    fn share(&mut self, style: ComputedStyle) -> Arc<ComputedStyle> {
-        match self.spare.pop() {
-            Some(mut a) => match Arc::get_mut(&mut a) {
-                Some(s) => {
-                    *s = style;
-                    a
-                }
-                None => Arc::new(style),
-            },
-            None => Arc::new(style),
-        }
-    }
-
-    fn set(&mut self, node: NodeId, style: Option<Arc<ComputedStyle>>) {
+    fn set(&mut self, node: NodeId, style: Option<StyleId>) {
         let i = node.index();
         if i >= self.by_slot.len() {
-            self.by_slot.resize(i + 1, None);
+            self.by_slot.resize(i + 1, NO_STYLE);
         }
-        self.by_slot[i] = style;
+        self.by_slot[i] = style.map_or(NO_STYLE, |s| s.0);
+    }
+
+    /// The style the outermost elements inherit from.
+    fn document(&mut self) -> StyleId {
+        match self.document {
+            Some(d) => d,
+            None => {
+                let d = self.add(ComputedStyle::initial());
+                self.document = Some(d);
+                d
+            }
+        }
     }
 }
 
@@ -330,12 +371,8 @@ pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
 
 fn compute_with(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>, scratch: Scratch) -> Styles {
     let mut styles = Styles {
-        by_slot: vec![None; input.tree.capacity()],
-        root: Root::default(),
-        viewport_dependent: false,
-        seen: FastSet::default(),
-        spare: Vec::new(),
-        scratch: Scratch::default(),
+        by_slot: vec![NO_STYLE; input.tree.capacity()],
+        ..Styles::default()
     };
     let root = input.tree.root();
     let mut scratch = scratch;
@@ -455,7 +492,6 @@ struct Cascader<'a> {
     viewport: (f32, f32),
     ma: MatchAtoms,
     style_attr: Atom,
-    document: Arc<ComputedStyle>,
     /// Its lists: `svg_tags`, the svg elements, whose presentation attributes are declarations (see
     /// [`PRESENTATION`]); `presentation`, the presentation attributes in this document, with their property names;
     /// `matched`, the rules an element matches as (sheet, rule), in cascade order.
@@ -486,10 +522,6 @@ impl<'a> Cascader<'a> {
             scratch.vars.clear();
             scratch.customs.clear();
         }
-        let document = scratch
-            .document
-            .get_or_insert_with(|| Arc::new(ComputedStyle::initial()))
-            .clone();
         Cascader {
             tree,
             sheets,
@@ -498,7 +530,6 @@ impl<'a> Cascader<'a> {
             viewport,
             ma: MatchAtoms::new(atoms),
             style_attr: atoms.intern("style"),
-            document,
             scratch,
         }
     }
@@ -518,56 +549,58 @@ impl<'a> Cascader<'a> {
         // What a restyle starts from changed itself, so it's matched again; below it, what's styled whatever its
         // style does is matched again too, and the rest is only restyled for its parent's sake.
         stack.extend(start.iter().rev().map(|&(node, deep)| (node, deep, true)));
+        let document = styles.document();
         while let Some((node, deep, rematch)) = stack.pop() {
             let n = self.tree.node(node);
             let NodeKind::Element(_) = &n.kind else { continue };
-            let parent_style = n
-                .parent()
-                .and_then(|p| styles.get_arc(p).cloned())
-                .unwrap_or_else(|| self.document.clone());
+            // The parent's style is held by the parent while its children are styled.
+            let parent = n.parent().and_then(|p| styles.id(p)).unwrap_or(document);
             let is_root = n.parent() == Some(self.tree.root());
-            let styled = self.style_of(node, &parent_style, rematch, styles, diags);
+            let styled = self.style_of(node, parent, rematch, styles, diags);
             let style = match &styled {
                 Styled::Fresh(s, _) => s,
-                Styled::Shared(a) => &**a,
+                Styled::Shared(id) => styles.style(*id),
             };
-            if is_root {
-                styles.root = Root {
-                    font_size: style.font_size,
-                    line_height: style.lh(),
-                };
-            }
+            let root = is_root.then(|| Root {
+                font_size: style.font_size,
+                line_height: style.lh(),
+            });
             let hidden = style.display == Display::None;
+            if let Some(root) = root {
+                styles.root = root;
+            }
             let old = styles.take(node);
-            let (same, layout) = match (&old, &styled) {
-                (Some(o), Styled::Shared(a)) => self.diff(o, a),
-                (Some(o), Styled::Fresh(..)) => {
-                    let same = **o == *style;
+            let (same, layout) = match (old, &styled) {
+                (Some(o), &Styled::Shared(id)) => self.diff(styles, o, id),
+                (Some(o), Styled::Fresh(style, _)) => {
+                    let o = styles.style(o);
+                    let same = o == style;
                     (same, !same && affects_layout(o, style))
                 }
                 (None, _) => (false, true),
             };
             // Children inherit from this element, so they're restyled when it changed; a subtree that was hidden
             // has no styles yet and is styled whole.
-            let was_hidden = old.as_ref().is_none_or(|o| o.display == Display::None);
+            let was_hidden = old.is_none_or(|o| styles.style(o).display == Display::None);
             let new = match styled {
                 // A shared style takes the place of an equal one, so the elements share it from now on.
-                Styled::Shared(a) => {
+                Styled::Shared(id) => {
+                    styles.retain(id);
                     if let Some(o) = old {
                         styles.release(o);
                     }
-                    a
+                    id
                 }
                 Styled::Fresh(style, slot) => {
-                    let a = if same {
+                    let id = if same {
                         old.expect("same as the old style")
                     } else {
                         styles.replace(old, style)
                     };
                     if let Some(slot) = slot {
-                        self.scratch.shared[slot].style = Some(a.clone());
+                        self.scratch.shared[slot].style = Some(styles.retain(id));
                     }
-                    a
+                    id
                 }
             };
             styles.set(node, Some(new));
@@ -601,12 +634,13 @@ impl<'a> Cascader<'a> {
         self.scratch.stack = stack;
         // Let go of the styles, so the next restyle can fill the ones nothing shares in place.
         for e in &mut self.scratch.shared {
-            e.parent = None;
-            e.style = None;
+            for id in [e.parent.take(), e.style.take()].into_iter().flatten() {
+                styles.release(id);
+            }
         }
         let mut diffed = std::mem::take(&mut self.scratch.diffed);
         for d in diffed.drain(..) {
-            drop(d.new);
+            styles.release(d.new);
             styles.release(d.old);
         }
         self.scratch.diffed = diffed;
@@ -615,30 +649,30 @@ impl<'a> Cascader<'a> {
 
     /// Whether an element's `old` style is the same as the shared one it now has, and if not, whether the change
     /// affects layout: remembered, since the elements sharing a style mostly had the same one before it too.
-    fn diff(&mut self, old: &Arc<ComputedStyle>, new: &Arc<ComputedStyle>) -> (bool, bool) {
-        if Arc::ptr_eq(old, new) {
+    fn diff(&mut self, styles: &mut Styles, old: StyleId, new: StyleId) -> (bool, bool) {
+        if old == new {
             return (true, false);
         }
         let s = &mut self.scratch;
-        if let Some(d) = s
-            .diffed
-            .iter()
-            .find(|d| Arc::ptr_eq(&d.old, old) && Arc::ptr_eq(&d.new, new))
-        {
+        if let Some(d) = s.diffed.iter().find(|d| d.old == old && d.new == new) {
             return (d.same, d.layout);
         }
-        let same = **old == **new;
+        let (o, n) = (styles.style(old), styles.style(new));
+        let same = o == n;
+        let layout = !same && affects_layout(o, n);
         let d = Diffed {
-            old: old.clone(),
-            new: new.clone(),
+            old: styles.retain(old),
+            new: styles.retain(new),
             same,
-            layout: !same && affects_layout(old, new),
+            layout,
         };
         let found = (d.same, d.layout);
         if s.diffed.len() < DIFFED {
             s.diffed.push(d);
         } else {
-            s.diffed[s.diffed_next] = d;
+            let gone = std::mem::replace(&mut s.diffed[s.diffed_next], d);
+            styles.release(gone.old);
+            styles.release(gone.new);
             s.diffed_next = (s.diffed_next + 1) % DIFFED;
         }
         found
@@ -650,7 +684,7 @@ impl<'a> Cascader<'a> {
     fn style_of(
         &mut self,
         node: NodeId,
-        parent: &Arc<ComputedStyle>,
+        parent: StyleId,
         rematch: bool,
         styles: &mut Styles,
         diags: &mut Vec<Diagnostic>,
@@ -742,12 +776,11 @@ impl<'a> Cascader<'a> {
     fn styled(
         &mut self,
         node: NodeId,
-        parent: &Arc<ComputedStyle>,
+        parent: StyleId,
         own: bool,
         styles: &mut Styles,
         diags: &mut Vec<Diagnostic>,
     ) -> Styled {
-        let parent_style = &**parent;
         let (tree, sheets) = (self.tree, self.sheets);
         let element = if own { tree.element(node) } else { None };
         let s = &mut self.scratch;
@@ -758,7 +791,7 @@ impl<'a> Cascader<'a> {
         } else {
             let mut h = FastHasher::default();
             s.matched.hash(&mut h);
-            (Arc::as_ptr(parent) as usize).hash(&mut h);
+            parent.0.hash(&mut h);
             let root = (styles.root.font_size.to_bits(), styles.root.line_height.to_bits());
             root.hash(&mut h);
             let hash = h.finish();
@@ -771,7 +804,7 @@ impl<'a> Cascader<'a> {
             let found = ways.iter_mut().find(|e| {
                 e.style.is_some()
                     && e.hash == hash
-                    && e.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, parent))
+                    && e.parent == Some(parent)
                     && e.root == root
                     && e.matched == s.matched
             });
@@ -780,7 +813,7 @@ impl<'a> Cascader<'a> {
                 if e.viewport_dependent {
                     styles.viewport_dependent = true;
                 }
-                return Styled::Shared(e.style.clone().expect("a style to share"));
+                return Styled::Shared(e.style.expect("a style to share"));
             }
             // This element's style takes the set's emptiest or least recently used slot, once it's made.
             let way = (0..SHARED_WAYS)
@@ -790,16 +823,28 @@ impl<'a> Cascader<'a> {
             let e = &mut s.shared[slot];
             e.used = s.shared_clock;
             e.hash = hash;
-            e.parent = Some(parent.clone());
             e.root = root;
             e.matched.clear();
             e.matched.extend_from_slice(&s.matched);
-            e.style = None;
+            let gone = [e.parent.replace(parent), e.style.take()];
+            styles.retain(parent);
+            for id in gone.into_iter().flatten() {
+                styles.release(id);
+            }
             Some(slot)
         };
+        // The parent's style is read while the rest of the store is written.
+        let Styles {
+            slab,
+            seen,
+            root: style_root,
+            viewport_dependent,
+            ..
+        } = styles;
+        let (parent_style, style_root) = (&slab[parent.0 as usize], *style_root);
         let mut ctx = Ctx {
             diags,
-            seen: &mut styles.seen,
+            seen,
             viewport_dependent: false,
         };
         let source = self.source;
@@ -847,7 +892,7 @@ impl<'a> Cascader<'a> {
                     && let Ok(decls) = props::parse_presentation(name, &tokenize(&a.value))
                 {
                     for d in &decls {
-                        props::apply(&mut style, d, parent_style, styles.root, self.viewport);
+                        props::apply(&mut style, d, parent_style, style_root, self.viewport);
                     }
                 }
             }
@@ -859,9 +904,9 @@ impl<'a> Cascader<'a> {
             custom,
             ctx: &mut ctx,
         };
-        cascade_into(&mut style, parent_style, decls, styles.root, self.viewport, &mut work);
+        cascade_into(&mut style, parent_style, decls, style_root, self.viewport, &mut work);
         if ctx.viewport_dependent {
-            styles.viewport_dependent = true;
+            *viewport_dependent = true;
         }
         if let Some(slot) = slot {
             self.scratch.shared[slot].viewport_dependent = ctx.viewport_dependent;
@@ -1203,6 +1248,25 @@ mod tests {
         for n in d.tree.descendants(d.tree.root()) {
             assert_eq!(d.styles.get(n), fresh.get(n), "{n:?}");
         }
+        assert_counted(&d.styles);
+        assert_counted(&fresh);
+    }
+
+    /// Between restyles, each style is held once by each element that has it (and the document's by the store),
+    /// and the entries nothing holds are the free ones, each once.
+    fn assert_counted(styles: &Styles) {
+        let mut held = vec![0u32; styles.slab.len()];
+        for &i in styles.by_slot.iter().filter(|&&i| i != NO_STYLE) {
+            held[i as usize] += 1;
+        }
+        if let Some(d) = styles.document {
+            held[d.0 as usize] += 1;
+        }
+        assert_eq!(held, styles.refs, "counts");
+        let mut free = styles.free.clone();
+        free.sort_unstable();
+        let unheld: Vec<u32> = (0..held.len() as u32).filter(|&i| held[i as usize] == 0).collect();
+        assert_eq!(free, unheld, "free entries");
     }
 
     #[test]
@@ -1219,9 +1283,9 @@ mod tests {
         // Siblings that match the same rules under the same parent share one style.
         let l = d.node("l");
         let items: Vec<NodeId> = d.tree.children(l).filter(|&n| d.tree.element(n).is_some()).collect();
-        let arc = |d: &Doc, n| d.styles.get_arc(n).unwrap().clone();
-        assert!(Arc::ptr_eq(&arc(&d, items[2]), &arc(&d, items[4])));
-        assert!(!Arc::ptr_eq(&arc(&d, items[0]), &arc(&d, items[2])));
+        let id = |d: &Doc, n| d.styles.id(n).unwrap();
+        assert_eq!(id(&d, items[2]), id(&d, items[4]));
+        assert_ne!(id(&d, items[0]), id(&d, items[2]));
         // After restyles, too.
         let root = d
             .tree
@@ -1351,6 +1415,7 @@ mod tests {
             for n in d.tree.descendants(d.tree.root()) {
                 assert_eq!(d.styles.get(n), fresh.get(n), "step {k}");
             }
+            assert_counted(&d.styles);
             let b = d.by_id("b");
             assert_eq!(b.color, if k % 2 == 0 { Color::WHITE } else { Color::BLACK });
         }
@@ -1363,6 +1428,7 @@ mod tests {
         let b = d.node("b");
         assert_eq!(d.add_class("a", "gone"), ["a", "b"]);
         assert!(d.styles.get(b).is_none());
+        assert_counted(&d.styles);
         let a = d.node("a");
         d.tree.element_mut(a).unwrap().classes.clear();
         let changes = restyle(
@@ -1380,6 +1446,7 @@ mod tests {
         );
         assert_eq!(changes.len(), 2);
         assert!(d.styles.get(b).is_some());
+        assert_counted(&d.styles);
     }
 
     #[test]

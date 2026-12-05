@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.10 — Styles counted plainly
+
+- Computed styles live in one store, held by id with plain counts, instead of each in an `Arc`: a restyle of
+  thousands of elements took and let go of two atomic references an element, a tenth of a theme change. An element
+  reads its parent's style where it is, without holding it.
+
 ## 0.15.9 — Glyph patches compare words
 
 - A patch compares each glyph's new instance with its old one word by word, inline, rather than copying both and
