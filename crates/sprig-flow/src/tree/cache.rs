@@ -9,6 +9,16 @@ use core::sync::atomic::{AtomicU16, Ordering};
 /// The number of cache entries for each node in the tree
 const CACHE_SIZE: usize = 9;
 
+/// How many of a cache's measure entries are in the cache itself. The rest are in a box made when a node is first
+/// measured more ways than this, which few are: most are measured once or twice a pass.
+const INLINE_ENTRIES: usize = 3;
+
+/// A measure entry, or none.
+type MeasureEntry = Option<CacheEntry<Size<f32>>>;
+
+/// No measure entry, for array repeat expressions.
+const NO_ENTRY: MeasureEntry = None;
+
 /// `f32::INFINITY` as a u32
 const INFINITY_BITS: u32 = f32::INFINITY.to_bits();
 /// `f32::NEG_INFINITY` as a u32
@@ -207,8 +217,11 @@ pub(crate) struct CacheEntry<T> {
 pub struct Cache {
     /// The cache entry for the node's final layout
     final_layout_entry: Option<CacheEntry<LayoutOutput>>,
-    /// The cache entries for the node's preliminary size measurements
-    measure_entries: [Option<CacheEntry<Size<f32>>>; CACHE_SIZE],
+    /// The cache entries for the node's preliminary size measurements: the first [`INLINE_ENTRIES`] here, the rest
+    /// in `more_entries` once one is stored there.
+    measure_entries: [MeasureEntry; INLINE_ENTRIES],
+    /// The rest of the measure entries.
+    more_entries: Option<Box<[MeasureEntry; CACHE_SIZE - INLINE_ENTRIES]>>,
     /// Tracks which measure entries have been used since the eviction cursor last passed them.
     /// Atomic so that [`Cache::get`] can take `&self`. Each flag is only ever written with a
     /// plain (non read-modify-write) `Relaxed` store, so a racing write can at worst lose a hint.
@@ -228,6 +241,7 @@ impl Clone for Cache {
         Self {
             final_layout_entry: self.final_layout_entry.clone(),
             measure_entries: self.measure_entries.clone(),
+            more_entries: self.more_entries.clone(),
             recently_used_entries: AtomicU16::new(self.recently_used_entries.load(Ordering::Relaxed)),
             next_measure_entry: self.next_measure_entry,
             is_empty: self.is_empty,
@@ -239,7 +253,7 @@ impl Clone for Cache {
 impl PartialEq for Cache {
     fn eq(&self, other: &Self) -> bool {
         self.final_layout_entry == other.final_layout_entry
-            && self.measure_entries == other.measure_entries
+            && (0..CACHE_SIZE).all(|i| self.entry(i) == other.entry(i))
             && self.recently_used_entries.load(Ordering::Relaxed) == other.recently_used_entries.load(Ordering::Relaxed)
             && self.next_measure_entry == other.next_measure_entry
             && self.is_empty == other.is_empty
@@ -256,11 +270,10 @@ impl Default for Cache {
 impl Cache {
     /// Create a new empty cache
     pub const fn new() -> Self {
-        /// Workaround for `Option<CacheEntry<_>>` not being `Copy` (required for array repeat expressions)
-        const NONE_MEASURE_ENTRY: Option<CacheEntry<Size<f32>>> = None;
         Self {
             final_layout_entry: None,
-            measure_entries: [NONE_MEASURE_ENTRY; CACHE_SIZE],
+            measure_entries: [NO_ENTRY; INLINE_ENTRIES],
+            more_entries: None,
             recently_used_entries: AtomicU16::new(0),
             next_measure_entry: 0,
             is_empty: true,
@@ -282,7 +295,7 @@ impl Cache {
                 .filter(|entry| entry.key == key)
                 .map(|e| e.content.clone()),
             RunMode::ComputeSize => {
-                for (index, entry) in self.measure_entries.iter().enumerate() {
+                for (index, entry) in self.entries().enumerate() {
                     let Some(entry) = entry else { continue };
                     if entry.key.kd_available_space == key.kd_available_space
                         && entry.key.known_dimensions_are_definite == key.known_dimensions_are_definite
@@ -336,12 +349,11 @@ impl Cache {
                     return;
                 }
                 self.is_empty = false;
-                if let Some(index) = self
-                    .measure_entries
-                    .iter()
-                    .position(|entry| entry.as_ref().is_some_and(|entry| entry.key == key))
-                {
-                    self.measure_entries[index].as_mut().unwrap().content = layout_output.size;
+                let stored = self
+                    .entries()
+                    .position(|entry| entry.as_ref().is_some_and(|entry| entry.key == key));
+                if let Some(index) = stored {
+                    self.entry_mut(index).as_mut().unwrap().content = layout_output.size;
                     *self.recently_used_entries.get_mut() |= 1 << index;
                     return;
                 }
@@ -353,7 +365,7 @@ impl Cache {
                     }
                 }
                 let entry_index = self.next_measure_entry as usize;
-                self.measure_entries[entry_index] = Some(CacheEntry {
+                *self.entry_mut(entry_index) = Some(CacheEntry {
                     key,
                     content: layout_output.size,
                 });
@@ -374,9 +386,11 @@ impl Cache {
         }
         self.is_empty = true;
         self.final_layout_entry = None;
-        /// Workaround for `Option<CacheEntry<_>>` not being `Copy` (required for array repeat expressions)
-        const NONE_MEASURE_ENTRY: Option<CacheEntry<Size<f32>>> = None;
-        self.measure_entries = [NONE_MEASURE_ENTRY; CACHE_SIZE];
+        self.measure_entries = [NO_ENTRY; INLINE_ENTRIES];
+        // The box is kept, emptied, for the next time the node is measured that many ways.
+        if let Some(more) = &mut self.more_entries {
+            **more = [NO_ENTRY; CACHE_SIZE - INLINE_ENTRIES];
+        }
         *self.recently_used_entries.get_mut() = 0;
         self.next_measure_entry = 0;
         ClearState::Cleared
@@ -384,7 +398,32 @@ impl Cache {
 
     /// Returns true if all cache entries are None, else false
     pub fn is_empty(&self) -> bool {
-        self.final_layout_entry.is_none() && !self.measure_entries.iter().any(|entry| entry.is_some())
+        self.final_layout_entry.is_none() && !self.entries().any(|entry| entry.is_some())
+    }
+
+    /// The measure entries, in order: those in the cache, then those in the box, if it's been made.
+    fn entries(&self) -> impl Iterator<Item = &MeasureEntry> {
+        self.measure_entries
+            .iter()
+            .chain(self.more_entries.iter().flat_map(|more| more.iter()))
+    }
+
+    /// Measure entry `index`, if it's there.
+    fn entry(&self, index: usize) -> Option<&CacheEntry<Size<f32>>> {
+        match index.checked_sub(INLINE_ENTRIES) {
+            None => self.measure_entries[index].as_ref(),
+            Some(k) => self.more_entries.as_ref()?[k].as_ref(),
+        }
+    }
+
+    /// Measure entry `index`, to store to, making the box for it if it's past those in the cache.
+    fn entry_mut(&mut self, index: usize) -> &mut MeasureEntry {
+        match index.checked_sub(INLINE_ENTRIES) {
+            None => &mut self.measure_entries[index],
+            Some(k) => &mut self
+                .more_entries
+                .get_or_insert_with(|| Box::new([NO_ENTRY; CACHE_SIZE - INLINE_ENTRIES]))[k],
+        }
     }
 }
 
@@ -444,13 +483,34 @@ mod tests {
     }
 
     #[test]
+    fn measurements_past_those_in_the_cache_go_in_its_box_and_stay_there_when_cleared() {
+        let mut cache = Cache::new();
+        for width in 0..INLINE_ENTRIES {
+            cache.store(&input(width as f32), output(width as f32));
+        }
+        assert!(cache.more_entries.is_none());
+        cache.store(&input(10.0), output(10.0));
+        let boxed = cache.more_entries.as_deref().map(|m| m as *const _).expect("a box");
+        for width in 0..INLINE_ENTRIES {
+            assert_eq!(cache.get(&input(width as f32)), Some(output(width as f32)));
+        }
+        assert_eq!(cache.get(&input(10.0)), Some(output(10.0)));
+        cache.clear();
+        assert!(cache.is_empty() && cache.get(&input(10.0)).is_none());
+        assert_eq!(cache.more_entries.as_deref().map(|m| m as *const _), Some(boxed));
+        let mut empty = Cache::new();
+        empty.mode = cache.mode;
+        assert_eq!(cache, empty, "an emptied box is no entries");
+    }
+
+    #[test]
     fn storing_an_existing_measurement_updates_it_in_place() {
         let mut cache = Cache::new();
         cache.store(&input(1.0), output(1.0));
         cache.store(&input(2.0), output(2.0));
         cache.store(&input(1.0), output(3.0));
 
-        assert_eq!(cache.measure_entries.iter().flatten().count(), 2);
+        assert_eq!(cache.entries().flatten().count(), 2);
         assert_eq!(cache.get(&input(1.0)), Some(output(3.0)));
     }
 
@@ -479,6 +539,7 @@ mod tests {
 
         assert_eq!(cache.get(&input(1.0)), Some(output(1.0)));
         assert_eq!(cache.measure_entries, entries);
+        assert!(cache.more_entries.is_none(), "two measurements fit in the cache");
         assert_ne!(cache.recently_used_entries.load(Ordering::Relaxed), 0);
     }
 
@@ -574,7 +635,7 @@ mod tests {
             cache.store(&other, output(3.0));
             assert_eq!(cache.get(&other), Some(output(3.0)));
             assert!(cache.final_layout_entry.is_none());
-            assert_eq!(cache.measure_entries.iter().flatten().count(), 1);
+            assert_eq!(cache.entries().flatten().count(), 1);
 
             // The old entries are gone, even for inputs that have the mode that the cache had before
             cache.store(&input(4.0), output(4.0));
@@ -591,7 +652,7 @@ mod tests {
 
             cache.store(&other, output(3.0));
             assert_eq!(cache.get(&other), Some(output(3.0)));
-            assert!(cache.measure_entries.iter().all(|entry| entry.is_none()));
+            assert!(cache.entries().all(|entry| entry.is_none()));
             assert_eq!(cache.get(&perform_layout_input(100.0, 50.0)), None);
         }
     }

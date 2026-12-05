@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.54 — smaller layout caches
+
+- A box's layout cache keeps three of its nine measurements in itself and the rest in a box made the first time a node is measured more ways than that, which none of the benchmark's are: the cache shrinks from 392 bytes to 184, and building the benchmark dashboard allocates 2 MB less (22.4 MB to 20.5 MB). Which measurements are kept, and which make way, is as before.
+
 ## 0.15.53 — one glyph buffer
 
 - A display list's glyphs are in one buffer, `DisplayList::glyphs`, and a `Cmd::Glyphs` run holds where its are (a `GlyphRun`, read with `DisplayList::run`), rather than a vector of its own: building the benchmark dashboard makes 4,500 fewer allocations (17k to 12.5k), and a renderer reads every glyph from one place. A patch rewrites a run in place when it keeps its glyph count and adds it at the end otherwise; the list is built again once more glyphs are in no run than in runs (and more than 16k). `DisplayList::patch_scaled` copies a patch's commands into a scaled list, in place of scaling each command, and `Cmd::scaled` is no longer public. Two lists are equal when they draw the same glyphs, wherever those are in their buffers.
