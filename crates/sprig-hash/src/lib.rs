@@ -1,7 +1,13 @@
 //! Hash maps with a fast hasher, for the keys Sprig makes and looks up every frame: atoms, glyph and mask keys,
 //! indices. The standard library's hasher resists inputs chosen to collide, which costs several times as much
 //! per key; nothing here hashes keys an attacker picks to slow a map down, and a page that tried would only
-//! slow its own rendering.
+//! slow its own rendering. And [`Few`], a list that holds one item without allocating, for the many short lists
+//! Sprig keeps per node, and [`SmallString`], a string that holds a short text the same way.
+
+mod few;
+pub use few::Few;
+mod small_string;
+pub use small_string::SmallString;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};

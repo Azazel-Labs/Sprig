@@ -30,6 +30,7 @@ use taffy::{AvailableSpace, CheapCloneStr};
 
 mod boxes;
 use boxes::Boxes;
+pub use sprig_dom::SmallString;
 pub use sprig_text::Few;
 
 /// A rectangle in page pixels.
@@ -142,7 +143,7 @@ impl TextLayout {
 /// The text of a run of inline content and how it's styled.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InlineText {
-    pub text: String,
+    pub text: SmallString,
     pub runs: Few<TextRun>,
     /// Indexed by each run's and glyph's `style`.
     pub run_styles: Few<RunStyle>,
@@ -3347,7 +3348,7 @@ mod tests {
             let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
                 panic!("text")
             };
-            *s = text_now.to_string();
+            s.set(text_now);
             let before = live.built.as_ref().unwrap().kept;
             texts.clear();
             let new = live.update(
@@ -3462,7 +3463,7 @@ mod tests {
                 let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
                     panic!("text")
                 };
-                *s = text.to_string();
+                s.set(text);
                 let got = live.layout(&tree, &atoms, &styles, &mut engine, vp(651.5), Some(&[t]));
                 let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp(651.5));
                 assert_same_layout(&got, &fresh, &format!("{name}: {text:?}"));
@@ -3555,7 +3556,7 @@ mod tests {
             let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
                 panic!("text")
             };
-            *s = text_now.to_string();
+            s.set(text_now);
             let built = live.built.as_ref().unwrap();
             let before = (built.kept, built.enveloped);
             texts.clear();
@@ -3629,7 +3630,7 @@ mod tests {
             let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
                 panic!("text")
             };
-            *s = text_now.to_string();
+            s.set(text_now);
             texts.clear();
             let new = live.update(
                 &tree,
@@ -3700,7 +3701,7 @@ mod tests {
             let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
                 panic!("text")
             };
-            *s = text_now.to_string();
+            s.set(text_now);
             let before = live.built.as_ref().unwrap().retexted;
             texts.clear();
             let new = live.update(
@@ -3784,7 +3785,7 @@ mod tests {
             let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
                 panic!("text")
             };
-            s.clone_from(&text_now);
+            s.set(&text_now);
             texts.clear();
             moved.clear();
             let new = live.update(
@@ -3850,7 +3851,7 @@ mod tests {
             let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
                 panic!("text")
             };
-            *s = text_now.to_string();
+            s.set(text_now);
             let new = live.update(
                 &tree,
                 &atoms,
@@ -3903,9 +3904,9 @@ mod tests {
                 };
                 // Now and then, words enough to wrap in the paragraph.
                 *s = if i % 5 == 4 {
-                    format!("{i} and then some more words")
+                    format!("{i} and then some more words").into()
                 } else {
-                    format!("{}.{:02}", i * 7, i * 13 % 100)
+                    format!("{}.{:02}", i * 7, i * 13 % 100).into()
                 };
                 texts.clear();
                 if let Some(new) = live.update(
@@ -3972,9 +3973,9 @@ mod tests {
                     panic!("text")
                 };
                 *s = if i % 5 == 4 {
-                    format!("{i} and words enough to wrap in a narrow box")
+                    format!("{i} and words enough to wrap in a narrow box").into()
                 } else {
-                    "1".repeat(i as usize % 7 + 1)
+                    "1".repeat(i as usize % 7 + 1).into()
                 };
                 let before = alone(&live);
                 texts.clear();

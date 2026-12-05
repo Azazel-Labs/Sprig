@@ -2377,6 +2377,10 @@ impl<'a> Builder<'a> {
             }
             None => {
                 let mut glyphs = self.pool.pop().unwrap_or_default();
+                // A run with glyphs cut for an ellipsis can't say how many it keeps, only how many at most:
+                // room for that many at once, not growing a few at a time.
+                let (fewest, most) = positions.size_hint();
+                glyphs.reserve(most.unwrap_or(fewest));
                 glyphs.extend(positions);
                 glyphs
             }

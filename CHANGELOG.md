@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.40 — Fewer allocations
+
+- Cold start allocates less than half as often (about 49k allocations to 23k on the benchmark dashboard).
+  Short strings (text nodes, attribute values, laid-out text and the shaping cache's keys) are kept in place
+  in a new `SmallString` up to 22 bytes, and an element's classes and attributes keep one in place with
+  `Few`, now in `sprig-hash` and re-exported from `sprig-dom` and `sprig-text`. A text cut for an ellipsis
+  reserves its glyphs at once instead of growing. `NodeKind::Text`, `Attr::value`, `InlineText::text`,
+  `Element::classes` and `Element::attrs` change type; they read as before through `Deref`.
+
 ## 0.15.39 — Border styles
 
 - Border and outline styles `double`, `groove`, `ridge`, `inset` and `outset`, per side. Double draws two

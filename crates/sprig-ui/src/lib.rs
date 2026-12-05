@@ -842,7 +842,7 @@ impl Document {
         features.push(Feature::Attr(name_atom));
         match name {
             "class" => {
-                let new: Vec<Atom> = value
+                let new: sprig_layout::Few<Atom> = value
                     .unwrap_or("")
                     .split_ascii_whitespace()
                     .map(|c| self.atoms.intern(c))
@@ -891,7 +891,7 @@ impl Document {
     pub fn set_text(&mut self, node: NodeId, text: &str) -> bool {
         let Some(n) = self.tree.get_mut(node) else { return false };
         match &mut n.kind {
-            NodeKind::Text(t) if t != text => text.clone_into(t),
+            NodeKind::Text(t) if t != text => t.set(text),
             _ => return false,
         }
         // Text in an svg is part of its drawing, which repaints; layout doesn't see it.
@@ -1262,13 +1262,13 @@ impl Document {
 fn set_attr_value(e: &mut sprig_dom::Element, name: Atom, value: Option<&str>) {
     let at = e.attrs.iter().position(|a| a.name == name);
     match (at, value) {
-        (Some(i), Some(v)) => v.clone_into(&mut e.attrs[i].value),
+        (Some(i), Some(v)) => e.attrs[i].value.set(v),
         (Some(i), None) => {
             e.attrs.remove(i);
         }
         (None, Some(v)) => e.attrs.push(Attr {
             name,
-            value: v.to_string(),
+            value: v.into(),
             value_span: Span::default(),
         }),
         (None, None) => {}
@@ -2029,7 +2029,7 @@ mod tests {
         assert!(doc.current().unwrap().diagnostics.is_empty());
         let texts = |doc: &Document| -> Vec<String> {
             let layout = &doc.current().unwrap().layout;
-            layout.texts.iter().map(|t| t.content.text.clone()).collect()
+            layout.texts.iter().map(|t| t.content.text.to_string()).collect()
         };
         // A word goes on through the `b`: "world" has one capital.
         assert_eq!(texts(&doc), ["Hello World And More", "quiet"]);

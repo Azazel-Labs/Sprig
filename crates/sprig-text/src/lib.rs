@@ -8,8 +8,7 @@
 //! again at any width it fits in, aligned any way, reuses it without shaping. Only text that changed, or that
 //! actually wraps, is shaped again. [`TextEngine::trim`] forgets paragraphs that are no longer laid out.
 
-mod few;
-pub use few::Few;
+pub use sprig_hash::{Few, SmallString};
 
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
@@ -246,7 +245,7 @@ const STACK_FONTS: usize = 8;
 /// A paragraph shaped once, kept for laying it out again.
 #[derive(Default)]
 struct Shaped {
-    text: String,
+    text: SmallString,
     runs: Few<TextRun>,
     line_height: Option<u32>,
     /// Laid out unwrapped and start-aligned. `None` if it has right-to-left lines, whose glyphs move with the
@@ -701,8 +700,7 @@ impl TextEngine {
             self.keep_paragraph(w);
         }
         let rtl = self.layout_uncached_into(text, runs, &params, Arc::get_mut(&mut p).expect("not shared"));
-        s.text.clear();
-        s.text.push_str(text);
+        s.text.set(text);
         s.runs.clear();
         s.runs.extend_from_slice(runs);
         s.line_height = bits;

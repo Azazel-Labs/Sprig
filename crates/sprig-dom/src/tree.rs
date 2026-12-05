@@ -6,6 +6,7 @@
 
 use crate::atom::Atom;
 use crate::diag::Span;
+use sprig_hash::{Few, SmallString};
 
 /// A node's address in a [`Tree`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -82,7 +83,7 @@ impl ElementState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attr {
     pub name: Atom,
-    pub value: String,
+    pub value: SmallString,
     /// Where the value is in the source (inside the quotes), for diagnostics about it, like a `style` attribute's.
     pub value_span: Span,
 }
@@ -91,9 +92,10 @@ pub struct Attr {
 pub struct Element {
     pub tag: Atom,
     pub id: Option<Atom>,
-    pub classes: Vec<Atom>,
-    /// Every attribute, `id` and `class` included, in source order.
-    pub attrs: Vec<Attr>,
+    /// Most elements have one class or none, kept without an allocation of its own.
+    pub classes: Few<Atom>,
+    /// Every attribute, `id` and `class` included, in source order; one is kept in place.
+    pub attrs: Few<Attr>,
 }
 
 impl Element {
@@ -101,8 +103,8 @@ impl Element {
         Element {
             tag,
             id: None,
-            classes: Vec::new(),
-            attrs: Vec::new(),
+            classes: Few::Empty,
+            attrs: Few::Empty,
         }
     }
 
@@ -120,7 +122,7 @@ pub enum NodeKind {
     /// The root; there is exactly one.
     Document,
     Element(Element),
-    Text(String),
+    Text(SmallString),
 }
 
 #[derive(Clone, Debug)]

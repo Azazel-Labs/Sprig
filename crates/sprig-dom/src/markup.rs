@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use crate::atom::{Atom, Atoms};
 use crate::diag::{Diagnostic, SourceId, Span, suggest};
 use crate::tree::{Attr, Element, NodeId, NodeKind, Tree};
+use sprig_hash::SmallString;
 
 /// Whether Sprig does what a name means yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -534,9 +535,9 @@ impl<'a> Parser<'a> {
         self.tree.append(parent, node);
     }
 
-    fn decode(&mut self, raw: &str, base: usize) -> String {
+    fn decode(&mut self, raw: &str, base: usize) -> SmallString {
         if !raw.contains('&') {
-            return raw.to_string();
+            return raw.into();
         }
         let mut out = String::with_capacity(raw.len());
         let mut rest = raw;
@@ -576,7 +577,7 @@ impl<'a> Parser<'a> {
             }
         }
         out.push_str(rest);
-        out
+        out.into()
     }
 
     fn name_at(&self, mut i: usize) -> usize {
@@ -708,7 +709,7 @@ impl<'a> Parser<'a> {
             && let Some(h) = element.attr(href)
         {
             self.out_links.push(StyleLink {
-                href: h.value.clone(),
+                href: h.value.to_string(),
                 span,
             });
         }
@@ -779,7 +780,7 @@ impl<'a> Parser<'a> {
                     {
                         self.pos += 1;
                     }
-                    let raw = self.text[vstart..self.pos].to_string();
+                    let raw = SmallString::from(&self.text[vstart..self.pos]);
                     self.warn(
                         "unquoted-attribute",
                         Span::new(vstart, self.pos),
@@ -790,7 +791,7 @@ impl<'a> Parser<'a> {
                 }
             }
         } else {
-            (String::new(), Span::new(end, end))
+            (SmallString::new(), Span::new(end, end))
         };
 
         let atom = self.atoms.intern(&name);
@@ -815,10 +816,6 @@ impl<'a> Parser<'a> {
             "id" => element.id = Some(self.atoms.intern(value.trim())),
             "class" => element.classes = value.split_ascii_whitespace().map(|c| self.atoms.intern(c)).collect(),
             _ => {}
-        }
-        // Most elements have one attribute: room for just it, not the four a first push makes.
-        if element.attrs.capacity() == 0 {
-            element.attrs.reserve_exact(1);
         }
         element.attrs.push(Attr {
             name: atom,

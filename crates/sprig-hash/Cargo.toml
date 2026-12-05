@@ -1,6 +1,6 @@
 [package]
 name = "sprig-hash"
-description = "Sprig's hash maps: a fast hasher for the keys Sprig makes itself, such as atoms, glyph keys and indices"
+description = "Sprig's hash maps, with a fast hasher for the keys Sprig makes itself, and its one-item lists"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

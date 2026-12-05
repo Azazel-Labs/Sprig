@@ -1,5 +1,5 @@
-//! A list kept in place while it holds at most one item: most texts are one run in one style, and their lists
-//! then cost no allocation of their own.
+//! A list kept in place while it holds at most one item: most texts are one run in one style, and most elements
+//! have one class and one attribute, and their lists then cost no allocation of their own.
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -20,6 +20,32 @@ impl<T> Few<T> {
         match self {
             Few::Many(v) => v.clear(),
             _ => *self = Few::Empty,
+        }
+    }
+
+    /// Removes and returns the item at `i`, shifting the rest down.
+    ///
+    /// # Panics
+    ///
+    /// If `i` is out of bounds.
+    pub fn remove(&mut self, i: usize) -> T {
+        match std::mem::take(self) {
+            Few::One(item) if i == 0 => item,
+            Few::Many(mut v) => {
+                let item = v.remove(i);
+                *self = Few::Many(v);
+                item
+            }
+            old => panic!("removal index {i} out of bounds of {} items", old.len()),
+        }
+    }
+
+    /// Keeps only the items `keep` says yes to, in order.
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        match self {
+            Few::One(item) if !keep(item) => *self = Few::Empty,
+            Few::Many(v) => v.retain(keep),
+            _ => {}
         }
     }
 
@@ -119,6 +145,14 @@ impl<T> Extend<T> for Few<T> {
     }
 }
 
+impl<T> FromIterator<T> for Few<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
+        let mut f = Few::Empty;
+        f.extend(items);
+        f
+    }
+}
+
 impl<T> From<Vec<T>> for Few<T> {
     fn from(v: Vec<T>) -> Self {
         Few::Many(v)
@@ -166,5 +200,20 @@ mod tests {
         e.clear();
         e.extend(std::iter::empty());
         assert!(e.is_empty());
+
+        let mut r: Few<i32> = [1].into_iter().collect();
+        assert!(matches!(r, Few::One(1)));
+        r.retain(|&x| x != 2);
+        assert!(matches!(r, Few::One(1)));
+        r.retain(|&x| x != 1);
+        assert!(r.is_empty());
+        let mut r: Few<i32> = [1, 2, 3].into_iter().collect();
+        r.retain(|&x| x != 2);
+        assert_eq!(&*r, &[1, 3]);
+        assert_eq!(r.remove(0), 1);
+        assert_eq!(&*r, &[3]);
+        let mut o = Few::One(9);
+        assert_eq!(o.remove(0), 9);
+        assert!(o.is_empty());
     }
 }
