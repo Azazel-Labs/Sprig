@@ -11,7 +11,7 @@ use sprig_style::values::Color;
 use sprig_text::{FontId, OutlineSegment, TextEngine};
 
 use crate::vector::{self, FillRule, Path, PathStyle, Polylines, Transform, flatten, max_scale, signed_area, stroke};
-use crate::{Brush, ClipPath, Cmd, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Stop};
+use crate::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Stop};
 
 /// An image in straight-alpha RGBA8, rows top to bottom.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,8 +291,8 @@ impl Raster {
                 outer,
                 widths,
                 colors,
-                dashed,
-            } => self.border(outer, *widths, *colors, *dashed),
+                dash,
+            } => self.border(outer, *widths, *colors, *dash),
             Cmd::Shadow {
                 shape,
                 color,
@@ -545,7 +545,7 @@ impl Raster {
         }
     }
 
-    fn border(&mut self, outer: &RRect, widths: [f32; 4], colors: [Color; 4], dashed: [bool; 4]) {
+    fn border(&mut self, outer: &RRect, widths: [f32; 4], colors: [Color; 4], dash: [Dash; 4]) {
         let inner = outer.inset(widths);
         let r = outer.rect;
         let Some(reg) = self.region([r.x, r.y, r.right(), r.bottom()]) else {
@@ -555,7 +555,7 @@ impl Raster {
         let colors = colors.map(premul);
         for y in reg.y0..reg.y1 {
             for x in reg.x0..reg.x1 {
-                let cov = coverage(outer, &xf, x, y) - coverage(&inner, &xf, x, y);
+                let mut cov = coverage(outer, &xf, x, y) - coverage(&inner, &xf, x, y);
                 if cov <= 0.0 {
                     continue;
                 }
@@ -574,13 +574,29 @@ impl Raster {
                         side = i;
                     }
                 }
-                if dashed[side] {
-                    let w = widths[side].max(1.0);
-                    let dash = 3.0 * w;
-                    let t = if side % 2 == 0 { px - r.x } else { py - r.y };
-                    let corner = if side % 2 == 0 { widths[3] } else { widths[0] };
-                    if t > corner && (t - corner).rem_euclid(2.0 * dash) >= dash {
-                        continue;
+                match dash[side] {
+                    Dash::Solid => {}
+                    Dash::Dashed => {
+                        let w = widths[side].max(1.0);
+                        let dash = 3.0 * w;
+                        let t = if side % 2 == 0 { px - r.x } else { py - r.y };
+                        let corner = if side % 2 == 0 { widths[3] } else { widths[0] };
+                        if t > corner && (t - corner).rem_euclid(2.0 * dash) >= dash {
+                            continue;
+                        }
+                    }
+                    Dash::Dotted => {
+                        // Along the side from its start, and in from its outer edge.
+                        let (along, across, len) = match side {
+                            0 => (px - r.x, py - r.y, r.w),
+                            1 => (py - r.y, r.right() - px, r.h),
+                            2 => (px - r.x, r.bottom() - py, r.w),
+                            _ => (py - r.y, px - r.x, r.h),
+                        };
+                        cov = cov.min(dot_coverage(along, across, widths[side], len));
+                        if cov <= 0.0 {
+                            continue;
+                        }
                     }
                 }
                 self.put(x, y, colors[side], cov);
@@ -819,6 +835,20 @@ fn erf(x: f32) -> f32 {
 fn gaussian(x: f32, sigma: f32) -> f32 {
     const SQRT_2PI: f32 = 2.506_628_3;
     (-(x * x) / (2.0 * sigma * sigma)).exp() / (SQRT_2PI * sigma)
+}
+
+/// How much of a pixel centered `along` a dotted side of width `w` and length `len`, and `across` from its outer
+/// edge, its nearest dot covers ([`Dash::Dotted`]; paint.wgsl `dot_coverage`).
+fn dot_coverage(along: f32, across: f32, w: f32, len: f32) -> f32 {
+    let r = 0.5 * w;
+    let steps = ((len - w) / (2.0 * w) + 0.5).floor().max(0.0);
+    let mut center = 0.5 * len;
+    if steps > 0.0 {
+        let step = (len - w) / steps;
+        center = r + ((along - r) / step + 0.5).floor().clamp(0.0, steps) * step;
+    }
+    let (dx, dy) = (along - center, across - r);
+    (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0)
 }
 
 fn rounded_box_shadow_x(x: f32, y: f32, sigma: f32, corner: f32, half: [f32; 2]) -> f32 {

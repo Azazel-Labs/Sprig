@@ -28,7 +28,7 @@ use sprig_paint::cpu::{
     GlyphMask, Image, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph_at, snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
-use sprig_paint::{Brush, ClipPath, Cmd, DisplayList, NodeId, Paint, RRect, Spread, Stop, Tile};
+use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, NodeId, Paint, RRect, Spread, Stop, Tile};
 use sprig_style::values::Color;
 use sprig_text::{FontId, TextEngine};
 
@@ -52,6 +52,8 @@ const BARE_GLYPH: u32 = 16;
 /// A border's flag, after its four dashed sides': every side is the instance's color (`ONE_COLOR` in
 /// `paint.wgsl`), so recoloring it writes only that.
 const ONE_COLOR: u32 = 16;
+/// A border's flags, after that: its dotted sides, from top to left (`DOTTED` in `paint.wgsl`).
+const DOTTED: u32 = 32;
 // A gradient's flags in aux1.x: its stops repeat; it's drawn in a tile; the tile repeats across; and down.
 const REPEATING: u32 = 1;
 const TILED: u32 = 2;
@@ -2493,13 +2495,14 @@ impl Build {
                 outer,
                 widths,
                 colors,
-                dashed,
+                dash,
             } => {
                 let r = outer.rect;
-                let mut flags = dashed
-                    .iter()
-                    .enumerate()
-                    .fold(0, |f, (i, &d)| if d { f | (1 << i) } else { f });
+                let mut flags = dash.iter().enumerate().fold(0, |f, (i, d)| match d {
+                    Dash::Solid => f,
+                    Dash::Dashed => f | (1 << i),
+                    Dash::Dotted => f | (DOTTED << i),
+                });
                 let (mut color, mut aux1) = (0, colors.map(pack));
                 if aux1.iter().all(|&c| c == aux1[0]) {
                     (color, aux1) = (aux1[0], [0; 4]);

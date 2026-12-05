@@ -54,7 +54,7 @@ const ITEMS: &str = "start | end | flex-start | flex-end | center | baseline | s
 const CONIC: &str = "conic gradients would need a shader of their own; Sprig paints linear and radial gradients, \
                      repeating or not";
 
-const BORDER_STYLE: &str = "none | solid | dashed | double | groove | ridge | inset | outset";
+const BORDER_STYLE: &str = "none | solid | dashed | dotted | double | groove | ridge | inset | outset";
 const TRACKS: &str = "none | <track>+ where <track> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>) | repeat(<count> | auto-fill | auto-fit, <track>+)";
 const LINE: &str = "auto | <integer> | span <integer>";
 
@@ -161,7 +161,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     p(
         "outline-style",
         "paint",
-        "none | solid | dashed | double | groove | ridge | inset | outset | auto",
+        "none | solid | dashed | dotted | double | groove | ridge | inset | outset | auto",
     ),
     p("outline-color", "paint", "<color> | auto"),
     p("outline-offset", "paint", "<length>"),
@@ -173,7 +173,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     p(
         "border-style",
         "paint",
-        "[none | solid | dashed | double | groove | ridge | inset | outset]{1,4}",
+        "[none | solid | dashed | dotted | double | groove | ridge | inset | outset]{1,4}",
     ),
     p("border-color", "paint", "<color>{1,4}"),
     p("border-top-width", "paint", "<length>"),
@@ -1773,7 +1773,7 @@ fn item_align(i: &mut Input<'_, '_>) -> Result<Option<ItemAlign>, Option<DeclErr
     }))
 }
 
-/// A border style keyword if one is next; dotted is refused with a reason.
+/// A border style keyword, consumed, if one is next.
 fn border_style_opt(i: &mut Input<'_, '_>) -> Result<Option<BorderStyle>, Option<DeclError>> {
     let Some(Tok::Ident(s)) = i.peek() else { return Ok(None) };
     let v = match lowercase(s).as_str() {
@@ -1785,11 +1785,7 @@ fn border_style_opt(i: &mut Input<'_, '_>) -> Result<Option<BorderStyle>, Option
         "ridge" => BorderStyle::Ridge,
         "inset" => BorderStyle::Inset,
         "outset" => BorderStyle::Outset,
-        "dotted" => {
-            return Err(Some(DeclError::UnsupportedValue {
-                reason: "dots would need a shape of their own in the border shader; use dashed",
-            }));
-        }
+        "dotted" => BorderStyle::Dotted,
         _ => return Ok(None),
     };
     i.next();
@@ -2167,6 +2163,7 @@ mod tests {
     #[test]
     fn border_styles_parse() {
         let styles = [
+            ("dotted", BorderStyle::Dotted),
             ("double", BorderStyle::Double),
             ("groove", BorderStyle::Groove),
             ("ridge", BorderStyle::Ridge),
@@ -2185,10 +2182,6 @@ mod tests {
             (0..4).all(|i| border.contains(&Decl::BorderStyle(i, BorderStyle::Ridge))),
             "{border:?}"
         );
-        assert!(matches!(
-            parse_str("border-style", "dotted"),
-            Err(DeclError::UnsupportedValue { .. })
-        ));
     }
 
     #[test]
@@ -2233,12 +2226,10 @@ mod tests {
                 "{name}: {value}"
             );
         }
-        for (name, value) in [("outline", "dotted"), ("outline-color", "invert")] {
-            assert!(
-                matches!(parse_str(name, value), Err(DeclError::UnsupportedValue { .. })),
-                "{name}: {value}"
-            );
-        }
+        assert!(matches!(
+            parse_str("outline-color", "invert"),
+            Err(DeclError::UnsupportedValue { .. })
+        ));
     }
 
     #[test]

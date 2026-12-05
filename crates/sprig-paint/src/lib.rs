@@ -208,6 +208,18 @@ impl PathGradient {
     }
 }
 
+/// How a side of a [`Cmd::Border`] is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dash {
+    #[default]
+    Solid,
+    /// Dashes three widths long, as far apart, from the corner.
+    Dashed,
+    /// Round dots a width across, their centers half a width in from the outer edge: one at each end of the side
+    /// and a whole number of steps of about two widths between.
+    Dotted,
+}
+
 /// What a fill is painted with.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
@@ -336,12 +348,12 @@ pub enum Cmd {
         shape: RRect,
         paint: Paint,
     },
-    /// The ring between `outer` and `outer` inset by `widths`, each side in its own color.
+    /// The ring between `outer` and `outer` inset by `widths`, each side in its own color and dashes.
     Border {
         outer: RRect,
         widths: [f32; 4],
         colors: [Color; 4],
-        dashed: [bool; 4],
+        dash: [Dash; 4],
     },
     /// An outer box shadow: `shape` blurred by a gaussian of `sigma`, not drawn inside `clip_out`.
     Shadow {
@@ -481,12 +493,12 @@ impl Cmd {
                 outer,
                 widths,
                 colors,
-                dashed,
+                dash,
             } => Cmd::Border {
                 outer: rr(*outer),
                 widths: widths.map(|w| w * s),
                 colors: *colors,
-                dashed: *dashed,
+                dash: *dash,
             },
             Cmd::Shadow {
                 shape,
@@ -1831,7 +1843,11 @@ impl<'a> Builder<'a> {
                 outer: shape,
                 widths: outer,
                 colors: outer_colors,
-                dashed: styles.map(|s| s == BorderStyle::Dashed),
+                dash: styles.map(|s| match s {
+                    BorderStyle::Dashed => Dash::Dashed,
+                    BorderStyle::Dotted => Dash::Dotted,
+                    _ => Dash::Solid,
+                }),
             });
         }
         if !styles
@@ -1857,7 +1873,7 @@ impl<'a> Builder<'a> {
                 outer: shape.inset(inset),
                 widths: inner,
                 colors: inner_colors,
-                dashed: [false; 4],
+                dash: [Dash::Solid; 4],
             });
         }
     }

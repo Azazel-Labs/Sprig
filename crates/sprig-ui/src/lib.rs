@@ -1518,6 +1518,38 @@ mod tests {
         assert!(matches!(toggle(&mut doc, "dark", false), Damage::Paint(_)));
     }
 
+    /// Dotted borders: round dots a border width across, one at each end of a side and a whole number of steps
+    /// between, its pixels between them clear; switching to and from solid draws as a fresh frame does.
+    #[test]
+    fn dotted_borders_draw() {
+        let html = r#"<html><head><style>
+            body { margin: 0; background: #fff }
+            #d { width: 40px; height: 20px; border: 4px solid #f00 }
+            #d.dots { border-style: dotted }
+        </style></head><body><div id="d"></div></body></html>"#;
+        let mut doc = Document::from_html("dots.html", html);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let d = doc.element_by_id("d").unwrap();
+        let pixel = |doc: &mut Document, x, y| {
+            let frame = doc.frame(viewport());
+            doc.render(&frame, 1.0).pixel(x, y)
+        };
+        let (red, white) = ([255, 0, 0, 255], [255, 255, 255, 255]);
+        assert_eq!(pixel(&mut doc, 5, 1), red);
+        step(&mut doc, |doc| assert!(doc.set_class(d, "dots", true)));
+        // The top side is 48px: dots 4px across centered 2px in, six steps of 44 / 6px between.
+        assert_eq!(pixel(&mut doc, 1, 1), red, "the corner's dot");
+        assert_eq!(pixel(&mut doc, 5, 1), white, "between dots");
+        assert_eq!(pixel(&mut doc, 9, 1), red, "the next dot");
+        assert_eq!(pixel(&mut doc, 46, 1), red, "the other corner's");
+        // The left side is 28px: steps of 24 / 3px.
+        assert_eq!(pixel(&mut doc, 1, 10), red);
+        assert_eq!(pixel(&mut doc, 1, 6), white);
+        step(&mut doc, |doc| assert!(doc.set_class(d, "dots", false)));
+        assert_eq!(pixel(&mut doc, 5, 1), red);
+    }
+
     /// Background tiles: a gradient drawn in tiles of its size, placed by its position and repeated across, down,
     /// both, neither or a whole number of times; switching between them draws as a fresh frame does.
     #[test]
@@ -1812,7 +1844,7 @@ mod tests {
         let (a, k, s) = (id(&doc, "a"), id(&doc, "k"), id(&doc, "s"));
         let rect = |doc: &Document, n| doc.current().unwrap().layout.box_of(n).unwrap().rect;
         // Each ring drawn in `color`: where it is in the list, and its shape, widths and dashes.
-        let rings = |doc: &Document, color: u32| -> Vec<(usize, RRect, [f32; 4], [bool; 4])> {
+        let rings = |doc: &Document, color: u32| -> Vec<(usize, RRect, [f32; 4], [sprig_paint::Dash; 4])> {
             let color = Color::from_hex(color);
             let cmds = &doc.current().unwrap().display_list.cmds;
             cmds.iter()
@@ -1822,8 +1854,8 @@ mod tests {
                         outer,
                         widths,
                         colors,
-                        dashed,
-                    } if *colors == [color; 4] => Some((i, *outer, *widths, *dashed)),
+                        dash,
+                    } if *colors == [color; 4] => Some((i, *outer, *widths, *dash)),
                     _ => None,
                 })
                 .collect()
@@ -1833,7 +1865,10 @@ mod tests {
         let r = rect(&doc, a);
         let (_, outer, widths, dashed) = red[0];
         assert_eq!(outer.rect, Rect::new(r.x - 5.0, r.y - 5.0, r.w + 10.0, r.h + 10.0));
-        assert_eq!((outer.radii, widths, dashed), ([11.0; 4], [2.0; 4], [false; 4]));
+        assert_eq!(
+            (outer.radii, widths, dashed),
+            ([11.0; 4], [2.0; 4], [sprig_paint::Dash::Solid; 4])
+        );
         let frame = doc.frame(viewport());
         let image = doc.render(&frame, 1.0);
         let mid = (r.y + 0.5 * r.h) as u32;
@@ -1863,7 +1898,7 @@ mod tests {
         let last_glyphs = cmds.iter().rposition(|c| matches!(c, Cmd::Glyphs { .. })).unwrap();
         for (at, outer, widths, dashed) in &blue {
             assert!(*at > last_glyphs, "over the text");
-            assert_eq!((*widths, *dashed), ([1.0; 4], [true; 4]));
+            assert_eq!((*widths, *dashed), ([1.0; 4], [sprig_paint::Dash::Dashed; 4]));
             assert!(outer.rect.h > 20.0 && outer.rect.h < 30.0, "{outer:?}");
         }
 

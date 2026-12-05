@@ -68,7 +68,7 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   of any length with a screenful of rows, reused as it scrolls (see below).
 - **Paint:** colors (hex, `rgb()`, `hsl()`, named), `linear-gradient()` and `radial-gradient()` and their `repeating-` forms, in as many background layers as you
   like, each tiled by its own `background-size`, `-position` and `-repeat` (grids, stripes and dots), borders per side
-  (solid, dashed, double, groove, ridge, inset, outset), radii per corner, outer and inset `box-shadow`, `outline` and `outline-offset`, `opacity`,
+  (solid, dashed, dotted, double, groove, ridge, inset, outset), radii per corner, outer and inset `box-shadow`, `outline` and `outline-offset`, `opacity`,
   `visibility`.
 - **Transforms:** `transform` with `translate`, `scale`, `rotate`, `skew` (and their X and Y forms) and `matrix()`,
   and `transform-origin`. Edges stay antialiased at any angle, hit testing follows them, and changing one moves

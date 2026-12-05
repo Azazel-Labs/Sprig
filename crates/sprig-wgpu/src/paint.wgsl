@@ -10,6 +10,8 @@ const RADIAL: u32 = 2u;
 const BORDER: u32 = 3u;
 // A border's flag: its sides are all the instance's color, not their own in aux1.
 const ONE_COLOR: u32 = 16u;
+// A border's flags, after that: its dotted sides, from top to left (lib.rs `DOTTED`).
+const DOTTED: u32 = 32u;
 // A gradient's flags in aux1.x (lib.rs `REPEATING`): its stops repeat; it's drawn in a tile; the tile repeats
 // across; and down.
 const REPEATING: u32 = 1u;
@@ -343,6 +345,21 @@ fn tiled(aux1: vec4<u32>, param: f32, lc: vec2<f32>) -> vec3<f32> {
     return vec3(select(lc, o + d - s * floor(d / s), r), select(0.0, 1.0, inside));
 }
 
+// How much of a pixel centered `along` a dotted side of width w and length len, and `across` from its outer edge,
+// its nearest dot covers (cpu.rs `dot_coverage`).
+fn dot_coverage(along: f32, across: f32, w: f32, len: f32) -> f32 {
+    let r = 0.5 * w;
+    let steps = max(floor((len - w) / (2.0 * w) + 0.5), 0.0);
+    var center = 0.5 * len;
+    if steps > 0.0 {
+        let step = (len - w) / steps;
+        center = r + clamp(floor((along - r) / step + 0.5), 0.0, steps) * step;
+    }
+    let dx = along - center;
+    let dy = across - r;
+    return clamp(r - sqrt(dx * dx + dy * dy) + 0.5, 0.0, 1.0);
+}
+
 // A repeating gradient's t brought into its first repeat, from its first stop to its last (cpu.rs `wrap`).
 fn wrap(start: u32, count: u32, t: f32) -> f32 {
     if count == 0u {
@@ -449,6 +466,24 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
                 if t > corner && m >= dash {
                     cov = 0.0;
                 }
+            }
+            if ((v.tail.w >> (5u + side)) & 1u) != 0u {
+                // Along the side from its start, and in from its outer edge.
+                var along = center.x - r.x;
+                var across = center.y - r.y;
+                var len = r.z;
+                if side == 1u {
+                    along = center.y - r.y;
+                    across = r.x + r.z - center.x;
+                    len = r.w;
+                } else if side == 2u {
+                    across = r.y + r.w - center.y;
+                } else if side == 3u {
+                    along = center.y - r.y;
+                    across = center.x - r.x;
+                    len = r.w;
+                }
+                cov = min(cov, dot_coverage(along, across, ws[side], len));
             }
             // Sides all of one color have it in `color`, so a recolor writes only that.
             src = premul(select(v.aux1[side], v.head.x, (v.tail.w & ONE_COLOR) != 0u));

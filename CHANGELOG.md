@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.48 — Dotted borders
+
+- `border-style: dotted` and `outline-style: dotted`, where they were warnings: round, antialiased dots a border width across, one at each end of a side and a whole number of steps of about two widths between. `Cmd::Border`'s `dashed: [bool; 4]` is now `dash: [Dash; 4]` (`Solid`, `Dashed`, `Dotted`).
+
 ## 0.15.47 — Background tiles
 
 - `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values) and `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), per layer and in the `background` shorthand, where they were warnings. Each layer's gradient is drawn in its tile by the shader, so a grid, stripes or dots of any size are one item. `Paint::Linear` and `Paint::Radial` have a `tile: Option<Tile>`. `space` and positions from an edge are warnings that say what to use instead.

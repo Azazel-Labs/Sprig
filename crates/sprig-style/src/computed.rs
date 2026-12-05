@@ -90,6 +90,8 @@ pub enum BorderStyle {
     None,
     Solid,
     Dashed,
+    /// Round dots as wide as the border, about a dot apart.
+    Dotted,
     /// Two lines, each a third of the width, with a third between.
     Double,
     /// Carved in: the outer half shaded as `Inset`, the inner as `Outset`.
