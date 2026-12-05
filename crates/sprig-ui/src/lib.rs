@@ -74,6 +74,11 @@ pub struct Document {
     svgs_changed: Vec<NodeId>,
     /// Loaded animations, and the clock.
     media: Media,
+    /// The `lottie` elements, found once: nodes are neither added nor removed after parsing (anything that does
+    /// must find them again).
+    lotties: Vec<NodeId>,
+    /// The `src` and `loop` attributes' names.
+    lottie_attrs: [Atom; 2],
     /// The live frame's layout tree, kept to update in place.
     layouter: Layouter,
     /// An update's lists, kept for the next.
@@ -170,10 +175,17 @@ impl Document {
                 diagnostics,
             });
         }
+        let tag = atoms.get("lottie");
+        let tree = markup.tree;
+        let lotties = tree
+            .descendants(tree.root())
+            .filter(|&n| tag.is_some() && tree.element(n).map(|e| e.tag) == tag)
+            .collect();
+        let lottie_attrs = [atoms.intern("src"), atoms.intern("loop")];
         Document {
             sources,
             atoms,
-            tree: markup.tree,
+            tree,
             page,
             parse_diagnostics: markup.diagnostics,
             sheets,
@@ -188,6 +200,8 @@ impl Document {
             svgs_changed: Vec::new(),
             work: UpdateWork::default(),
             media: Media::default(),
+            lotties,
+            lottie_attrs,
             layouter: Layouter::default(),
         }
     }
@@ -257,7 +271,7 @@ impl Document {
         let before = std::mem::replace(&mut self.media.time, seconds);
         let mut changed = std::mem::take(&mut self.svgs_changed);
         changed.extend(self.lotties().filter(|&n| {
-            let looping = self.attr(n, "loop").is_some_and(|v| v != "false");
+            let looping = self.looping(n);
             self.animation(n)
                 .is_some_and(|a| a.frame_at(before, looping) != a.frame_at(seconds, looping))
         }));
@@ -274,16 +288,20 @@ impl Document {
     pub fn is_animating(&self) -> bool {
         self.lotties().any(|n| {
             self.animation(n)
-                .is_some_and(|a| self.attr(n, "loop").is_some_and(|v| v != "false") || self.media.time < a.duration())
+                .is_some_and(|a| self.looping(n) || self.media.time < a.duration())
         })
     }
 
     /// The `lottie` elements.
     fn lotties(&self) -> impl Iterator<Item = NodeId> + '_ {
-        let tag = self.atoms.get("lottie");
-        self.tree
-            .descendants(self.tree.root())
-            .filter(move |&n| tag.is_some() && self.tree.element(n).map(|e| e.tag) == tag)
+        self.lotties.iter().copied()
+    }
+
+    /// Whether a `lottie` element loops.
+    fn looping(&self, node: NodeId) -> bool {
+        let e = self.tree.element(node);
+        e.and_then(|e| e.attr(self.lottie_attrs[1]))
+            .is_some_and(|a| a.value != "false")
     }
 
     fn attr(&self, node: NodeId, name: &str) -> Option<&str> {
@@ -293,7 +311,8 @@ impl Document {
 
     /// The animation a `lottie` element plays.
     fn animation(&self, node: NodeId) -> Option<&Animation> {
-        self.media.animations.get(self.attr(node, "src")?).map(|a| &**a)
+        let src = self.tree.element(node)?.attr(self.lottie_attrs[0])?;
+        self.media.animations.get(src.value.as_str()).map(|a| &**a)
     }
 
     /// Loads `<link rel="stylesheet">` targets relative to `dir`, reporting the ones that can't be read.
