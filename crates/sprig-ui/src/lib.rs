@@ -1316,6 +1316,39 @@ mod tests {
         damage
     }
 
+    /// Text only restyled is recolored from the runs and spans it drew from, kept current as it's laid out again
+    /// in place, and drawn again whenever a run shows or hides, or a span gains or loses a background.
+    #[test]
+    fn text_recolors_from_what_it_drew() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 14px; color: #222 }
+            .dark { color: #eee }
+            .dark b { color: #f80 }
+            .hide b { color: transparent }
+            .gone b { visibility: hidden }
+            .mark i { background: yellow }
+        </style></head><body><p id="t">Hello <b id="b">bold</b> and <i>it</i> too</p></body></html>"#;
+        let mut doc = Document::from_html("runs.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        let t = doc.element_by_id("t").unwrap();
+        let b = doc.element_by_id("b").unwrap();
+        let bold = doc.tree().children(b).next().unwrap();
+        let toggle = |doc: &mut Document, class: &str, on: bool| step(doc, |d| assert!(d.set_class(t, class, on)));
+        assert!(matches!(toggle(&mut doc, "dark", true), Damage::Paint(_)));
+        // Laid out again in place, the text's runs are what it draws from next.
+        let d = step(&mut doc, |d| _ = d.set_text(bold, "bolt"));
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        assert!(matches!(toggle(&mut doc, "dark", false), Damage::Paint(_)));
+        // A run that hides or shows, or a span that's decorated or not, draws the text again.
+        for class in ["hide", "gone", "mark"] {
+            toggle(&mut doc, class, true);
+            toggle(&mut doc, class, false);
+        }
+        assert!(matches!(toggle(&mut doc, "dark", true), Damage::Paint(_)));
+        toggle(&mut doc, "mark", true);
+        assert!(matches!(toggle(&mut doc, "dark", false), Damage::Paint(_)));
+    }
+
     #[test]
     fn updates_match_a_fresh_frame() {
         let mut doc = Document::from_html("live.html", LIVE);

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.1 — Recolors that don't read the layout
+
+- The paint index keeps what each text drew from: its glyph runs' styles, whether each was drawn, and its inline
+  spans. A text that's only restyled is recolored from those and the new styles, without reading its paragraph
+  or walking its glyphs. A patch that lays a text out again in place keeps them current.
+- The Profile workflow takes function names to show the callers of, and lists the hottest lines with their
+  functions.
+
 ## 0.13.0 — Scroll containers, and a faster frame everywhere
 
 - Scroll containers: a box with `overflow: scroll` or `auto` scrolls by rewriting one GPU transform, however much

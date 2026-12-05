@@ -573,6 +573,8 @@ struct Builder<'a> {
     pool: Vec<Vec<GlyphPos>>,
     /// When patching, where glyph runs go instead of runs of their own, to be copied into the list's runs.
     runs: Option<PatchRuns>,
+    /// What the last text drew from, as `PaintIndex::text_runs` keeps it.
+    text_runs: Vec<TextRun>,
     /// The boxes whose drawing reads an element outside their own svg (a used symbol, a clip path, a gradient).
     readers: Vec<NodeId>,
     /// Set when an svg lookup found its element outside the svg it searched first.
@@ -616,6 +618,12 @@ pub struct PaintIndex {
     /// Which texts' runs or inline spans take their style from which element, as (element, text) pairs in order:
     /// one list, searched, rather than a list per element.
     node_texts: Vec<(NodeId, u32)>,
+    /// Parallel to `texts`: where each text's runs are in `text_runs`, or `STALE_RUNS` when a patch changed how
+    /// many it has.
+    run_ranges: Vec<Range<u32>>,
+    /// What each text drew from, text after text: its inline spans and glyph runs, so a text that's only
+    /// recolored is recolored from these and the styles, without reading its layout.
+    text_runs: Vec<TextRun>,
     propagated: Option<NodeId>,
     /// Glyph runs that were replaced, emptied, to fill again.
     glyphs: Vec<Vec<GlyphPos>>,
@@ -656,7 +664,21 @@ struct PatchWork {
     changed: Vec<Range<usize>>,
     /// A bit per command, marking those that changed, to merge many changes in order without sorting them.
     marks: Vec<u64>,
+    /// The builder's list of what a text drew from, kept between builds.
+    text_runs: Vec<TextRun>,
 }
+
+/// One thing a text drew from (see `PaintIndex::text_runs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TextRun {
+    /// An inline element over some of its text, which draws a background or border behind it when decorated.
+    Span(NodeId),
+    /// A glyph run, in the style of `node`, and whether it was drawn (then it's the text's next `Glyphs`).
+    Glyphs { node: NodeId, drawn: bool },
+}
+
+/// A text's place in `PaintIndex::run_ranges` once a patch changed how many runs it has: recolored from its layout.
+const STALE_RUNS: Range<u32> = u32::MAX..u32::MAX;
 
 #[derive(Clone, Debug, Default)]
 struct BoxCmds {
@@ -739,6 +761,10 @@ pub fn rebuild(
     index_now.texts.clear();
     index_now.texts.resize(layout.texts.len(), 0..0);
     index_now.node_texts.clear();
+    index_now.run_ranges.clear();
+    index_now.run_ranges.resize(layout.texts.len(), 0..0);
+    index_now.text_runs.clear();
+    let text_runs = std::mem::take(&mut index_now.work.text_runs);
     index_now.propagated = propagated;
     let svg_cache = std::mem::take(&mut index_now.svg);
     let svg_text = std::mem::take(&mut index_now.svg_text);
@@ -754,6 +780,7 @@ pub fn rebuild(
         lottie_attrs: [atoms.get("src"), atoms.get("loop")],
         media,
         runs: None,
+        text_runs,
         svg: svg_cache,
         svg_gen,
         styles,
@@ -773,6 +800,7 @@ pub fn rebuild(
         b.item(item);
     }
     *index = b.index.take().unwrap_or_default();
+    index.work.text_runs = std::mem::take(&mut b.text_runs);
     index.node_texts.sort_unstable();
     index.node_texts.dedup();
     index.glyphs = b.pool;
@@ -823,6 +851,7 @@ pub fn patch(
         lottie_attrs: [atoms.get("src"), atoms.get("loop")],
         media,
         runs: Some(std::mem::take(&mut index.runs)),
+        text_runs: std::mem::take(&mut index.work.text_runs),
         svg: std::mem::take(&mut index.svg),
         svg_gen: index.svg_gen,
         styles,
@@ -841,6 +870,7 @@ pub fn patch(
     let mut work = std::mem::take(&mut index.work);
     let result = patch_with(&mut b, &mut work, list, index, nodes, texts, canvas);
     index.work = work;
+    index.work.text_runs = std::mem::take(&mut b.text_runs);
     // Whatever happened, the builder's memory goes back for the next patch.
     recycle_glyphs(&mut b.pool, &mut b.lottie, b.cmds.drain(..));
     (index.glyphs, index.scratch, index.svg, index.lottie) = (b.pool, b.cmds, b.svg, b.lottie);
@@ -902,6 +932,7 @@ fn patch_with(
         recolors,
         changed,
         marks,
+        ..
     } = work;
     edits.clear();
     redraw.clear();
@@ -998,13 +1029,29 @@ fn patch_with(
     for &mut (t, laid_out) in texts {
         let range = index.texts.get(t as usize)?.clone();
         // Text only restyled is where it was: when its color is all that changed, its runs are recolored.
-        if !laid_out && b.recolor(t as usize, &list.cmds[range.clone()], range.start, recolors) {
-            continue;
+        if !laid_out {
+            let runs = index.run_ranges.get(t as usize).cloned().unwrap_or(STALE_RUNS);
+            let recolored = if runs == STALE_RUNS {
+                b.recolor(t as usize, &list.cmds[range.clone()], range.start, recolors)
+            } else {
+                let runs = &index.text_runs[runs.start as usize..runs.end as usize];
+                recolor_runs(styles, runs, range.clone(), recolors)
+            };
+            if recolored {
+                continue;
+            }
         }
         let at = b.cmds.len();
         b.text(t as usize);
         if b.cmds.len() - at != range.len() {
             return None;
+        }
+        // What it draws from now, in place, unless it has more or fewer runs than it had.
+        let runs = index.run_ranges.get(t as usize).cloned().unwrap_or(STALE_RUNS);
+        if runs != STALE_RUNS && runs.len() == b.text_runs.len() {
+            index.text_runs[runs.start as usize..runs.end as usize].copy_from_slice(&b.text_runs);
+        } else if let Some(r) = index.run_ranges.get_mut(t as usize) {
+            *r = STALE_RUNS;
         }
         edits.push((range, at));
     }
@@ -1081,6 +1128,41 @@ fn patch_with(
     Some(merge_changes(changed, marks, list.cmds.len()))
 }
 
+/// Recolors a text whose commands are `cmds` from what it drew from, `runs`, when its color is all that changed:
+/// each run is drawn or not as it was, and no inline element draws a background or border now or did before.
+/// Pushes each run's command and color to `out`; returns false, pushing nothing, otherwise.
+fn recolor_runs(styles: &Styles, runs: &[TextRun], cmds: Range<usize>, out: &mut Vec<(usize, Color)>) -> bool {
+    let mark = out.len();
+    let mut at = cmds.start;
+    for &run in runs {
+        match run {
+            TextRun::Span(node) => {
+                if styles.get(node).is_some_and(span_decorated) {
+                    out.truncate(mark);
+                    return false;
+                }
+            }
+            TextRun::Glyphs { node, drawn } => {
+                let style = styles.get(node).filter(|s| drawn_in(s));
+                if style.is_some() != drawn {
+                    out.truncate(mark);
+                    return false;
+                }
+                if let Some(style) = style {
+                    out.push((at, style.color));
+                    at += 1;
+                }
+            }
+        }
+    }
+    // Every command is a run: none was a decoration.
+    if at != cmds.end {
+        out.truncate(mark);
+        return false;
+    }
+    true
+}
+
 /// Changes below this many are merged by sorting them; more, by marking a bit per command.
 const SORTED_CHANGES: usize = 256;
 
@@ -1124,6 +1206,11 @@ fn merge_changes(changed: &mut Vec<Range<usize>>, marks: &mut Vec<u64>, len: usi
         }
     }
     merged
+}
+
+/// Whether text in this style is drawn: visible, and not transparent.
+fn drawn_in(style: &ComputedStyle) -> bool {
+    style.visibility == Visibility::Visible && !style.color.is_transparent()
 }
 
 /// Whether an inline element draws a background or border behind its text.
@@ -1445,10 +1532,14 @@ impl<'a> Builder<'a> {
         let layout = self.layout;
         let t = &layout.texts[i];
         let start = self.cmds.len();
+        self.text_runs.clear();
         self.text_cmds(t);
         let end = self.cmds.len();
         if let Some(index) = &mut self.index {
             index.texts[i] = start..end;
+            let from = index.text_runs.len() as u32;
+            index.text_runs.append(&mut self.text_runs);
+            index.run_ranges[i] = from..index.text_runs.len() as u32;
             let nodes = t
                 .content
                 .run_styles
@@ -1465,10 +1556,14 @@ impl<'a> Builder<'a> {
 
         // Inline elements' backgrounds and borders, one fragment per line they touch.
         for span in &t.content.spans {
+            if span.range.is_empty() {
+                continue;
+            }
+            self.text_runs.push(TextRun::Span(span.node));
             let Some(style) = self.styles.get(span.node) else {
                 continue;
             };
-            if !span_decorated(style) || span.range.is_empty() {
+            if !span_decorated(style) {
                 continue;
             }
             let ctx = self.ctx(style);
@@ -1521,7 +1616,14 @@ impl<'a> Builder<'a> {
         for (i, j) in glyph_runs(p) {
             let first = p.glyphs[i];
             let run = t.content.run_styles.get(first.style as usize);
-            if let Some(style) = self.run_style(t, first.style) {
+            let style = self.run_style(t, first.style);
+            if let Some(run) = run {
+                self.text_runs.push(TextRun::Glyphs {
+                    node: run.node,
+                    drawn: style.is_some(),
+                });
+            }
+            if let Some(style) = style {
                 let positions = p.glyphs[i..j].iter().enumerate().map(|(k, g)| {
                     while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
                         line += 1;
@@ -1546,8 +1648,7 @@ impl<'a> Builder<'a> {
     /// The style a text's glyph run of style `style` is drawn in, if it's drawn: visible, and not transparent.
     fn run_style(&self, t: &TextLayout, style: u32) -> Option<&'a ComputedStyle> {
         let run = t.content.run_styles.get(style as usize)?;
-        let style = self.styles.get(run.node)?;
-        (style.visibility == Visibility::Visible && !style.color.is_transparent()).then_some(style)
+        self.styles.get(run.node).filter(|s| drawn_in(s))
     }
 
     /// Recolors text `i`, drawn as `old` (at `start` in the list) from the layout it has now, when its color is
