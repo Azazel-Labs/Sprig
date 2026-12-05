@@ -12,21 +12,23 @@ import sys
 
 
 def frames(lines):
-    """Each sample's stack, innermost first, as function names."""
-    stack = []
+    """Each sample's stack, innermost first, as function names, with the library its innermost frame is in."""
+    stack, lib = [], None
     for line in lines:
         if not line.strip():
             if stack:
-                yield stack
-            stack = []
+                yield stack, lib
+            stack, lib = [], None
             continue
         if line[0] in " \t":
             parts = line.strip().split(" ", 1)
             if len(parts) == 2:
-                name = parts[1].rsplit(" (", 1)[0].split("+0x")[0]
-                stack.append(name)
+                name, _, dso = parts[1].rpartition(" (")
+                if not stack:
+                    lib = dso.rstrip(")").rsplit("/", 1)[-1]
+                stack.append(name.split("+0x")[0])
     if stack:
-        yield stack
+        yield stack, lib
 
 
 def main():
@@ -37,11 +39,13 @@ def main():
     total = collections.Counter()
     under = {f: collections.Counter() for f in focus}
     samples = 0
-    for stack in frames(sys.stdin):
+    libs = collections.Counter()
+    for stack, lib in frames(sys.stdin):
         if not any(within in f for f in stack):
             continue
         samples += 1
         own[stack[0]] += 1
+        libs[lib] += 1
         known = next((f for f in stack if f != "[unknown]"), "[unknown]")
         named[known if stack[0] != "[unknown]" else f"[unknown] in {known}"] += 1
         for f in set(stack):
@@ -60,6 +64,10 @@ def main():
     print("Self time:")
     for name, n in own.most_common(45):
         print(f"{100 * n / samples:7.2f}%  {name[:160]}")
+    print()
+    print("Self time by library:")
+    for name, n in libs.most_common(12):
+        print(f"{100 * n / samples:7.2f}%  {name}")
     print()
     print("Self time, unnamed frames by the first named one:")
     for name, n in named.most_common(30):
