@@ -427,9 +427,9 @@ dependencies = [
 
 [[package]]
 name = "glyphux"
-version = "0.5.8"
+version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5464b43ee8e4a0c6d87d342ecae8c903df3e66c5f6f674ba4780487094d13322"
+checksum = "d93a013f674b7599e1ddcef7db6da47945fafddc1a0d4205f47232abe01eb10d"
 dependencies = [
  "bytemuck",
  "ttf-parser",
@@ -437,9 +437,9 @@ dependencies = [
 
 [[package]]
 name = "glyphux-gpu"
-version = "0.5.8"
+version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d1600b4fe018d64c666ff4ef7d53bf75a6982c3d37c930d800b45271db95497"
+checksum = "47054e2b8f59cabd825bbc7d167e3b6f21e14267de6ab49ad715fe32893d2206"
 dependencies = [
  "bytemuck",
  "glyphux",
@@ -1182,18 +1182,18 @@ dependencies = [
 
 [[package]]
 name = "sprig-dom"
-version = "0.15.7"
+version = "0.15.8"
 dependencies = [
  "sprig-hash",
 ]
 
 [[package]]
 name = "sprig-hash"
-version = "0.15.7"
+version = "0.15.8"
 
 [[package]]
 name = "sprig-layout"
-version = "0.15.7"
+version = "0.15.8"
 dependencies = [
  "sprig-dom",
  "sprig-style",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-paint"
-version = "0.15.7"
+version = "0.15.8"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1214,7 +1214,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-style"
-version = "0.15.7"
+version = "0.15.8"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-text"
-version = "0.15.7"
+version = "0.15.8"
 dependencies = [
  "glyphux-gpu",
  "sprig-hash",
@@ -1230,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-ui"
-version = "0.15.7"
+version = "0.15.8"
 dependencies = [
  "sprig-dom",
  "sprig-layout",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-wgpu"
-version = "0.15.7"
+version = "0.15.8"
 dependencies = [
  "bytemuck",
  "sprig-hash",

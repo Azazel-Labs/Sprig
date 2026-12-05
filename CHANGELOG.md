@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.8 — Wrapped labels shaped the short way
+
+- Glyphux 0.5.9: one-span ASCII text that wraps is broken into lines and shaped from what was already measured,
+  without the general paragraph path's script, bidi and item analysis. Min-content sizing of flex text, which
+  wraps at every word, gets cheaper with it.
+
 ## 0.15.7 — Texts that move boxes read out only what moved
 
 - When a text change moves boxes but the layout keeps its shape (a fixed-height page, the same elements, the same
