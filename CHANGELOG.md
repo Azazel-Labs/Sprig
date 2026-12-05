@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.12 — Animations found once
+
+- What each `lottie` element plays is found when its `src` or `loop` changes, or an animation loads, not every
+  frame: the clock and paint look it up instead of reading attributes. Copies of an animation find whether their
+  frame moved once.
+- Paths with different keys compare unequal without reading their segments.
+
 ## 0.15.11 — Texts on pages of automatic height read out in place
 
 - A text that moves boxes on a page of automatic height reads out again only what it moved, as it already did on

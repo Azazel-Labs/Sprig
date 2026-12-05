@@ -44,7 +44,7 @@ mod virtual_list;
 
 use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
 use sprig_paint::lottie::Animation;
-use sprig_paint::{Media, PaintIndex};
+use sprig_paint::{Media, PaintIndex, Playing};
 use sprig_style::computed::{Overflow, PointerEvents, Visibility};
 use sprig_style::{CascadeInput, Feature, Origin, RestyleRoot, RuleIndex, StyleSheet, USER_AGENT_CSS, parse_sheet};
 
@@ -365,6 +365,7 @@ impl Document {
         self.media.animations.insert(src.to_string(), Arc::new(anim));
         let nodes: Vec<NodeId> = self.lotties().filter(|&n| self.attr(n, "src") == Some(src)).collect();
         self.svgs_changed.extend(nodes);
+        self.find_playing();
         Ok(warnings)
     }
 
@@ -372,13 +373,21 @@ impl Document {
     /// repaints the ones whose frame moved.
     pub fn set_time(&mut self, seconds: f64) {
         let before = std::mem::replace(&mut self.media.time, seconds);
-        let mut changed = std::mem::take(&mut self.svgs_changed);
-        changed.extend(self.lotties().filter(|&n| {
-            let looping = self.looping(n);
-            self.animation(n)
-                .is_some_and(|a| a.frame_at(before, looping) != a.frame_at(seconds, looping))
-        }));
-        self.svgs_changed = changed;
+        // Copies of an animation (a list of spinners) find whether its frame moved once.
+        let mut last: Option<(*const Animation, bool, bool)> = None;
+        let moved = self.media.playing.iter().filter_map(|(&n, p)| {
+            let a = Arc::as_ptr(&p.animation);
+            let moved = match last {
+                Some((b, looping, moved)) if b == a && looping == p.looping => moved,
+                _ => {
+                    let moved = p.animation.frame_at(before, p.looping) != p.animation.frame_at(seconds, p.looping);
+                    last = Some((a, p.looping, moved));
+                    moved
+                }
+            };
+            moved.then_some(n)
+        });
+        self.svgs_changed.extend(moved);
     }
 
     /// The clock's time.
@@ -389,10 +398,11 @@ impl Document {
     /// Whether an animation is still playing at the current time: one that loops, or hasn't reached its end. A
     /// host keeps advancing the clock and drawing frames while it is.
     pub fn is_animating(&self) -> bool {
-        self.lotties().any(|n| {
-            self.animation(n)
-                .is_some_and(|a| self.looping(n) || self.media.time < a.duration())
-        })
+        let time = self.media.time;
+        self.media
+            .playing
+            .values()
+            .any(|p| p.looping || time < p.animation.duration())
     }
 
     /// Appends a copy of `template` and its subtree to `parent`. The next update runs the whole pipeline.
@@ -419,6 +429,27 @@ impl Document {
         self.restructured = true;
         self.scroll_ranges.clear();
         self.lotties = find_lotties(&self.tree, &self.atoms);
+        self.find_playing();
+    }
+
+    /// Finds again what each `lottie` element plays, for paint and the clock (see [`Media::playing`]).
+    fn find_playing(&mut self) {
+        let [src, looping] = self.lottie_attrs;
+        let playing = &mut self.media.playing;
+        playing.clear();
+        for &n in &self.lotties {
+            let Some(e) = self.tree.element(n) else { continue };
+            let Some(animation) = e.attr(src).and_then(|s| self.media.animations.get(s.value.as_str())) else {
+                continue;
+            };
+            playing.insert(
+                n,
+                Playing {
+                    animation: Arc::clone(animation),
+                    looping: e.attr(looping).is_some_and(|a| a.value != "false"),
+                },
+            );
+        }
     }
 
     /// The `lottie` elements.
@@ -426,22 +457,9 @@ impl Document {
         self.lotties.iter().copied()
     }
 
-    /// Whether a `lottie` element loops.
-    fn looping(&self, node: NodeId) -> bool {
-        let e = self.tree.element(node);
-        e.and_then(|e| e.attr(self.lottie_attrs[1]))
-            .is_some_and(|a| a.value != "false")
-    }
-
     fn attr(&self, node: NodeId, name: &str) -> Option<&str> {
         let a = self.atoms.get(name)?;
         self.tree.element(node)?.attr(a).map(|a| a.value.as_str())
-    }
-
-    /// The animation a `lottie` element plays.
-    fn animation(&self, node: NodeId) -> Option<&Animation> {
-        let src = self.tree.element(node)?.attr(self.lottie_attrs[0])?;
-        self.media.animations.get(src.value.as_str()).map(|a| &**a)
     }
 
     /// Loads `<link rel="stylesheet">` targets relative to `dir`, reporting the ones that can't be read.
@@ -854,6 +872,9 @@ impl Document {
             self.svgs_changed.push(node);
             if matches!(name, "width" | "height") {
                 self.texts_changed.push(node);
+            }
+            if matches!(name, "src" | "loop") {
+                self.find_playing();
             }
         }
         if let Some(svg) = svg_root(&self.tree, &self.atoms, node) {
@@ -1959,8 +1980,16 @@ mod tests {
         assert!(!doc.is_animating());
         assert_eq!(step(&mut doc, |d| d.set_time(3.0)), Damage::None);
 
-        // A new size refits it; a new animation replaces it.
+        // Another src plays what's loaded under it: nothing, until it's back.
         let l = doc.element_by_id("l").unwrap();
+        step(&mut doc, |d| _ = d.set_attr(l, "src", Some("missing.json")));
+        let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+        assert_eq!(image.pixel(179, 100), [255, 255, 255, 255]);
+        step(&mut doc, |d| _ = d.set_attr(l, "src", Some("slide.json")));
+        let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+        assert_eq!(image.pixel(179, 100), [255, 0, 0, 255]);
+
+        // A new size refits it; a new animation replaces it.
         step(&mut doc, |d| _ = d.set_attr(l, "width", Some("100")));
         step(&mut doc, |d| {
             d.set_animation("slide.json", &SLIDE.replace("[1,0,0,1]", "[0,0,1,1]"))
