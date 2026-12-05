@@ -744,13 +744,14 @@ impl Built {
             }
         }
         // A leaf whose new content answers what it was asked as the old did moves nothing; the rest are measured
-        // again, with the boxes holding them.
+        // again, with the boxes holding them. Either way, what it's asked is kept from now on.
         for &l in &dirty {
+            let node = self.leaves[l as usize].node;
             if !self.neutral(l as usize, engine) {
-                let node = self.leaves[l as usize].node;
                 self.boxes.mark_dirty(node);
                 self.moved = true;
             }
+            self.boxes.watch(node);
         }
         self.replay.grids.clear();
         self.dirty = dirty;
@@ -2242,6 +2243,14 @@ mod tests {
         let mut texts = Vec::new();
         // Each change, whether it should move nothing, in order: the kept tree carries every one into the next.
         let changes = [
+            // A leaf's first change is measured again: what it was asked is kept only from then on.
+            ("n2", "2.01", false),
+            ("n3", "3.01", false),
+            ("n5", "5.01", false),
+            ("n6", "6.01", false),
+            ("f", "label!", false),
+            ("p", "A paragraph!", false),
+            ("r", "1.01", false),
             ("n2", "9.99", true),
             ("n3", "12345.67", true),
             ("n2", "a cell long enough to wrap onto more lines", false),

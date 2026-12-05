@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.7 — Leaves keep their answers once they change
+
+- A text leaf keeps what layout asked it only once its text has changed, so a first frame and a resize don't
+  record answers for texts that never change.
+- The Profile workflow's totals list functions with what they call, sorted by name.
+
 ## 0.12.6 — Fewer allocations at a first frame
 
 - Glyphux 0.5.3: each font keeps the glyph of every ASCII character, so choosing a font for a paragraph no longer

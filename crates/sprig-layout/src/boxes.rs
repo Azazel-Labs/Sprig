@@ -28,6 +28,9 @@ struct Node {
     asked: u32,
     asked_len: u8,
     full: bool,
+    /// Whether to keep its records: set on a leaf once its content changes, as content that changed once
+    /// likely changes again. (Most never do, and needn't pay for them.)
+    watched: bool,
     /// The widths it was given since what it measured was last dropped.
     widths: Widths,
 }
@@ -122,6 +125,7 @@ impl Boxes {
                 n.hoisted.clear();
                 (n.asked, n.asked_len) = (NONE, 0);
                 n.full = false;
+                n.watched = false;
                 n.widths = Widths::None;
                 n
             }
@@ -139,6 +143,7 @@ impl Boxes {
                 asked: NONE,
                 asked_len: 0,
                 full: false,
+                watched: false,
                 widths: Widths::None,
             },
         };
@@ -257,10 +262,15 @@ impl Boxes {
         self.free = first;
     }
 
-    /// Records that leaf node `i` answered `input` with `output`.
+    /// Keeps what leaf `n` is asked from now on, for [`Boxes::asked`].
+    pub(crate) fn watch(&mut self, n: NodeId) {
+        self.nodes[index(n)].watched = true;
+    }
+
+    /// Records that leaf node `i` answered `input` with `output`, if it's watched.
     fn record(&mut self, i: usize, input: LayoutInput, output: &LayoutOutput) {
         let node = &self.nodes[i];
-        if node.full {
+        if node.full || !node.watched {
             return;
         }
         let mut at = node.asked;
