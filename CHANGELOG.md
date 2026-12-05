@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.13 — Clipped content stays off automatic pages
+
+- What a box that clips its overflow holds (a scroll container's content) no longer reaches the bottom of a page
+  of automatic height, as a browser's page doesn't scroll to it: a virtual list of a million rows no longer
+  makes the page millions of pixels tall. The root element's and the body's overflow is the viewport's, and
+  clips nothing.
+
 ## 0.15.12 — Animations found once
 
 - What each `lottie` element plays is found when its `src` or `loop` changes, or an animation loads, not every

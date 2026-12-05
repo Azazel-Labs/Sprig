@@ -505,7 +505,9 @@ pub struct Layouter {
     /// The boxes an update reads out again in place, and the outermost of them, with where the boxes holding
     /// them are (see [`Layouter::reread`]).
     rereads: Vec<taffy::NodeId>,
-    reread_tops: Vec<(taffy::NodeId, (f32, f32))>,
+    reread_tops: Vec<Top>,
+    /// The elements holding one of them.
+    held: Vec<NodeId>,
 }
 
 struct Built {
@@ -658,7 +660,32 @@ impl Layouter {
                 Kind::Text(_) => None,
             });
             match origin {
-                Some(o) => tops.push((n, o)),
+                Some(origin) => {
+                    // How deep it is, and whether a box it's in clips it, as [`Walk::collect`] finds them.
+                    let mut held = std::mem::take(&mut self.held);
+                    held.clear();
+                    let mut up = b.boxes.parent(n);
+                    while let Some(p) = up {
+                        if let Kind::Element(dom) | Kind::TextBox(dom, _) = b.boxes.kind(p) {
+                            held.push(dom);
+                        }
+                        up = b.boxes.parent(p);
+                    }
+                    let depth = held.len() as u32;
+                    // Outermost first, at depth 0.
+                    let clipped = held
+                        .iter()
+                        .rev()
+                        .enumerate()
+                        .any(|(d, &dom)| clips_page(styles, dom, d as u32));
+                    self.held = held;
+                    tops.push(Top {
+                        node: n,
+                        origin,
+                        depth,
+                        clipped,
+                    });
+                }
                 None => ok = false,
             }
         }
@@ -673,8 +700,14 @@ impl Layouter {
             positioned: &mut self.positioned,
             bottom: 0.0,
             was: 0.0,
+            depth: 0,
+            clipped: false,
         };
-        ok = ok && tops.iter().all(|&(n, o)| walk.reread(n, o, true, moved, texts));
+        ok = ok
+            && tops.iter().all(|top| {
+                (walk.depth, walk.clipped) = (top.depth, top.clipped);
+                walk.reread(top.node, top.origin, true, moved, texts)
+            });
         // An automatic page height is the lowest bottom of all (see [`Built::compute`]). It stays what it was,
         // or grows to a new bottom lower than the rest, when no bottom read out again was the lowest: none of
         // them was lower than the document's own box, which kept its height as it isn't in `roots`, or they
@@ -684,8 +717,9 @@ impl Layouter {
             ok = !b.boxes.margin_moved() && (walk.was <= doc || walk.was.ceil() < page);
         }
         if ok {
-            for &(n, o) in &tops {
-                walk.reread(n, o, false, moved, texts);
+            for top in &tops {
+                (walk.depth, walk.clipped) = (top.depth, top.clipped);
+                walk.reread(top.node, top.origin, false, moved, texts);
             }
             if b.viewport.auto_height {
                 walk.out.size.1 = page.max(walk.bottom.ceil());
@@ -1056,6 +1090,8 @@ impl Built {
             positioned,
             bottom: 0.0,
             was: 0.0,
+            depth: 0,
+            clipped: false,
         };
         let top = walk.collect(self.doc, (0.0, 0.0));
         let bottom = walk.bottom;
@@ -1388,9 +1424,48 @@ struct Walk<'a> {
     bottom: f32,
     /// The lowest margin edge of what [`Walk::reread`] checked, as it was.
     was: f32,
+    /// How deep the boxes being read are (the root element's at 0), and whether a box they're in clips them, so
+    /// that they don't reach the page's bottom (see [`clips_page`]).
+    depth: u32,
+    clipped: bool,
+}
+
+/// An outermost box [`Layouter::reread`] reads again: where the box holding it is, how deep it is, and whether a
+/// box it's in clips it (see [`Walk`]).
+#[derive(Clone, Copy, Debug)]
+struct Top {
+    node: taffy::NodeId,
+    origin: (f32, f32),
+    depth: u32,
+    clipped: bool,
+}
+
+/// Whether element `dom`, `depth` boxes deep, keeps what's in it from reaching an automatic page's bottom: it
+/// clips its overflow, as a scroll container does (a box that clips one way scrolls the other). The root
+/// element and its body, at depth 0 and 1, don't: their overflow is the viewport's.
+fn clips_page(styles: &Styles, dom: NodeId, depth: u32) -> bool {
+    depth >= 2
+        && styles
+            .get(dom)
+            .is_some_and(|s| s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible)
 }
 
 impl Walk<'_> {
+    /// Takes `y` as a bottom the page reaches, unless a box clips it.
+    fn reach(&mut self, y: f32) {
+        if !self.clipped {
+            self.bottom = self.bottom.max(y);
+        }
+    }
+
+    /// Enters element `dom`'s box, at the current depth: returns the depth and clipping to go back to.
+    fn enter(&mut self, dom: NodeId) -> (u32, bool) {
+        let was = (self.depth, self.clipped);
+        self.clipped |= clips_page(self.styles, dom, self.depth);
+        self.depth += 1;
+        was
+    }
+
     /// Records `node`'s descendants, and its children in paint order as a run of items, which it returns.
     fn collect(&mut self, node: taffy::NodeId, origin: (f32, f32)) -> Range<u32> {
         let (flow, positioned) = (self.flow.len(), self.positioned.len());
@@ -1403,7 +1478,7 @@ impl Walk<'_> {
                 l.size.width,
                 l.size.height,
             );
-            self.bottom = self.bottom.max(rect.bottom() + l.margin.bottom.max(0.0));
+            self.reach(rect.bottom() + l.margin.bottom.max(0.0));
             let kind = boxes.kind(child);
             match kind {
                 Kind::Document => {}
@@ -1425,6 +1500,7 @@ impl Walk<'_> {
                     if let Some(slot) = self.out.by_node.get_mut(dom.index()) {
                         *slot = Some(index as u32);
                     }
+                    let back = self.enter(dom);
                     let items = if let Kind::TextBox(_, leaf) = kind {
                         // The text fills the content box's width, as an anonymous block child would, and is as
                         // tall as its lines.
@@ -1439,6 +1515,7 @@ impl Walk<'_> {
                     } else {
                         self.collect(child, (rect.x, rect.y))
                     };
+                    (self.depth, self.clipped) = back;
                     self.out.boxes[index].children = items;
                     if self.styles.get(dom).is_some_and(|s| s.position == Position::Absolute) {
                         self.positioned.push(Item::Box(index));
@@ -1478,7 +1555,7 @@ impl Walk<'_> {
         // Margins are as they were (see [`Layouter::reread`]).
         let margin = l.margin.bottom.max(0.0);
         if !check {
-            self.bottom = self.bottom.max(rect.bottom() + margin);
+            self.reach(rect.bottom() + margin);
         }
         match boxes.kind(node) {
             Kind::Document => false,
@@ -1487,7 +1564,10 @@ impl Walk<'_> {
                     return false;
                 };
                 let t = index as usize;
-                if check && let Some(old) = self.out.texts.get(t) {
+                if check
+                    && !self.clipped
+                    && let Some(old) = self.out.texts.get(t)
+                {
                     self.was = self.was.max(old.rect.bottom() + margin);
                 }
                 self.retext_at(t, i, check, texts, |w| w.text(i, rect, false, Some(t)))
@@ -1499,19 +1579,23 @@ impl Walk<'_> {
                 let border = [l.border.top, l.border.right, l.border.bottom, l.border.left];
                 let padding = [l.padding.top, l.padding.right, l.padding.bottom, l.padding.left];
                 let b = &mut self.out.boxes[index];
-                if check {
+                if check && !self.clipped {
                     self.was = self.was.max(b.rect.bottom() + margin);
                 }
                 if !check && (b.rect != rect || b.border != border || b.padding != padding) {
                     (b.rect, b.border, b.padding) = (rect, border, padding);
                     moved.push(dom);
                 }
-                if let Kind::TextBox(_, leaf) = boxes.kind(node) {
+                let back = self.enter(dom);
+                let ok = if let Kind::TextBox(_, leaf) = boxes.kind(node) {
                     let at = self.out.boxes[index].children.start as usize;
                     let Some(&Item::Text(t)) = self.out.items.get(at) else {
                         return false;
                     };
-                    if check && let Some(old) = self.out.texts.get(t) {
+                    if check
+                        && !self.clipped
+                        && let Some(old) = self.out.texts.get(t)
+                    {
                         self.was = self.was.max(old.rect.bottom());
                     }
                     let content = rect.inset(border).inset(padding);
@@ -1525,7 +1609,9 @@ impl Walk<'_> {
                         .kids_of(node)
                         .iter()
                         .all(|&k| self.reread(k, (rect.x, rect.y), check, moved, texts))
-                }
+                };
+                (self.depth, self.clipped) = back;
+                ok
             }
         }
     }
@@ -1594,7 +1680,7 @@ impl Walk<'_> {
             None => Rect::new(x, c.y, w, c.h),
             Some(a) => Rect::new(x, c.y + (c.h - h) * a, w, h),
         };
-        self.bottom = self.bottom.max(rect.bottom());
+        self.reach(rect.bottom());
         let index = self.text(i, rect, false, at);
         // It's placed by its widths, not where its box puts it.
         self.leaves[i].walked = Walked::None;
@@ -1613,7 +1699,9 @@ impl Walk<'_> {
         let (paragraph, align) = leaf.paragraph(self.engine, rect);
         if fit {
             rect.h = paragraph.height;
-            self.bottom = self.bottom.max(rect.bottom());
+            if !self.clipped {
+                self.bottom = self.bottom.max(rect.bottom());
+            }
         }
         let t = TextLayout {
             owner: leaf.owner,
@@ -2928,6 +3016,63 @@ mod tests {
             }
         }
         assert_eq!(last.size.1, page);
+    }
+
+    /// What a box that clips its overflow holds doesn't reach a page of automatic height's bottom, as a browser's
+    /// page doesn't scroll to it. The root element's and the body's overflow is the viewport's, and clips nothing.
+    /// Texts in a scroll container read out in place, and leave the page as it was.
+    #[test]
+    fn clipped_content_stays_off_an_automatic_page() {
+        let html = r#"<div class="list"><div class="tall"><span id="t">text</span></div></div>
+            <div class="short"><div class="over"></div></div>"#;
+        let css = "body { margin: 0; overflow-x: hidden } .list { height: 100px; overflow-y: scroll }
+            .tall { height: 5000px } .short { height: 20px } .over { height: 60px }";
+        let vp = Viewport {
+            width: 400.0,
+            height: 300.0,
+            auto_height: true,
+        };
+        let (mut tree, atoms, styles) = styled(html, css, vp);
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        // The list's 100, the short box's 20 and what overflows it, 40 more: the body clips none of it.
+        assert_eq!(last.size.1, 160.0);
+        let a = atoms.get("t").unwrap();
+        let el = tree
+            .descendants(tree.root())
+            .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+            .unwrap();
+        let t = tree.children(el).next().unwrap();
+        let (mut moved, mut texts) = (Vec::new(), Vec::new());
+        for text_now in [
+            "a longer text",
+            "short",
+            "words enough to wrap onto more lines in the list's rows",
+        ] {
+            let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                panic!("text")
+            };
+            *s = text_now.to_string();
+            let new = live.update(
+                &tree,
+                &atoms,
+                &styles,
+                &mut engine,
+                vp,
+                &[t],
+                &mut last,
+                &mut moved,
+                &mut texts,
+            );
+            assert!(new.is_none(), "{text_now:?}: in place");
+            assert_same_layout(
+                &last,
+                &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
+                text_now,
+            );
+            assert_eq!(last.size.1, 160.0);
+        }
     }
 
     #[test]
