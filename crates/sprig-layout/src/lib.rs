@@ -542,6 +542,9 @@ struct Built {
     kept: usize,
     #[cfg(test)]
     enveloped: usize,
+    /// How many leaves took new text without reading their run again (see [`Builder::retexted`]).
+    #[cfg(test)]
+    retexted: usize,
 }
 
 /// What [`Built::neutral`] works in: a leaf's new answers, and the grids whose columns it has looked at, with
@@ -867,6 +870,8 @@ impl Built {
             kept: 0,
             #[cfg(test)]
             enveloped: 0,
+            #[cfg(test)]
+            retexted: 0,
         };
         let mut b = Builder {
             tree,
@@ -992,8 +997,11 @@ impl Built {
         };
         for &l in &dirty {
             let leaf = &b.built.leaves[l as usize];
-            let owner = leaf.owner;
-            let content = b.leaf_content(owner, leaf.run);
+            let (owner, run) = (leaf.owner, leaf.run);
+            let content = match b.retexted(l as usize) {
+                Some(c) => Some(c),
+                None => b.leaf_content(owner, run),
+            };
             let leaf = &mut b.built.leaves[l as usize];
             // A leaf that's now only collapsible whitespace goes away: that's a new tree.
             let Some(content) = content else { return false };
@@ -1998,17 +2006,8 @@ impl Builder<'_> {
                 self.inline(n, owner, &mut b);
             }
         }
-        // Copied into a spare content when there's one nothing else holds: the builder keeps its buffers for the
-        // next leaf. One still held goes to the back, and the spares grow until the oldest are let go by the time
-        // they come round.
-        let mut content = match self.built.spare.pop_front() {
-            Some(c) if Arc::strong_count(&c) == 1 && Arc::weak_count(&c) == 0 => c,
-            Some(c) => {
-                self.built.spare.push_back(c);
-                Arc::default()
-            }
-            None => Arc::default(),
-        };
+        // Copied into a spare content: the builder keeps its buffers for the next leaf.
+        let mut content = self.spare_content();
         let c = Arc::get_mut(&mut content).expect("not shared");
         b.finish_into(&mut c.runs);
         let blank = b.text.trim_matches(' ').is_empty();
@@ -2038,6 +2037,63 @@ impl Builder<'_> {
                 TextAlign::Center => sprig_text::TextAlign::Center,
             },
             line_height: style.line_height_px(font_line_height),
+        })
+    }
+
+    /// A leaf content to fill: a spare one nothing else holds, or a new one. One still held goes to the back, and
+    /// the spares grow until the oldest are let go by the time they come round.
+    fn spare_content(&mut self) -> Arc<InlineText> {
+        match self.built.spare.pop_front() {
+            Some(c) if Arc::strong_count(&c) == 1 && Arc::weak_count(&c) == 0 => c,
+            Some(c) => {
+                self.built.spare.push_back(c);
+                Arc::default()
+            }
+            None => Arc::default(),
+        }
+    }
+
+    /// Leaf `l`'s content when only the characters of its text changed, made without reading its run again: when
+    /// nothing was restyled, and the leaf is one text node set in one run whose new text no white-space rule
+    /// changes (see [`plain_text`]). It's the old content with the new text, as [`Builder::leaf_content`] would
+    /// make it. `None` otherwise.
+    fn retexted(&mut self, l: usize) -> Option<LeafContent> {
+        if self.built.restyled {
+            return None;
+        }
+        let leaf = &self.built.leaves[l];
+        let (first, last) = leaf.run;
+        let NodeKind::Text(t) = &self.tree.node(first).kind else {
+            return None;
+        };
+        let old = &leaf.content;
+        if first != last || old.runs.len() != 1 || old.run_styles.len() != 1 || !old.spans.is_empty() || !plain_text(t)
+        {
+            return None;
+        }
+        let (run, style) = (old.runs[0].clone(), old.run_styles[0]);
+        let (wrap, align, line_height) = (leaf.wrap, leaf.align, leaf.line_height);
+        let mut content = self.spare_content();
+        let c = Arc::get_mut(&mut content).expect("not shared");
+        c.text.clear();
+        c.text.push_str(t);
+        c.runs.clear();
+        c.runs.push(TextRun {
+            range: 0..t.len(),
+            ..run
+        });
+        c.run_styles.clear();
+        c.run_styles.push(style);
+        c.spans.clear();
+        #[cfg(test)]
+        {
+            self.built.retexted += 1;
+        }
+        Some(LeafContent {
+            content,
+            wrap,
+            align,
+            line_height,
         })
     }
 
@@ -2110,6 +2166,17 @@ impl Builder<'_> {
 }
 
 /// Collects the text of an inline run, collapsing whitespace the way `white-space` asks.
+/// Whether text reads the same under every `white-space`: printable ASCII and single spaces between words,
+/// nothing to collapse, trim or expand. Not blank.
+fn plain_text(t: &str) -> bool {
+    let b = t.as_bytes();
+    !b.is_empty()
+        && b[0] != b' '
+        && b[b.len() - 1] != b' '
+        && b.iter().all(|&c| c.is_ascii_graphic() || c == b' ')
+        && !t.contains("  ")
+}
+
 #[derive(Default)]
 struct InlineBuilder {
     text: String,
@@ -3482,6 +3549,89 @@ mod tests {
                 &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
                 &what,
             );
+        }
+    }
+
+    /// Text whose characters alone change, in a leaf of that one text node, takes them without its run being read
+    /// again, and lays out as a fresh layout does; text a white-space rule would change, or a leaf of more than
+    /// one node, is read again as before.
+    #[test]
+    fn plain_text_changes_skip_reading_the_run() {
+        let html = r#"<div class="grid"><span id="n">1.00</span><span id="l">a label</span></div>
+            <p id="m">mixed <b>bold</b> text</p><div id="p">pre</div><div class="wrap"><span id="w">short</span></div>"#;
+        let css = ".grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px } #n { text-align: right }
+            .wrap { width: 80px } b { font-size: 20px } #p { white-space: pre }";
+        let vp = fixed(400.0, 300.0);
+        let (mut tree, atoms, styles) = styled(html, css, vp);
+        let text = |tree: &Tree, id: &str| {
+            let a = atoms.get(id).unwrap();
+            let el = tree
+                .descendants(tree.root())
+                .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                .unwrap();
+            tree.children(el).next().unwrap()
+        };
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        let (mut texts, mut moved) = (Vec::new(), Vec::new());
+        // Each change, and whether it skips reading the run.
+        let changes = [
+            ("n", "2.50", true),
+            ("n", "12345.67", true),
+            ("l", "another label here", true),
+            ("l", "x", true),
+            ("p", "pre text", true),
+            // What white-space rules change.
+            ("l", " leading", false),
+            ("l", "trailing ", false),
+            ("l", "two  spaces", false),
+            ("l", "a\ttab", false),
+            ("p", "a\nnewline", false),
+            ("l", "caf\u{e9}", false),
+            // Read again, each is still one run: plain text after it skips reading it again.
+            ("p", "back", true),
+            ("l", "plain again", true),
+            // A leaf of more than one node: text in an element in its run.
+            ("m", "changed ", false),
+            ("w", "a line too long for its box", false),
+        ];
+        for (id, text_now, retexted) in changes {
+            let t = text(&tree, id);
+            let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                panic!("text")
+            };
+            *s = text_now.to_string();
+            let before = live.built.as_ref().unwrap().retexted;
+            texts.clear();
+            let new = live.update(
+                &tree,
+                &atoms,
+                &styles,
+                &mut engine,
+                vp,
+                &[t],
+                &mut last,
+                &mut moved,
+                &mut texts,
+            );
+            let what = format!("{id} = {text_now:?}");
+            assert_eq!(
+                live.built.as_ref().unwrap().retexted - before,
+                retexted as usize,
+                "{what}"
+            );
+            if let Some(new) = new {
+                live.recycle(std::mem::replace(&mut last, new));
+            }
+            moved.clear();
+            let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp);
+            assert_same_layout(&last, &fresh, &what);
+            for (a, b) in last.texts.iter().zip(&fresh.texts) {
+                assert_eq!(a.content.text, b.content.text, "{what}");
+                assert_eq!(a.content.runs, b.content.runs, "{what}");
+                assert_eq!(a.content.run_styles, b.content.run_styles, "{what}");
+            }
         }
     }
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.26 — Plain text changes skip the inline walk
+
+- Text whose characters alone change (a number counting, a label rewritten) takes its new characters straight
+  into its leaf, without reading the leaf's inline content again, when nothing was restyled, the leaf is that one
+  text node, and the text is printable ASCII that no `white-space` rule changes.
+
 ## 0.15.25 — Grids of equal columns laid out directly
 
 - Grids of equal columns (`repeat(4, 1fr)`, `repeat(6, 40px)` and the like) filled row by row are laid out
