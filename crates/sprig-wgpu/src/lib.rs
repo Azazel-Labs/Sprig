@@ -46,6 +46,9 @@ const GLYPH: u32 = 6;
 const LAYER: u32 = 7;
 const HOST: u32 = 8;
 const MASKED: u32 = 9;
+/// A glyph with nothing but its atlas corner (a text glyph, or a solid path's mask), in the instance buffer only:
+/// the shader draws it as a [`GLYPH`] (`BARE_GLYPH` in `paint.wgsl`).
+const BARE_GLYPH: u32 = 16;
 /// A border's flag, after its four dashed sides': every side is the instance's color (`ONE_COLOR` in
 /// `paint.wgsl`), so recoloring it writes only that.
 const ONE_COLOR: u32 = 16;
@@ -54,12 +57,11 @@ const ATLAS_SIZE: u32 = 2048;
 /// Stride of the per-pass uniforms (the minimum uniform offset alignment WebGPU guarantees).
 const GLOBALS_STRIDE: u64 = 256;
 
-/// One item to draw: 96 bytes. Which fields mean what depends on `kind` (see `paint.wgsl`). `transform` and
-/// `tracks` are reserved for transforms and GPU-evaluated animation, so the format won't change when they come.
-/// The shader reads `color` from a buffer of colors alone, one per instance, so a patch that only recolors (a
-/// theme, a hover) uploads four bytes an instance; the color in the instance buffer isn't read.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+/// One item to draw, as a command makes it. Which fields mean what depends on `kind` (see `paint.wgsl`). It's
+/// kept in three parts: a [`Hot`] record every instance has, its color in a buffer of colors alone (so a patch
+/// that only recolors, a theme or a hover, uploads four bytes an instance), and for all but bare glyphs a [`Cold`]
+/// record with the rest. A bare glyph (a text glyph, most of what a page draws) is then 36 bytes.
+#[derive(Clone, Copy, Debug, Default)]
 struct Instance {
     rect: [f32; 4],
     radii: [f32; 4],
@@ -67,12 +69,82 @@ struct Instance {
     aux1: [u32; 4],
     color: u32,
     kind: u32,
-    clip: u32,
-    transform: u32,
     param: f32,
     stops: u32,
     tracks: u32,
     flags: u32,
+}
+
+impl Instance {
+    /// Its record in the instance buffer, `more` left for the caller unless it's a bare glyph, and the rest of
+    /// it when it isn't one. A glyph painted with a gradient keeps the rest, as any other kind does.
+    fn split(&self, clip: u32, transform: u32) -> (Hot, Option<Cold>) {
+        let mut hot = Hot {
+            rect: self.rect,
+            kind: self.kind,
+            clip,
+            transform,
+            more: 0,
+        };
+        let cold = Cold {
+            radii: self.radii,
+            aux0: self.aux0,
+            aux1: self.aux1,
+            param: self.param,
+            stops: self.stops,
+            tracks: self.tracks,
+            flags: self.flags,
+        };
+        let mut rest = cold;
+        rest.aux0[0] = 0.0;
+        rest.aux0[1] = 0.0;
+        if self.kind == GLYPH && same_words(cold_words(&rest), cold_words(&Cold::default())) {
+            // The atlas is at most the device's largest texture, which is narrower than 65536.
+            hot.kind = BARE_GLYPH;
+            hot.more = self.aux0[0] as u32 | ((self.aux0[1] as u32) << 16);
+            return (hot, None);
+        }
+        (hot, Some(cold))
+    }
+}
+
+/// What the shader reads of every instance from the instance buffer: 32 bytes. `more` is a glyph's atlas corner
+/// (u in the low 16 bits, v in the high) or, for any other kind, where the rest of it is in the cold records
+/// (record 0, all zeros, for an instance that draws nothing).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct Hot {
+    rect: [f32; 4],
+    kind: u32,
+    clip: u32,
+    transform: u32,
+    more: u32,
+}
+
+/// The rest of an instance that isn't a glyph, in a storage buffer (`Cold` in `paint.wgsl`). `tracks` are
+/// reserved for GPU-evaluated animation, so the format won't change when it comes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct Cold {
+    radii: [f32; 4],
+    aux0: [f32; 4],
+    aux1: [u32; 4],
+    param: f32,
+    stops: u32,
+    tracks: u32,
+    flags: u32,
+}
+
+const HOT_WORDS: usize = size_of::<Hot>() / 4;
+const COLD_WORDS: usize = size_of::<Cold>() / 4;
+
+/// Records as words, to compare without calling out to `memcmp` (a patch compares one per glyph).
+fn hot_words(h: &Hot) -> &[u32; HOT_WORDS] {
+    bytemuck::cast_ref(h)
+}
+
+fn cold_words(c: &Cold) -> &[u32; COLD_WORDS] {
+    bytemuck::cast_ref(c)
 }
 
 #[repr(C)]
@@ -636,6 +708,8 @@ pub struct Renderer {
     instances: GpuBuffer,
     /// Each instance's color, as the shader reads it.
     colors: GpuBuffer,
+    /// The rest of each instance that isn't a glyph.
+    colds: GpuBuffer,
     clips: GpuBuffer,
     stops: GpuBuffer,
     xforms: GpuBuffer,
@@ -654,7 +728,9 @@ pub struct Renderer {
     /// The page size of the display list uploaded last.
     page: (f32, f32),
     /// What was uploaded last, kept to patch.
-    cpu_instances: Vec<Instance>,
+    cpu_hot: Vec<Hot>,
+    cpu_colors: Vec<u32>,
+    cpu_colds: Vec<Cold>,
     cpu_clips: Vec<ClipRecord>,
     cpu_stops: Vec<StopRecord>,
     cpu_xforms: Vec<XformRecord>,
@@ -669,11 +745,11 @@ pub struct Renderer {
     prepared_stops: usize,
     /// Bytes written to GPU buffers by the last prepare or patch.
     uploaded: u64,
-    /// A patch's rebuilt instances and the instance ranges it writes, whole or (`patch_colors`) only their
-    /// colors, and the colors being written, kept for the next.
+    /// The instance ranges a patch writes, whole or (`patch_colors`) only their colors, and the cold records it
+    /// rewrites, kept for the next.
     patch_writes: Vec<Range<u32>>,
     patch_colors: Vec<Range<u32>>,
-    color_scratch: Vec<u32>,
+    patch_colds: Vec<Range<u32>>,
     /// A patch's commands to build again (its ranges, widened to whole mask clips) and the clip records it
     /// rewrites, kept for the next.
     patch_visit: Vec<Range<usize>>,
@@ -731,6 +807,7 @@ impl Renderer {
                 storage(2),
                 texture(3),
                 storage(4),
+                storage(5),
             ],
         });
         let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -742,10 +819,8 @@ impl Renderer {
             bind_group_layouts: &[Some(&layout0), Some(&layout1)],
             immediate_size: 0,
         });
-        let attrs = wgpu::vertex_attr_array![
-            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Uint32x4, 4 => Uint32x4, 5 => Uint32x4
-        ];
-        let color_attrs = wgpu::vertex_attr_array![6 => Uint32];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint32x4];
+        let color_attrs = wgpu::vertex_attr_array![2 => Uint32];
         let pipeline = |format| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("sprig paint"),
@@ -756,7 +831,7 @@ impl Renderer {
                     compilation_options: Default::default(),
                     buffers: &[
                         Some(wgpu::VertexBufferLayout {
-                            array_stride: size_of::<Instance>() as u64,
+                            array_stride: size_of::<Hot>() as u64,
                             step_mode: wgpu::VertexStepMode::Instance,
                             attributes: &attrs,
                         }),
@@ -822,6 +897,7 @@ impl Renderer {
             format,
             instances: GpuBuffer::new(device, "sprig instances", wgpu::BufferUsages::VERTEX, 64 * 1024),
             colors: GpuBuffer::new(device, "sprig colors", wgpu::BufferUsages::VERTEX, 4 * 1024),
+            colds: GpuBuffer::new(device, "sprig cold records", wgpu::BufferUsages::STORAGE, 16 * 1024),
             clips: GpuBuffer::new(device, "sprig clips", wgpu::BufferUsages::STORAGE, 4 * 1024),
             stops: GpuBuffer::new(device, "sprig stops", wgpu::BufferUsages::STORAGE, 1024),
             xforms: GpuBuffer::new(device, "sprig transforms", wgpu::BufferUsages::STORAGE, 1024),
@@ -838,7 +914,9 @@ impl Renderer {
             hosts: Vec::new(),
             canvas: Color::WHITE,
             page: (0.0, 0.0),
-            cpu_instances: Vec::new(),
+            cpu_hot: Vec::new(),
+            cpu_colors: Vec::new(),
+            cpu_colds: Vec::new(),
             cpu_clips: Vec::new(),
             cpu_stops: Vec::new(),
             cpu_xforms: Vec::new(),
@@ -850,7 +928,7 @@ impl Renderer {
             uploaded: 0,
             patch_writes: Vec::new(),
             patch_colors: Vec::new(),
-            color_scratch: Vec::new(),
+            patch_colds: Vec::new(),
             patch_visit: Vec::new(),
             patch_clips: Vec::new(),
             view: None,
@@ -869,7 +947,9 @@ impl Renderer {
         }
         // The last list's records are replaced: their room is this one's.
         let spare = Spare {
-            instances: std::mem::take(&mut self.cpu_instances),
+            hot: std::mem::take(&mut self.cpu_hot),
+            colors: std::mem::take(&mut self.cpu_colors),
+            colds: std::mem::take(&mut self.cpu_colds),
             clips: std::mem::take(&mut self.cpu_clips),
             stops: std::mem::take(&mut self.cpu_stops),
             xforms: std::mem::take(&mut self.cpu_xforms),
@@ -893,7 +973,9 @@ impl Renderer {
             built = Build::run(list, &mut self.atlas, queue, engine, &self.changing, built.spare());
         }
         let Build {
-            instances,
+            hot,
+            colors,
+            colds,
             clips,
             stops,
             xforms,
@@ -946,11 +1028,9 @@ impl Renderer {
             globals[at..at + size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(&g));
         }
         let up = &mut self.uploads;
-        let mut rebind = self.instances.write(device, up, bytemuck::cast_slice(&instances));
-        let mut colors = std::mem::take(&mut self.color_scratch);
-        colors.clear();
-        colors.extend(instances.iter().map(|i| i.color));
+        self.instances.write(device, up, bytemuck::cast_slice(&hot));
         self.colors.write(device, up, bytemuck::cast_slice(&colors));
+        let mut rebind = self.colds.write(device, up, bytemuck::cast_slice(&colds));
         rebind |= self.clips.write(device, up, bytemuck::cast_slice(&clips));
         rebind |= self.stops.write(device, up, bytemuck::cast_slice(&stops));
         rebind |= self.xforms.write(device, up, bytemuck::cast_slice(&xforms));
@@ -958,19 +1038,21 @@ impl Renderer {
         if rebind || grown || self.bind0.is_none() {
             self.bind(device);
         }
-        self.uploaded = (size_of_val(instances.as_slice())
+        self.uploaded = (size_of_val(hot.as_slice())
             + size_of_val(colors.as_slice())
+            + size_of_val(colds.as_slice())
             + size_of_val(clips.as_slice())
             + size_of_val(stops.as_slice())
             + size_of_val(xforms.as_slice())
             + globals.len()) as u64;
-        self.color_scratch = colors;
         self.passes = passes;
         self.hosts = hosts;
         self.canvas = list.canvas;
         self.page = list.size;
         self.prepared_stops = stops.len();
-        self.cpu_instances = instances;
+        self.cpu_hot = hot;
+        self.cpu_colors = colors;
+        self.cpu_colds = colds;
         self.cpu_clips = clips;
         self.cpu_stops = stops;
         self.cpu_xforms = xforms;
@@ -1011,8 +1093,13 @@ impl Renderer {
         if self.bind0.is_none() || self.records.len() != list.cmds.len() {
             return false;
         }
+        let mut colds_written = std::mem::take(&mut self.patch_colds);
+        colds_written.clear();
         let mut b = Build {
-            instances: std::mem::take(&mut self.cpu_instances),
+            hot: std::mem::take(&mut self.cpu_hot),
+            colors: std::mem::take(&mut self.cpu_colors),
+            colds: std::mem::take(&mut self.cpu_colds),
+            colds_written,
             clips: std::mem::take(&mut self.cpu_clips),
             stops: std::mem::take(&mut self.cpu_stops),
             xforms: std::mem::take(&mut self.cpu_xforms),
@@ -1104,9 +1191,11 @@ impl Renderer {
                     continue;
                 }
                 Cmd::PushLayer { opacity } => {
+                    // The composite's opacity is in its cold record.
                     if rec.count == 1 {
-                        b.instances[rec.first as usize].param = *opacity;
-                        writes.push(rec.first..rec.first + 1);
+                        let more = b.hot[rec.first as usize].more;
+                        b.colds[more as usize].param = *opacity;
+                        b.colds_written.push(more..more + 1);
                     }
                     continue;
                 }
@@ -1180,9 +1269,9 @@ impl Renderer {
                     let color = pack(*color);
                     let range = rec.first as usize..(rec.first + rec.count) as usize;
                     let mut recolored = false;
-                    for inst in &mut b.instances[range] {
-                        if inst.kind == GLYPH && inst.color != color {
-                            inst.color = color;
+                    for (h, c) in b.hot[range.clone()].iter().zip(&mut b.colors[range]) {
+                        if h.kind == BARE_GLYPH && *c != color {
+                            *c = color;
                             recolored = true;
                         }
                     }
@@ -1217,14 +1306,14 @@ impl Renderer {
             }
             // The room it no longer fills draws nothing. It's written with the rest: runs side by side (a table of
             // numbers) then make one copy, which costs less than a copy each without their room.
-            let blank = Instance::default();
+            let blank = Hot::default();
             let mut changed = patch.changed;
             if changed {
-                b.instances[patch.at..end].fill(blank);
+                b.hot[patch.at..end].fill(blank);
             } else {
-                for inst in &mut b.instances[patch.at..end] {
-                    changed |= !words(inst).iter().all(|&w| w == 0);
-                    *inst = blank;
+                for h in &mut b.hot[patch.at..end] {
+                    changed |= !hot_words(h).iter().all(|&w| w == 0);
+                    *h = blank;
                 }
             }
             // What draws the same is left as it is on the GPU; what's only another color has its colors written.
@@ -1235,7 +1324,10 @@ impl Renderer {
             }
             self.records[i].key = key;
         }
-        self.cpu_instances = b.instances;
+        self.cpu_hot = b.hot;
+        self.cpu_colors = b.colors;
+        self.cpu_colds = b.colds;
+        let mut colds_written = b.colds_written;
         self.cpu_clips = b.clips;
         self.cpu_stops = b.stops;
         self.cpu_xforms = b.xforms;
@@ -1267,6 +1359,7 @@ impl Renderer {
         if !ok || self.cpu_stops.len() > 2 * self.prepared_stops + 256 {
             self.patch_writes = writes;
             self.patch_colors = recolors;
+            self.patch_colds = colds_written;
             return false;
         }
         merge_ranges(&mut writes, 0);
@@ -1274,35 +1367,38 @@ impl Renderer {
         // between two runs of changed ones costs less than another copy.
         recolors.extend_from_slice(&writes);
         merge_ranges(&mut recolors, COLOR_GAP);
-        let size = size_of::<Instance>() as u64;
+        merge_ranges(&mut colds_written, 0);
         self.uploaded = clips_written as u64;
         for r in writes.iter().cloned() {
-            let data = &self.cpu_instances[r.start as usize..r.end as usize];
+            let data = &self.cpu_hot[r.start as usize..r.end as usize];
             self.uploads.write(
                 &self.instances.buffer,
-                r.start as u64 * size,
+                r.start as u64 * size_of::<Hot>() as u64,
                 bytemuck::cast_slice(data),
             );
             self.uploaded += size_of_val(data) as u64;
         }
-        let mut colors = std::mem::take(&mut self.color_scratch);
         for r in recolors.iter().cloned() {
-            colors.clear();
-            colors.extend(
-                self.cpu_instances[r.start as usize..r.end as usize]
-                    .iter()
-                    .map(|i| i.color),
-            );
+            let data = &self.cpu_colors[r.start as usize..r.end as usize];
             self.uploads.write(
                 &self.colors.buffer,
                 r.start as u64 * size_of::<u32>() as u64,
-                bytemuck::cast_slice(&colors),
+                bytemuck::cast_slice(data),
             );
-            self.uploaded += size_of_val(colors.as_slice()) as u64;
+            self.uploaded += size_of_val(data) as u64;
         }
-        self.color_scratch = colors;
+        for r in colds_written.iter().cloned() {
+            let data = &self.cpu_colds[r.start as usize..r.end as usize];
+            self.uploads.write(
+                &self.colds.buffer,
+                r.start as u64 * size_of::<Cold>() as u64,
+                bytemuck::cast_slice(data),
+            );
+            self.uploaded += size_of_val(data) as u64;
+        }
         self.patch_colors = recolors;
         self.patch_writes = writes;
+        self.patch_colds = colds_written;
         if self.cpu_stops.len() > self.prepared_stops {
             self.uploaded += size_of_val(self.cpu_stops.as_slice()) as u64;
         }
@@ -1377,6 +1473,10 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: self.xforms.buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: self.colds.buffer.as_entire_binding(),
                     },
                 ],
             }));
@@ -1727,7 +1827,12 @@ impl Renderer {
 
 /// Turns a display list into instances, clips, stops and passes.
 struct Build {
-    instances: Vec<Instance>,
+    /// The instances, in parts (see [`Instance`]); cold record 0 is all zeros.
+    hot: Vec<Hot>,
+    colors: Vec<u32>,
+    colds: Vec<Cold>,
+    /// When patching: the cold records rewritten.
+    colds_written: Vec<Range<u32>>,
     clips: Vec<ClipRecord>,
     stops: Vec<StopRecord>,
     /// Transform records, the identity first, and what each came from.
@@ -1755,7 +1860,9 @@ struct Build {
 /// A build's vectors, emptied, for the next build to fill without growing them again.
 #[derive(Default)]
 struct Spare {
-    instances: Vec<Instance>,
+    hot: Vec<Hot>,
+    colors: Vec<u32>,
+    colds: Vec<Cold>,
     clips: Vec<ClipRecord>,
     stops: Vec<StopRecord>,
     xforms: Vec<XformRecord>,
@@ -1778,22 +1885,11 @@ struct Patch {
     recolored: bool,
 }
 
-/// An instance as words, to compare without copying it or calling out to `memcmp` (a patch compares one per glyph).
-fn words(i: &Instance) -> &[u32; INSTANCE_WORDS] {
-    bytemuck::cast_ref(i)
-}
-
-const INSTANCE_WORDS: usize = size_of::<Instance>() / 4;
-const COLOR_WORD: usize = std::mem::offset_of!(Instance, color) / 4;
-
-/// Whether two instances are the same in all but their color.
-fn same_but_color(a: &Instance, b: &Instance) -> bool {
-    let (a, b) = (words(a), words(b));
+/// Whether two records are the same, word for word.
+fn same_words<const N: usize>(a: &[u32; N], b: &[u32; N]) -> bool {
     let mut diff = 0;
-    for k in 0..INSTANCE_WORDS {
-        if k != COLOR_WORD {
-            diff |= a[k] ^ b[k];
-        }
+    for k in 0..N {
+        diff |= a[k] ^ b[k];
     }
     diff == 0
 }
@@ -1830,7 +1926,9 @@ impl Build {
     ) -> Build {
         let page = [0, 0, list.size.0.ceil() as i32, list.size.1.ceil() as i32];
         let Spare {
-            mut instances,
+            mut hot,
+            mut colors,
+            mut colds,
             mut clips,
             mut stops,
             mut xforms,
@@ -1839,8 +1937,12 @@ impl Build {
             mut hosts,
             mut records,
         } = spare;
-        instances.clear();
-        instances.reserve(list.cmds.len());
+        hot.clear();
+        hot.reserve(list.cmds.len());
+        colors.clear();
+        colors.reserve(list.cmds.len());
+        colds.clear();
+        colds.push(Cold::default());
         clips.clear();
         clips.push(ClipRecord {
             rect: [0.0; 4],
@@ -1872,7 +1974,10 @@ impl Build {
         records.clear();
         records.reserve(list.cmds.len());
         let mut b = Build {
-            instances,
+            hot,
+            colors,
+            colds,
+            colds_written: Vec::new(),
             clips,
             stops,
             xforms,
@@ -1890,7 +1995,7 @@ impl Build {
         };
         for (i, cmd) in list.cmds.iter().enumerate() {
             b.roomy = changing.get(i).copied().unwrap_or(false);
-            let first = b.instances.len() as u32;
+            let first = b.hot.len() as u32;
             let (clip, xform) = (b.clip, b.xform);
             let pass = b.open.last().expect("the root pass is open").0 as u32;
             b.cmd(cmd, atlas, queue, engine);
@@ -1898,7 +2003,7 @@ impl Build {
             let (first, count) = match cmd {
                 Cmd::PopLayer | Cmd::PushLayer { .. } => (first, 0),
                 Cmd::PushTransform(_) => (b.xform, 0),
-                _ => (first, b.instances.len() as u32 - first),
+                _ => (first, b.hot.len() as u32 - first),
             };
             let key = match cmd {
                 Cmd::Glyphs {
@@ -1928,7 +2033,9 @@ impl Build {
     /// This build's vectors, for the next.
     fn spare(self) -> Spare {
         Spare {
-            instances: self.instances,
+            hot: self.hot,
+            colors: self.colors,
+            colds: self.colds,
             clips: self.clips,
             stops: self.stops,
             xforms: self.xforms,
@@ -1990,7 +2097,7 @@ impl Build {
     /// Adds an instance to the current pass, drawn through the open transform, unless its bounds (in that
     /// transform's coordinates) are outside its clips. Layer and canvas composites are in page pixels. Under a
     /// transform, nothing is left out, so changing the transform alone can bring it into view.
-    fn push(&mut self, mut inst: Instance, bounds: Bounds) {
+    fn push(&mut self, inst: Instance, bounds: Bounds) {
         let xform = if inst.kind == LAYER || inst.kind == HOST || inst.kind == MASKED {
             0
         } else {
@@ -2005,31 +2112,50 @@ impl Build {
         if is_empty(visible) && xform == 0 {
             return;
         }
-        inst.clip = self.clip;
-        inst.transform = xform;
+        let (mut hot, cold) = inst.split(self.clip, xform);
         if let Some(p) = &mut self.patch {
             let v = visible;
             let inside = p
                 .within
                 .is_none_or(|[x0, y0, x1, y1]| is_empty(v) || (v[0] >= x0 && v[1] >= y0 && v[2] <= x1 && v[3] <= y1));
             if p.at < p.end && inside {
-                if !p.changed {
-                    let old = &self.instances[p.at];
-                    if !same_but_color(old, &inst) {
+                let old = self.hot[p.at];
+                if let Some(cold) = cold {
+                    // The rest goes where the old instance's was; a bare glyph or a blank had none to reuse.
+                    if old.kind == BARE_GLYPH || old.more == 0 {
+                        p.fits = false;
+                        return;
+                    }
+                    hot.more = old.more;
+                    let slot = &mut self.colds[old.more as usize];
+                    if !same_words(cold_words(slot), cold_words(&cold)) {
+                        *slot = cold;
                         p.changed = true;
-                    } else if old.color != inst.color {
+                        self.colds_written.push(old.more..old.more + 1);
+                    }
+                }
+                if !p.changed {
+                    if !same_words(hot_words(&old), hot_words(&hot)) {
+                        p.changed = true;
+                    } else if self.colors[p.at] != inst.color {
                         p.recolored = true;
                     }
                 }
-                self.instances[p.at] = inst;
+                self.hot[p.at] = hot;
+                self.colors[p.at] = inst.color;
                 p.at += 1;
             } else {
                 p.fits = false;
             }
             return;
         }
-        let index = self.instances.len() as u32;
-        self.instances.push(inst);
+        if let Some(cold) = cold {
+            hot.more = self.colds.len() as u32;
+            self.colds.push(cold);
+        }
+        let index = self.hot.len() as u32;
+        self.hot.push(hot);
+        self.colors.push(inst.color);
         let pass = if is_empty(visible) {
             self.open.last().expect("the root pass is open").0
         } else {
@@ -2079,8 +2205,9 @@ impl Build {
         }
         let pass = self.open.last().expect("the root pass is open").0;
         for _ in 0..n {
-            let index = self.instances.len() as u32;
-            self.instances.push(Instance::default());
+            let index = self.hot.len() as u32;
+            self.hot.push(Hot::default());
+            self.colors.push(0);
             let items = &mut self.passes[pass].items;
             match items.last_mut() {
                 Some(PassItem::Instances(r)) if r.end == index => r.end += 1,
@@ -2206,7 +2333,7 @@ impl Build {
                 glyphs,
             } => {
                 let color = pack(*color);
-                let start = self.instances.len();
+                let start = self.hot.len();
                 for g in glyphs {
                     let (ox, oy, sub) = snap_glyph(g.x, g.y);
                     let slot = match atlas.glyph(queue, engine, *font, g.glyph, *size, *skew, sub) {
@@ -2232,7 +2359,7 @@ impl Build {
                 }
                 // Room to grow: text that changes (a counter, a clock) is patched in place while it fits. Text
                 // that has changed before gets as much again, and a few glyphs at least.
-                let drawn = (self.instances.len() - start) as u32;
+                let drawn = (self.hot.len() - start) as u32;
                 self.push_spare(if self.roomy { drawn.max(4) } else { drawn.div_ceil(4) });
             }
             Cmd::Path {
@@ -2409,7 +2536,7 @@ impl Build {
             cmd,
             masked,
         });
-        let instance = self.instances.len() as u32;
+        let instance = self.hot.len() as u32;
         let r = shape.rect;
         self.push(
             Instance {
@@ -2481,7 +2608,7 @@ impl Build {
         // The composite isn't clipped: what it composites was, as it was drawn (as in cpu.rs).
         let saved = self.clip;
         self.clip = 0;
-        let instance = self.instances.len() as u32;
+        let instance = self.hot.len() as u32;
         let rect = [b[0] as f32, b[1] as f32, (b[2] - b[0]) as f32, (b[3] - b[1]) as f32];
         self.push(
             Instance {
@@ -2537,7 +2664,7 @@ impl Build {
         // The composite isn't clipped: the layer's contents were, as they were drawn (as in cpu.rs).
         let saved = self.clip;
         self.clip = 0;
-        let instance = self.instances.len() as u32;
+        let instance = self.hot.len() as u32;
         let rect = [b[0] as f32, b[1] as f32, (b[2] - b[0]) as f32, (b[3] - b[1]) as f32];
         self.push(
             Instance {

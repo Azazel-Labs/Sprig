@@ -13,6 +13,9 @@ const ONE_COLOR: u32 = 16u;
 const SHADOW: u32 = 4u;
 const INSET: u32 = 5u;
 const GLYPH: u32 = 6u;
+// A GLYPH with nothing but its atlas corner, which is in `more` (lib.rs `BARE_GLYPH`); the vertex shader passes
+// it on as a GLYPH.
+const BARE_GLYPH: u32 = 16u;
 const LAYER: u32 = 7u;
 const HOST: u32 = 8u;
 const MASKED: u32 = 9u;
@@ -55,22 +58,28 @@ struct Stop {
 @group(0) @binding(2) var<storage, read> stops: array<Stop>;
 @group(0) @binding(3) var atlas: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read> xforms: array<Xform>;
+@group(0) @binding(5) var<storage, read> colds: array<Cold>;
 @group(1) @binding(0) var layer: texture_2d<f32>;
 // A mask's layer, for what it masks (MASKED).
 @group(1) @binding(1) var mask_layer: texture_2d<f32>;
 
+// What every instance has (lib.rs `Hot`): 32 bytes, with its color from a buffer of its own, so recoloring
+// rewrites four bytes an item.
 struct Instance {
     @location(0) rect: vec4<f32>,
-    @location(1) radii: vec4<f32>,
-    @location(2) aux0: vec4<f32>,
-    @location(3) aux1: vec4<u32>,
-    // color, kind, clip, transform
-    @location(4) head: vec4<u32>,
+    // kind, clip, transform, more: a bare glyph's atlas corner (u in the low 16 bits, v in the high) or, for any
+    // other kind, its record in `colds`
+    @location(1) head: vec4<u32>,
+    @location(2) color: u32,
+}
+
+// The rest of an instance that isn't a bare glyph (lib.rs `Cold`). Record 0 is all zeros.
+struct Cold {
+    radii: vec4<f32>,
+    aux0: vec4<f32>,
+    aux1: vec4<u32>,
     // param (f32 bits), stops start, tracks, flags
-    @location(5) tail: vec4<u32>,
-    // The color, from a buffer of its own, so recoloring rewrites four bytes an item. The color in `head` isn't
-    // read.
-    @location(6) color: u32,
+    tail: vec4<u32>,
 }
 
 struct Varyings {
@@ -120,15 +129,23 @@ fn local(x: u32, c: vec2<f32>) -> vec2<f32> {
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
-    let kind = inst.head.y;
+    var kind = inst.head.x;
+    let more = inst.head.w;
+    var rest: Cold;
+    if kind == BARE_GLYPH {
+        kind = GLYPH;
+        rest.aux0 = vec4(f32(more & 0xffffu), f32(more >> 16u), 0.0, 0.0);
+    } else {
+        rest = colds[more];
+    }
     var b = vec4(inst.rect.xy, inst.rect.xy + inst.rect.zw);
     if kind == SHADOW {
-        let pad = 3.0 * bitcast<f32>(inst.tail.x) + 1.0;
+        let pad = 3.0 * bitcast<f32>(rest.tail.x) + 1.0;
         b += vec4(-pad, -pad, pad, pad);
     }
-    b = device_bounds(inst.head.w, b);
+    b = device_bounds(inst.head.z, b);
     // The pixels the item may touch: its bounds inside its clips, out to whole pixels (cpu.rs `region`).
-    let cb = clips[inst.head.z].bounds;
+    let cb = clips[inst.head.y].bounds;
     b = vec4(max(b.xy, cb.xy), min(b.zw, cb.zw));
     b = vec4(floor(b.xy), ceil(b.zw));
     b = vec4(b.xy, max(b.zw, b.xy));
@@ -138,11 +155,11 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
     var out: Varyings;
     out.position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
     out.rect = inst.rect;
-    out.radii = inst.radii;
-    out.aux0 = inst.aux0;
-    out.aux1 = inst.aux1;
-    out.head = vec4(inst.color, inst.head.yzw);
-    out.tail = inst.tail;
+    out.radii = rest.radii;
+    out.aux0 = rest.aux0;
+    out.aux1 = rest.aux1;
+    out.head = vec4(inst.color, kind, inst.head.yz);
+    out.tail = rest.tail;
     return out;
 }
 

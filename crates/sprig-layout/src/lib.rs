@@ -839,6 +839,8 @@ impl Built {
         }
         info.clear();
         info.resize(tree.capacity(), NodeInfo::default());
+        // At most a box per element and one for the document; text joins the box it's in.
+        boxes.reserve(tree.len() + 1);
         // The document node is the initial containing block.
         let doc = boxes.leaf(doc_style(viewport), Kind::Document);
         let mut built = Built {
@@ -1130,6 +1132,8 @@ impl Built {
     ) -> LayoutResult {
         self.lay_out_boxes(engine);
         out.boxes.clear();
+        // Nearly a box laid out per box, so a first readout doesn't grow the list over and over.
+        out.boxes.reserve(self.boxes.len());
         out.texts.clear();
         out.items.clear();
         out.by_node.clear();

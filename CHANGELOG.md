@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.19 — Compact instances
+
+- GPU instances are split into a 32-byte record every instance has, its color, and a 64-byte record with the rest
+  that only shapes, borders, shadows, gradients and composites need. A text glyph is now 36 bytes instead of 96,
+  so text that changes every frame uploads about a third as much, and full builds write less. A patch reuses an
+  instance's own record for the rest and uploads it only when it changed.
+- Layout reserves its box arrays for the whole tree before building, and the readout reserves its output, so a
+  cold start no longer grows them step by step.
+
 ## 0.15.18 — Elastic blocks
 
 - Blocks whose contents only stretch with them now resize without layout. When every box in a block stretches

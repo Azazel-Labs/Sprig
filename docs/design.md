@@ -159,7 +159,11 @@ CPU sends changes; the GPU does the per-frame work.
 **What's resident:** instance records (one per fill, border, shadow or glyph run, each compact and fixed-size),
 transforms (one per node that has or animates a transform, with its parent's index), clips, animation tracks,
 gradient stops, and the Glyphux glyph atlas. A record refers to its transform and clip by index, and any animatable
-field of a record can refer to a track instead of holding a value.
+field of a record can refer to a track instead of holding a value. A record is in three parts: 32 bytes every
+instance has (its rectangle, kind, clip, transform and one more word), its color in a buffer of colors alone, and
+for anything but a plain glyph 64 bytes more in a storage buffer that the extra word indexes. A text glyph's extra
+word is its atlas corner, so it is 36 bytes, and a page of changing numbers uploads little more than a third of
+what a single wide record would cost.
 
 **What the CPU does per frame:** write the time, the viewport and the scroll offsets into one small uniform block,
 upload the records of nodes whose paint is dirty, and submit the same few dispatches and draws. With no dirty nodes,

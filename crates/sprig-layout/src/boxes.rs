@@ -283,6 +283,21 @@ impl Boxes {
         }
     }
 
+    /// How many boxes there are, the document's included.
+    pub(crate) fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Makes room for `n` boxes, so a first build fills its arrays without growing them over and over.
+    pub(crate) fn reserve(&mut self, n: usize) {
+        let more = n.saturating_sub(self.nodes.len());
+        self.nodes.reserve(more);
+        self.style_of.reserve(more);
+        self.caches.reserve(more);
+        self.layouts.reserve(more);
+        self.kids.reserve(n.saturating_sub(self.kids.len()));
+    }
+
     /// Keeps the math functions of the element at DOM index `owner` that its taffy style refers to by [`kept`]
     /// handles, with the context their relative units resolve in, in place of any it had.
     pub(crate) fn set_calcs(&mut self, owner: usize, ctx: &LengthCtx, calcs: &[Calc]) {
