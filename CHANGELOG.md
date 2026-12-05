@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.18 — Elastic blocks
+
+- Blocks whose contents only stretch with them now resize without layout. When every box in a block stretches
+  across it (auto width, fixed margins and padding, text that no longer wraps at that width) or is a leaf as wide
+  as its content with room to spare, like a button, the block keeps a record of its last layout. At any other
+  width the record holds for, the boxes in it keep their place and only their widths change. A window resize of a
+  page of cards lays out the grid and skips the cards.
+
 ## 0.15.17 — Shared box styles
 
 - Layout boxes with the same style share one copy of it. A style is 552 bytes, and a page of 1500 cards has about

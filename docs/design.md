@@ -133,6 +133,11 @@ Not in v0: `filter`, `backdrop-filter`, `mask`, 3D transforms, `float`, `display
 - **Layout is incremental.** The taffy tree lives between frames: an element whose style changes its geometry gets
   its new taffy style, and only what it reaches is measured again. Text is shaped once and kept, keyed by its text,
   runs and line height but not its width: it's reused at any width it fits in unbroken, aligned any way.
+- **A block that only stretches resizes without layout.** When everything in a block stretches across it (auto
+  width, fixed margins and padding, text that no longer wraps) or is a leaf as wide as its content with room to
+  spare (a button), the block keeps a record of its last layout. Given another width the record holds for, it is
+  laid out from that: the boxes in it stay where they are and widen or narrow with it. A resize of a page of cards
+  then lays out the grid, not every card.
 - **A box of only text is one layout node.** A block holding just inline content, and a flex row whose one item
   would be its text (a button's label, a centered caption), are laid out as their text: taffy measures it inside
   the box, and the text is placed where block or flex layout would put it. Labels are most of a UI's boxes.

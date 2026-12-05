@@ -35,6 +35,12 @@ struct Node {
     /// What new text in it may measure as and still give each of its records' answers as they hold (see
     /// [`Envelope`]); dropped with any record it's asked again.
     envelope: Option<Envelope>,
+    /// The narrowest it may be given and lay out as it last did at the width it was given, but for the widths
+    /// of the boxes that stretch across it (all of them, see [`Boxes::stretches_from`]), or infinity when that's
+    /// not known; dropped with what it measured.
+    stretch_from: f32,
+    /// Its [`Elastic`] record in [`Boxes::elastics`], or [`NONE`]: a block it holds for.
+    elastic: u32,
     /// Whether to keep its records: set on a leaf once its content changes, as content that changed once
     /// likely changes again. (Most never do, and needn't pay for them.)
     watched: bool,
@@ -94,6 +100,17 @@ pub(crate) struct Envelope {
     pub column: Option<f32>,
 }
 
+/// How a block laid out at a width it was given ([`Node::stretch_from`] or wider) lays out at another, and the
+/// width the boxes inside it are laid out at now.
+struct Elastic {
+    input: LayoutInput,
+    output: LayoutOutput,
+    width: f32,
+}
+
+/// Nearly the same, for widths worked out two ways.
+pub(crate) const SAME: f32 = 1e-3;
+
 /// One question a leaf was asked and its answer, and the next of the leaf's records (or of the free ones).
 struct Asked {
     input: LayoutInput,
@@ -122,6 +139,11 @@ pub(crate) struct Boxes {
     /// those a leaf let go of are linked from `free`.
     asked: Vec<Asked>,
     free: u32,
+    /// Every block's [`Elastic`] record, those let go of listed in `free_elastics`.
+    elastics: Vec<Elastic>,
+    free_elastics: Vec<u32>,
+    /// Boxes still to go through, for [`Boxes::shift_widths`].
+    walk: Vec<NodeId>,
     /// By DOM node index: the math functions in the element's style that taffy resolves through
     /// [`Boxes::resolve_calc`] by handle (see [`kept`]), and what their relative units are of.
     calcs: Vec<Calcs>,
@@ -135,6 +157,9 @@ pub(crate) struct Boxes {
     /// How many of those were laid out on their own, and kept their size.
     #[cfg(test)]
     pub(crate) alone: usize,
+    /// How many blocks were laid out at another width from their [`Elastic`] records.
+    #[cfg(test)]
+    pub(crate) stretched: usize,
 }
 
 /// An element's math functions, as [`Boxes::set_calcs`] takes them.
@@ -158,6 +183,9 @@ impl Default for Boxes {
             spare: Vec::new(),
             asked: Vec::new(),
             free: NONE,
+            elastics: Vec::new(),
+            free_elastics: Vec::new(),
+            walk: Vec::new(),
             calcs: Vec::new(),
             relayout: Vec::new(),
             track: false,
@@ -165,6 +193,8 @@ impl Default for Boxes {
             margin_moved: false,
             #[cfg(test)]
             alone: 0,
+            #[cfg(test)]
+            stretched: 0,
         }
     }
 }
@@ -189,6 +219,38 @@ fn index(n: NodeId) -> usize {
     usize::from(n)
 }
 
+const LENGTH: usize = taffy::CompactLength::LENGTH_TAG;
+const AUTO: usize = taffy::CompactLength::AUTO_TAG;
+
+fn tag(l: taffy::CompactLength) -> usize {
+    l.tag()
+}
+
+/// A box's padding and border on its left and across, when it has no percentages there or anywhere else in
+/// them (vertical ones are of its width too), and nothing else of its own that lays it out by its width: an
+/// aspect ratio, or overflow that scrolls.
+pub(crate) fn fixed_edges(style: &Style) -> Option<(f32, f32)> {
+    let (p, b) = (&style.padding, &style.border);
+    let sides = [p.left, p.right, p.top, p.bottom, b.left, b.right, b.top, b.bottom];
+    let fixed = sides.iter().all(|s| tag(s.into_raw()) == LENGTH)
+        && style.aspect_ratio.is_none()
+        && style.overflow.x == taffy::Overflow::Visible
+        && style.overflow.y == taffy::Overflow::Visible;
+    let value = |s: taffy::LengthPercentage| s.into_raw().value();
+    fixed.then(|| {
+        (
+            value(p.left) + value(b.left),
+            value(p.left) + value(p.right) + value(b.left) + value(b.right),
+        )
+    })
+}
+
+/// Whether a box is a leaf as wide as its content however wide the box holding it is, while that has room
+/// (`fit-content`, as buttons are) or regardless (`max-content`): so it neither stretches nor moves with it.
+fn holds_width(style: &Style, leaf: bool) -> bool {
+    leaf && (style.size.width == taffy::Dimension::fit_content() || style.size.width == taffy::Dimension::max_content())
+}
+
 /// How many styles a new box's is compared with before it's kept as another: a page's boxes mostly repeat a
 /// few in turn (a card, its label, its value, its button).
 const RECENT_STYLES: usize = 8;
@@ -211,6 +273,8 @@ impl Boxes {
         self.layouts.clear();
         self.kids.clear();
         self.asked.clear();
+        self.elastics.clear();
+        self.free_elastics.clear();
         self.relayout.clear();
         self.changed.clear();
         self.free = NONE;
@@ -266,6 +330,8 @@ impl Boxes {
                 (n.asked, n.asked_len) = (NONE, 0);
                 n.full = false;
                 n.envelope = None;
+                n.stretch_from = f32::INFINITY;
+                n.elastic = NONE;
                 n.watched = false;
                 n.widths = Widths::None;
                 n.input = None;
@@ -283,6 +349,8 @@ impl Boxes {
                 asked_len: 0,
                 full: false,
                 envelope: None,
+                stretch_from: f32::INFINITY,
+                elastic: NONE,
                 watched: false,
                 widths: Widths::None,
                 input: None,
@@ -440,6 +508,7 @@ impl Boxes {
             at = r.next;
         }
         self.caches[index(n)].clear();
+        self.unstretch_up(n);
     }
 
     /// What new text in leaf `n` may measure as and leave its records' answers as they are.
@@ -456,6 +525,188 @@ impl Boxes {
     /// afresh when next asked.
     pub(crate) fn kept_answers(&mut self, n: NodeId) {
         self.caches[index(n)].clear();
+        self.unstretch_up(n);
+    }
+
+    /// Forgets how leaf `n` and the boxes holding it stretch: its text changed, and they kept what they
+    /// measured.
+    fn unstretch_up(&mut self, n: NodeId) {
+        let mut next = Some(n);
+        while let Some(m) = next {
+            self.unstretch(index(m));
+            next = self.nodes[index(m)].parent;
+        }
+    }
+
+    /// Forgets how box `i` stretches.
+    fn unstretch(&mut self, i: usize) {
+        let node = &mut self.nodes[i];
+        node.stretch_from = f32::INFINITY;
+        let e = std::mem::replace(&mut node.elastic, NONE);
+        if e != NONE {
+            self.free_elastics.push(e);
+        }
+    }
+
+    /// Notes how block `n`, just laid out from `input` as `output`, lays out at other widths it may be given.
+    fn elastic(&mut self, n: NodeId, input: &LayoutInput, output: &LayoutOutput) {
+        let i = index(n);
+        let Some(width) = input.known_dimensions.width else {
+            self.unstretch(i);
+            return;
+        };
+        let from = self.stretches_from(n, width);
+        if from == f32::INFINITY {
+            self.unstretch(i);
+            return;
+        }
+        let record = Elastic {
+            input: *input,
+            output: output.clone(),
+            width,
+        };
+        let e = match self.nodes[i].elastic {
+            NONE => match self.free_elastics.pop() {
+                Some(e) => {
+                    self.elastics[e as usize] = record;
+                    e
+                }
+                None => {
+                    self.elastics.push(record);
+                    (self.elastics.len() - 1) as u32
+                }
+            },
+            e => {
+                self.elastics[e as usize] = record;
+                e
+            }
+        };
+        let node = &mut self.nodes[i];
+        (node.stretch_from, node.elastic) = (from, e);
+    }
+
+    /// The narrowest block `n`, just laid out `width` wide, may be given and lay out alike: with the boxes in it
+    /// where they are, as tall, and as much narrower or wider as it is. That's so when each box in it in flow
+    /// either stretches across it from its content edge and lays out alike itself from some width on (see
+    /// [`Node::stretch_from`]), or is a leaf as wide as its content (see [`holds_width`]) with room to spare,
+    /// and nothing depends on its width otherwise: percentages, auto margins across, boxes out of flow, or
+    /// layout of another kind. Infinity when it isn't.
+    fn stretches_from(&self, n: NodeId, width: f32) -> f32 {
+        let Some((left, across)) = fixed_edges(self.style_at(n)) else {
+            return f32::INFINITY;
+        };
+        let inner = width - across;
+        let mut from = 0.0f32;
+        let mut any = false;
+        for &k in self.kids_of(n) {
+            let ks = self.style_at(k);
+            if ks.display == taffy::Display::None {
+                continue;
+            }
+            let leaf = self.nodes[index(k)].len == 0;
+            let unlimited = taffy::LengthPercentageAuto::auto();
+            let placed = ks.position != taffy::Position::Absolute
+                && ks.min_size.width == unlimited
+                && ks.max_size.width == unlimited
+                && [ks.inset.left, ks.inset.right, ks.inset.top, ks.inset.bottom] == [unlimited; 4]
+                && [ks.margin.left, ks.margin.right]
+                    .iter()
+                    .all(|m| tag(m.into_raw()) == LENGTH)
+                && [ks.margin.top, ks.margin.bottom]
+                    .iter()
+                    .all(|m| matches!(tag(m.into_raw()), LENGTH | AUTO));
+            let l = &self.layouts[index(k)];
+            let margins = l.margin.left + l.margin.right;
+            if !placed || (l.location.x - l.margin.left - left).abs() > SAME {
+                return f32::INFINITY;
+            }
+            if holds_width(ks, leaf) {
+                // As wide as its content while that fits: so it stays from there on, and is narrowed with less
+                // room. A box given all the room there was may be narrowed already.
+                if l.size.width + margins > inner - SAME {
+                    return f32::INFINITY;
+                }
+                from = from.max(l.size.width + margins + SAME);
+            } else {
+                let k_from = self.nodes[index(k)].stretch_from;
+                let stretches =
+                    (leaf || ks.display == taffy::Display::Block) && ks.size.width == taffy::Dimension::auto();
+                if !stretches || k_from == f32::INFINITY || (l.size.width + margins - inner).abs() > SAME {
+                    return f32::INFINITY;
+                }
+                from = from.max(k_from + margins);
+            }
+            any = true;
+        }
+        if any { from + across } else { f32::INFINITY }
+    }
+
+    /// Block `n` laid out from `input` as it last was from its [`Elastic`] record, at another width it holds
+    /// for; `None` when it doesn't hold. Laying it out (rather than measuring it) widens or narrows the boxes
+    /// inside it to match.
+    fn stretched(&mut self, n: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
+        let i = index(n);
+        let e = self.nodes[i].elastic;
+        let width = input.known_dimensions.width?;
+        if e == NONE || width < self.nodes[i].stretch_from {
+            return None;
+        }
+        let record = &self.elastics[e as usize];
+        let old = &record.input;
+        let alike = matches!(input.run_mode, RunMode::PerformLayout | RunMode::ComputeSize)
+            && input.sizing_mode == old.sizing_mode
+            && input.known_dimensions.height == old.known_dimensions.height
+            && input.known_dimensions_are_definite == old.known_dimensions_are_definite
+            && input.parent_size.height == old.parent_size.height
+            && input.available_space.height == old.available_space.height
+            && input.vertical_margins_are_collapsible == old.vertical_margins_are_collapsible;
+        if !alike {
+            return None;
+        }
+        let mut output = record.output.clone();
+        output.size.width = width;
+        if input.run_mode == RunMode::PerformLayout {
+            let shift = width - record.width;
+            self.elastics[e as usize].width = width;
+            self.shift_widths(n, shift);
+        }
+        #[cfg(test)]
+        {
+            self.stretched += 1;
+        }
+        Some(output)
+    }
+
+    /// Widens every box inside `n` by `shift`, as each stretches across the box holding it (bar those as wide as
+    /// their content, which stay as they are), and has them measure afresh when next asked anything else.
+    fn shift_widths(&mut self, n: NodeId, shift: f32) {
+        let mut walk = std::mem::take(&mut self.walk);
+        walk.clear();
+        walk.extend_from_slice(self.kids_of(n));
+        while let Some(d) = walk.pop() {
+            let i = index(d);
+            let style = self.style_at(d);
+            if style.display == taffy::Display::None || holds_width(style, self.nodes[i].len == 0) {
+                continue;
+            }
+            let l = &mut self.layouts[i];
+            l.size.width += shift;
+            if self.track {
+                self.changed.push(d);
+            }
+            self.caches[i].clear();
+            self.forget_asked(i);
+            let e = std::mem::replace(&mut self.nodes[i].elastic, NONE);
+            if e != NONE {
+                self.free_elastics.push(e);
+            }
+            let node = &mut self.nodes[i];
+            node.widths = Widths::None;
+            node.input = None;
+            let (at, len) = (node.at as usize, node.len as usize);
+            walk.extend_from_slice(&self.kids[at..at + len]);
+        }
+        self.walk = walk;
     }
 
     /// Lets go of leaf node `i`'s records.
@@ -535,6 +786,7 @@ impl Boxes {
         let mut first = true;
         while let Some(n) = next {
             self.forget_asked(index(n));
+            self.unstretch(index(n));
             let node = &mut self.nodes[index(n)];
             node.widths = Widths::None;
             if matches!(self.caches[index(n)].clear(), taffy::ClearState::AlreadyEmpty) && !first {
@@ -555,6 +807,7 @@ impl Boxes {
         let mut next = self.nodes[index(n)].parent;
         while let Some(n) = next {
             self.forget_asked(index(n));
+            self.unstretch(index(n));
             let node = &mut self.nodes[index(n)];
             node.widths = Widths::None;
             self.caches[index(n)].clear();
@@ -586,7 +839,7 @@ impl Boxes {
     /// Lays out the tree under `root` in `avail`, measuring leaves with `measure`.
     pub(crate) fn compute<M>(&mut self, root: NodeId, avail: Size<AvailableSpace>, measure: M)
     where
-        M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput,
+        M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
     {
         let mut view = View { boxes: self, measure };
         taffy::compute_root_layout(&mut view, root, avail);
@@ -628,7 +881,7 @@ struct View<'a, M> {
 
 impl<M> View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput,
+    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
     fn node(&self, n: NodeId) -> &Node {
         &self.boxes.nodes[index(n)]
@@ -646,18 +899,34 @@ where
         if inputs.run_mode == RunMode::PerformLayout {
             self.boxes.nodes[index(n)].input = Some(inputs);
         }
+        // A block in a formatting context of its own may be laid out at another width from its elastic record.
+        let own_context = block_ctx.is_none();
         taffy::compute_cached_layout(self, n, inputs, |tree, n, inputs| {
             tree.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
             let mut output = match (tree.boxes.style_at(n).display, tree.node(n).len > 0) {
                 (taffy::Display::None, _) => taffy::compute_hidden_layout(tree, n),
-                (taffy::Display::Block, true) => taffy::compute_block_layout(tree, n, inputs, block_ctx),
+                (taffy::Display::Block, true) => {
+                    match own_context.then(|| tree.boxes.stretched(n, &inputs)).flatten() {
+                        Some(output) => output,
+                        None => {
+                            let output = taffy::compute_block_layout(tree, n, inputs, block_ctx);
+                            if inputs.run_mode == RunMode::PerformLayout {
+                                tree.boxes.elastic(n, &inputs, &output);
+                            }
+                            output
+                        }
+                    }
+                }
                 (taffy::Display::FlowRoot, true) => taffy::compute_block_layout(tree, n, inputs, None),
                 (taffy::Display::Flex, true) => taffy::compute_flexbox_layout(tree, n, inputs),
                 (taffy::Display::Grid, true) => taffy::compute_grid_layout(tree, n, inputs),
                 (_, false) => {
                     let kind = tree.boxes.nodes[index(n)].kind;
-                    let output = (tree.measure)(inputs, kind, tree.boxes.style_at(n));
+                    let (output, from) = (tree.measure)(inputs, kind, tree.boxes.style_at(n));
                     tree.boxes.record(index(n), inputs, &output);
+                    if inputs.run_mode == RunMode::PerformLayout {
+                        tree.boxes.nodes[index(n)].stretch_from = from;
+                    }
                     output
                 }
             };
@@ -671,7 +940,7 @@ where
 
 impl<M> TraversePartialTree for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput,
+    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
     type ChildIter<'a>
         = std::iter::Copied<std::slice::Iter<'a, NodeId>>
@@ -691,11 +960,11 @@ where
     }
 }
 
-impl<M> TraverseTree for View<'_, M> where M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput {}
+impl<M> TraverseTree for View<'_, M> where M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32) {}
 
 impl<M> LayoutPartialTree for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput,
+    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
     type CoreContainerStyle<'a>
         = &'a Style
@@ -727,7 +996,7 @@ where
 
 impl<M> LayoutContainingBlock for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput,
+    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
     type OofItemStyle<'a>
         = &'a Style
@@ -753,7 +1022,7 @@ where
 
 impl<M> CacheTree for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput,
+    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
     fn cache_get(&self, n: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
         self.boxes.caches[index(n)].get(input)
@@ -765,13 +1034,14 @@ where
 
     fn cache_clear(&mut self, n: NodeId) {
         self.boxes.caches[index(n)].clear();
+        self.boxes.unstretch(index(n));
         self.boxes.nodes[index(n)].widths = Widths::None;
     }
 }
 
 impl<M> LayoutBlockContainer for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput,
+    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
     type BlockContainerStyle<'a>
         = &'a Style
@@ -802,7 +1072,7 @@ where
 
 impl<M> LayoutFlexboxContainer for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput,
+    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
     type FlexboxContainerStyle<'a>
         = &'a Style
@@ -824,7 +1094,7 @@ where
 
 impl<M> LayoutGridContainer for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> LayoutOutput,
+    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
     type GridContainerStyle<'a>
         = &'a Style

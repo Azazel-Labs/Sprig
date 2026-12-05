@@ -1109,7 +1109,12 @@ impl Built {
         };
         let leaves = &mut self.leaves;
         self.boxes.compute(self.doc, avail, |inputs, kind, style| {
-            measure_box(leaves, engine, inputs, kind, style)
+            let output = measure_box(leaves, engine, inputs, kind, style);
+            let from = match inputs.run_mode {
+                taffy::RunMode::PerformLayout => stretch_from(leaves, engine, &inputs, kind, style),
+                _ => f32::INFINITY,
+            };
+            (output, from)
         });
     }
 
@@ -1186,6 +1191,39 @@ fn measure_box(
     match plain_style(style) {
         Some(collapsible) => plain_leaf_layout(inputs, collapsible, measure),
         None => taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, measure),
+    }
+}
+
+/// The narrowest a leaf laid out at the width it was given (`inputs`) may be given and lay out alike but for its
+/// width: as tall, with its text on the lines it's on now, which holds wherever the text still fits on one line
+/// (or doesn't wrap). Infinity when that's not known: for a leaf other than text, or with a style that lays it
+/// out by its width.
+fn stretch_from(
+    leaves: &mut [Leaf],
+    engine: &mut TextEngine,
+    inputs: &taffy::LayoutInput,
+    kind: Kind,
+    style: &taffy::Style,
+) -> f32 {
+    let (Some(width), Kind::Text(l) | Kind::TextBox(_, l)) = (inputs.known_dimensions.width, kind) else {
+        return f32::INFINITY;
+    };
+    let across = match kind {
+        Kind::Text(_) => 0.0,
+        _ if plain_style(style).is_some() => 0.0,
+        _ => match boxes::fixed_edges(style) {
+            Some((_, across)) => across,
+            None => return f32::INFINITY,
+        },
+    };
+    let leaf = &mut leaves[l];
+    if !leaf.wrap {
+        return across;
+    }
+    match leaf.fitting(engine, Some(width - across)) {
+        // A hair over, so that the text fits wherever it's taken to hold.
+        Some(p) => p.content_width + across + boxes::SAME,
+        None => f32::INFINITY,
     }
 }
 
@@ -2988,6 +3026,86 @@ mod tests {
                 &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
                 &what,
             );
+        }
+    }
+
+    /// Blocks whose width changes, and that the boxes in them stretch across, are laid out at the new width from
+    /// their elastic records wherever those hold, and as a fresh layout has them at every width: with text that
+    /// wraps when narrow, percentages, a flex row or a set width inside, and text changed after.
+    #[test]
+    fn resized_blocks_stretch_as_laid_out_afresh() {
+        let mut cards = String::new();
+        for i in 0..12 {
+            cards += &format!(
+                r#"<div class="card"><p class="label">Label {i}</p><p class="value" id="v{i}">{}</p><button>Open</button><div class="nest"><p>deep {i}</p></div></div>"#,
+                i * 1234
+            );
+        }
+        let html = format!(r#"<div class="grid">{cards}</div>"#);
+        let base = ".grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 8px }
+            .card { border: 1px solid; padding: 8px } .label { margin: 0; font-size: 11px }
+            .value { margin: 2px 0 6px; font-size: 18px } button { padding: 2px 8px; border: 1px solid }
+            .nest { margin: 4px 2px; padding: 3px }";
+        let fixtures = [
+            ("cards", ""),
+            (
+                "aligned",
+                ".card { text-align: center } .value { text-align: right; margin: 10px 0 } .label { margin: 6px 0 }",
+            ),
+            ("percent padding", ".card { padding: 2% }"),
+            ("percent margin", ".value { margin: 0 5% }"),
+            ("flex row", ".nest { display: flex }"),
+            ("set width", ".nest { width: 50px }"),
+            ("wrapping", ".label { font-size: 24px }"),
+        ];
+        let widths = [800.0, 700.0, 800.0, 1200.0, 300.0, 120.0, 800.0, 650.0, 651.5];
+        for (name, extra) in fixtures {
+            let css = format!("{base} {extra}");
+            let vp = |w| Viewport {
+                width: w,
+                height: 600.0,
+                auto_height: true,
+            };
+            let (mut tree, atoms, styles) = styled(&html, &css, vp(widths[0]));
+            let mut live = Layouter::default();
+            let mut engine = TextEngine::new();
+            live.layout(&tree, &atoms, &styles, &mut engine, vp(widths[0]), None);
+            for &w in &widths[1..] {
+                let got = live.layout(&tree, &atoms, &styles, &mut engine, vp(w), Some(&[]));
+                let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp(w));
+                assert_same_layout(&got, &fresh, &format!("{name} at {w}"));
+            }
+            let stretched = live.built.as_ref().unwrap().boxes.stretched;
+            match name {
+                "cards" | "aligned" | "wrapping" => assert!(stretched > 0, "{name}: none stretched"),
+                "percent padding" | "percent margin" | "flex row" | "set width" => {
+                    assert_eq!(stretched, 0, "{name}: stretched")
+                }
+                _ => unreachable!(),
+            }
+            // New text after a resize, longer and shorter, then resized again.
+            let a = atoms.get("v3").unwrap();
+            let el = tree
+                .descendants(tree.root())
+                .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                .unwrap();
+            let t = tree.children(el).next().unwrap();
+            for (text, w) in [
+                ("a much longer value than before", 651.5),
+                ("1", 640.0),
+                ("12,345", 800.0),
+            ] {
+                let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                    panic!("text")
+                };
+                *s = text.to_string();
+                let got = live.layout(&tree, &atoms, &styles, &mut engine, vp(651.5), Some(&[t]));
+                let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp(651.5));
+                assert_same_layout(&got, &fresh, &format!("{name}: {text:?}"));
+                let got = live.layout(&tree, &atoms, &styles, &mut engine, vp(w), Some(&[]));
+                let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp(w));
+                assert_same_layout(&got, &fresh, &format!("{name}: {text:?} at {w}"));
+            }
         }
     }
 
