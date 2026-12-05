@@ -121,28 +121,65 @@ impl UpdateWork {
 
 /// Grows `right` and `bottom` to take in the boxes and text of `items` and what they hold, but not what a box
 /// inside clips: a scroll container's scrollable overflow.
-fn content_extent(frame: &Frame, items: &[Item], right: &mut f32, bottom: &mut f32) {
+fn content_extent(styles: &Styles, layout: &LayoutResult, items: &[Item], right: &mut f32, bottom: &mut f32) {
     for &item in items {
         match item {
             Item::Box(i) => {
-                let b = &frame.layout.boxes[i];
+                let b = &layout.boxes[i];
                 *right = right.max(b.rect.right());
                 *bottom = bottom.max(b.rect.bottom());
-                let clips = frame
-                    .styles
+                let clips = styles
                     .get(b.node)
                     .is_some_and(|s| s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
                 if !clips {
-                    content_extent(frame, frame.layout.children(b), right, bottom);
+                    content_extent(styles, layout, layout.children(b), right, bottom);
                 }
             }
             Item::Text(t) => {
-                let t = &frame.layout.texts[t];
+                let t = &layout.texts[t];
                 *right = right.max(t.rect.x + t.rect.w.max(t.paragraph.content_width));
                 *bottom = bottom.max(t.rect.bottom());
             }
         }
     }
+}
+
+/// [`Document::scroll_range`] in a layout.
+fn scroll_range_in(styles: &Styles, layout: &LayoutResult, node: NodeId) -> Option<(f32, f32)> {
+    let style = styles.get(node)?;
+    if !sprig_paint::scrolls(style) {
+        return None;
+    }
+    let b = layout.box_of(node)?;
+    let pad = b.padding_box();
+    let (mut right, mut bottom) = (pad.x, pad.y);
+    content_extent(styles, layout, layout.children(b), &mut right, &mut bottom);
+    let axis = |o: Overflow, end: f32, edge: f32| {
+        if o == Overflow::Scroll {
+            (end - edge).max(0.0)
+        } else {
+            0.0
+        }
+    };
+    Some((
+        axis(style.overflow_x, right + b.padding[1], pad.right()),
+        axis(style.overflow_y, bottom + b.padding[2], pad.bottom()),
+    ))
+}
+
+/// Keeps each scroll offset in `media` within its container's range in a new layout: content that shrank
+/// scrolls back with it, and a box that's no longer a scroll container isn't scrolled. Each one that moves goes
+/// in `moved`, to repaint.
+fn clamp_scrolls(styles: &Styles, layout: &LayoutResult, media: &mut Media, moved: &mut Vec<NodeId>) {
+    media.scroll.retain(|&node, offset| {
+        let to = scroll_range_in(styles, layout, node)
+            .map_or((0.0, 0.0), |(w, h)| (offset.0.clamp(0.0, w), offset.1.clamp(0.0, h)));
+        if to != *offset {
+            *offset = to;
+            moved.push(node);
+        }
+        to != (0.0, 0.0)
+    });
 }
 
 /// What changed in the display list at an [`Document::update`], for a renderer to redraw.
@@ -537,6 +574,9 @@ impl Document {
                 let old = std::mem::replace(&mut frame.layout, layout);
                 patchable = layout_moves(&old, &frame.layout, nodes, texts);
                 self.layouter.recycle(old);
+                if !self.media.scroll.is_empty() {
+                    clamp_scrolls(&frame.styles, &frame.layout, &mut self.media, nodes);
+                }
             }
         } else if !restyled {
             if scrolled.is_empty() {
@@ -805,25 +845,7 @@ impl Document {
     /// (`overflow: scroll` or `auto`) in the live frame.
     pub fn scroll_range(&self, node: NodeId) -> Option<(f32, f32)> {
         let (frame, _) = self.current.as_ref()?;
-        let style = frame.styles.get(node)?;
-        if !sprig_paint::scrolls(style) {
-            return None;
-        }
-        let b = frame.layout.box_of(node)?;
-        let pad = b.padding_box();
-        let (mut right, mut bottom) = (pad.x, pad.y);
-        content_extent(frame, frame.layout.children(b), &mut right, &mut bottom);
-        let axis = |o: Overflow, end: f32, edge: f32| {
-            if o == Overflow::Scroll {
-                (end - edge).max(0.0)
-            } else {
-                0.0
-            }
-        };
-        Some((
-            axis(style.overflow_x, right + b.padding[1], pad.right()),
-            axis(style.overflow_y, bottom + b.padding[2], pad.bottom()),
-        ))
+        scroll_range_in(&frame.styles, &frame.layout, node)
     }
 
     /// [`Document::scroll_range`], kept until the next layout.
@@ -920,6 +942,9 @@ impl Document {
         let mut aside = Layouter::default();
         let layouter = if live { &mut self.layouter } else { &mut aside };
         let layout = layouter.layout(&self.tree, &self.atoms, &styles, &mut self.engine, viewport, None);
+        if live {
+            clamp_scrolls(&styles, &layout, &mut self.media, &mut Vec::new());
+        }
         let (display_list, paint_index) = sprig_paint::build_indexed(
             &self.tree,
             &self.atoms,
@@ -1360,6 +1385,7 @@ mod tests {
             .row {{ height: 20px; border-bottom: 1px solid #ddd; background: white }}
             .row:hover {{ background: #eef }}
             .tall {{ height: 40px }}
+            .gone {{ display: none }}
         </style></head><body><div class="list" id="list">{rows}</div><p id="after">After</p></body></html>"#
         );
         let mut doc = Document::from_html("scroll.html", &html);
@@ -1406,6 +1432,20 @@ mod tests {
         assert!(doc.scroll_by(list, (0.0, 10_000.0)));
         step(&mut doc, |_| {});
         assert_eq!(doc.scroll_offset(list), (0.0, 970.0));
+        // Content that shrinks scrolls back with it.
+        step(&mut doc, |d| _ = d.set_class(r3, "tall", false));
+        assert_eq!(doc.scroll_offset(list), (0.0, 950.0));
+        step(&mut doc, |d| {
+            for i in 0..45 {
+                let r = row(d, i).unwrap();
+                d.set_class(r, "gone", true);
+            }
+        });
+        assert_eq!(doc.scroll_range(list), Some((0.0, 4.0 + 5.0 * 21.0 + 4.0 - 108.0)));
+        assert_eq!(doc.scroll_offset(list), (0.0, 5.0));
+        // Content that fits leaves it unscrolled.
+        step(&mut doc, |d| _ = d.set_class(row(d, 45).unwrap(), "gone", true));
+        assert_eq!(doc.scroll_offset(list), (0.0, 0.0));
     }
 
     #[test]

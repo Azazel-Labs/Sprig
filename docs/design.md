@@ -419,6 +419,5 @@ from a browser today:
   content through a transform of its own, so scrolling rewrites that one transform on the GPU and uploads nothing
   else; `sprig view` scrolls the innermost one under the pointer with the wheel, and the page when none can move.
   Everything in it stays resident and is drawn every frame, scrolled out of view or not (culling it is M3's).
-  There are no scrollbars, `overflow: auto` always scrolls, and a scroll offset isn't clamped again when the
-  content shrinks until it's next scrolled. A clip, layer or canvas inside a scroll container makes scrolling it
-  upload everything again.
+  Content that shrinks scrolls back with it at the next layout. There are no scrollbars, `overflow: auto` always
+  scrolls, and a clip, layer or canvas inside a scroll container makes scrolling it upload everything again.
