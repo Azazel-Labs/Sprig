@@ -263,8 +263,8 @@ fn fit_slack(width: f32) -> f32 {
 }
 
 /// The widest run of glyphs between breakable spaces (spaces and tabs) on any line of `p`, laid out unwrapped
-/// from `text`: its widest word, as wide as the line breaking measures it.
-fn widest_word(text: &str, p: &Paragraph) -> f32 {
+/// from `text`: its widest word, as wide as the line breaking measures it, which is its min-content width.
+pub fn widest_word(text: &str, p: &Paragraph) -> f32 {
     let bytes = text.as_bytes();
     let mut widest = 0.0f32;
     for line in &p.lines {
@@ -556,6 +556,32 @@ impl TextEngine {
         }
         let key = self.shaped_entry(text, runs, line_height);
         self.shaped[&key].unwrapped.clone().map(|p| (key, p))
+    }
+
+    /// [`TextEngine::unwrapped`]'s paragraph made afresh and kept out of the cache, for text that changes (a
+    /// number counting, a clock): no key to hash, no entry to make and forget, laid out into `reuse` when
+    /// nothing else holds it. `None` with no runs, or with right-to-left lines.
+    pub fn unwrapped_fresh(
+        &mut self,
+        text: &str,
+        runs: &[TextRun],
+        line_height: Option<f32>,
+        reuse: Option<Arc<Paragraph>>,
+    ) -> Option<Arc<Paragraph>> {
+        if runs.is_empty() {
+            return None;
+        }
+        let params = ParagraphParams {
+            width: None,
+            wrap: false,
+            align: TextAlign::Start,
+            line_height,
+        };
+        let mut p = reuse
+            .filter(|p| Arc::strong_count(p) == 1 && Arc::weak_count(p) == 0)
+            .unwrap_or_default();
+        let rtl = self.layout_uncached_into(text, runs, &params, Arc::get_mut(&mut p).expect("not shared"));
+        (!rtl).then_some(p)
     }
 
     /// [`TextEngine::forget`] for a paragraph [`TextEngine::unwrapped`] gave, by its key, without looking at
