@@ -14,6 +14,10 @@ on:
         description: Parts of function names to show the callers of, separated by spaces (optional)
         default: ''
         required: false
+      repeat:
+        description: Times to run each scene's frames (more for scenes so quick that setup outweighs them)
+        default: '5'
+        required: false
 
 permissions:
   contents: read
@@ -51,6 +55,7 @@ jobs:
         env:
           SCENES: ${{ inputs.scenes }}
           CALLERS: ${{ inputs.callers }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           mkdir -p "$RUNNER_TEMP/perf"
           {
@@ -59,7 +64,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           for scene in $SCENES; do
             data="$RUNNER_TEMP/perf/$scene.data"
-            perf record -F 2999 -g -o "$data" -- target/release/sprig-bench --scene "$scene" --library sprig --repeat 5
+            perf record -F 2999 -g -o "$data" -- target/release/sprig-bench --scene "$scene" --library sprig --repeat "${REPEAT:-5}"
             {
               echo "### $scene"
               echo
