@@ -53,6 +53,8 @@ const GLOBALS_STRIDE: u64 = 256;
 
 /// One item to draw: 96 bytes. Which fields mean what depends on `kind` (see `paint.wgsl`). `transform` and
 /// `tracks` are reserved for transforms and GPU-evaluated animation, so the format won't change when they come.
+/// The shader reads `color` from a buffer of colors alone, one per instance, so a patch that only recolors (a
+/// theme, a hover) uploads four bytes an instance; the color in the instance buffer isn't read.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 struct Instance {
@@ -598,6 +600,8 @@ pub struct Renderer {
     layout0: wgpu::BindGroupLayout,
     layout1: wgpu::BindGroupLayout,
     instances: GpuBuffer,
+    /// Each instance's color, as the shader reads it.
+    colors: GpuBuffer,
     clips: GpuBuffer,
     stops: GpuBuffer,
     xforms: GpuBuffer,
@@ -631,8 +635,11 @@ pub struct Renderer {
     prepared_stops: usize,
     /// Bytes written to GPU buffers by the last prepare or patch.
     uploaded: u64,
-    /// A patch's rebuilt instances and the instance ranges it writes, kept for the next.
+    /// A patch's rebuilt instances and the instance ranges it writes, whole or (`patch_colors`) only their
+    /// colors, and the colors being written, kept for the next.
     patch_writes: Vec<Range<u32>>,
+    patch_colors: Vec<Range<u32>>,
+    color_scratch: Vec<u32>,
     /// A patch's commands to build again (its ranges, widened to whole mask clips) and the clip records it
     /// rewrites, kept for the next.
     patch_visit: Vec<Range<usize>>,
@@ -704,6 +711,7 @@ impl Renderer {
         let attrs = wgpu::vertex_attr_array![
             0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Uint32x4, 4 => Uint32x4, 5 => Uint32x4
         ];
+        let color_attrs = wgpu::vertex_attr_array![6 => Uint32];
         let pipeline = |format| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("sprig paint"),
@@ -712,11 +720,18 @@ impl Renderer {
                     module: &module,
                     entry_point: Some("vs"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<Instance>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &attrs,
-                    })],
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: size_of::<Instance>() as u64,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &attrs,
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: size_of::<u32>() as u64,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &color_attrs,
+                        }),
+                    ],
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleStrip,
@@ -772,6 +787,7 @@ impl Renderer {
             pipeline,
             format,
             instances: GpuBuffer::new(device, "sprig instances", wgpu::BufferUsages::VERTEX, 64 * 1024),
+            colors: GpuBuffer::new(device, "sprig colors", wgpu::BufferUsages::VERTEX, 4 * 1024),
             clips: GpuBuffer::new(device, "sprig clips", wgpu::BufferUsages::STORAGE, 4 * 1024),
             stops: GpuBuffer::new(device, "sprig stops", wgpu::BufferUsages::STORAGE, 1024),
             xforms: GpuBuffer::new(device, "sprig transforms", wgpu::BufferUsages::STORAGE, 1024),
@@ -799,6 +815,8 @@ impl Renderer {
             prepared_stops: 0,
             uploaded: 0,
             patch_writes: Vec::new(),
+            patch_colors: Vec::new(),
+            color_scratch: Vec::new(),
             patch_visit: Vec::new(),
             patch_clips: Vec::new(),
             view: None,
@@ -895,6 +913,10 @@ impl Renderer {
         }
         let up = &mut self.uploads;
         let mut rebind = self.instances.write(device, up, bytemuck::cast_slice(&instances));
+        let mut colors = std::mem::take(&mut self.color_scratch);
+        colors.clear();
+        colors.extend(instances.iter().map(|i| i.color));
+        self.colors.write(device, up, bytemuck::cast_slice(&colors));
         rebind |= self.clips.write(device, up, bytemuck::cast_slice(&clips));
         rebind |= self.stops.write(device, up, bytemuck::cast_slice(&stops));
         rebind |= self.xforms.write(device, up, bytemuck::cast_slice(&xforms));
@@ -903,10 +925,12 @@ impl Renderer {
             self.bind(device);
         }
         self.uploaded = (size_of_val(instances.as_slice())
+            + size_of_val(colors.as_slice())
             + size_of_val(clips.as_slice())
             + size_of_val(stops.as_slice())
             + size_of_val(xforms.as_slice())
             + globals.len()) as u64;
+        self.color_scratch = colors;
         self.passes = passes;
         self.hosts = hosts;
         self.canvas = list.canvas;
@@ -972,6 +996,8 @@ impl Renderer {
         };
         let mut writes = std::mem::take(&mut self.patch_writes);
         writes.clear();
+        let mut recolors = std::mem::take(&mut self.patch_colors);
+        recolors.clear();
         // A mask clip that changed is rewritten in place, and everything inside it is built again, so what its
         // new bounds show or hide is culled again.
         let mut visit = std::mem::take(&mut self.patch_visit);
@@ -1127,7 +1153,7 @@ impl Renderer {
                         }
                     }
                     if recolored {
-                        writes.push(rec.first..rec.first + rec.count);
+                        recolors.push(rec.first..rec.first + rec.count);
                     }
                     continue;
                 }
@@ -1140,6 +1166,8 @@ impl Renderer {
                 end,
                 within: (rec.pass > 0).then(|| self.passes[rec.pass as usize].bounds.map(|v| v as f32)),
                 fits: true,
+                changed: false,
+                recolored: false,
             });
             if self.changing.len() < list.cmds.len() {
                 self.changing.resize(list.cmds.len(), false);
@@ -1152,9 +1180,18 @@ impl Renderer {
                 ok = false;
                 break;
             }
-            b.instances[patch.at..end].fill(Instance::default());
-            if rec.count > 0 {
+            // The room it no longer fills draws nothing.
+            let blank = Instance::default();
+            let mut changed = patch.changed;
+            for inst in &mut b.instances[patch.at..end] {
+                changed |= bytemuck::bytes_of(inst) != bytemuck::bytes_of(&blank);
+                *inst = blank;
+            }
+            // What draws the same is left as it is on the GPU; what's only another color has its colors written.
+            if rec.count > 0 && changed {
                 writes.push(rec.first..rec.first + rec.count);
+            } else if rec.count > 0 && patch.recolored {
+                recolors.push(rec.first..rec.first + rec.count);
             }
             self.records[i].key = key;
         }
@@ -1189,21 +1226,13 @@ impl Renderer {
         // Each patched gradient appends its stops; past a bound, a full upload compacts them.
         if !ok || self.cpu_stops.len() > 2 * self.prepared_stops + 256 {
             self.patch_writes = writes;
+            self.patch_colors = recolors;
             return false;
         }
-        writes.sort_unstable_by_key(|r| r.start);
-        // Overlapping and touching ranges merge in place.
-        let mut n = 0;
-        for k in 0..writes.len() {
-            let w = writes[k].clone();
-            if n > 0 && writes[n - 1].end >= w.start {
-                writes[n - 1].end = writes[n - 1].end.max(w.end);
-            } else {
-                writes[n] = w;
-                n += 1;
-            }
-        }
-        writes.truncate(n);
+        merge_ranges(&mut writes);
+        // Instances written whole have their colors written too.
+        recolors.extend_from_slice(&writes);
+        merge_ranges(&mut recolors);
         let size = size_of::<Instance>() as u64;
         self.uploaded = clips_written as u64;
         for r in writes.iter().cloned() {
@@ -1215,6 +1244,23 @@ impl Renderer {
             );
             self.uploaded += size_of_val(data) as u64;
         }
+        let mut colors = std::mem::take(&mut self.color_scratch);
+        for r in recolors.iter().cloned() {
+            colors.clear();
+            colors.extend(
+                self.cpu_instances[r.start as usize..r.end as usize]
+                    .iter()
+                    .map(|i| i.color),
+            );
+            self.uploads.write(
+                &self.colors.buffer,
+                r.start as u64 * size_of::<u32>() as u64,
+                bytemuck::cast_slice(&colors),
+            );
+            self.uploaded += size_of_val(colors.as_slice()) as u64;
+        }
+        self.color_scratch = colors;
+        self.patch_colors = recolors;
         self.patch_writes = writes;
         if self.cpu_stops.len() > self.prepared_stops {
             self.uploaded += size_of_val(self.cpu_stops.as_slice()) as u64;
@@ -1471,6 +1517,7 @@ impl Renderer {
                 rp.set_bind_group(0, bind0, &[(i as u64 * GLOBALS_STRIDE) as u32]);
                 rp.set_bind_group(1, &self.no_layer, &[]);
                 rp.set_vertex_buffer(0, self.instances.buffer.slice(..));
+                rp.set_vertex_buffer(1, self.colors.buffer.slice(..));
                 rp
             };
             let mut rp = Some(begin(encoder, wgpu::LoadOp::Clear(clear)));
@@ -1678,13 +1725,39 @@ struct Spare {
 }
 
 /// The instances a patched command is drawn into, in place: `at` up to `end`, which it doesn't `fit` when it
-/// draws more, or (in a pass with a texture of its own) outside `within`, that texture's bounds.
+/// draws more, or (in a pass with a texture of its own) outside `within`, that texture's bounds. Whether one of
+/// them `changed` from what it was, or only `recolored`.
 #[derive(Clone, Copy, Default)]
 struct Patch {
     at: usize,
     end: usize,
     within: Option<[f32; 4]>,
     fits: bool,
+    changed: bool,
+    recolored: bool,
+}
+
+/// Whether two instances are the same in all but their color.
+fn same_but_color(a: &Instance, b: &Instance) -> bool {
+    let (mut a, mut b) = (*a, *b);
+    (a.color, b.color) = (0, 0);
+    bytemuck::bytes_of(&a) == bytemuck::bytes_of(&b)
+}
+
+/// Sorts ranges and merges those that overlap or touch, in place.
+fn merge_ranges(ranges: &mut Vec<Range<u32>>) {
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut n = 0;
+    for k in 0..ranges.len() {
+        let w = ranges[k].clone();
+        if n > 0 && ranges[n - 1].end >= w.start {
+            ranges[n - 1].end = ranges[n - 1].end.max(w.end);
+        } else {
+            ranges[n] = w;
+            n += 1;
+        }
+    }
+    ranges.truncate(n);
 }
 
 impl Build {
@@ -1883,6 +1956,12 @@ impl Build {
                 .within
                 .is_none_or(|[x0, y0, x1, y1]| is_empty(v) || (v[0] >= x0 && v[1] >= y0 && v[2] <= x1 && v[3] <= y1));
             if p.at < p.end && inside {
+                let old = &self.instances[p.at];
+                if !same_but_color(old, &inst) {
+                    p.changed = true;
+                } else if old.color != inst.color {
+                    p.recolored = true;
+                }
                 self.instances[p.at] = inst;
                 p.at += 1;
             } else {

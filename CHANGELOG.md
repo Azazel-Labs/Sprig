@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.4 — Recolors upload colors alone
+
+- The GPU renderer reads each instance's color from a buffer of colors alone. A patch that only recolors (a
+  theme switch, a hover) uploads four bytes for each instance it recolors instead of the whole instance, and an
+  instance that comes out the same as before isn't uploaded at all.
+
 ## 0.15.3 — Animations repaint only their frames
 
 - A box whose animation moved to its next frame, or whose svg drawing changed, repaints only what it draws in its

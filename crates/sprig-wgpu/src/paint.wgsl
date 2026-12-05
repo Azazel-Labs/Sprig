@@ -66,6 +66,9 @@ struct Instance {
     @location(4) head: vec4<u32>,
     // param (f32 bits), stops start, tracks, flags
     @location(5) tail: vec4<u32>,
+    // The color, from a buffer of its own, so recoloring rewrites four bytes an item. The color in `head` isn't
+    // read.
+    @location(6) color: u32,
 }
 
 struct Varyings {
@@ -136,7 +139,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
     out.radii = inst.radii;
     out.aux0 = inst.aux0;
     out.aux1 = inst.aux1;
-    out.head = inst.head;
+    out.head = vec4(inst.color, inst.head.yzw);
     out.tail = inst.tail;
     return out;
 }

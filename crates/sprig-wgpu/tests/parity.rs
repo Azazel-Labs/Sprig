@@ -275,6 +275,57 @@ fn patched_frames_match_the_cpu_reference() {
     }
 }
 
+/// A box that only changes color has only its color uploaded, four bytes, and still matches; changing it back
+/// is the same, and setting the same color uploads nothing.
+#[test]
+fn recolors_upload_only_colors() {
+    let Some(mut gpu) = gpu() else { return };
+    let html = r#"<html><head><style>body { margin: 0; background: white }
+        div { width: 50px; height: 30px; margin: 4px; background: #36c } .on { background: #c63 }
+        .same { background: #36c }</style></head>
+        <body><div id="d"></div></body></html>"#;
+    let mut doc = Document::from_html("recolor.html", html);
+    let viewport = Viewport {
+        width: 100.0,
+        height: 60.0,
+        auto_height: false,
+    };
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let mut list = doc.current().unwrap().display_list.clone();
+    gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    let d = doc.element_by_id("d").unwrap();
+    for (name, class, on, uploaded) in [
+        ("on", "on", true, 4),
+        ("off", "on", false, 4),
+        ("same", "same", true, 0),
+    ] {
+        doc.set_class(d, class, on);
+        let damage = doc.update(viewport);
+        let ranges = match damage {
+            Damage::Paint(ranges) => ranges,
+            Damage::None => Vec::new(),
+            Damage::Full => panic!("{name}: expected a paint-only update"),
+        };
+        let frame = doc.current().unwrap();
+        for r in &ranges {
+            for i in r.clone() {
+                list.cmds[i] = frame.display_list.cmds[i].clone();
+            }
+        }
+        assert!(
+            gpu.renderer
+                .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),
+            "{name}: patched"
+        );
+        assert_eq!(gpu.renderer.uploaded(), uploaded, "{name}: bytes uploaded");
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, 1.0);
+        check(&format!("recolor-{name}"), &cpu, &gpu_image, 1.0);
+    }
+}
+
 /// Text that outgrows its room is uploaded again, with more room for it the next time, so it then grows in
 /// place, and still matches.
 #[test]
