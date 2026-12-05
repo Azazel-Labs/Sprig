@@ -104,7 +104,7 @@ nodes.
 | Flex | `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content` |
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
 | Paint | `background` / `background-color`, `linear-gradient()`, `radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
-| Text | `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-decoration` (`-line`, `-color`, `-style: solid`) |
+| Text | `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style: solid`) |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
 
@@ -426,6 +426,9 @@ from a browser today:
   paragraph and alignment didn't change moves its glyph runs from the last display list instead of reading its
   glyphs again, and the GPU moves their instances without looking up its glyphs again. SVG and Lottie text is placed to a quarter pixel from the page's
   origin instead, so it animates smoothly.
+- **`text-transform` maps each character on its own**, as Unicode's case mappings have it, with no language
+  rules (Turkish dotted i, Dutch ij) and upper case where `capitalize` would use title case. A word for
+  `capitalize` starts after whitespace, and its first letter is the first one before any letter or digit.
 - **Decoration lines are solid, and placed by the text's first decorated run:** its font's underline position
   and thickness, at its size, for every run of the text (a browser uses the font of the element that declared
   the line). A line-through sits a third of the ascent above the baseline, since the font's strikeout position

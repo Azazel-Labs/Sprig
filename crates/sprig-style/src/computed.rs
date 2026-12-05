@@ -138,6 +138,32 @@ impl Decorations {
     }
 }
 
+/// `text-transform`: the case text is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextTransform {
+    None,
+    Uppercase,
+    Lowercase,
+    /// The first letter of each word in upper case.
+    Capitalize,
+}
+
+impl TextTransform {
+    /// Pushes `c`, which isn't whitespace, to `out` in this case. `in_word` says whether a letter or digit came
+    /// since the last whitespace, which `Capitalize` needs; it's updated, and whitespace should clear it.
+    pub fn push(self, c: char, in_word: &mut bool, out: &mut String) {
+        let first = !*in_word;
+        *in_word |= c.is_alphanumeric();
+        match self {
+            TextTransform::None => out.push(c),
+            TextTransform::Uppercase => out.extend(c.to_uppercase()),
+            TextTransform::Lowercase => out.extend(c.to_lowercase()),
+            TextTransform::Capitalize if first && c.is_alphabetic() => out.extend(c.to_uppercase()),
+            TextTransform::Capitalize => out.push(c),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -404,6 +430,7 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    pub text_transform: TextTransform,
     /// The element's own `text-decoration-line` (not inherited; see `decorations`).
     pub text_decoration_line: DecorationLines,
     /// The element's own `text-decoration-color` (not inherited).
@@ -491,6 +518,7 @@ impl ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
             white_space: WhiteSpace::Normal,
+            text_transform: TextTransform::None,
             text_decoration_line: DecorationLines::default(),
             text_decoration_color: ColorValue::CurrentColor,
             decorations: Decorations::default(),
@@ -513,6 +541,7 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            text_transform: parent.text_transform,
             decorations: parent.decorations,
             visibility: parent.visibility,
             cursor: parent.cursor.clone(),
@@ -630,4 +659,5 @@ pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         || a.line_height != b.line_height
         || a.text_align != b.text_align
         || a.white_space != b.white_space
+        || a.text_transform != b.text_transform
 }

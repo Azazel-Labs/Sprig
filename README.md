@@ -97,8 +97,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   and text, and each clock tick repaints just its commands. `sprig check` names what a file uses that
   isn't drawn.
 - **Text:** `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`,
-  and `text-decoration` (`underline`, `overline`, `line-through`, in any color) with its `-line`, `-color` and
-  `-style` (solid) longhands, reaching in-flow descendants as in CSS.
+  `text-transform` (`uppercase`, `lowercase`, `capitalize`, in svg text too), and `text-decoration`
+  (`underline`, `overline`, `line-through`, in any color) with its `-line`, `-color` and `-style` (solid)
+  longhands, reaching in-flow descendants as in CSS.
   Inter (variable weight, upright and italic) is built in, so a page renders the same on every machine.
 - **Values:** every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `lh`, `rlh`, `vw`, `vh`, `vmin`, `vmax` and
   their small, large, dynamic and container forms, `cm`, `mm`, `in`, `pt`, `pc`, `Q`), `calc()`, `min()`, `max()`

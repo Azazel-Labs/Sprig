@@ -20,7 +20,7 @@ use sprig_dom::{Atom, Atoms, NodeId, NodeKind, Tree};
 use sprig_style::Styles;
 use sprig_style::computed::{
     BoxSizing, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, FontStyle, GridAutoFlow, ItemAlign,
-    Overflow, Position, TextAlign, WhiteSpace,
+    Overflow, Position, TextAlign, TextTransform, WhiteSpace,
 };
 use sprig_style::values::{
     Breadth, Calc, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
@@ -2091,6 +2091,14 @@ impl Builder<'_> {
             return None;
         }
         let (run, style) = (old.runs[0].clone(), old.run_styles[0]);
+        // Text drawn in another case is made by reading it again.
+        if self
+            .styles
+            .get(style.node)
+            .is_none_or(|s| s.text_transform != TextTransform::None)
+        {
+            return None;
+        }
         let (wrap, align, line_height) = (leaf.wrap, leaf.align, leaf.line_height);
         let mut content = self.spare_content();
         let c = Arc::get_mut(&mut content).expect("not shared");
@@ -2143,7 +2151,7 @@ impl Builder<'_> {
             NodeKind::Text(t) => {
                 let style = self.styles.get(parent).expect("parent style");
                 let s = self.run_style(parent, style);
-                b.text(t, style.white_space, s);
+                b.text(t, style.white_space, style.text_transform, s);
             }
             NodeKind::Element(e) => {
                 let Some(style) = self.styles.get(node) else { return };
@@ -2203,6 +2211,8 @@ struct InlineBuilder {
     starts: Vec<(usize, u32, f32)>,
     styles: Vec<RunStyle>,
     spans: Vec<InlineSpan>,
+    /// Whether a letter or digit came since the last whitespace, for `text-transform: capitalize`.
+    in_word: bool,
 }
 
 impl InlineBuilder {
@@ -2222,17 +2232,18 @@ impl InlineBuilder {
         }
     }
 
-    fn text(&mut self, t: &str, ws: WhiteSpace, style: (RunStyle, f32)) {
+    fn text(&mut self, t: &str, ws: WhiteSpace, case: TextTransform, style: (RunStyle, f32)) {
         self.begin(style);
         match ws {
             WhiteSpace::Normal | WhiteSpace::NoWrap => {
                 for c in t.chars() {
                     if c.is_ascii_whitespace() {
+                        self.in_word = false;
                         if !self.text.is_empty() && !self.text.ends_with([' ', '\n']) {
                             self.text.push(' ');
                         }
                     } else {
-                        self.text.push(c);
+                        case.push(c, &mut self.in_word, &mut self.text);
                     }
                 }
             }
@@ -2240,8 +2251,15 @@ impl InlineBuilder {
                 for c in t.chars() {
                     match c {
                         '\r' => {}
-                        '\t' => self.text.push_str("        "),
-                        c => self.text.push(c),
+                        '\t' => {
+                            self.in_word = false;
+                            self.text.push_str("        ");
+                        }
+                        c if c.is_whitespace() => {
+                            self.in_word = false;
+                            self.text.push(c);
+                        }
+                        c => case.push(c, &mut self.in_word, &mut self.text),
                     }
                 }
             }
@@ -2254,9 +2272,11 @@ impl InlineBuilder {
         }
         self.begin(style);
         self.text.push('\n');
+        self.in_word = false;
     }
 
     fn clear(&mut self) {
+        self.in_word = false;
         self.text.clear();
         self.starts.clear();
         self.styles.clear();

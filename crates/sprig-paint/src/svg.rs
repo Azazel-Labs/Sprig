@@ -1392,14 +1392,22 @@ impl Builder<'_> {
                 NodeKind::Text(text) => {
                     let Some(&seg) = s.segments.last() else { return };
                     let start = s.text.len();
+                    // A word goes on across tspans: one capitalized has its first letter before this text.
+                    let mut in_word = s
+                        .text
+                        .chars()
+                        .rev()
+                        .take_while(|c| !c.is_whitespace())
+                        .any(char::is_alphanumeric);
                     for c in text.chars() {
                         if c.is_whitespace() {
+                            in_word = false;
                             if !*space {
                                 s.text.push(' ');
                                 *space = true;
                             }
                         } else {
-                            s.text.push(c);
+                            style.text_transform.push(c, &mut in_word, &mut s.text);
                             *space = false;
                         }
                     }

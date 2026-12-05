@@ -1600,6 +1600,62 @@ mod tests {
         assert!(fills(&doc, red).len() > 2, "each line it's on is underlined");
     }
 
+    /// `text-transform` changes the text laid out, across inline elements, and a change to it or to the text
+    /// lays out as a fresh frame does. Svg text takes it too.
+    #[test]
+    fn text_transform_changes_case() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 16px }
+            .up { text-transform: uppercase }
+            .cap { text-transform: capitalize }
+            .low b { text-transform: lowercase }
+        </style></head><body>
+            <p id="t" class="cap">hello <b id="b">wor</b>ld and more</p>
+            <p id="u">quiet</p>
+            <svg viewBox="0 0 100 20" width="100" height="20">
+                <text id="s" x="0" y="15" class="up">abc</text><text id="r" x="50" y="15">ABC</text>
+            </svg>
+        </body></html>"#;
+        let mut doc = Document::from_html("case.html", html);
+        doc.update(viewport());
+        assert!(doc.current().unwrap().diagnostics.is_empty());
+        let texts = |doc: &Document| -> Vec<String> {
+            let layout = &doc.current().unwrap().layout;
+            layout.texts.iter().map(|t| t.content.text.clone()).collect()
+        };
+        // A word goes on through the `b`: "world" has one capital.
+        assert_eq!(texts(&doc), ["Hello World And More", "quiet"]);
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (t, u, b) = (id(&doc, "t"), id(&doc, "u"), id(&doc, "b"));
+        step(&mut doc, |d| assert!(d.set_class(t, "low", true)));
+        assert_eq!(texts(&doc)[0], "Hello world And More");
+        step(&mut doc, |d| assert!(d.set_class(t, "cap", false)));
+        step(&mut doc, |d| assert!(d.set_class(u, "up", true)));
+        assert_eq!(texts(&doc), ["hello world and more", "QUIET"]);
+        // New text in a transformed element is read again, not copied as it's written.
+        let quiet = doc.tree().children(u).next().unwrap();
+        step(&mut doc, |d| _ = d.set_text(quiet, "loud now"));
+        assert_eq!(texts(&doc)[1], "LOUD NOW");
+        let wor = doc.tree().children(b).next().unwrap();
+        step(&mut doc, |d| _ = d.set_text(wor, "WOR"));
+        assert_eq!(texts(&doc)[0], "hello world and more");
+        // The svg's two texts draw the same glyphs: "abc" in upper case is "ABC".
+        let glyphs: Vec<Vec<u32>> = doc
+            .current()
+            .unwrap()
+            .display_list
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                Cmd::Glyphs { glyphs, .. } => Some(glyphs.iter().map(|g| g.glyph).collect()),
+                _ => None,
+            })
+            .collect();
+        let n = glyphs.len();
+        assert!(n >= 2);
+        assert_eq!(glyphs[n - 2], glyphs[n - 1]);
+    }
+
     /// Svg text doesn't draw decoration lines, so declaring one there is a warning.
     #[test]
     fn svg_text_decorations_are_reported() {

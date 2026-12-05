@@ -202,6 +202,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     inh("line-height", "text", "normal | <number> | <length> | <percentage>"),
     inh("text-align", "text", "start | end | left | right | center"),
     inh("white-space", "text", "normal | nowrap | pre | pre-wrap"),
+    inh("text-transform", "text", "none | uppercase | lowercase | capitalize"),
     p("text-decoration", "text", "<text-decoration-line> || solid || <color>"),
     p(
         "text-decoration-line",
@@ -247,12 +248,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     later("letter-spacing", "text", "normal | <length>", "M1"),
     later("text-overflow", "text", "clip | ellipsis", "M1"),
     later("text-shadow", "text", "none | <x> <y> <blur>? <color>?", "M1"),
-    later(
-        "text-transform",
-        "text",
-        "none | uppercase | lowercase | capitalize",
-        "M1",
-    ),
     later(
         "font",
         "text",
@@ -401,6 +396,7 @@ pub enum Decl {
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     WhiteSpace(WhiteSpace),
+    TextTransform(TextTransform),
     TextDecorationLine(DecorationLines),
     TextDecorationColor(ColorValue),
     Visibility(Visibility),
@@ -1098,6 +1094,22 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             "justify" => return Err(Some(DeclError::Planned { milestone: "M1" }))),
             ),
         ),
+        "text-transform" => {
+            if let Some(Tok::Ident(v)) = i.peek()
+                && matches!(lowercase(v).as_str(), "full-width" | "full-size-kana" | "math-auto")
+            {
+                return Err(Some(DeclError::UnsupportedValue {
+                    reason: "Sprig's text transforms are none, uppercase, lowercase and capitalize",
+                }));
+            }
+            push(
+                out,
+                Decl::TextTransform(
+                    kw!("none" => TextTransform::None, "uppercase" => TextTransform::Uppercase,
+                "lowercase" => TextTransform::Lowercase, "capitalize" => TextTransform::Capitalize),
+                ),
+            );
+        }
         "text-decoration" => {
             let (mut lines, mut color) = (None, None);
             while !i.at_end() {
@@ -1640,6 +1652,7 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         }
         Decl::TextAlign(v) => s.text_align = *v,
         Decl::WhiteSpace(v) => s.white_space = *v,
+        Decl::TextTransform(v) => s.text_transform = *v,
         Decl::TextDecorationLine(v) => s.text_decoration_line = *v,
         Decl::TextDecorationColor(v) => s.text_decoration_color = *v,
         Decl::Visibility(v) => s.visibility = *v,
@@ -1749,6 +1762,47 @@ mod tests {
                 p.name
             );
         }
+    }
+
+    #[test]
+    fn text_transform_parses() {
+        assert_eq!(
+            parse_str("text-transform", "Uppercase").unwrap(),
+            [Decl::TextTransform(TextTransform::Uppercase)]
+        );
+        assert_eq!(
+            parse_str("text-transform", "capitalize").unwrap(),
+            [Decl::TextTransform(TextTransform::Capitalize)]
+        );
+        assert!(matches!(
+            parse_str("text-transform", "full-width"),
+            Err(DeclError::UnsupportedValue { .. })
+        ));
+        assert!(matches!(
+            parse_str("text-transform", "upper"),
+            Err(DeclError::Invalid { .. })
+        ));
+        // Each word's first letter, after any punctuation, but not a letter after a digit or an apostrophe.
+        let case = |t: TextTransform, s: &str| {
+            let mut out = String::new();
+            let mut in_word = false;
+            for c in s.chars() {
+                if c.is_whitespace() {
+                    in_word = false;
+                    out.push(c);
+                } else {
+                    t.push(c, &mut in_word, &mut out);
+                }
+            }
+            out
+        };
+        assert_eq!(
+            case(TextTransform::Capitalize, "hello (big) world, it's 1st élan"),
+            "Hello (Big) World, It's 1st Élan"
+        );
+        assert_eq!(case(TextTransform::Uppercase, "straße"), "STRASSE");
+        assert_eq!(case(TextTransform::Lowercase, "ÉLAN Now"), "élan now");
+        assert_eq!(case(TextTransform::None, "As Is"), "As Is");
     }
 
     #[test]

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.34 — Text transform
+
+- `text-transform: uppercase | lowercase | capitalize` draws text in another case, in page and svg text. A word
+  goes on across inline elements, so `<b>wor</b>ld` capitalized is "World". Changing it lays the text out
+  again, and new text set in a transformed element is read again rather than copied as written.
+  `full-width`, `full-size-kana` and `math-auto` are warnings.
+
 ## 0.15.33 — Text decoration
 
 - `text-decoration` draws underlines, overlines and line-throughs: the shorthand (lines, `solid`, a color) and
