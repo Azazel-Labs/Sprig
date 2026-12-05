@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.20 — Direct glyph records
+
+- Glyphs go straight to their compact GPU record instead of being built as a full instance and split, so building
+  and patching text no longer copies and compares the 64 bytes a glyph doesn't have.
+
 ## 0.15.19 — Compact instances
 
 - GPU instances are split into a 32-byte record every instance has, its color, and a 64-byte record with the rest

@@ -2103,16 +2103,48 @@ impl Build {
         } else {
             self.xform
         };
+        let Some(visible) = self.visible(xform, bounds) else {
+            return;
+        };
+        let (hot, cold) = inst.split(self.clip, xform);
+        self.place(hot, cold, inst.color, visible);
+    }
+
+    /// [`Build::push`] for a bare glyph, its atlas corner at `u`, `v`: what a page draws most of, so it goes
+    /// straight to its record.
+    fn push_glyph(&mut self, rect: [f32; 4], u: u32, v: u32, color: u32) {
+        let xform = self.xform;
+        let bounds = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]];
+        let Some(visible) = self.visible(xform, bounds) else {
+            return;
+        };
+        // The atlas is at most the device's largest texture, which is narrower than 65536.
+        let hot = Hot {
+            rect,
+            kind: BARE_GLYPH,
+            clip: self.clip,
+            transform: xform,
+            more: u | v << 16,
+        };
+        self.place(hot, None, color, visible);
+    }
+
+    /// Where `bounds`, in transform `xform`'s coordinates, are visible in device pixels inside the clips, or
+    /// `None` when that's nowhere and no transform could change it.
+    #[inline]
+    fn visible(&self, xform: u32, bounds: Bounds) -> Option<Bounds> {
         let device = if xform == 0 {
             bounds
         } else {
             self.xf_info[xform as usize].xf.device_bounds(bounds)
         };
         let visible = intersect(device, self.clip_bounds());
-        if is_empty(visible) && xform == 0 {
-            return;
-        }
-        let (mut hot, cold) = inst.split(self.clip, xform);
+        (!is_empty(visible) || xform != 0).then_some(visible)
+    }
+
+    /// Writes an instance's parts, in place when patching, and adds it to the pass that draws what's `visible`.
+    #[inline]
+    fn place(&mut self, mut hot: Hot, cold: Option<Cold>, color: u32, visible: Bounds) {
         if let Some(p) = &mut self.patch {
             let v = visible;
             let inside = p
@@ -2137,12 +2169,12 @@ impl Build {
                 if !p.changed {
                     if !same_words(hot_words(&old), hot_words(&hot)) {
                         p.changed = true;
-                    } else if self.colors[p.at] != inst.color {
+                    } else if self.colors[p.at] != color {
                         p.recolored = true;
                     }
                 }
                 self.hot[p.at] = hot;
-                self.colors[p.at] = inst.color;
+                self.colors[p.at] = color;
                 p.at += 1;
             } else {
                 p.fits = false;
@@ -2155,7 +2187,7 @@ impl Build {
         }
         let index = self.hot.len() as u32;
         self.hot.push(hot);
-        self.colors.push(inst.color);
+        self.colors.push(color);
         let pass = if is_empty(visible) {
             self.open.last().expect("the root pass is open").0
         } else {
@@ -2346,16 +2378,7 @@ impl Build {
                     };
                     let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
                     let (w, h) = (slot.w as f32, slot.h as f32);
-                    self.push(
-                        Instance {
-                            kind: GLYPH,
-                            rect: [x, y, w, h],
-                            aux0: [slot.u as f32, slot.v as f32, 0.0, 0.0],
-                            color,
-                            ..Instance::default()
-                        },
-                        [x, y, x + w, y + h],
-                    );
+                    self.push_glyph([x, y, w, h], slot.u, slot.v, color);
                 }
                 // Room to grow: text that changes (a counter, a clock) is patched in place while it fits. Text
                 // that has changed before gets as much again, and a few glyphs at least.
