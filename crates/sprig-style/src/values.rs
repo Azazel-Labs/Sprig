@@ -870,6 +870,15 @@ fn position(input: &mut Input<'_, '_>) -> Option<(Length, Length)> {
 
 /// A `box-shadow` list.
 pub fn shadows(input: &mut Input<'_, '_>) -> Option<Arc<[Shadow]>> {
+    shadow_list(input, false)
+}
+
+/// A `text-shadow` list: like `box-shadow`'s, without `inset` or a spread.
+pub fn text_shadows(input: &mut Input<'_, '_>) -> Option<Arc<[Shadow]>> {
+    shadow_list(input, true)
+}
+
+fn shadow_list(input: &mut Input<'_, '_>, text: bool) -> Option<Arc<[Shadow]>> {
     if input.eat_ident("none") {
         return input.at_end().then(|| Arc::from([]));
     }
@@ -880,7 +889,7 @@ pub fn shadows(input: &mut Input<'_, '_>) -> Option<Arc<[Shadow]>> {
         let mut color = None;
         let mut lengths = Vec::new();
         while !part.at_end() {
-            if part.eat_ident("inset") {
+            if !text && part.eat_ident("inset") {
                 inset = true;
             } else if let Some(l) = part.length_no_percent() {
                 lengths.push(l);
@@ -888,7 +897,7 @@ pub fn shadows(input: &mut Input<'_, '_>) -> Option<Arc<[Shadow]>> {
                 color = Some(part.color()?);
             }
         }
-        if !(2..=4).contains(&lengths.len()) {
+        if !(2..=if text { 3 } else { 4 }).contains(&lengths.len()) {
             return None;
         }
         let get = |i: usize| lengths.get(i).copied().unwrap_or(Length::ZERO);
@@ -1224,6 +1233,11 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert!(s[1].inset);
         assert_eq!(s[0].blur, Length::Px(4.0));
+        let s = with("1px 2px red, blue 0 0 3px", text_shadows).unwrap();
+        assert_eq!((s.len(), s[1].blur, s[1].spread), (2, Length::Px(3.0), Length::ZERO));
+        for v in ["inset 1px 1px", "1px 1px 1px 1px", "1px"] {
+            assert!(with(v, text_shadows).is_none(), "{v}");
+        }
         let t = with("200px repeat(auto-fill, minmax(100px, 1fr)) auto", track_list).unwrap();
         assert_eq!(t.len(), 3);
         assert_eq!(

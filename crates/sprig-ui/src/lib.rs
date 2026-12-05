@@ -1702,6 +1702,113 @@ mod tests {
         class(&mut doc, s, "thick", false);
     }
 
+    /// Text shadows draw under all of the text, each run's last shadow first, offset and blurred, in pixels as the
+    /// declaring element computed them; they stay where the text is transparent, and changes repaint as a fresh
+    /// frame draws. Svg text reports them.
+    #[test]
+    fn text_shadows_draw_and_update() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 20px; color: #000 }
+            p { width: 300px; text-shadow: 2px 3px #f00, 0 0 4px #00f }
+            .em { text-shadow: 0.1em 0 #0f0 }
+            .big { font-size: 40px }
+            .clear { color: transparent }
+            .plain { text-shadow: none }
+        </style></head><body>
+            <p id="t">Shadow <b id="b">bold</b> words</p>
+            <div class="em"><span class="big">Big</span></div>
+        </body></html>"#;
+        let mut doc = Document::from_html("shadow.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        use sprig_style::values::Color;
+        // Each glyph run: its color, blur and origin.
+        let runs = |doc: &Document| -> Vec<(Color, f32, [f32; 2])> {
+            let cmds = &doc.current().unwrap().display_list.cmds;
+            cmds.iter()
+                .filter_map(|c| match c {
+                    Cmd::Glyphs {
+                        color, blur, origin, ..
+                    } => Some((*color, *blur, *origin)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (red, blue, green) = (
+            Color::from_hex(0xff0000),
+            Color::from_hex(0x0000ff),
+            Color::from_hex(0x00ff00),
+        );
+        let black = Color::from_hex(0x000000);
+        let all = runs(&doc);
+        // "Shadow ", "bold" and " words": the blue shadow, then the red, for each, then the text.
+        let p: Vec<_> = all.iter().take(9).collect();
+        for k in 0..3 {
+            let (b, r, text) = (p[2 * k], p[2 * k + 1], p[6 + k]);
+            assert_eq!(
+                (b.0, b.1, r.0, r.1, text.0, text.1),
+                (blue, 2.0, red, 0.0, black, 0.0),
+                "{p:?}"
+            );
+            assert_eq!(b.2, text.2);
+            assert_eq!(r.2, [text.2[0] + 2.0, text.2[1] + 3.0]);
+        }
+        // 0.1em of the div's 20px, not of the span's 40px.
+        let g = all.iter().find(|r| r.0 == green).unwrap();
+        let big = all.iter().rfind(|r| r.0 == black).unwrap();
+        assert_eq!(g.2, [big.2[0] + 2.0, big.2[1]]);
+        let frame = doc.frame(viewport());
+        let image = doc.render(&frame, 1.0);
+        let count = |want: fn([u8; 4]) -> bool| {
+            (0..image.height)
+                .flat_map(|y| (0..image.width).map(move |x| (x, y)))
+                .filter(|&(x, y)| want(image.pixel(x, y)))
+                .count()
+        };
+        assert!(
+            count(|p| p[0] > 200 && p[1] < 60 && p[2] < 60) > 20,
+            "the red shadow shows"
+        );
+        let bluish = |p: [u8; 4]| u16::from(p[2]) > u16::from(p[0].max(p[1])) + 20;
+        assert!(
+            count(bluish) > 100,
+            "the blurred blue one too, fainter over the white canvas"
+        );
+
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (t, b) = (id(&doc, "t"), id(&doc, "b"));
+        let class = |doc: &mut Document, n, c: &str, on| step(doc, |d| assert!(d.set_class(n, c, on)));
+        class(&mut doc, t, "clear", true);
+        let now = runs(&doc);
+        assert_eq!(
+            now.iter().filter(|r| r.0 == red).count(),
+            3,
+            "shadows of transparent text stay"
+        );
+        assert!(
+            now.iter().filter(|r| r.0 == black).count() == 1,
+            "only Big's text is drawn"
+        );
+        class(&mut doc, t, "clear", false);
+        class(&mut doc, b, "plain", true);
+        assert_eq!(runs(&doc).iter().filter(|r| r.0 == red).count(), 2);
+        class(&mut doc, b, "plain", false);
+        let bold = doc.tree().children(b).next().unwrap();
+        step(&mut doc, |d| _ = d.set_text(bold, "bolder"));
+        step(&mut doc, |d| d.set_hovered(None, Some(b)));
+        step(&mut doc, |d| {
+            _ = d.set_text(bold, "a much longer bold text that wraps onto a second line")
+        });
+
+        let svg = r#"<html><body><svg viewBox="0 0 10 10">
+            <text x="0" y="8" style="text-shadow: 1px 1px red">x</text>
+        </svg></body></html>"#;
+        let mut doc = Document::from_html("svgshadow.html", svg);
+        doc.update(viewport());
+        let d = &doc.current().unwrap().diagnostics;
+        assert!(d.iter().any(|d| d.message.contains("text shadows")), "{d:?}");
+    }
+
     /// `text-transform` changes the text laid out, across inline elements, and a change to it or to the text
     /// lays out as a fresh frame does. Svg text takes it too.
     #[test]

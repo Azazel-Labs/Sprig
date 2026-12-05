@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.37 — Text shadow
+
+- `text-shadow`: any number of shadows, offset and blurred, under the text and drawn even where the text is
+  transparent. A blurred glyph is rasterized once and cached like a sharp one, on the GPU and the CPU renderer
+  alike. Lengths compute where they're declared, so `em` shadows keep their size in smaller or larger text.
+  Svg text reports them, since it doesn't draw them.
+
 ## 0.15.36 — Outline
 
 - `outline`, `outline-width`, `outline-style` (`solid`, `dashed`, `auto`), `outline-color` and `outline-offset`:

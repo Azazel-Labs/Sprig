@@ -436,6 +436,8 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
     pub text_transform: TextTransform,
+    /// Shadows under the text, the first on top, their lengths in pixels (inherited as computed).
+    pub text_shadow: Arc<[Shadow]>,
     /// The element's own `text-decoration-line` (not inherited; see `decorations`).
     pub text_decoration_line: DecorationLines,
     /// The element's own `text-decoration-color` (not inherited).
@@ -528,6 +530,7 @@ impl ComputedStyle {
             text_align: TextAlign::Start,
             white_space: WhiteSpace::Normal,
             text_transform: TextTransform::None,
+            text_shadow: Arc::from([]),
             text_decoration_line: DecorationLines::default(),
             text_decoration_color: ColorValue::CurrentColor,
             decorations: Decorations::default(),
@@ -551,6 +554,7 @@ impl ComputedStyle {
             text_align: parent.text_align,
             white_space: parent.white_space,
             text_transform: parent.text_transform,
+            text_shadow: parent.text_shadow.clone(),
             decorations: parent.decorations,
             visibility: parent.visibility,
             cursor: parent.cursor.clone(),

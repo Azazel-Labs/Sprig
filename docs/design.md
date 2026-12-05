@@ -104,7 +104,7 @@ nodes.
 | Flex | `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content` |
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
 | Paint | `background` / `background-color`, `linear-gradient()`, `radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
-| Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style: solid`) |
+| Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style: solid`), `text-shadow` |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
 
@@ -438,6 +438,9 @@ from a browser today:
   in its stacking context, so a later sibling can cover it. Its corners follow the border box's. An inline
   element's outline rings each line fragment, over its text, rather than their union. `auto` is solid in the
   current color, and `invert` is a warning.
+- **Text shadows shadow the glyphs only**, not decoration lines, and a text's shadows all go under all of its
+  text in one block of text, run by run, rather than under each element's text. Svg text doesn't draw them;
+  declaring one on an svg element is a warning.
 - **A canvas is a block, 300 by 150 pixels unless styled,** not an inline replaced element, and has no `width`
   and `height` attributes: size it with CSS.
 - **A canvas under a transform that turns or stretches it fills its box's bounds** there, unrotated; the host

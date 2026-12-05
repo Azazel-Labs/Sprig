@@ -25,7 +25,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use sprig_paint::cpu::{
-    GlyphMask, Image, Xf, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph_at, snap_path,
+    GlyphMask, Image, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph_at, snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{Brush, ClipPath, Cmd, DisplayList, NodeId, Paint, RRect, Spread, Stop};
@@ -249,11 +249,12 @@ const NOT_WHOLE: u32 = u32::MAX;
 
 /// What a glyph run's instances are made from, besides its color and where it is: its font, size, skew and
 /// glyphs, placed from its origin (see [`snap_glyph_at`]).
-fn glyph_key(font: FontId, size: f32, skew: f32, glyphs: &[sprig_paint::GlyphPos]) -> u64 {
+fn glyph_key(font: FontId, size: f32, [skew, blur]: [f32; 2], glyphs: &[sprig_paint::GlyphPos]) -> u64 {
     let mut h = FastHasher::default();
     font.hash(&mut h);
     h.write_u32(size.to_bits());
     h.write_u32(skew.to_bits());
+    h.write_u32(blur.to_bits());
     h.write_usize(glyphs.len());
     for g in glyphs {
         h.write_u32(g.glyph);
@@ -388,8 +389,8 @@ struct AtlasSlot {
     h: u32,
 }
 
-/// A glyph mask's font, glyph, size, subpixel offset and skew.
-type GlyphKey = (FontId, u32, u32, u8, u32);
+/// A glyph mask's font, glyph, size, subpixel offset, skew and blur.
+type GlyphKey = (FontId, u32, u32, u8, u32, u32);
 
 /// A glyph [`Atlas::recent`] holds, and its slot.
 type Recent = (GlyphKey, Option<AtlasSlot>);
@@ -399,8 +400,9 @@ const RECENT: usize = 256;
 
 /// Where a glyph goes in [`Atlas::recent`].
 fn recent_slot(key: &GlyphKey) -> usize {
-    let (_, glyph, size, sub, skew) = *key;
-    let h = (glyph.wrapping_mul(4) | u32::from(sub)) ^ size.rotate_right(13) ^ skew.rotate_right(7);
+    let (_, glyph, size, sub, skew, blur) = *key;
+    let h =
+        (glyph.wrapping_mul(4) | u32::from(sub)) ^ size.rotate_right(13) ^ skew.rotate_right(7) ^ blur.rotate_right(19);
     h.wrapping_mul(0x9e37_79b9) as usize >> 24 & (RECENT - 1)
 }
 
@@ -517,10 +519,10 @@ impl Atlas {
         font: FontId,
         glyph: u32,
         size: f32,
-        skew: f32,
+        [skew, blur]: [f32; 2],
         sub: u8,
     ) -> Result<Option<AtlasSlot>, ()> {
-        let key = (font, glyph, size.to_bits(), sub, skew.to_bits());
+        let key = (font, glyph, size.to_bits(), sub, skew.to_bits(), blur.to_bits());
         let at = recent_slot(&key);
         if let Some((k, slot)) = self.recent[at]
             && k == key
@@ -530,7 +532,7 @@ impl Atlas {
         let slot = match self.slots.get(&key) {
             Some(slot) => *slot,
             None => {
-                let mask: GlyphMask = glyph_mask(engine, font, glyph, size, skew, sub);
+                let mask: GlyphMask = blur_mask(glyph_mask(engine, font, glyph, size, skew, sub), blur);
                 let slot = self.upload(queue, &mask)?;
                 self.slots.insert(key, slot);
                 slot
@@ -1299,11 +1301,12 @@ impl Renderer {
                 size,
                 color,
                 skew,
+                blur,
                 origin,
                 glyphs,
             } = cmd
             {
-                key = glyph_key(*font, *size, *skew, glyphs);
+                key = glyph_key(*font, *size, [*skew, *blur], glyphs);
                 at = origin.map(f32::round);
                 if key == rec.key && at == rec.at && closes.is_none() {
                     let color = pack(*color);
@@ -2532,13 +2535,14 @@ impl Build {
                 size,
                 color,
                 skew,
+                blur,
                 origin,
                 glyphs,
             } => {
                 let color = pack(*color);
                 let start = self.hot.len();
                 if self.patch.is_none() {
-                    self.run_key = glyph_key(*font, *size, *skew, glyphs);
+                    self.run_key = glyph_key(*font, *size, [*skew, *blur], glyphs);
                     if self.moved_run(*origin, color) {
                         let drawn = (self.hot.len() - start) as u32;
                         self.push_spare(if self.roomy { drawn.max(4) } else { drawn.div_ceil(4) });
@@ -2558,7 +2562,7 @@ impl Build {
                 let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
                 for g in glyphs {
                     let (ox, oy, sub) = snap_glyph_at(*origin, g.x, g.y);
-                    let slot = match atlas.glyph(queue, engine, *font, g.glyph, *size, *skew, sub) {
+                    let slot = match atlas.glyph(queue, engine, *font, g.glyph, *size, [*skew, *blur], sub) {
                         Ok(Some(s)) => s,
                         Ok(None) => continue,
                         Err(()) => {

@@ -212,6 +212,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     inh("line-height", "text", "normal | <number> | <length> | <percentage>"),
     inh("text-align", "text", "start | end | left | right | center"),
     inh("white-space", "text", "normal | nowrap | pre | pre-wrap"),
+    inh("text-shadow", "text", "none | [<color>? <x> <y> <blur>?]#"),
     inh("text-transform", "text", "none | uppercase | lowercase | capitalize"),
     p("text-decoration", "text", "<text-decoration-line> || solid || <color>"),
     p(
@@ -257,7 +258,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     // Planned.
     later("letter-spacing", "text", "normal | <length>", "M1"),
     later("text-overflow", "text", "clip | ellipsis", "M1"),
-    later("text-shadow", "text", "none | <x> <y> <blur>? <color>?", "M1"),
     later("z-index", "box", "auto | <integer>", "M3"),
     later(
         "transition",
@@ -392,6 +392,7 @@ pub enum Decl {
     OutlineOffset(Length),
     BorderRadius(usize, Length),
     BoxShadow(Arc<[Shadow]>),
+    TextShadow(Arc<[Shadow]>),
     Opacity(f32),
     Transform(Arc<[TransformFn]>),
     TransformOrigin(Length, Length),
@@ -886,6 +887,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             }
         }
         "box-shadow" => push(out, Decl::BoxShadow(shadows(i).ok_or(None)?)),
+        "text-shadow" => push(out, Decl::TextShadow(text_shadows(i).ok_or(None)?)),
         "opacity" => {
             let v = match i.next() {
                 Some(Tok::Number(v)) => v,
@@ -1666,6 +1668,7 @@ pub fn is_early(d: &Decl) -> bool {
 pub fn uses_viewport(d: &Decl) -> bool {
     match d {
         Decl::FontSize(FontSizeValue::Length(l)) | Decl::LineHeight(LineHeightValue::Length(l)) => l.uses_viewport(),
+        Decl::TextShadow(v) => v.iter().any(|s| [s.x, s.y, s.blur].iter().any(|l| l.uses_viewport())),
         _ => false,
     }
 }
@@ -1719,6 +1722,26 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::OutlineOffset(v) => s.outline_offset = *v,
         Decl::BorderRadius(i, v) => s.border_radius[*i] = *v,
         Decl::BoxShadow(v) => s.box_shadow = v.clone(),
+        Decl::TextShadow(v) => {
+            // Lengths in pixels here, so text that inherits the shadow keeps its size.
+            let ctx = s.length_ctx(root, viewport);
+            let px = |l: Length| Length::Px(l.resolve(s.font_size, &ctx));
+            s.text_shadow = if v
+                .iter()
+                .all(|sh| [sh.x, sh.y, sh.blur].iter().all(|l| matches!(l, Length::Px(_))))
+            {
+                v.clone()
+            } else {
+                v.iter()
+                    .map(|sh| Shadow {
+                        x: px(sh.x),
+                        y: px(sh.y),
+                        blur: px(sh.blur),
+                        ..*sh
+                    })
+                    .collect()
+            };
+        }
         Decl::Opacity(v) => s.opacity = *v,
         Decl::Transform(v) => s.transform = v.clone(),
         Decl::TransformOrigin(x, y) => s.transform_origin = (*x, *y),
@@ -1880,6 +1903,26 @@ mod tests {
                 candidates.iter().any(|v| parse_str(p.name, v).is_ok()),
                 "{} accepts none of {candidates:?}",
                 p.name
+            );
+        }
+    }
+
+    #[test]
+    fn text_shadow_parses() {
+        let v = parse_str("text-shadow", "0 1px 2px rgba(0,0,0,.5), red 1px 1px").unwrap();
+        let [Decl::TextShadow(s)] = &v[..] else { panic!("{v:?}") };
+        assert_eq!(
+            (s.len(), s[0].blur, s[1].color),
+            (2, Length::Px(2.0), ColorValue::Color(Color::from_hex(0xff0000)))
+        );
+        assert_eq!(
+            parse_str("text-shadow", "none").unwrap(),
+            [Decl::TextShadow(Arc::from([]))]
+        );
+        for v in ["inset 1px 1px red", "1px 1px 1px 1px", "1px red"] {
+            assert!(
+                matches!(parse_str("text-shadow", v), Err(DeclError::Invalid { .. })),
+                "{v}"
             );
         }
     }

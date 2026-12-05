@@ -252,7 +252,7 @@ struct Raster {
     clips: Vec<Clip>,
     /// The transforms open, outermost first; the page's identity is always at the bottom.
     xfs: Vec<Xf>,
-    glyphs: FastMap<(FontId, u32, u32, u8, u32), GlyphMask>,
+    glyphs: FastMap<(FontId, u32, u32, u8, u32, u32), GlyphMask>,
     paths: FastMap<vector::MaskKey, GlyphMask>,
 }
 
@@ -310,9 +310,10 @@ impl Raster {
                 size,
                 color,
                 skew,
+                blur,
                 origin,
                 glyphs,
-            } => self.glyph_run(engine, *font, *size, *color, *skew, *origin, glyphs),
+            } => self.glyph_run(engine, *font, *size, *color, [*skew, *blur], *origin, glyphs),
             Cmd::Path {
                 path,
                 transform,
@@ -637,18 +638,18 @@ impl Raster {
         font: FontId,
         size: f32,
         color: Color,
-        skew: f32,
+        [skew, blur]: [f32; 2],
         origin: [f32; 2],
         glyphs: &[GlyphPos],
     ) {
         let c = premul(color);
         for g in glyphs {
             let (ox, oy, sub) = snap_glyph_at(origin, g.x, g.y);
-            let key = (font, g.glyph, size.to_bits(), sub, skew.to_bits());
+            let key = (font, g.glyph, size.to_bits(), sub, skew.to_bits(), blur.to_bits());
             // Out of the cache while drawing, so blending can borrow the raster.
             let mask = match self.glyphs.remove(&key) {
                 Some(m) => m,
-                None => glyph_mask(engine, font, g.glyph, size, skew, sub),
+                None => blur_mask(glyph_mask(engine, font, g.glyph, size, skew, sub), blur),
             };
             self.mask(&mask, ox as i32 + mask.x, oy as i32 + mask.y, c, None);
             self.glyphs.insert(key, mask);
@@ -884,6 +885,55 @@ fn sample(stops: &[Stop], t: f32) -> [f32; 4] {
         }
     }
     premul(stops.last().expect("stops").color)
+}
+
+/// `mask` blurred by a Gaussian of standard deviation `sigma` pixels, grown by three of them on each side (a
+/// text shadow's glyph). Unchanged when `sigma` isn't positive.
+pub fn blur_mask(mask: GlyphMask, sigma: f32) -> GlyphMask {
+    if sigma.is_nan() || sigma <= 0.0 || mask.w == 0 || mask.h == 0 {
+        return mask;
+    }
+    let r = (3.0 * sigma).ceil() as usize;
+    let mut kernel: Vec<f32> = (0..=2 * r)
+        .map(|i| {
+            let d = i as f32 - r as f32;
+            (-d * d / (2.0 * sigma * sigma)).exp()
+        })
+        .collect();
+    let sum: f32 = kernel.iter().sum();
+    kernel.iter_mut().for_each(|k| *k /= sum);
+    let (w, h) = (mask.w + 2 * r, mask.h + 2 * r);
+    // Across, into rows as wide as the result; then down, into the result. Each pixel spreads its coverage
+    // over the kernel's width, so empty ones cost nothing.
+    let mut across = vec![0.0; w * mask.h];
+    for y in 0..mask.h {
+        for x in 0..mask.w {
+            let c = mask.cov[y * mask.w + x];
+            if c != 0.0 {
+                for (k, kv) in kernel.iter().enumerate() {
+                    across[y * w + x + k] += c * kv;
+                }
+            }
+        }
+    }
+    let mut cov = vec![0.0; w * h];
+    for y in 0..mask.h {
+        for x in 0..w {
+            let c = across[y * w + x];
+            if c != 0.0 {
+                for (k, kv) in kernel.iter().enumerate() {
+                    cov[(y + k) * w + x] += c * kv;
+                }
+            }
+        }
+    }
+    GlyphMask {
+        x: mask.x - r as i32,
+        y: mask.y - r as i32,
+        w,
+        h,
+        cov,
+    }
 }
 
 /// Fills a glyph outline at `size` pixels per em, sheared by `skew`, shifted right by `sub` quarter pixels.

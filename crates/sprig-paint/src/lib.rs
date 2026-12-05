@@ -327,6 +327,8 @@ pub enum Cmd {
         color: Color,
         /// Horizontal shear for synthetic italics: x offset per pixel above the baseline.
         skew: f32,
+        /// The standard deviation, in pixels, of a Gaussian blur over its glyphs (a text shadow's); 0 for sharp.
+        blur: f32,
         /// Where its glyphs are placed from, in page pixels, snapped to the nearest pixel when drawn (see
         /// [`cpu::snap_glyph_at`]): the same run anywhere draws the same pixels, moved.
         origin: [f32; 2],
@@ -453,6 +455,7 @@ impl Cmd {
                 size,
                 color,
                 skew,
+                blur,
                 origin,
                 glyphs,
             } => Cmd::Glyphs {
@@ -460,6 +463,7 @@ impl Cmd {
                 size: size * s,
                 color: *color,
                 skew: *skew,
+                blur: blur * s,
                 origin: origin.map(|v| v * s),
                 glyphs: glyphs
                     .iter()
@@ -1185,6 +1189,7 @@ fn patch_with(
                     size,
                     color,
                     skew,
+                    blur,
                     origin,
                     ..
                 } = b.cmds[from + k]
@@ -1197,11 +1202,13 @@ fn patch_with(
                         size: s,
                         color: c,
                         skew: sk,
+                        blur: bl,
                         origin: o,
                         glyphs,
                     } => {
-                        if (*f, *s, *c, *sk, *o) != (font, size, color, skew, origin) || glyphs[..] != *new {
-                            (*f, *s, *c, *sk, *o) = (font, size, color, skew, origin);
+                        let now = (font, size, color, skew, blur, origin);
+                        if (*f, *s, *c, *sk, *bl, *o) != now || glyphs[..] != *new {
+                            (*f, *s, *c, *sk, *bl, *o) = now;
                             glyphs.clear();
                             glyphs.extend_from_slice(new);
                             changed.push(at..at + 1);
@@ -1215,6 +1222,7 @@ fn patch_with(
                             size,
                             color,
                             skew,
+                            blur,
                             origin,
                             glyphs,
                         };
@@ -1261,7 +1269,7 @@ fn recolor_runs(styles: &Styles, runs: &[TextRun], cmds: Range<usize>, out: &mut
             }
             TextRun::Glyphs { node, drawn, .. } => {
                 let style = styles.get(node).filter(|s| drawn_in(s));
-                if style.is_some() != drawn || styles.get(node).is_some_and(decorated) {
+                if style.is_some() != drawn || styles.get(node).is_some_and(adorned) {
                     out.truncate(mark);
                     return false;
                 }
@@ -1325,9 +1333,15 @@ fn merge_changes(changed: &mut Vec<Range<usize>>, marks: &mut Vec<u64>, len: usi
     merged
 }
 
-/// Whether text in this style has decoration lines drawn through it (which only drawing it again makes).
+/// Whether text in this style has decoration lines drawn through it.
 fn decorated(style: &ComputedStyle) -> bool {
     !style.decorations.is_none()
+}
+
+/// Whether text in this style draws more than its glyphs: decoration lines or shadows (which only drawing it
+/// again makes).
+fn adorned(style: &ComputedStyle) -> bool {
+    decorated(style) || !style.text_shadow.is_empty()
 }
 
 /// Whether text in this style is drawn: visible, and not transparent.
@@ -1798,6 +1812,7 @@ impl<'a> Builder<'a> {
         // Glyph runs: consecutive glyphs of one font, size and style, each moved by its line's alignment.
         let mut line = 0;
         let mut shift = p.lines.first().map_or(0.0, |l| t.shift(l));
+        self.text_shadows(t);
         // The font and size the text's decoration lines are placed by: its first decorated run's, so one line
         // stays one line through bold or smaller words.
         let mut placed_by = None;
@@ -1839,7 +1854,7 @@ impl<'a> Builder<'a> {
                 } else {
                     0.0
                 };
-                self.push_glyphs(first.font, first.size, style.color, skew, [ox, oy], positions);
+                self.push_glyphs(first.font, first.size, style.color, [skew, 0.0], [ox, oy], positions);
             }
             if let Some((d, by)) = decorations.zip(placed_by) {
                 self.decoration(t, i..j, by, [None, None, d.line_through]);
@@ -1863,6 +1878,64 @@ impl<'a> Builder<'a> {
                 if let Some(shape) = span_fragment(t, line, span, style, &ctx, &edges) {
                     self.outline(style, &ctx, shape);
                 }
+            }
+        }
+    }
+
+    /// The shadows of text `t`, under all of it: each glyph run's shadows, the last first since the first is on
+    /// top, drawn even where the text's color is transparent.
+    fn text_shadows(&mut self, t: &TextLayout) {
+        let p = &t.paragraph;
+        let styles = self.styles;
+        let style_of = |s: u32| {
+            let run = t.content.run_styles.get(s as usize)?;
+            styles
+                .get(run.node)
+                .filter(|st| st.visibility == Visibility::Visible && !st.text_shadow.is_empty())
+        };
+        if !t
+            .content
+            .run_styles
+            .iter()
+            .enumerate()
+            .any(|(s, _)| style_of(s as u32).is_some())
+        {
+            return;
+        }
+        let mut line = 0;
+        let mut shift = p.lines.first().map_or(0.0, |l| t.shift(l));
+        for (i, j) in glyph_runs(p) {
+            let first = p.glyphs[i];
+            let Some(style) = style_of(first.style) else {
+                continue;
+            };
+            let skew = if t.content.run_styles[first.style as usize].synthetic_italic {
+                ITALIC_SKEW
+            } else {
+                0.0
+            };
+            let ctx = self.ctx(style);
+            let from = (line, shift);
+            for s in style.text_shadow.iter().rev() {
+                let color = s.color.resolve(style.color);
+                if color.is_transparent() {
+                    continue;
+                }
+                (line, shift) = from;
+                let positions = p.glyphs[i..j].iter().enumerate().map(|(k, g)| {
+                    while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
+                        line += 1;
+                        shift = t.shift(&p.lines[line]);
+                    }
+                    GlyphPos {
+                        glyph: g.glyph,
+                        x: g.x + shift,
+                        y: g.y,
+                    }
+                });
+                let origin = [t.rect.x + px(s.x, &ctx), t.rect.y + px(s.y, &ctx)];
+                let blur = px(s.blur, &ctx).max(0.0) / 2.0;
+                self.push_glyphs(first.font, first.size, color, [skew, blur], origin, positions);
             }
         }
     }
@@ -1960,7 +2033,7 @@ impl<'a> Builder<'a> {
                 .content
                 .run_styles
                 .iter()
-                .any(|r| styles.get(r.node).is_some_and(decorated))
+                .any(|r| styles.get(r.node).is_some_and(adorned))
             && old.iter().all(|r| match *r {
                 TextRun::Span(_) => true,
                 TextRun::Glyphs { drawn: was, style, .. } => {
@@ -2037,7 +2110,7 @@ impl<'a> Builder<'a> {
             || t.content
                 .run_styles
                 .iter()
-                .any(|r| self.styles.get(r.node).is_some_and(decorated));
+                .any(|r| self.styles.get(r.node).is_some_and(adorned));
         if decorated {
             return false;
         }
@@ -2086,7 +2159,7 @@ impl<'a> Builder<'a> {
         font: FontId,
         size: f32,
         color: Color,
-        skew: f32,
+        [skew, blur]: [f32; 2],
         origin: [f32; 2],
         positions: impl Iterator<Item = GlyphPos>,
     ) {
@@ -2109,6 +2182,7 @@ impl<'a> Builder<'a> {
             size,
             color,
             skew,
+            blur,
             origin,
             glyphs,
         });
@@ -2239,6 +2313,29 @@ mod tests {
     use super::*;
     use sprig_dom::{SourceId, parse};
     use sprig_layout::Viewport;
+
+    /// A blurred mask keeps its coverage, spread three sigmas further each way, and is unchanged unblurred.
+    #[test]
+    fn blurred_masks_keep_their_coverage() {
+        let mask = cpu::GlyphMask {
+            x: -1,
+            y: -3,
+            w: 3,
+            h: 2,
+            cov: vec![1.0, 0.5, 0.0, 0.25, 1.0, 1.0],
+        };
+        assert_eq!(cpu::blur_mask(mask.clone(), 0.0), mask);
+        let b = cpu::blur_mask(mask.clone(), 1.5);
+        assert_eq!((b.x, b.y, b.w, b.h), (-6, -8, 13, 12));
+        let (before, after) = (mask.cov.iter().sum::<f32>(), b.cov.iter().sum::<f32>());
+        assert!((before - after).abs() < 1e-4, "{before} then {after}");
+        assert!(b.cov.iter().all(|&c| (0.0..1.0).contains(&c)));
+        let at = |x: usize, y: usize| b.cov[y * b.w + x];
+        assert!(
+            at(6, 5) > at(3, 5) && at(3, 5) > at(0, 5),
+            "it falls off away from the glyph"
+        );
+    }
 
     #[test]
     fn path_gradients_spread_past_their_ends() {

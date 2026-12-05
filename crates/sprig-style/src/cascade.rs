@@ -923,6 +923,16 @@ impl<'a> Cascader<'a> {
                 );
             }
         }
+        // Nor shadows.
+        if in_svg && !style.text_shadow.is_empty() {
+            let declared = decls().rfind(|(_, d, _)| matches!(&d.decl, Decl::TextShadow(s) if !s.is_empty()));
+            if let Some((src, d, _)) = declared {
+                ctx.report(
+                    Diagnostic::warning("unsupported-value", src, d.span, "svg text doesn't draw text shadows")
+                        .with_help("draw the shadow as a copy of the text, or shadow html text instead"),
+                );
+            }
+        }
         if ctx.viewport_dependent {
             *viewport_dependent = true;
         }
