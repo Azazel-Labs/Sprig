@@ -654,6 +654,8 @@ struct PatchWork {
     /// Glyph runs recolored in place: the command, and its new color.
     recolors: Vec<(usize, Color)>,
     changed: Vec<Range<usize>>,
+    /// A bit per command, marking those that changed, to merge many changes in order without sorting them.
+    marks: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -899,6 +901,7 @@ fn patch_with(
         texts: redraw,
         recolors,
         changed,
+        marks,
     } = work;
     edits.clear();
     redraw.clear();
@@ -1075,16 +1078,52 @@ fn patch_with(
             changed.push(at..at + 1);
         }
     }
-    changed.sort_unstable_by_key(|r| r.start);
+    Some(merge_changes(changed, marks, list.cmds.len()))
+}
+
+/// Changes below this many are merged by sorting them; more, by marking a bit per command.
+const SORTED_CHANGES: usize = 256;
+
+/// Merges changed ranges of a list of `len` commands into ranges in order, joining those that touch, emptying
+/// `changed`. Many are marked in `marks` and read back in order, rather than sorted.
+fn merge_changes(changed: &mut Vec<Range<usize>>, marks: &mut Vec<u64>, len: usize) -> Vec<Range<usize>> {
     // The one list a patch hands out, sized once.
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(changed.len());
+    if changed.len() < SORTED_CHANGES {
+        changed.sort_unstable_by_key(|r| r.start);
+        for r in changed.drain(..) {
+            match merged.last_mut() {
+                Some(m) if m.end >= r.start => m.end = m.end.max(r.end),
+                _ => merged.push(r),
+            }
+        }
+        return merged;
+    }
+    marks.clear();
+    marks.resize(len.div_ceil(64), 0);
     for r in changed.drain(..) {
-        match merged.last_mut() {
-            Some(m) if m.end >= r.start => m.end = m.end.max(r.end),
-            _ => merged.push(r),
+        for i in r {
+            marks[i / 64] |= 1 << (i % 64);
         }
     }
-    Some(merged)
+    for (w, &word) in marks.iter().enumerate() {
+        let mut bits = word;
+        while bits != 0 {
+            let skip = bits.trailing_zeros() as usize;
+            let run = (bits >> skip).trailing_ones() as usize;
+            let (start, end) = (w * 64 + skip, w * 64 + skip + run);
+            match merged.last_mut() {
+                Some(m) if m.end == start => m.end = end,
+                _ => merged.push(start..end),
+            }
+            bits = if skip + run >= 64 {
+                0
+            } else {
+                bits & !((1 << (skip + run)) - 1)
+            };
+        }
+    }
+    merged
 }
 
 /// Whether an inline element draws a background or border behind its text.
@@ -1794,6 +1833,34 @@ mod tests {
     }
 
     const BASE: &str = "body { margin: 0 } ";
+
+    /// Many changes, marked, merge as few do, sorted.
+    #[test]
+    fn many_changes_merge_as_few_do() {
+        let len = 1000;
+        let mut changed: Vec<Range<usize>> = (0..len)
+            .filter(|i| i % 7 < 3 || (60..200).contains(i) || i % 64 == 63 || i % 64 == 0)
+            .map(|i| i..i + 1)
+            .rev()
+            .collect();
+        changed.push(999..1000);
+        assert!(changed.len() >= SORTED_CHANGES);
+        let mut want: Vec<Range<usize>> = Vec::new();
+        let mut sorted = changed.clone();
+        sorted.sort_unstable_by_key(|r| r.start);
+        for r in sorted {
+            match want.last_mut() {
+                Some(m) if m.end >= r.start => m.end = m.end.max(r.end),
+                _ => want.push(r),
+            }
+        }
+        let got = merge_changes(&mut changed, &mut Vec::new(), len);
+        assert_eq!(got, want);
+        assert!(changed.is_empty());
+        // Few are sorted, and merge the same.
+        let mut few = vec![5..6, 1..2, 2..3, 9..10, 6..7];
+        assert_eq!(merge_changes(&mut few, &mut Vec::new(), len), vec![1..3, 5..7, 9..10]);
+    }
 
     #[test]
     fn fills_boxes_over_a_white_canvas() {
