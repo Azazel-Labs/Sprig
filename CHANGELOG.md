@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.31 — One run held in place
+
+- A text's runs and run styles, and the text cache's copy of its runs, hold a single item in place instead of in
+  a list of their own (`sprig_text::Few`, also exported by `sprig_layout`; `InlineText::runs` and `run_styles`
+  are now `Few`, which reads as a slice). Most texts are one run in one style, so building a large page
+  allocates about a fifth less.
+
 ## 0.15.30 — Paths compared by identity
 
 - Comparing a repaint with the last one no longer reads a shared path point by point: one path held by both

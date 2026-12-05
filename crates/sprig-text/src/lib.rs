@@ -8,6 +8,9 @@
 //! again at any width it fits in, aligned any way, reuses it without shaping. Only text that changed, or that
 //! actually wraps, is shaped again. [`TextEngine::trim`] forgets paragraphs that are no longer laid out.
 
+mod few;
+pub use few::Few;
+
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 
@@ -243,7 +246,7 @@ const STACK_FONTS: usize = 8;
 #[derive(Default)]
 struct Shaped {
     text: String,
-    runs: Vec<TextRun>,
+    runs: Few<TextRun>,
     line_height: Option<u32>,
     /// Laid out unwrapped and start-aligned. `None` if it has right-to-left lines, whose glyphs move with the
     /// box's width even when start-aligned: those are always laid out afresh.

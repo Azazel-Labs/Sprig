@@ -30,6 +30,7 @@ use taffy::{AvailableSpace, CheapCloneStr};
 
 mod boxes;
 use boxes::Boxes;
+pub use sprig_text::Few;
 
 /// A rectangle in page pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -142,9 +143,9 @@ impl TextLayout {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InlineText {
     pub text: String,
-    pub runs: Vec<TextRun>,
+    pub runs: Few<TextRun>,
     /// Indexed by each run's and glyph's `style`.
-    pub run_styles: Vec<RunStyle>,
+    pub run_styles: Few<RunStyle>,
     pub spans: Vec<InlineSpan>,
 }
 
@@ -2262,9 +2263,8 @@ impl InlineBuilder {
         self.spans.clear();
     }
 
-    /// Ends the text (trailing spaces collapse away) and returns its runs.
-    /// Ends the text and writes its runs into `runs`.
-    fn finish_into(&mut self, runs: &mut Vec<TextRun>) {
+    /// Ends the text (trailing spaces collapse away) and writes its runs into `runs`.
+    fn finish_into(&mut self, runs: &mut Few<TextRun>) {
         while self.text.ends_with(' ') {
             self.text.pop();
         }
