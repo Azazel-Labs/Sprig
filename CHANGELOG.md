@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.2 — Labels laid out in one step
+
+- glyphux 0.5.8: a one-span ASCII label whose kerning pairs are known is laid out straight from the font's
+  advances, without the paragraph's runs, items and line breaking, so text that changes every frame (a table of
+  live numbers) costs less to lay out again.
+
 ## 0.15.1 — Styles side by side
 
 - Layout keeps the boxes' styles, caches and layouts in arrays of their own instead of in one record per box, so
