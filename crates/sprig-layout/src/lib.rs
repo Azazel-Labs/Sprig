@@ -535,9 +535,11 @@ struct Built {
     viewport_boxes: Vec<NodeId>,
     /// The buffers an update gathers leaves' new text in, kept for the next.
     inline: InlineBuilder,
-    /// How many leaves took new content without moving anything.
+    /// How many leaves took new content without moving anything, and how many of them by their envelope.
     #[cfg(test)]
     kept: usize,
+    #[cfg(test)]
+    enveloped: usize,
 }
 
 /// What [`Built::neutral`] works in: a leaf's new answers, and the grids whose columns it has looked at, with
@@ -856,6 +858,8 @@ impl Built {
             inline: InlineBuilder::default(),
             #[cfg(test)]
             kept: 0,
+            #[cfg(test)]
+            enveloped: 0,
         };
         let mut b = Builder {
             tree,
@@ -1017,12 +1021,34 @@ impl Built {
             boxes, leaves, replay, ..
         } = self;
         let node = leaves[l].node;
+        // Text within what its records answer, as they did for the text before, answers them alike: they're
+        // left as they are, rather than asked again one by one.
+        if let Some(e) = boxes.envelope(node) {
+            let limit = (e.width < f32::INFINITY).then_some(e.width);
+            let leaf = &mut leaves[l];
+            let within = leaf.place.is_none()
+                && leaf
+                    .fitting(engine, limit)
+                    .is_some_and(|p| p.height == e.height && e.column.is_none_or(|c| p.content_width <= c));
+            if within {
+                boxes.kept_answers(node);
+                #[cfg(test)]
+                {
+                    self.kept += 1;
+                    self.enveloped += 1;
+                }
+                return true;
+            }
+        }
         let Some(asked) = boxes.asked(node) else {
             return false;
         };
         let (kind, style) = (boxes.kind(node), boxes.style(node));
         replay.answers.clear();
         let mut column = None;
+        // What the records ask, for the envelope: the narrowest width given, and whether any asks for a width
+        // its column holds. A record that asks anything else answers with the text's own width.
+        let (mut width, mut intrinsic, mut enclosed) = (f32::INFINITY, false, true);
         for (input, old) in asked {
             let new = measure_box(leaves, engine, *input, kind, style);
             let mut fits = || {
@@ -1032,9 +1058,37 @@ impl Built {
             if new != *old && !(intrinsic_width(input) && fits()) {
                 return false;
             }
+            if intrinsic_width(input) {
+                intrinsic = true;
+            } else if let Some(w) = input.known_dimensions.width {
+                width = width.min(w);
+            } else {
+                enclosed = false;
+            }
             replay.answers.push(new);
         }
+        // The envelope holds where the text stays on one line in a plain box, so that every answer is its
+        // line's height, a width it was given, or (within its column) its own width.
+        let plain = match kind {
+            Kind::Text(_) => true,
+            Kind::TextBox(..) => plain_style(style).is_some(),
+            _ => false,
+        };
         boxes.answered(node, &mut replay.answers);
+        let column = match intrinsic {
+            true => column.unwrap_or_else(|| grid_column(boxes, node, &mut replay.grids)),
+            false => None,
+        };
+        let leaf = &mut leaves[l];
+        let envelope = (enclosed && plain && leaf.place.is_none() && (!intrinsic || column.is_some()))
+            .then(|| leaf.fitting(engine, (width < f32::INFINITY).then_some(width)))
+            .flatten()
+            .map(|p| boxes::Envelope {
+                height: p.height,
+                width,
+                column,
+            });
+        boxes.set_envelope(node, envelope);
         #[cfg(test)]
         {
             self.kept += 1;
@@ -2927,6 +2981,100 @@ mod tests {
                         assert!(texts.contains(&changed), "{what}: texts");
                     }
                 }
+            }
+            moved.clear();
+            assert_same_layout(
+                &last,
+                &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
+                &what,
+            );
+        }
+    }
+
+    /// A number that changes again within its envelope (on one line, as tall, and within its column) takes it
+    /// without its records being asked again; one outside it is measured again, and moves the boxes it must.
+    #[test]
+    fn numbers_within_their_envelope_keep_their_records() {
+        let mut cells = String::new();
+        for i in 0..8 {
+            cells += &format!(r#"<span class="n" id="n{i}">{i}.00</span>"#);
+        }
+        let html = format!(r#"<div class="grid">{cells}</div><div class="wrap"><span id="w">1.00</span></div>"#);
+        let css = ".grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px 8px; padding: 8px }
+            .n { text-align: right } .wrap { width: 60px }";
+        let vp = fixed(400.0, 300.0);
+        let (mut tree, atoms, styles) = styled(&html, css, vp);
+        let text = |tree: &Tree, id: &str| {
+            let a = atoms.get(id).unwrap();
+            let el = tree
+                .descendants(tree.root())
+                .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                .unwrap();
+            tree.children(el).next().unwrap()
+        };
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        let (mut texts, mut moved) = (Vec::new(), Vec::new());
+        // Each change, whether it moves nothing, and whether it's taken by the envelope.
+        let changes = [
+            // Measured again, then its records asked again: that leaves the envelope.
+            ("n1", "1.25", false, false),
+            ("n1", "1.50", true, false),
+            ("n1", "17.75", true, true),
+            ("n1", "3.5", true, true),
+            ("n2", "2.50", false, false),
+            ("n2", "2.75", true, false),
+            // n2 moved the grid, asking n1 again: its envelope went with that.
+            ("n1", "88.88", true, false),
+            ("n1", "99.99", true, true),
+            // Wider than its column: outside it, the columns move.
+            ("n1", "WWWWWWWWWWWWWWWWWWWW", false, false),
+            ("n1", "1.00", false, false),
+            ("n1", "1.10", true, false),
+            ("n1", "1.20", true, true),
+            // Two lines: outside it, the grid is taller.
+            ("n1", "a cell long enough to wrap onto more lines", false, false),
+            ("n1", "1.30", false, false),
+            ("n1", "1.40", true, false),
+            ("n1", "1.50", true, true),
+            // A box of a set width holding only text is the text's: not plain, so it has no envelope, and its
+            // records are asked again.
+            ("w", "2.00", false, false),
+            ("w", "3.00", true, false),
+            ("w", "4.5", true, false),
+            ("w", "a line too long for it", false, false),
+        ];
+        for (id, text_now, kept, enveloped) in changes {
+            let t = text(&tree, id);
+            let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                panic!("text")
+            };
+            *s = text_now.to_string();
+            let built = live.built.as_ref().unwrap();
+            let before = (built.kept, built.enveloped);
+            texts.clear();
+            let new = live.update(
+                &tree,
+                &atoms,
+                &styles,
+                &mut engine,
+                vp,
+                &[t],
+                &mut last,
+                &mut moved,
+                &mut texts,
+            );
+            let what = format!("{id} = {text_now:?}");
+            let built = live.built.as_ref().unwrap();
+            assert_eq!(built.kept - before.0, kept as usize, "{what}: kept");
+            assert_eq!(built.enveloped - before.1, enveloped as usize, "{what}: enveloped");
+            if kept {
+                assert!(new.is_none(), "{what}: in place");
+                assert!(moved.is_empty(), "{what}: moved");
+            }
+            if let Some(new) = new {
+                live.recycle(std::mem::replace(&mut last, new));
             }
             moved.clear();
             assert_same_layout(

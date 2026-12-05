@@ -31,6 +31,9 @@ struct Node {
     asked: u32,
     asked_len: u8,
     full: bool,
+    /// What new text in it may measure as and still give each of its records' answers as they hold (see
+    /// [`Envelope`]); dropped with any record it's asked again.
+    envelope: Option<Envelope>,
     /// Whether to keep its records: set on a leaf once its content changes, as content that changed once
     /// likely changes again. (Most never do, and needn't pay for them.)
     watched: bool,
@@ -79,6 +82,16 @@ const ASKED: u8 = 8;
 
 /// No record.
 const NONE: u32 = u32::MAX;
+
+/// What a text leaf's records answer, as long as its text stays on one line: the line's height, at widths of
+/// at least `width`, and widths within `column` where they're its column's (see [`crate::Built::neutral`]). Text
+/// laid out unwrapped that fits it answers what's laid out from those records as they did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Envelope {
+    pub height: f32,
+    pub width: f32,
+    pub column: Option<f32>,
+}
 
 /// One question a leaf was asked and its answer, and the next of the leaf's records (or of the free ones).
 struct Asked {
@@ -231,6 +244,7 @@ impl Boxes {
                 n.hoisted.clear();
                 (n.asked, n.asked_len) = (NONE, 0);
                 n.full = false;
+                n.envelope = None;
                 n.watched = false;
                 n.widths = Widths::None;
                 n.input = None;
@@ -247,6 +261,7 @@ impl Boxes {
                 asked: NONE,
                 asked_len: 0,
                 full: false,
+                envelope: None,
                 watched: false,
                 widths: Widths::None,
                 input: None,
@@ -354,11 +369,28 @@ impl Boxes {
         self.caches[index(n)].clear();
     }
 
+    /// What new text in leaf `n` may measure as and leave its records' answers as they are.
+    pub(crate) fn envelope(&self, n: NodeId) -> Option<Envelope> {
+        self.nodes[index(n)].envelope
+    }
+
+    /// Keeps `envelope` for leaf `n`, worked out from the answers it has just taken (see [`Boxes::answered`]).
+    pub(crate) fn set_envelope(&mut self, n: NodeId, envelope: Option<Envelope>) {
+        self.nodes[index(n)].envelope = envelope;
+    }
+
+    /// Lets leaf `n` keep its records' answers as they are, for new text within its [`Envelope`]: it measures
+    /// afresh when next asked.
+    pub(crate) fn kept_answers(&mut self, n: NodeId) {
+        self.caches[index(n)].clear();
+    }
+
     /// Lets go of leaf node `i`'s records.
     fn forget_asked(&mut self, i: usize) {
         let node = &mut self.nodes[i];
         let (first, mut last) = (node.asked, node.asked);
         (node.asked, node.asked_len, node.full) = (NONE, 0, false);
+        node.envelope = None;
         if first == NONE {
             return;
         }
@@ -376,7 +408,10 @@ impl Boxes {
 
     /// Records that leaf node `i` answered `input` with `output`, if it's watched.
     fn record(&mut self, i: usize, input: LayoutInput, output: &LayoutOutput) {
-        let node = &self.nodes[i];
+        let node = &mut self.nodes[i];
+        // Its records may answer otherwise from now on. (Its answers to them may be older than its text: see
+        // [`Boxes::kept_answers`].)
+        node.envelope = None;
         if node.full || !node.watched {
             return;
         }

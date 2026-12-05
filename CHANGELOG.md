@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.15 — Numbers within their envelope
+
+- A number that changes again within its envelope (still one line, as tall, and within its grid column) takes
+  it without the questions its box was asked being asked again one by one: what was laid out from its
+  answers holds. Any new question it's asked drops the envelope.
+- Patched glyph runs upload their room to grow into again: written side by side, runs make one copy, which
+  costs less than a copy each of only what they fill.
+
 ## 0.15.14 — Patched glyph runs upload what they fill
 
 - A glyph run patched in place uploads its instances only as far as they're filled, or were: the room it keeps
