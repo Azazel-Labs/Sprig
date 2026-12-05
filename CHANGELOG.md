@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.11 — Texts on pages of automatic height read out in place
+
+- A text that moves boxes on a page of automatic height reads out again only what it moved, as it already did on
+  a page of a set height, unless what moved may have been the page's bottom. The page grows to a new bottom lower
+  than the rest. A virtual list's rows that scroll into view no longer lay out the whole page.
+
 ## 0.15.10 — Styles counted plainly
 
 - Computed styles live in one store, held by id with plain counts, instead of each in an `Arc`: a restyle of

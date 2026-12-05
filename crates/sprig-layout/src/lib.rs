@@ -612,8 +612,8 @@ impl Layouter {
     /// Lays the kept tree out after an update that changed only texts, and reads out again in `last` only the
     /// boxes that moved or changed size and the texts that changed, with what's under them: every other box and
     /// text is where it was, and the tree has the shape it had, so each has the index it had. Returns false, with
-    /// `last` as it was, when that won't do: the page's height is automatic (its bottom is everything's), or a
-    /// text is styled by other nodes than it was (see [`same_nodes`]).
+    /// `last` as it was, when that won't do: a text is styled by other nodes than it was (see [`same_nodes`]), or
+    /// the page's height is automatic and what's read out again may have been its bottom.
     fn reread(
         &mut self,
         styles: &Styles,
@@ -622,7 +622,7 @@ impl Layouter {
         moved: &mut Vec<NodeId>,
         texts: &mut Vec<usize>,
     ) -> bool {
-        let Some(b) = self.built.as_mut().filter(|b| !b.restyled && !b.viewport.auto_height) else {
+        let Some(b) = self.built.as_mut().filter(|b| !b.restyled) else {
             return false;
         };
         b.boxes.track_changes(true);
@@ -662,6 +662,7 @@ impl Layouter {
                 None => ok = false,
             }
         }
+        let page = last.size.1;
         let mut walk = Walk {
             boxes: &b.boxes,
             leaves: &mut b.leaves,
@@ -671,11 +672,23 @@ impl Layouter {
             flow: &mut self.flow,
             positioned: &mut self.positioned,
             bottom: 0.0,
+            was: 0.0,
         };
         ok = ok && tops.iter().all(|&(n, o)| walk.reread(n, o, true, moved, texts));
+        // An automatic page height is the lowest bottom of all (see [`Built::compute`]). It stays what it was,
+        // or grows to a new bottom lower than the rest, when no bottom read out again was the lowest: none of
+        // them was lower than the document's own box, which kept its height as it isn't in `roots`, or they
+        // all rounded up to less than the page. A bottom margin that changed isn't known as it was.
+        if ok && b.viewport.auto_height {
+            let doc = b.boxes.layout(b.doc).size.height;
+            ok = !b.boxes.margin_moved() && (walk.was <= doc || walk.was.ceil() < page);
+        }
         if ok {
             for &(n, o) in &tops {
                 walk.reread(n, o, false, moved, texts);
+            }
+            if b.viewport.auto_height {
+                walk.out.size.1 = page.max(walk.bottom.ceil());
             }
         }
         self.rereads = roots;
@@ -1042,6 +1055,7 @@ impl Built {
             flow,
             positioned,
             bottom: 0.0,
+            was: 0.0,
         };
         let top = walk.collect(self.doc, (0.0, 0.0));
         let bottom = walk.bottom;
@@ -1372,6 +1386,8 @@ struct Walk<'a> {
     positioned: &'a mut Vec<Item>,
     /// The lowest margin edge seen, for automatic page heights.
     bottom: f32,
+    /// The lowest margin edge of what [`Walk::reread`] checked, as it was.
+    was: f32,
 }
 
 impl Walk<'_> {
@@ -1459,6 +1475,11 @@ impl Walk<'_> {
             l.size.width,
             l.size.height,
         );
+        // Margins are as they were (see [`Layouter::reread`]).
+        let margin = l.margin.bottom.max(0.0);
+        if !check {
+            self.bottom = self.bottom.max(rect.bottom() + margin);
+        }
         match boxes.kind(node) {
             Kind::Document => false,
             Kind::Text(i) => {
@@ -1466,6 +1487,9 @@ impl Walk<'_> {
                     return false;
                 };
                 let t = index as usize;
+                if check && let Some(old) = self.out.texts.get(t) {
+                    self.was = self.was.max(old.rect.bottom() + margin);
+                }
                 self.retext_at(t, i, check, texts, |w| w.text(i, rect, false, Some(t)))
             }
             Kind::Element(dom) | Kind::TextBox(dom, _) => {
@@ -1475,6 +1499,9 @@ impl Walk<'_> {
                 let border = [l.border.top, l.border.right, l.border.bottom, l.border.left];
                 let padding = [l.padding.top, l.padding.right, l.padding.bottom, l.padding.left];
                 let b = &mut self.out.boxes[index];
+                if check {
+                    self.was = self.was.max(b.rect.bottom() + margin);
+                }
                 if !check && (b.rect != rect || b.border != border || b.padding != padding) {
                     (b.rect, b.border, b.padding) = (rect, border, padding);
                     moved.push(dom);
@@ -1484,6 +1511,9 @@ impl Walk<'_> {
                     let Some(&Item::Text(t)) = self.out.items.get(at) else {
                         return false;
                     };
+                    if check && let Some(old) = self.out.texts.get(t) {
+                        self.was = self.was.max(old.rect.bottom());
+                    }
                     let content = rect.inset(border).inset(padding);
                     let place = self.leaves[leaf].place;
                     self.retext_at(t, leaf, check, texts, |w| match place {
@@ -2817,6 +2847,86 @@ mod tests {
                 &what,
             );
         }
+    }
+
+    /// On a page of automatic height, texts that move boxes read out again in place only what they moved, as on
+    /// a page of a set height, while none of it was the page's bottom: the page grows to a new bottom, and a
+    /// text that was the bottom lays the page out again.
+    #[test]
+    fn texts_that_move_boxes_keep_an_automatic_page() {
+        let html = r#"<div class="row"><span id="l">label</span><span id="v">1.00</span></div>
+            <div class="tiny"><span id="o">short</span></div><div class="far"></div><p id="end">end</p>"#;
+        let css = "body { margin: 8px } .row { display: flex; justify-content: space-between; height: 20px; width: 200px }
+            .tiny { height: 10px; width: 80px } .far { position: absolute; top: 400px; height: 10px; width: 10px }";
+        let vp = Viewport {
+            width: 400.0,
+            height: 300.0,
+            auto_height: true,
+        };
+        let (mut tree, atoms, styles) = styled(html, css, vp);
+        let text = |tree: &Tree, id: &str| {
+            let a = atoms.get(id).unwrap();
+            let el = tree
+                .descendants(tree.root())
+                .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                .unwrap();
+            tree.children(el).next().unwrap()
+        };
+        let words = |n: usize| vec!["word"; n].join(" ");
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        // The positioned box is the page's bottom.
+        let page = last.size.1;
+        assert!(page >= 410.0, "{page}");
+        let mut texts = Vec::new();
+        let mut moved = Vec::new();
+        // Each change, and whether it's read out in place.
+        let changes = [
+            ("v", "123.45".to_string(), true),
+            ("l", "a longer label".to_string(), true),
+            // Overflowing its box, above the box that's the page's bottom.
+            ("o", words(10), true),
+            // Past it: the page grows.
+            ("o", words(120), true),
+            // What was the bottom isn't any more: the page is laid out again.
+            ("o", "short".to_string(), false),
+            ("v", "9.99".to_string(), true),
+        ];
+        for (id, text_now, in_place) in changes {
+            let t = text(&tree, id);
+            let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                panic!("text")
+            };
+            s.clone_from(&text_now);
+            texts.clear();
+            moved.clear();
+            let new = live.update(
+                &tree,
+                &atoms,
+                &styles,
+                &mut engine,
+                vp,
+                &[t],
+                &mut last,
+                &mut moved,
+                &mut texts,
+            );
+            let what = format!("{id} = {text_now:?}");
+            assert_eq!(new.is_none(), in_place, "{what}: in place");
+            if let Some(new) = new {
+                live.recycle(std::mem::replace(&mut last, new));
+            }
+            assert_same_layout(
+                &last,
+                &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
+                &what,
+            );
+            if text_now == words(120) {
+                assert!(last.size.1 > page, "{what}: {:?}", last.size);
+            }
+        }
+        assert_eq!(last.size.1, page);
     }
 
     #[test]

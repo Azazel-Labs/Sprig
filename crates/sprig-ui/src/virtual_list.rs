@@ -409,6 +409,37 @@ mod tests {
         );
     }
 
+    /// On a page of automatic height, rows that scroll into view are bound and repainted in place, as on a page
+    /// of a set height, and every frame matches one made from scratch.
+    #[test]
+    fn rows_scroll_in_place_on_an_automatic_page() {
+        let vp = Viewport {
+            auto_height: true,
+            ..viewport()
+        };
+        let mut doc = Document::from_html("list.html", HTML);
+        doc.update(vp);
+        let scroller = doc.element_by_id("list").unwrap();
+        let mut list = VirtualList::new(&mut doc, scroller, 1_000).unwrap();
+        let h = list.row_height();
+        let texts = |doc: &mut Document, row: &Row, item: usize| {
+            doc.set_text(row.texts[0], &format!("Item {item}"));
+            doc.set_text(row.texts[1], &format!("{}", item * 7));
+        };
+        list.sync(&mut doc, texts);
+        doc.update(vp);
+        for k in 1..=12 {
+            // Values of every width, so rows' texts move inside them.
+            doc.scroll_to(scroller, (0.0, k as f32 * h * 1.5));
+            assert!(list.sync(&mut doc, texts));
+            let damage = doc.update(vp);
+            assert!(matches!(damage, Damage::Paint(_)), "{k}: {damage:?}");
+            let live = doc.current().unwrap().display_list.clone();
+            let fresh = doc.frame(vp).display_list;
+            assert_eq!(live, fresh, "{k}");
+        }
+    }
+
     #[test]
     fn needs_a_scroller_with_one_template() {
         let mut doc = Document::from_html(

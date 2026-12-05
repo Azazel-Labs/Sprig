@@ -108,6 +108,8 @@ pub(crate) struct Boxes {
     /// While `track` is set, the boxes [`Boxes::compute`] laid out somewhere else or at another size.
     track: bool,
     changed: Vec<NodeId>,
+    /// Whether one of those has another bottom margin.
+    margin_moved: bool,
     /// How many of those were laid out on their own, and kept their size.
     #[cfg(test)]
     pub(crate) alone: usize,
@@ -134,6 +136,7 @@ impl Default for Boxes {
             relayout: Vec::new(),
             track: false,
             changed: Vec::new(),
+            margin_moved: false,
             #[cfg(test)]
             alone: 0,
         }
@@ -457,7 +460,13 @@ impl Boxes {
         self.track = on;
         if on {
             self.changed.clear();
+            self.margin_moved = false;
         }
+    }
+
+    /// Whether a box laid out differently while changes were tracked has another bottom margin.
+    pub(crate) fn margin_moved(&self) -> bool {
+        self.margin_moved
     }
 
     /// The boxes laid out somewhere else or at another size while changes were tracked, in no order, maybe more
@@ -598,6 +607,7 @@ where
         let old = &mut self.boxes.layouts[index(n)];
         if self.boxes.track && *old != *layout {
             self.boxes.changed.push(n);
+            self.boxes.margin_moved |= old.margin.bottom != layout.margin.bottom;
         }
         *old = *layout;
     }
