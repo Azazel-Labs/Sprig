@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.52 — pooled layout scratch
+
+- Flex and block layout take their item and line vectors from per-thread pools and give them back, so laying a tree out again allocates nothing once the pools hold a vector for each level of nesting: steady frames of Resize and Spinners allocate nothing at all, and Long list's layout nothing.
+
 ## 0.15.51 — letter spacing
 
 - `letter-spacing` (`normal` or a length, negative too) spaces page and svg text, where it was planned: it goes after each character, so a ligature or a letter with its marks takes it once, and wrapping, alignment and decorations see the wider text. An `em` is of the font size where it's declared, and descendants inherit those pixels, as in CSS. Changing it lays the text out again. Glyphux 0.6.0 spaces the glyphs as it shapes them. `TextRun` has a new `letter_spacing` field.

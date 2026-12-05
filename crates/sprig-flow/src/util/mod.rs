@@ -1,5 +1,6 @@
 //! Helpful misc. utilities such as a function to debug print a tree
 mod math;
+pub(crate) mod pool;
 mod resolve;
 pub(crate) mod sys;
 

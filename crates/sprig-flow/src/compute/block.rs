@@ -12,6 +12,7 @@ use crate::tree::{
 use crate::tree::{Baselines, CollapsibleMarginSet, Layout, LayoutInput, LayoutOutput, RunMode, SizingMode};
 use crate::util::MaybeMath;
 use crate::util::debug::debug_log;
+use crate::util::pool::{Pool, Scratch};
 use crate::util::sys::Vec;
 use crate::util::sys::f32_max;
 use crate::util::{MaybeResolve, ResolveOrZero};
@@ -90,6 +91,11 @@ impl BlockContext<'_> {
 
 use super::common::alignment::{apply_alignment_fallback, child_first_baseline, compute_alignment_offset};
 use super::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
+
+thread_local! {
+    /// Containers' items, kept between layouts.
+    static BLOCK_ITEMS: Pool<BlockItem> = const { Pool::new() };
+}
 
 /// Per-child data that is accumulated and modified over the course of the layout algorithm
 struct BlockItem {
@@ -439,7 +445,8 @@ fn compute_inner(
     drop(style);
 
     // 1. Generate items
-    let mut items = generate_item_list(tree, node_id, container_content_box_size);
+    let mut items = Scratch::take(&BLOCK_ITEMS);
+    generate_item_list(tree, node_id, container_content_box_size, &mut items);
 
     // 2. Compute container width
     let container_outer_width = known_dimensions.width.unwrap_or_else(|| {
@@ -702,8 +709,10 @@ fn generate_item_list(
     tree: &impl LayoutBlockContainer,
     node: NodeId,
     node_inner_size: Size<Option<f32>>,
-) -> Vec<BlockItem> {
-    tree.child_ids(node)
+    items: &mut Vec<BlockItem>,
+) {
+    let generated = tree
+        .child_ids(node)
         .map(|child_node_id| (child_node_id, tree.get_block_child_style(child_node_id)))
         .filter(|(_, style)| style.box_generation_mode() != BoxGenerationMode::None)
         .enumerate()
@@ -793,8 +802,8 @@ fn generate_item_list(
                 final_layout: None,
                 oof_candidates: OofCandidates::new(),
             }
-        })
-        .collect()
+        });
+    items.extend(generated);
 }
 
 /// Resolve the `stretch` sizing keyword for an item's height style. In the block axis the
