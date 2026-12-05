@@ -936,15 +936,55 @@ fn measure_box(
     kind: Kind,
     style: &taffy::Style,
 ) -> taffy::LayoutOutput {
+    if let Kind::Text(leaf) = kind {
+        debug_assert!(*style == taffy::Style::DEFAULT, "a text leaf's style is the default");
+        return text_leaf_layout(inputs, |known, avail| leaves[leaf].measure(engine, known, avail));
+    }
     taffy::compute_leaf_layout(
         inputs,
         style,
         |_, _| 0.0,
         |known, avail| match kind {
-            Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail),
+            Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail),
             _ => taffy::Size::ZERO,
         },
     )
+}
+
+/// [`taffy::compute_leaf_layout`] for a box with the default style, as a text leaf's is: no padding, border or
+/// size of its own, so it's as big as it's known to be, or else as it measures, and (displayed as flex) never
+/// collapsed through.
+fn text_leaf_layout(
+    inputs: taffy::LayoutInput,
+    measure: impl FnOnce(taffy::Size<Option<f32>>, taffy::Size<AvailableSpace>) -> taffy::Size<f32>,
+) -> taffy::LayoutOutput {
+    let known = inputs.known_dimensions;
+    let compute = inputs.run_mode == taffy::RunMode::ComputeSize;
+    let (width, height) = match (known.width, known.height) {
+        (Some(w), Some(h)) if compute => (w, h),
+        _ => {
+            let avail = taffy::Size {
+                width: known
+                    .width
+                    .map_or(inputs.available_space.width, AvailableSpace::Definite),
+                height: known
+                    .height
+                    .map_or(inputs.available_space.height, AvailableSpace::Definite),
+            };
+            let m = measure(if compute { known } else { taffy::Size::NONE }, avail);
+            (
+                known.width.unwrap_or(m.width + 0.0),
+                known.height.unwrap_or(m.height + 0.0).max(0.0),
+            )
+        }
+    };
+    taffy::LayoutOutput {
+        size: taffy::Size {
+            width: width.max(0.0),
+            height: height.max(0.0),
+        },
+        ..taffy::LayoutOutput::DEFAULT
+    }
 }
 
 /// Whether a box is asked for its min- or max-content width: a grid item's contribution to its column.
@@ -2575,6 +2615,55 @@ mod tests {
             leaf.min_content = None;
             let min = engine.min_content_width(&text, &runs, Some(leaf.line_height));
             assert_eq!(leaf.min_content(&mut engine), min, "{text:?} min-content");
+        }
+    }
+
+    /// A text leaf's layout, worked out directly, is taffy's for its style, whatever it's asked.
+    #[test]
+    fn text_leaves_lay_out_as_taffy_has_them() {
+        use taffy::{AvailableSpace as A, RunMode, Size};
+        let spaces = [
+            A::Definite(0.0),
+            A::Definite(57.5),
+            A::Definite(-3.0),
+            A::MinContent,
+            A::MaxContent,
+        ];
+        let knowns = [None, Some(0.0), Some(40.0), Some(-2.0)];
+        let measure = |known: Size<Option<f32>>, avail: Size<A>| {
+            let fit = |a: A| match a {
+                A::Definite(w) => w.min(80.0),
+                A::MinContent => 30.0,
+                A::MaxContent => 80.0,
+            };
+            Size {
+                width: known.width.unwrap_or_else(|| fit(avail.width)),
+                height: known
+                    .height
+                    .unwrap_or(if fit(avail.width) < 40.0 { 38.0 } else { 19.0 }),
+            }
+        };
+        let style: taffy::Style = taffy::Style::DEFAULT;
+        for run_mode in [RunMode::ComputeSize, RunMode::PerformLayout] {
+            for sizing_mode in [taffy::SizingMode::InherentSize, taffy::SizingMode::ContentSize] {
+                for (w, h) in knowns.iter().flat_map(|&w| knowns.iter().map(move |&h| (w, h))) {
+                    for (aw, ah) in spaces.iter().flat_map(|&w| spaces.iter().map(move |&h| (w, h))) {
+                        let input = taffy::LayoutInput {
+                            run_mode,
+                            sizing_mode,
+                            known_dimensions: Size { width: w, height: h },
+                            available_space: Size { width: aw, height: ah },
+                            parent_size: Size {
+                                width: Some(100.0),
+                                height: None,
+                            },
+                            ..taffy::LayoutInput::HIDDEN
+                        };
+                        let want = taffy::compute_leaf_layout(input, &style, |_, _| 0.0, measure);
+                        assert_eq!(text_leaf_layout(input, measure), want, "{input:?}");
+                    }
+                }
+            }
         }
     }
 }
