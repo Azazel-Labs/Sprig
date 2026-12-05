@@ -141,10 +141,16 @@ struct Scratch {
     customs: FastSet<CustomProperties>,
     custom: Vec<(Arc<str>, Arc<str>)>,
     document: Option<Arc<ComputedStyle>>,
-    /// Styles made in this run, to share with the elements that would make the same one.
+    /// Styles made in this run, to share with the elements that would make the same one, in sets of
+    /// [`SHARED_WAYS`] by hash.
     shared: Vec<Shared>,
+    /// Counts lookups in `shared`, to tell which style in a set was used longest ago.
+    shared_clock: u64,
     /// Makes every style anew, for the tests to compare sharing with.
     no_share: bool,
+    /// How many styles were made, not shared, for the tests.
+    #[cfg(test)]
+    made: usize,
 }
 
 /// A style an element made from its parent's and the rules it matched: another element with the same parent
@@ -158,10 +164,16 @@ struct Shared {
     matched: Vec<(u32, u32)>,
     style: Option<Arc<ComputedStyle>>,
     viewport_dependent: bool,
+    /// When it was last made or shared (see `Scratch::shared_clock`).
+    used: u64,
 }
 
 /// How many styles a run keeps to share, by the hash of what made them.
 const SHARED_SLOTS: usize = 64;
+
+/// How many of them a hash may be in: the styles elements alternate between (a card's label, then its button)
+/// can share a hash's set without pushing each other out.
+const SHARED_WAYS: usize = 4;
 
 /// What [`Cascader::style_of`] made: a new style, or one an element made before to share.
 // A new style moves into its element's `Arc` once; boxing it would allocate.
@@ -600,20 +612,30 @@ impl<'a> Cascader<'a> {
             if s.shared.is_empty() {
                 s.shared.resize(SHARED_SLOTS, Shared::default());
             }
-            let slot = (hash as usize) % SHARED_SLOTS;
-            let e = &mut s.shared[slot];
-            if let Some(style) = &e.style
-                && e.hash == hash
-                && e.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, parent))
-                && e.root == root
-                && e.matched == s.matched
-            {
+            s.shared_clock += 1;
+            let set = (hash as usize) % (SHARED_SLOTS / SHARED_WAYS) * SHARED_WAYS;
+            let ways = &mut s.shared[set..set + SHARED_WAYS];
+            let found = ways.iter_mut().find(|e| {
+                e.style.is_some()
+                    && e.hash == hash
+                    && e.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, parent))
+                    && e.root == root
+                    && e.matched == s.matched
+            });
+            if let Some(e) = found {
+                e.used = s.shared_clock;
                 if e.viewport_dependent {
                     styles.viewport_dependent = true;
                 }
-                return Styled::Shared(style.clone());
+                return Styled::Shared(e.style.clone().expect("a style to share"));
             }
-            // This element's style takes the slot, once it's made.
+            // This element's style takes the set's emptiest or least recently used slot, once it's made.
+            let way = (0..SHARED_WAYS)
+                .min_by_key(|&w| ways[w].style.as_ref().map_or(0, |_| ways[w].used))
+                .expect("a set has slots");
+            let slot = set + way;
+            let e = &mut s.shared[slot];
+            e.used = s.shared_clock;
             e.hash = hash;
             e.parent = Some(parent.clone());
             e.root = root;
@@ -685,6 +707,10 @@ impl<'a> Cascader<'a> {
         }
         if let Some(slot) = slot {
             self.scratch.shared[slot].viewport_dependent = ctx.viewport_dependent;
+        }
+        #[cfg(test)]
+        {
+            self.scratch.made += 1;
         }
         Styled::Fresh(style, slot)
     }
@@ -1244,5 +1270,43 @@ mod tests {
         let b = d.by_id("b");
         assert_eq!(b.width, Size::FitContent);
         assert!(matches!(b.background_color, ColorValue::Color(_)));
+    }
+
+    /// Siblings' subtrees share their styles, even when the styles they alternate between (a card's label, then
+    /// its button) hash alike: a restyle makes each once.
+    #[test]
+    fn alternating_styles_are_shared() {
+        let mut html = String::from(r#"<div id="a">"#);
+        for i in 0..50 {
+            html.push_str(&format!(
+                r#"<div class="card"><p class="label">L{i}</p><p class="value">{i}</p><button>Open</button></div>"#
+            ));
+        }
+        html.push_str("</div>");
+        let css = ":root { --panel: white; --line: gray } .dark { --panel: black; --line: #333 }
+            .card { background: var(--panel); border: 1px solid var(--line); padding: 8px }
+            .label { margin: 0; font-size: 11px } .value { margin: 2px 0 6px; font-size: 18px }
+            button { padding: 2px 8px; border: 1px solid var(--line); background: var(--panel) }";
+        let mut d = doc(&html, css);
+        let a = d.node("a");
+        let dark = d.atoms.intern("dark");
+        d.tree.element_mut(a).unwrap().classes.push(dark);
+        d.styles.scratch.made = 0;
+        let changes = restyle(
+            CascadeInput {
+                tree: &d.tree,
+                atoms: &mut d.atoms,
+                sheets: &d.sheets,
+                index: &d.index,
+                source: SourceId(0),
+                viewport: (800.0, 600.0),
+            },
+            &mut d.styles,
+            &[RestyleRoot { node: a, deep: false }],
+            &mut d.diags,
+        );
+        assert_eq!(changes.len(), 201);
+        // The grid, then a card, its label, value and button.
+        assert_eq!(d.styles.scratch.made, 5);
     }
 }
