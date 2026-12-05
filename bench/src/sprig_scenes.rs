@@ -4,12 +4,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use sprig_ui::{Damage, Document, NodeId, Viewport};
+use sprig_ui::{Damage, Document, NodeId, Viewport, VirtualList};
 use sprig_wgpu::{Renderer, wgpu};
 
 use crate::scenes::{
-    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, LIST_HEIGHT, NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT, Scene, WIDTH,
-    buttons_html, dashboard_html, live_number, numbers_html, rows_html, scroll_offset, spinner_time, spinners_html,
+    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, LIST_HEIGHT, LONG_ROWS, NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT,
+    Scene, WIDTH, buttons_html, dashboard_html, live_number, long_list_html, numbers_html, row_label_into, rows_html,
+    scroll_offset, spinner_time, spinners_html, value_into,
 };
 use crate::{Frames, Stats, measure_with};
 
@@ -219,6 +220,32 @@ impl Sprig {
                     frames,
                     |i| {
                         doc.scroll_to(list, (0.0, scroll_offset(i)));
+                        let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
+                        upload(gpu, &mut doc, damage)
+                    },
+                    &mut submit,
+                )
+            }
+            Scene::LongList => {
+                let mut doc = Document::from_html("long-list.html", &long_list_html());
+                doc.update(viewport(WIDTH, LIST_HEIGHT));
+                let scroller = elements(&doc, "div")[0];
+                let mut list = VirtualList::new(&mut doc, scroller, LONG_ROWS).expect("the list has a template");
+                let mut text = String::new();
+                let mut bind = move |doc: &mut Document, row: &sprig_ui::Row, k: usize| {
+                    row_label_into(k, &mut text);
+                    doc.set_text(row.texts[0], &text);
+                    value_into(k, &mut text);
+                    doc.set_text(row.texts[1], &text);
+                };
+                list.sync(&mut doc, &mut bind);
+                let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
+                upload(gpu, &mut doc, damage);
+                measure_with(
+                    frames,
+                    |i| {
+                        doc.scroll_to(scroller, (0.0, scroll_offset(i)));
+                        list.sync(&mut doc, &mut bind);
                         let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
                         upload(gpu, &mut doc, damage)
                     },

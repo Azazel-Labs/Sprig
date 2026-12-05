@@ -6,7 +6,7 @@ use sprig_dom::{Atoms, Diagnostic, SourceId, Span};
 
 use crate::props::{self, Decl, DeclError};
 use crate::selector::{self, Selector};
-use crate::token::{Tok, Token, tokenize};
+use crate::token::{Tok, Token, lowercase, reuse_tokens, spare_tokens, tokenize, tokenize_into};
 
 /// Where a sheet comes from; author sheets win over the user-agent sheet whatever the specificity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -57,7 +57,7 @@ pub fn parse_sheet(
             Tok::AtKeyword(name) => {
                 let span = toks[i].span;
                 let end = skip_statement(&toks, i);
-                let lower = name.to_ascii_lowercase();
+                let lower = lowercase(name);
                 let (code, help) = match lower.as_str() {
                     "media" | "container" => (
                         "planned-at-rule",
@@ -152,8 +152,32 @@ pub fn parse_sheet(
 
 /// Parses a `style` attribute's declarations; `base` is the offset of the value in the page.
 pub fn parse_inline(text: &str, source: SourceId, base: u32, diags: &mut Vec<Diagnostic>) -> Vec<Declaration> {
-    let toks = tokenize(text);
-    parse_block(text, &toks, source, base, diags)
+    let mut out = Vec::new();
+    parse_inline_into(text, source, base, diags, &mut InlineScratch::default(), &mut out);
+    out
+}
+
+/// The lists [`parse_inline_into`] keeps between calls, so that parsing allocates only what the declarations
+/// keep once they've grown.
+#[derive(Clone, Debug, Default)]
+pub struct InlineScratch {
+    toks: Vec<Token<'static>>,
+    decls: Vec<Decl>,
+}
+
+/// [`parse_inline`], appending to `out`.
+pub fn parse_inline_into(
+    text: &str,
+    source: SourceId,
+    base: u32,
+    diags: &mut Vec<Diagnostic>,
+    scratch: &mut InlineScratch,
+    out: &mut Vec<Declaration>,
+) {
+    let mut toks = reuse_tokens(&mut scratch.toks);
+    tokenize_into(text, &mut toks);
+    parse_block_into(text, &toks, source, base, diags, &mut scratch.decls, out);
+    scratch.toks = spare_tokens(toks);
 }
 
 fn matching_brace(toks: &[Token<'_>], open: usize) -> usize {
@@ -193,6 +217,20 @@ fn parse_block(
     diags: &mut Vec<Diagnostic>,
 ) -> Vec<Declaration> {
     let mut out = Vec::new();
+    parse_block_into(text, toks, source, base, diags, &mut Vec::new(), &mut out);
+    out
+}
+
+/// [`parse_block`], appending to `out`, with `decls` for each declaration's.
+fn parse_block_into(
+    text: &str,
+    toks: &[Token<'_>],
+    source: SourceId,
+    base: u32,
+    diags: &mut Vec<Diagnostic>,
+    decls: &mut Vec<Decl>,
+    out: &mut Vec<Declaration>,
+) {
     let mut i = 0;
     while i < toks.len() {
         // One declaration: up to the next top-level `;`.
@@ -207,10 +245,9 @@ fn parse_block(
             }
             end += 1;
         }
-        declaration(text, &toks[i..end], source, base, diags, &mut out);
+        declaration(text, &toks[i..end], source, base, diags, decls, out);
         i = end + 1;
     }
-    out
 }
 
 fn declaration(
@@ -219,8 +256,10 @@ fn declaration(
     source: SourceId,
     base: u32,
     diags: &mut Vec<Diagnostic>,
+    decls: &mut Vec<Decl>,
     out: &mut Vec<Declaration>,
 ) {
+    decls.clear();
     let toks = {
         let mut t = toks;
         while t.first().is_some_and(|t| t.tok == Tok::Whitespace) {
@@ -304,7 +343,7 @@ fn declaration(
         });
         return;
     }
-    let name = raw_name.to_ascii_lowercase();
+    let name = lowercase(raw_name);
     if value.is_empty() {
         diags.push(Diagnostic::error(
             "empty-value",
@@ -319,16 +358,16 @@ fn declaration(
         .any(|t| matches!(t.tok, Tok::Function(f) if f.eq_ignore_ascii_case("var")));
     let result = if uses_var {
         props::lookup(&name).map(|spec| {
-            vec![Decl::Pending {
+            decls.push(Decl::Pending {
                 name: spec.name,
                 value: Arc::from(raw_value),
-            }]
+            })
         })
     } else {
-        props::parse(&name, value)
+        props::parse_onto(&name, value, decls)
     };
     match result {
-        Ok(decls) => out.extend(decls.into_iter().map(|decl| Declaration {
+        Ok(()) => out.extend(decls.drain(..).map(|decl| Declaration {
             decl,
             span: at(decl_span),
         })),

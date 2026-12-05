@@ -6,7 +6,7 @@ use std::sync::Arc;
 use sprig_dom::Status;
 
 use crate::computed::*;
-use crate::token::{Tok, Token};
+use crate::token::{Tok, Token, lowercase};
 use crate::values::*;
 
 /// A property Sprig knows.
@@ -474,22 +474,33 @@ pub fn parse_presentation(name: &str, toks: &[Token<'_>]) -> Result<Vec<Decl>, D
 }
 
 pub fn parse(name: &str, toks: &[Token<'_>]) -> Result<Vec<Decl>, DeclError> {
+    let mut out = Vec::new();
+    parse_onto(name, toks, &mut out)?;
+    Ok(out)
+}
+
+/// [`parse`], appending to `out`, which an error leaves as it was.
+pub fn parse_onto(name: &str, toks: &[Token<'_>], out: &mut Vec<Decl>) -> Result<(), DeclError> {
     let spec = lookup(name)?;
     let invalid = || DeclError::Invalid { syntax: spec.syntax };
     let mut i = Input::new(toks);
-    let mut out = Vec::new();
-    parse_into(name, &mut i, &mut out).map_err(|e| e.unwrap_or_else(invalid))?;
-    if !i.at_end() {
-        return Err(invalid());
+    let len = out.len();
+    let parsed = match parse_into(name, &mut i, out) {
+        Ok(()) if i.at_end() => Ok(()),
+        Ok(()) => Err(invalid()),
+        Err(e) => Err(e.unwrap_or_else(invalid)),
+    };
+    if parsed.is_err() {
+        out.truncate(len);
     }
-    Ok(out)
+    parsed
 }
 
 /// `Err(None)` for "invalid value"; `Err(Some(..))` for a more specific reason.
 fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<(), Option<DeclError>> {
     macro_rules! kw {
         ($($s:literal => $v:expr),+ $(,)?) => {{
-            match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+            match i.ident().map(lowercase).as_deref() {
                 $(Some($s) => $v,)+
                 _ => return Err(None),
             }
@@ -498,7 +509,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
     let push = |out: &mut Vec<Decl>, d: Decl| out.push(d);
     match name {
         "display" => {
-            let d = match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+            let d = match i.ident().map(lowercase).as_deref() {
                 Some("none") => Display::None,
                 Some("block") => Display::Block,
                 Some("flex") => Display::Flex,
@@ -692,7 +703,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
         "grid-row-start" => push(out, Decl::GridRowStart(grid_line(i).ok_or(None)?)),
         "grid-row-end" => push(out, Decl::GridRowEnd(grid_line(i).ok_or(None)?)),
         "grid-auto-flow" => {
-            let col = match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+            let col = match i.ident().map(lowercase).as_deref() {
                 Some("row") => false,
                 Some("column") => true,
                 Some("dense") => false,
@@ -722,7 +733,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             if name != "background-color"
                 && let Some(Tok::Function(f)) = i.peek()
             {
-                let lower = f.to_ascii_lowercase();
+                let lower = lowercase(f);
                 if lower.ends_with("gradient") {
                     if lower.starts_with("repeating-") || lower.starts_with("conic") {
                         return Err(Some(DeclError::UnsupportedValue {
@@ -736,7 +747,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                         // One image layer, then an optional color: `<gradient>, <color>` or `<gradient> <color>`.
                         let comma = i.eat(Tok::Comma);
                         if let Some(Tok::Function(f)) = i.peek()
-                            && f.to_ascii_lowercase().ends_with("gradient")
+                            && lowercase(f).ends_with("gradient")
                         {
                             return Err(Some(DeclError::UnsupportedValue {
                                 reason: "Sprig paints one background image layer (plus a color)",
@@ -845,7 +856,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             push(out, Decl::Opacity(v.clamp(0.0, 1.0)));
         }
         "color" => push(out, Decl::Color(i.color().ok_or(None)?)),
-        "transform" => push(out, Decl::Transform(transform_list(i).ok_or(None)?.into())),
+        "transform" => push(out, Decl::Transform(transform_list(i).ok_or(None)?)),
         "transform-origin" => {
             let axis = |i: &mut Input<'_, '_>| -> Option<(Length, Option<bool>)> {
                 // The keyword's axis: `Some(true)` for x only, `Some(false)` for y only.
@@ -853,7 +864,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 if let Some(l) = i.length() {
                     return Some((l, None));
                 }
-                match i.ident()?.to_ascii_lowercase().as_str() {
+                match lowercase(i.ident()?).as_str() {
                     "left" => kw(0.0, Some(true)),
                     "right" => kw(100.0, Some(true)),
                     "top" => kw(0.0, Some(false)),
@@ -1117,7 +1128,7 @@ fn mask(i: &mut Input<'_, '_>) -> Result<MaskValue, Option<DeclError>> {
     let Some(Tok::Function(f)) = i.next() else {
         return Err(None);
     };
-    let lower = f.to_ascii_lowercase();
+    let lower = lowercase(f);
     let mut a = i.args().ok_or(None)?;
     if lower == "url" {
         let id = match a.next().ok_or(None)? {
@@ -1159,7 +1170,7 @@ fn clip_path(i: &mut Input<'_, '_>) -> Option<ClipPathValue> {
         return None;
     };
     let mut a = i.args()?;
-    let shape = match f.to_ascii_lowercase().as_str() {
+    let shape = match lowercase(f).as_str() {
         "url" => {
             let id = match a.next()? {
                 Tok::Hash(id) => id,
@@ -1263,7 +1274,7 @@ fn at_position(i: &mut Input<'_, '_>) -> Option<(Length, Length)> {
             continue;
         }
         let Some(Tok::Ident(k)) = i.peek() else { break };
-        let v = match k.to_ascii_lowercase().as_str() {
+        let v = match lowercase(k).as_str() {
             "left" => (Some(0.0), None),
             "right" => (Some(100.0), None),
             "top" => (None, Some(0.0)),
@@ -1357,7 +1368,7 @@ fn non_negative(i: &mut Input<'_, '_>) -> Option<Length> {
 }
 
 fn overflow(i: &mut Input<'_, '_>) -> Result<Overflow, Option<DeclError>> {
-    match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+    match i.ident().map(lowercase).as_deref() {
         Some("visible") => Ok(Overflow::Visible),
         Some("hidden" | "clip") => Ok(Overflow::Hidden),
         Some("scroll" | "auto") => Ok(Overflow::Scroll),
@@ -1366,7 +1377,7 @@ fn overflow(i: &mut Input<'_, '_>) -> Result<Overflow, Option<DeclError>> {
 }
 
 fn flex_direction(i: &mut Input<'_, '_>) -> Result<FlexDirection, Option<DeclError>> {
-    match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+    match i.ident().map(lowercase).as_deref() {
         Some("row") => Ok(FlexDirection::Row),
         Some("row-reverse") => Ok(FlexDirection::RowReverse),
         Some("column") => Ok(FlexDirection::Column),
@@ -1376,7 +1387,7 @@ fn flex_direction(i: &mut Input<'_, '_>) -> Result<FlexDirection, Option<DeclErr
 }
 
 fn flex_wrap(i: &mut Input<'_, '_>) -> Result<FlexWrap, Option<DeclError>> {
-    match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+    match i.ident().map(lowercase).as_deref() {
         Some("nowrap") => Ok(FlexWrap::NoWrap),
         Some("wrap") => Ok(FlexWrap::Wrap),
         Some("wrap-reverse") => Ok(FlexWrap::WrapReverse),
@@ -1385,7 +1396,7 @@ fn flex_wrap(i: &mut Input<'_, '_>) -> Result<FlexWrap, Option<DeclError>> {
 }
 
 fn content_align(i: &mut Input<'_, '_>) -> Result<Option<ContentAlign>, Option<DeclError>> {
-    Ok(Some(match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+    Ok(Some(match i.ident().map(lowercase).as_deref() {
         Some("normal") => return Ok(None),
         Some("start" | "left") => ContentAlign::Start,
         Some("end" | "right") => ContentAlign::End,
@@ -1401,7 +1412,7 @@ fn content_align(i: &mut Input<'_, '_>) -> Result<Option<ContentAlign>, Option<D
 }
 
 fn item_align(i: &mut Input<'_, '_>) -> Result<Option<ItemAlign>, Option<DeclError>> {
-    Ok(Some(match i.ident().map(|s| s.to_ascii_lowercase()).as_deref() {
+    Ok(Some(match i.ident().map(lowercase).as_deref() {
         Some("normal") => return Ok(None),
         Some("start" | "self-start" | "left") => ItemAlign::Start,
         Some("end" | "self-end" | "right") => ItemAlign::End,
@@ -1417,7 +1428,7 @@ fn item_align(i: &mut Input<'_, '_>) -> Result<Option<ItemAlign>, Option<DeclErr
 /// A border style keyword if one is next; dotted, double and the 3D styles are refused with a reason.
 fn border_style_opt(i: &mut Input<'_, '_>) -> Result<Option<BorderStyle>, Option<DeclError>> {
     let Some(Tok::Ident(s)) = i.peek() else { return Ok(None) };
-    let v = match s.to_ascii_lowercase().as_str() {
+    let v = match lowercase(s).as_str() {
         "none" | "hidden" => BorderStyle::None,
         "solid" => BorderStyle::Solid,
         "dashed" => BorderStyle::Dashed,

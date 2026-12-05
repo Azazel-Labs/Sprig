@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 pub use crate::calc::Calc;
 use crate::calc::{self, Value};
-use crate::token::{Tok, Token};
+use crate::token::{Tok, Token, lowercase};
 
 /// A length as written. Computed styles keep lengths in this form: relative units resolve against the element's own
 /// font size and line height, the root's, or the viewport at layout and paint, through [`LengthCtx`].
@@ -221,18 +221,25 @@ pub enum TransformFn {
 }
 
 /// A `transform` value: `none`, or functions applied left to right as written (the first is outermost).
-pub fn transform_list<'t, 'a>(i: &mut Input<'t, 'a>) -> Option<Vec<TransformFn>> {
+pub fn transform_list<'t, 'a>(i: &mut Input<'t, 'a>) -> Option<Arc<[TransformFn]>> {
     if i.eat_ident("none") {
-        return Some(Vec::new());
+        return Some(Arc::new([]));
     }
-    let mut out = Vec::new();
+    // Most lists are a few functions long: they're gathered here, and only a longer one spills into `more`.
+    let mut few = [TransformFn::Scale(1.0, 1.0); 8];
+    let mut n = 0;
+    let mut more = Vec::new();
     while let Some(Tok::Function(name)) = i.peek() {
         i.next();
         let mut a = i.args()?;
-        let mut args = Vec::new();
+        // No function takes more than six arguments.
+        let mut all = [const { Input::new(&[]) }; 6];
+        let mut count = 0;
         while !a.at_end() {
-            args.push(a.until_comma());
+            *all.get_mut(count)? = a.until_comma();
+            count += 1;
         }
+        let args = &all[..count];
         // Each argument is one whole value.
         fn whole<'t, 'a, T>(mut i: Input<'t, 'a>, f: impl FnOnce(&mut Input<'t, 'a>) -> Option<T>) -> Option<T> {
             let v = f(&mut i)?;
@@ -250,7 +257,7 @@ pub fn transform_list<'t, 'a>(i: &mut Input<'t, 'a>) -> Option<Vec<TransformFn>>
                 _ => i.number(),
             })
         };
-        let f = match (name.to_ascii_lowercase().as_str(), args.as_slice()) {
+        let f = match (lowercase(name).as_str(), args) {
             ("translate", [x]) => TransformFn::Translate(len(x)?, Length::ZERO),
             ("translate", [x, y]) => TransformFn::Translate(len(x)?, len(y)?),
             ("translatex", [x]) => TransformFn::Translate(len(x)?, Length::ZERO),
@@ -269,9 +276,17 @@ pub fn transform_list<'t, 'a>(i: &mut Input<'t, 'a>) -> Option<Vec<TransformFn>>
             }
             _ => return None,
         };
-        out.push(f);
+        match few.get_mut(n) {
+            Some(slot) => *slot = f,
+            None => more.push(f),
+        }
+        n += 1;
     }
-    (!out.is_empty()).then_some(out)
+    match n {
+        0 => None,
+        n if n <= few.len() => Some(Arc::from(&few[..n])),
+        _ => Some(few.iter().copied().chain(more).collect()),
+    }
 }
 
 /// A color as written: `currentColor` resolves to the element's `color` when used.
@@ -397,7 +412,7 @@ pub struct Input<'t, 'a> {
 }
 
 impl<'t, 'a> Input<'t, 'a> {
-    pub fn new(toks: &'t [Token<'a>]) -> Self {
+    pub const fn new(toks: &'t [Token<'a>]) -> Self {
         Input { toks, pos: 0 }
     }
 
@@ -564,7 +579,7 @@ impl<'t, 'a> Input<'t, 'a> {
             return Some(Size::Length(l));
         }
         let save = self.pos;
-        let s = match self.ident()?.to_ascii_lowercase().as_str() {
+        let s = match lowercase(self.ident()?).as_str() {
             "auto" if !allow_none => Size::Auto,
             "none" if allow_none => Size::None,
             "min-content" => Size::MinContent,
@@ -582,7 +597,7 @@ impl<'t, 'a> Input<'t, 'a> {
     pub fn angle(&mut self) -> Option<f32> {
         let a = match self.peek()? {
             Tok::Number(0.0) => 0.0,
-            Tok::Dimension(v, unit) => match unit.to_ascii_lowercase().as_str() {
+            Tok::Dimension(v, unit) => match lowercase(unit).as_str() {
                 "deg" => v,
                 "rad" => v.to_degrees(),
                 "turn" => v * 360.0,
@@ -601,9 +616,9 @@ impl<'t, 'a> Input<'t, 'a> {
             Tok::Hash(h) => hex_color(h).map(ColorValue::Color),
             Tok::Ident(name) if name.eq_ignore_ascii_case("currentcolor") => Some(ColorValue::CurrentColor),
             Tok::Ident(name) if name.eq_ignore_ascii_case("transparent") => Some(ColorValue::Color(Color::TRANSPARENT)),
-            Tok::Ident(name) => named_color(&name.to_ascii_lowercase()).map(|c| ColorValue::Color(Color::from_hex(c))),
+            Tok::Ident(name) => named_color(&lowercase(name)).map(|c| ColorValue::Color(Color::from_hex(c))),
             Tok::Function(f) => {
-                let f = f.to_ascii_lowercase();
+                let f = lowercase(f);
                 let args = self.args();
                 match (f.as_str(), args) {
                     ("rgb" | "rgba", Some(mut a)) => rgb_function(&mut a).map(ColorValue::Color),
@@ -720,7 +735,7 @@ fn hsl_function(a: &mut Input<'_, '_>) -> Option<Color> {
 
 /// `linear-gradient(...)` or `radial-gradient(...)`, after its function token.
 pub fn gradient(name: &str, args: &mut Input<'_, '_>) -> Option<Gradient> {
-    let kind = match name.to_ascii_lowercase().as_str() {
+    let kind = match lowercase(name).as_str() {
         "linear-gradient" => {
             let mut head = args.until_comma();
             let angle = if let Some(a) = head.angle() {
@@ -729,7 +744,7 @@ pub fn gradient(name: &str, args: &mut Input<'_, '_>) -> Option<Gradient> {
                 let mut x = 0;
                 let mut y = 0;
                 while let Some(side) = head.ident() {
-                    match side.to_ascii_lowercase().as_str() {
+                    match lowercase(side).as_str() {
                         "left" => x = -1,
                         "right" => x = 1,
                         "top" => y = -1,
@@ -772,7 +787,7 @@ pub fn gradient(name: &str, args: &mut Input<'_, '_>) -> Option<Gradient> {
                 match t {
                     Tok::Ident(s) => {
                         head.next();
-                        match s.to_ascii_lowercase().as_str() {
+                        match lowercase(s).as_str() {
                             "circle" => circle = true,
                             "ellipse" => {}
                             "closest-side" => size = RadialSize::ClosestSide,
@@ -834,7 +849,7 @@ fn position(input: &mut Input<'_, '_>) -> Option<(Length, Length)> {
             }
             continue;
         }
-        match input.ident().map(|s| s.to_ascii_lowercase()) {
+        match input.ident().map(lowercase) {
             Some(s) if s == "left" => x = Some(Length::Percent(0.0)),
             Some(s) if s == "right" => x = Some(Length::Percent(100.0)),
             Some(s) if s == "top" => y = Some(Length::Percent(0.0)),
@@ -899,7 +914,7 @@ fn breadth(input: &mut Input<'_, '_>) -> Option<Breadth> {
             Some(Breadth::Fr(v))
         }
         Tok::Ident(s) => {
-            let b = match s.to_ascii_lowercase().as_str() {
+            let b = match lowercase(s).as_str() {
                 "auto" => Breadth::Auto,
                 "min-content" => Breadth::MinContent,
                 "max-content" => Breadth::MaxContent,
@@ -914,7 +929,7 @@ fn breadth(input: &mut Input<'_, '_>) -> Option<Breadth> {
 
 fn track_size(input: &mut Input<'_, '_>) -> Option<TrackSize> {
     if let Some(Tok::Function(f)) = input.peek() {
-        let f = f.to_ascii_lowercase();
+        let f = lowercase(f);
         if f == "minmax" {
             input.next();
             let mut a = input.args()?;

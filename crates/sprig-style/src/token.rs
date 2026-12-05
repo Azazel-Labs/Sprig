@@ -2,6 +2,65 @@
 
 use sprig_dom::Span;
 
+/// A word in ASCII lowercase, for comparing against keywords: borrowed when it already is, and only allocated when
+/// it's longer than any keyword.
+pub enum Lower<'s> {
+    Same(&'s str),
+    Short([u8; 32], u8),
+    Long(String),
+}
+
+/// `s` in ASCII lowercase, without allocating for a word that's already lowercase or as short as a keyword.
+pub fn lowercase(s: &str) -> Lower<'_> {
+    if !s.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Lower::Same(s);
+    }
+    if s.len() <= 32 {
+        let mut buf = [0u8; 32];
+        for (to, b) in buf.iter_mut().zip(s.bytes()) {
+            *to = b.to_ascii_lowercase();
+        }
+        return Lower::Short(buf, s.len() as u8);
+    }
+    Lower::Long(s.to_ascii_lowercase())
+}
+
+impl Lower<'_> {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Lower::Same(s) => s,
+            // ASCII lowercase keeps UTF-8 valid.
+            Lower::Short(buf, n) => std::str::from_utf8(&buf[..*n as usize]).unwrap_or_default(),
+            Lower::Long(s) => s,
+        }
+    }
+}
+
+impl std::ops::Deref for Lower<'_> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<str> for Lower<'_> {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Lower<'_> {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl std::fmt::Display for Lower<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tok<'a> {
     Ident(&'a str),
@@ -37,8 +96,28 @@ pub struct Token<'a> {
 
 /// Tokens of `text`, comments dropped. Spans are relative to `text`.
 pub fn tokenize(text: &str) -> Vec<Token<'_>> {
-    let b = text.as_bytes();
     let mut out = Vec::new();
+    tokenize_into(text, &mut out);
+    out
+}
+
+/// An empty token list with `spare`'s memory, for text of any lifetime; [`spare_tokens`] gives the memory back.
+pub fn reuse_tokens<'a>(spare: &mut Vec<Token<'static>>) -> Vec<Token<'a>> {
+    let mut v = std::mem::take(spare);
+    v.clear();
+    // Collecting an empty list's iterator into one of the same layout keeps its memory.
+    v.into_iter().map(|_| unreachable!("the list is empty")).collect()
+}
+
+/// A token list's memory, emptied, for [`reuse_tokens`].
+pub fn spare_tokens(mut v: Vec<Token<'_>>) -> Vec<Token<'static>> {
+    v.clear();
+    v.into_iter().map(|_| unreachable!("the list is empty")).collect()
+}
+
+/// [`tokenize`], appending to `out`.
+pub fn tokenize_into<'a>(text: &'a str, out: &mut Vec<Token<'a>>) {
+    let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {
         let start = i;
@@ -122,7 +201,6 @@ pub fn tokenize(text: &str) -> Vec<Token<'_>> {
             span: Span::new(start, i),
         });
     }
-    out
 }
 
 fn is_name(c: u8) -> bool {

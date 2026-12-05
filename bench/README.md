@@ -19,6 +19,8 @@ This is a workspace of its own, so these libraries never become dependencies of 
 | Resize | The dashboard's window switches between 1,600 and 1,400 pixels wide. |
 | Cold start | Everything: from nothing to the dashboard's first frame. |
 | Spinners | 100 animated spinners (a turning, growing arc and a pulsing dot), a Lottie animation in Sprig. |
+| Scrolling | The scroll offset of a list of 10,000 rows. |
+| Long list | The scroll offset of a list of 1,000,000 rows, with rows only for what's in view: a `VirtualList` in Sprig, a list clipper in Dear ImGui, `show_rows` in egui. |
 
 For each, the table reports the median and 99th percentile CPU time per frame, heap allocations per frame, and
 the bytes the frame hands the GPU (vertices and indices, texture updates, or Sprig's instance records).
@@ -33,5 +35,4 @@ cargo run -- --smoke                 # a few frames of each scene: allocations a
 cargo run --release -- --scene hover # one scene
 ```
 
-GPU time per frame, and the animating and scrolling scenes from the design, come with the milestones that
-build them.
+GPU time per frame, and the animating scene from the design, come with the milestones that build them.

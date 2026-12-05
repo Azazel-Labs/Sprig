@@ -6,8 +6,9 @@ use egui::{Color32, Context, Event, Pos2, RawInput, Rect, Shape, Stroke, Ui, Vis
 
 use crate::scenes::{
     ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, LIST_HEIGHT,
-    NARROW, NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, ROWS, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH, button_label,
-    label, live_number, row_label, scroll_offset, spinner, spinner_center, spinner_time, value,
+    LONG_ROWS, NARROW, NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, ROWS, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH,
+    button_label, label, live_number, row_label, row_label_into, scroll_offset, spinner, spinner_center, spinner_time,
+    value, value_into,
 };
 
 /// Segments in a whole circle of the spinner's arc.
@@ -169,6 +170,30 @@ pub fn run(scene: Scene, frames: Frames) -> Stats {
                                     ui.label(labels[k].as_str());
                                     ui.add_space(WIDTH - 240.0);
                                     ui.label(values[k].as_str());
+                                });
+                            }
+                        });
+                })
+            })
+        }
+        Scene::LongList => {
+            let size = (WIDTH, LIST_HEIGHT);
+            let ctx = Context::default();
+            let mut text = String::new();
+            measure(frames, |i| {
+                frame(&ctx, size, Vec::new(), |ui| {
+                    let row = ui.text_style_height(&egui::TextStyle::Body);
+                    egui::ScrollArea::vertical()
+                        .max_height(LIST_HEIGHT)
+                        .vertical_scroll_offset(scroll_offset(i))
+                        .show_rows(ui, row, LONG_ROWS, |ui, rows| {
+                            for k in rows {
+                                ui.horizontal(|ui| {
+                                    row_label_into(k, &mut text);
+                                    ui.label(text.as_str());
+                                    ui.add_space(WIDTH - 240.0);
+                                    value_into(k, &mut text);
+                                    ui.label(text.as_str());
                                 });
                             }
                         });

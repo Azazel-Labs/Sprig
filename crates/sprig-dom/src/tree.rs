@@ -372,6 +372,19 @@ impl Tree {
         }
     }
 
+    /// A detached copy of a node and its subtree: kinds and source spans, without interaction state.
+    /// [`Tree::append`] puts it in the tree.
+    pub fn clone_subtree(&mut self, id: NodeId) -> NodeId {
+        let copy = self.create(self.node(id).kind.clone(), self.node(id).span);
+        let mut child = self.node(id).first_child;
+        while let Some(c) = child {
+            let c_copy = self.clone_subtree(c);
+            self.append(copy, c_copy);
+            child = self.node(c).next_sibling;
+        }
+        copy
+    }
+
     /// Adds `dirty` to a node's mask.
     pub fn mark(&mut self, id: NodeId, dirty: Dirty) {
         if let Some(n) = self.get_mut(id) {
@@ -465,6 +478,30 @@ mod tests {
         t.detach(b);
         assert_eq!(t.children(r).count(), 2);
         assert_eq!(t.node(c).prev_sibling(), Some(a));
+    }
+
+    #[test]
+    fn clones_a_subtree_detached_and_in_order() {
+        let mut t = Tree::new();
+        let r = t.root();
+        let p = text(&mut t, "p");
+        let a = text(&mut t, "a");
+        let b = text(&mut t, "b");
+        t.append(r, p);
+        t.append(p, a);
+        t.append(p, b);
+        let copy = t.clone_subtree(p);
+        assert_eq!(t.node(copy).parent(), None);
+        let names: Vec<_> = t
+            .descendants(copy)
+            .map(|n| t.node(n).text().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["p", "a", "b"]);
+        assert!(
+            t.descendants(copy)
+                .all(|n| n == copy || !t.descendants(p).any(|m| m == n))
+        );
+        assert_eq!(t.children(r).count(), 1);
     }
 
     #[test]

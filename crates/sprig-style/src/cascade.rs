@@ -9,7 +9,7 @@ use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
 use crate::computed::{ComputedStyle, Display, affects_layout};
 use crate::props::{self, Decl};
 use crate::selector::{MatchAtoms, Pseudo, Selector, matches};
-use crate::sheet::{Declaration, Origin, StyleSheet, decl_error, parse_inline};
+use crate::sheet::{Declaration, InlineScratch, Origin, StyleSheet, decl_error, parse_inline_into};
 use crate::token::{Tok, tokenize};
 use crate::values::Root;
 
@@ -137,6 +137,9 @@ struct Scratch {
     matched_sets: Vec<Box<[(u32, u32)]>>,
     matched_ids: FastMap<Box<[(u32, u32)]>, u32>,
     resolved: Vec<Decl>,
+    /// An element's inline declarations, and the lists parsing them reuses.
+    inline: Vec<Declaration>,
+    inline_scratch: InlineScratch,
     /// Elements to style: each with whether its subtree is styled whatever its style does, and whether it's
     /// matched again (or reuses its matched rules).
     stack: Vec<(NodeId, bool, bool)>,
@@ -800,15 +803,20 @@ impl<'a> Cascader<'a> {
             viewport_dependent: false,
         };
         let source = self.source;
-        let inline_decls = match element.and_then(|e| e.attr(self.style_attr)) {
-            Some(a) => {
-                let mut found = Vec::new();
-                let decls = parse_inline(&a.value, source, a.value_span.start, &mut found);
-                found.into_iter().for_each(|d| ctx.report(d));
-                decls
-            }
-            None => Vec::new(),
-        };
+        let mut inline_decls = std::mem::take(&mut self.scratch.inline);
+        inline_decls.clear();
+        if let Some(a) = element.and_then(|e| e.attr(self.style_attr)) {
+            let mut found = Vec::new();
+            parse_inline_into(
+                &a.value,
+                source,
+                a.value_span.start,
+                &mut found,
+                &mut self.scratch.inline_scratch,
+                &mut inline_decls,
+            );
+            found.into_iter().for_each(|d| ctx.report(d));
+        }
         let Scratch {
             matched,
             presentation,
@@ -858,6 +866,7 @@ impl<'a> Cascader<'a> {
         if let Some(slot) = slot {
             self.scratch.shared[slot].viewport_dependent = ctx.viewport_dependent;
         }
+        self.scratch.inline = inline_decls;
         #[cfg(test)]
         {
             self.scratch.made += 1;

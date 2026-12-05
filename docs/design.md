@@ -330,6 +330,7 @@ frame, bytes uploaded and allocations:
 - **Hover:** moving the pointer across a grid of buttons with hover styles.
 - **Animating:** 1,000 elements transitioning transform, opacity and color at once.
 - **Scrolling:** a 10,000-row list.
+- **Long list:** a 1,000,000-row list, with rows only for what's in view.
 - **Live numbers:** a table of 1,000 numbers that all change every frame (immediate mode's best case).
 - **Restyle:** swapping the theme's custom properties on the whole tree.
 - **Resize:** a window resize that relayouts everything.
@@ -421,3 +422,11 @@ from a browser today:
   Everything in it stays resident and is drawn every frame, scrolled out of view or not (culling it is M3's).
   Content that shrinks scrolls back with it at the next layout. There are no scrollbars, `overflow: auto` always
   scrolls, and a clip, layer or canvas inside a scroll container makes scrolling it upload everything again.
+- **Long lists are virtual lists.** `VirtualList` keeps as many copies of a scroll container's one element child,
+  the row template, as fit in view, plus one, each placed by a `transform` in its `style` attribute over an empty
+  block as tall as the whole list. A row that scrolls out of one end moves to the other and is bound to the item
+  that came into view, so a scroll that crosses one row restyles one row and sets its text, however long the
+  list. Making the rows, and adding more when the view grows taller, adds nodes, which runs the whole pipeline
+  once; nothing else in Sprig adds or removes nodes yet. Rows are all the template's height (variable heights
+  aren't supported), and a row whose text changes width still lays the page out again, without relayout
+  boundaries yet. Offsets are `f32`, so rows past about 16 million pixels down land to the nearest pixel or two.

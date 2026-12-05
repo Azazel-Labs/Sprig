@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.0 — Virtual lists, and inline styles that don't allocate
+
+- `VirtualList` shows a list of any length in a scroll container with a screenful of rows: copies of the
+  container's one element child, placed by transforms and reused as the list scrolls, bound to their items by a
+  callback. A scroll that crosses one row rewrites one row. It finds the item under a hit, scrolls to an item,
+  rebinds items whose data changed, and grows rows when the view grows taller.
+- A new bench scene, Long list: a million rows, scrolled as the Scrolling scene's 10,000 are, against Dear ImGui's
+  list clipper and egui's `show_rows`.
+- A `style` attribute is parsed with lists the cascade keeps, keywords and units are lowercased without
+  allocating, and a `transform` list is gathered on the stack and kept in one allocation: restyling an element
+  through its `style` attribute went from about 22 allocations to 1.
+- `Tree::clone_subtree` copies a node and what it holds.
+
 ## 0.13.2 — Restyles that don't read the element
 
 - An element's matched rules are kept with whether it has declarations of its own (a `style` attribute, or an svg

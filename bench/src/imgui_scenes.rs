@@ -8,8 +8,9 @@ use dear_imgui_rs::{DrawFlags, DrawSegmentCount};
 
 use crate::scenes::{
     ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, LIST_HEIGHT,
-    NARROW, NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, ROWS, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH, button_label,
-    label, live_number, row_label, scroll_offset, spinner, spinner_center, spinner_time, value,
+    LONG_ROWS, NARROW, NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, ROWS, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH,
+    button_label, label, live_number, row_label, row_label_into, scroll_offset, spinner, spinner_center, spinner_time,
+    value, value_into,
 };
 use crate::{Frames, Stats, measure};
 
@@ -170,6 +171,26 @@ pub fn run(scene: Scene, frames: Frames) -> Stats {
                             ui.text(&labels[k]);
                             ui.same_line_with_pos(WIDTH - 120.0);
                             ui.text(&values[k]);
+                            ui.separator();
+                        }
+                    });
+                })
+            })
+        }
+        Scene::LongList => {
+            let size = [WIDTH, LIST_HEIGHT];
+            let mut ctx = context(size);
+            let mut text = String::new();
+            measure(frames, |i| {
+                frame(&mut ctx, size, |ui| {
+                    ui.child_window("list").size([0.0, LIST_HEIGHT]).build(ui, || {
+                        ui.set_scroll_y(scroll_offset(i));
+                        for k in ListClipper::new(LONG_ROWS).begin(ui).iter() {
+                            row_label_into(k, &mut text);
+                            ui.text(&text);
+                            ui.same_line_with_pos(WIDTH - 120.0);
+                            value_into(k, &mut text);
+                            ui.text(&text);
                             ui.separator();
                         }
                     });

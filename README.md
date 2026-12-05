@@ -63,7 +63,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
 - **Layout:** `display: block | flex | grid | none`, sizes and limits, `box-sizing`, margins, padding, gaps, every
   flex and alignment property, grid templates with `repeat()`, `minmax()` and `fr`, line placement and spans,
   `position: relative | absolute`, `overflow`. A scroll container (`overflow: scroll` or `auto`) scrolls by
-  rewriting one GPU transform, however much it holds, and hit testing follows it.
+  rewriting one GPU transform, however much it holds, and hit testing follows it. A `VirtualList` shows a list
+  of any length with a screenful of rows, reused as it scrolls (see below).
 - **Paint:** colors (hex, `rgb()`, `hsl()`, named), `linear-gradient()` and `radial-gradient()`, borders per side
   (solid, dashed), radii per corner, outer and inset `box-shadow`, `opacity`, `visibility`.
 - **Transforms:** `transform` with `translate`, `scale`, `rotate`, `skew` (and their X and Y forms) and `matrix()`,
@@ -128,6 +129,23 @@ let frame = doc.current().unwrap(); // the live frame
 
 if let Some(n) = doc.scroller_at(x, y, (0.0, wheel_dy)) { doc.scroll_by(n, (0.0, wheel_dy)); } // or scroll_to
 let damage = doc.update(viewport); // Damage::Paint: the scroll container's one transform
+```
+
+A list too long to keep a row for every item is a `VirtualList`. Write one row in a scroll container, as the
+template; the list makes as many rows as fit in view, and one more, and moves a row from one end to the other as
+it scrolls, binding it to the item that came into view. Rows are as tall as the template.
+
+```rust
+// <div id="log" style="height: 400px; overflow-y: scroll"><div class="row"><b>time</b> <span>message</span></div></div>
+let log = doc.element_by_id("log").unwrap();
+let mut list = sprig_ui::VirtualList::new(&mut doc, log, entries.len())?; // after a first update
+// Each frame, before update: bind the rows that show a different item.
+list.sync(&mut doc, |doc, row, i| {
+    doc.set_text(row.texts[0], &entries[i].time);
+    doc.set_text(row.texts[1], &entries[i].message);
+});
+let damage = doc.update(viewport);
+let clicked = doc.hit_test(x, y).and_then(|n| list.item_at(&doc, n));
 ```
 
 On the GPU, with your own wgpu device and a non-sRGB target:

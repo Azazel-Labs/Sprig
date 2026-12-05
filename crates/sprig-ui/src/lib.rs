@@ -14,6 +14,9 @@
 //! [`Document::open`]) loads them, [`Document::set_time`] moves the clock, and [`Document::update`] repaints
 //! what moved, as for any other change.
 //!
+//! A list too long to keep a row for every item is a [`VirtualList`]: a screenful of rows in a scroll container,
+//! reused as it scrolls.
+//!
 //! ```
 //! use sprig_ui::{Document, Viewport};
 //!
@@ -35,6 +38,9 @@ pub use sprig_paint::cpu::Image;
 pub use sprig_paint::{Cmd, DisplayList, RRect};
 pub use sprig_style::{ComputedStyle, Styles, spec_json};
 pub use sprig_text::{FaceInfo, TextEngine};
+pub use virtual_list::{Row, VirtualList, VirtualListError};
+
+mod virtual_list;
 
 use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
 use sprig_paint::lottie::Animation;
@@ -79,15 +85,18 @@ pub struct Document {
     scroll_ranges: Vec<(NodeId, (f32, f32))>,
     /// Loaded animations, the clock, and the scroll offsets.
     media: Media,
-    /// The `lottie` elements, found once: nodes are neither added nor removed after parsing (anything that does
-    /// must find them again).
+    /// The `lottie` elements, found again whenever nodes are added.
     lotties: Vec<NodeId>,
+    /// Whether nodes were added since the last update, which then runs the whole pipeline.
+    restructured: bool,
     /// The `src` and `loop` attributes' names.
     lottie_attrs: [Atom; 2],
     /// The live frame's layout tree, kept to update in place.
     layouter: Layouter,
     /// An update's lists, kept for the next.
     work: UpdateWork,
+    /// What an attribute change restyles for, kept for the next.
+    features: Vec<Feature>,
 }
 
 /// The lists an update fills, emptied after it so the next one reuses their memory: the changes it takes in
@@ -142,6 +151,16 @@ fn content_extent(styles: &Styles, layout: &LayoutResult, items: &[Item], right:
             }
         }
     }
+}
+
+/// The `lottie` elements in a tree.
+fn find_lotties(tree: &Tree, atoms: &Atoms) -> Vec<NodeId> {
+    let Some(tag) = atoms.get("lottie") else {
+        return Vec::new();
+    };
+    tree.descendants(tree.root())
+        .filter(|&n| tree.element(n).is_some_and(|e| e.tag == tag))
+        .collect()
 }
 
 /// [`Document::scroll_range`] in a layout.
@@ -245,12 +264,8 @@ impl Document {
                 diagnostics,
             });
         }
-        let tag = atoms.get("lottie");
         let tree = markup.tree;
-        let lotties = tree
-            .descendants(tree.root())
-            .filter(|&n| tag.is_some() && tree.element(n).map(|e| e.tag) == tag)
-            .collect();
+        let lotties = find_lotties(&tree, &atoms);
         let lottie_attrs = [atoms.intern("src"), atoms.intern("loop")];
         Document {
             sources,
@@ -271,8 +286,10 @@ impl Document {
             scrolled: Vec::new(),
             scroll_ranges: Vec::new(),
             work: UpdateWork::default(),
+            features: Vec::new(),
             media: Media::default(),
             lotties,
+            restructured: false,
             lottie_attrs,
             layouter: Layouter::default(),
         }
@@ -362,6 +379,32 @@ impl Document {
             self.animation(n)
                 .is_some_and(|a| self.looping(n) || self.media.time < a.duration())
         })
+    }
+
+    /// Appends a copy of `template` and its subtree to `parent`. The next update runs the whole pipeline.
+    pub(crate) fn append_clone(&mut self, parent: NodeId, template: NodeId) -> NodeId {
+        let copy = self.tree.clone_subtree(template);
+        self.tree.append(parent, copy);
+        self.restructured();
+        copy
+    }
+
+    /// Appends a new, empty element to `parent`. The next update runs the whole pipeline.
+    pub(crate) fn append_element(&mut self, parent: NodeId, tag: &str) -> NodeId {
+        let tag = self.atoms.intern(tag);
+        let node = self
+            .tree
+            .create(NodeKind::Element(sprig_dom::Element::new(tag)), Span::default());
+        self.tree.append(parent, node);
+        self.restructured();
+        node
+    }
+
+    /// Records that nodes were added.
+    fn restructured(&mut self) {
+        self.restructured = true;
+        self.scroll_ranges.clear();
+        self.lotties = find_lotties(&self.tree, &self.atoms);
     }
 
     /// The `lottie` elements.
@@ -508,7 +551,11 @@ impl Document {
             changes,
             path,
         } = work;
-        let Some((frame, paint_index)) = self.current.as_mut().filter(|_| self.index.is_some()) else {
+        let Some((frame, paint_index)) = self
+            .current
+            .as_mut()
+            .filter(|_| self.index.is_some() && !self.restructured)
+        else {
             self.current = Some(self.run(viewport, true));
             return Damage::Full;
         };
@@ -728,7 +775,9 @@ impl Document {
         if e.attr(name_atom).map(|a| a.value.as_str()) == value {
             return false;
         }
-        let mut features = vec![Feature::Attr(name_atom)];
+        let mut features = std::mem::take(&mut self.features);
+        features.clear();
+        features.push(Feature::Attr(name_atom));
         match name {
             "class" => {
                 let new: Vec<Atom> = value
@@ -752,6 +801,7 @@ impl Document {
         }
         set_attr_value(self.tree.element_mut(node).expect("an element"), name_atom, value);
         self.restyle_from(node, &features);
+        self.features = features;
         if self
             .atoms
             .get("lottie")
@@ -918,6 +968,9 @@ impl Document {
     /// Computes styles, lays out and paints, from scratch.
     /// Runs the whole pipeline. `live` keeps its layout tree for updates; otherwise it's built aside.
     fn run(&mut self, viewport: Viewport, live: bool) -> (Frame, PaintIndex) {
+        if live {
+            self.restructured = false;
+        }
         self.restyle.clear();
         self.texts_changed.clear();
         self.svgs_changed.clear();

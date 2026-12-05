@@ -23,6 +23,9 @@ pub enum Scene {
     Spinners,
     /// A list of 10,000 rows in a scrolling box, scrolled further every frame.
     Scrolling,
+    /// A list of 1,000,000 rows, scrolled as the 10,000-row one is, with rows only for what's in view: a
+    /// virtual list in Sprig, a list clipper in Dear ImGui, `show_rows` in egui.
+    LongList,
 }
 
 pub const SCENES: &[Scene] = &[
@@ -34,6 +37,7 @@ pub const SCENES: &[Scene] = &[
     Scene::ColdStart,
     Scene::Spinners,
     Scene::Scrolling,
+    Scene::LongList,
 ];
 
 impl Scene {
@@ -47,6 +51,7 @@ impl Scene {
             Scene::ColdStart => "cold-start",
             Scene::Spinners => "spinners",
             Scene::Scrolling => "scrolling",
+            Scene::LongList => "long-list",
         }
     }
 
@@ -60,6 +65,7 @@ impl Scene {
             Scene::ColdStart => "Cold start",
             Scene::Spinners => "Spinners",
             Scene::Scrolling => "Scrolling",
+            Scene::LongList => "Long list",
         }
     }
 
@@ -130,6 +136,21 @@ pub fn scroll_offset(i: usize) -> f32 {
 
 pub fn row_label(i: usize) -> String {
     format!("Row {i}")
+}
+
+/// The long list's rows.
+pub const LONG_ROWS: usize = 1_000_000;
+
+/// [`row_label`], written into `out`.
+pub fn row_label_into(i: usize, out: &mut String) {
+    out.clear();
+    let _ = write!(out, "Row {i}");
+}
+
+/// [`value`], written into `out`.
+pub fn value_into(i: usize, out: &mut String) {
+    out.clear();
+    let _ = write!(out, "{}", (i * 7919) % 10_000);
 }
 
 /// The spinner grid: each spinner is SPINNER pixels square.
@@ -282,6 +303,16 @@ pub fn rows_html() -> String {
     }
     html.push_str("</div></body></html>");
     html
+}
+
+/// The long list in Sprig: one row, the template its virtual list makes the rest from.
+pub fn long_list_html() -> String {
+    format!(
+        r#"<html><head><style>{THEME}
+        .list {{ height: {LIST_HEIGHT}px; overflow-y: scroll }}
+        .row {{ display: flex; justify-content: space-between; padding: 2px 8px; border-bottom: 1px solid var(--line) }}
+        </style></head><body><div class="list"><div class="row"><span>Row</span><span>0</span></div></div></body></html>"#
+    )
 }
 
 /// The live table in Sprig.

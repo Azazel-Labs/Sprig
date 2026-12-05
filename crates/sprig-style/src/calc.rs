@@ -10,7 +10,7 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 
 use sprig_hash::FastMap;
 
-use crate::token::Tok;
+use crate::token::{Tok, lowercase};
 use crate::values::{Input, Length, LengthCtx, dimension};
 
 /// An interned expression. Two equal expressions are the same `Calc`.
@@ -369,7 +369,7 @@ impl Parser {
                 }
                 (n, ty) = (n + 1, Some(t));
             }
-            let op = match name.to_ascii_lowercase().as_str() {
+            let op = match lowercase(name).as_str() {
                 "min" if n > 0 => Op::Min(n),
                 "max" if n > 0 => Op::Max(n),
                 "clamp" if n == 3 => Op::Clamp,
@@ -440,7 +440,7 @@ impl Parser {
                 Some(Ty::Length)
             }
             Tok::Ident(s) => {
-                let v = match s.to_ascii_lowercase().as_str() {
+                let v = match lowercase(s).as_str() {
                     "pi" => std::f32::consts::PI,
                     "e" => std::f32::consts::E,
                     "infinity" => f32::INFINITY,

@@ -4,7 +4,7 @@
 
 use sprig_dom::{Atom, Atoms, ElementState, NodeId, NodeKind, Span, Tree};
 
-use crate::token::{Tok, Token};
+use crate::token::{Tok, Token, lowercase};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combinator {
@@ -161,7 +161,7 @@ fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, Selector
                         None,
                     ));
                 }
-                cur.tag = Some(atoms.intern(&name.to_ascii_lowercase()));
+                cur.tag = Some(atoms.intern(&lowercase(name)));
                 types += 1;
             }
             Tok::Delim('*') => {
@@ -286,7 +286,7 @@ fn attribute(toks: &[Token<'_>], span: Span, atoms: &mut Atoms) -> Result<AttrSe
         )
     };
     let name = match toks.first().map(|t| t.tok) {
-        Some(Tok::Ident(n)) => atoms.intern(&n.to_ascii_lowercase()),
+        Some(Tok::Ident(n)) => atoms.intern(&lowercase(n)),
         _ => return Err(bad()),
     };
     if toks.len() == 1 {
