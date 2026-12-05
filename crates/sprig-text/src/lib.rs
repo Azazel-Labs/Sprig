@@ -262,6 +262,26 @@ fn fit_slack(width: f32) -> f32 {
     1e-3 + width * 1e-6
 }
 
+/// The widest run of glyphs between breakable spaces (spaces and tabs) on any line of `p`, laid out unwrapped
+/// from `text`: its widest word, as wide as the line breaking measures it.
+fn widest_word(text: &str, p: &Paragraph) -> f32 {
+    let bytes = text.as_bytes();
+    let mut widest = 0.0f32;
+    for line in &p.lines {
+        let mut word = 0.0f32;
+        for g in &p.glyphs[line.glyphs.clone()] {
+            if matches!(bytes.get(g.cluster), Some(b' ' | b'\t')) {
+                widest = widest.max(word);
+                word = 0.0;
+            } else {
+                word += g.advance;
+            }
+        }
+        widest = widest.max(word);
+    }
+    widest
+}
+
 /// Whether text whose widest line is `content_width` fits `width` unbroken, as the engine lays it out: then a
 /// wrapping layout at `width` is the unwrapped one.
 pub fn fits_unbroken(width: f32, content_width: f32) -> bool {
@@ -745,8 +765,14 @@ impl TextEngine {
             entry.min_content = Some(w);
             return w;
         }
-        // Every breakable space becomes a line break (same byte length, so the runs still fit), and the widest
-        // resulting line is the widest word. No-break spaces stay.
+        // The widest word as the text shapes whole, which is how lines break: no wider, and none breaks.
+        if let Some(u) = &entry.unwrapped {
+            let w = widest_word(text, u);
+            entry.min_content = Some(w);
+            return w;
+        }
+        // Right to left: every breakable space becomes a line break (same byte length, so the runs still fit),
+        // and the widest resulting line is the widest word. No-break spaces stay.
         let mut words = std::mem::take(&mut self.words);
         words.clear();
         words.extend(text.chars().map(|c| if c == ' ' || c == '\t' { '\n' } else { c }));
@@ -864,6 +890,47 @@ mod tests {
         assert!(min < one.content_width && min > 20.0);
     }
 
+    /// Text set at its min-content width breaks between words only, and no word breaks; set any narrower, one
+    /// does.
+    #[test]
+    fn min_content_is_the_narrowest_without_breaking_words() {
+        let texts = [
+            "Hello wide world",
+            "Short",
+            "Two\nparagraphs here",
+            "AVATAR Toyota WAVE Yo, To. Te Tr",
+            "Wrapping is a thing that happens to long text",
+            "Total: $1,234.56 (12.5%) -> 99 / 100",
+            "mixed\tTabs and  doubled  spaces",
+        ];
+        let mut e = TextEngine::new();
+        for text in texts {
+            let runs = run(&mut e, text, 14.0);
+            let min = e.min_content_width(text, &runs, Some(18.0));
+            let at = |e: &mut TextEngine, width: f32| {
+                let params = ParagraphParams {
+                    width: Some(width),
+                    wrap: true,
+                    align: TextAlign::Start,
+                    line_height: Some(18.0),
+                };
+                e.layout(text, &runs, &params)
+            };
+            // Lines start at the text's start, after a break, or after a space or tab.
+            let whole = |p: &Paragraph| {
+                p.lines.iter().all(|l| {
+                    let before = text[..l.range.start].chars().next_back();
+                    matches!(before, None | Some(' ' | '\t' | '\n'))
+                })
+            };
+            assert!(
+                whole(&at(&mut e, min + 1e-3)),
+                "{text:?} at its min-content width {min}"
+            );
+            assert!(!whole(&at(&mut e, min * 0.95)), "{text:?} narrower than {min}");
+        }
+    }
+
     #[test]
     fn cached_layouts_match_fresh_ones() {
         let texts = [
@@ -893,13 +960,7 @@ mod tests {
                 }
             }
             let runs = run(&mut cached, text, 14.0);
-            let mut fresh = TextEngine::new();
-            let words: String = text.replace(' ', "\n");
-            let unwrapped = ParagraphParams {
-                line_height: Some(18.0),
-                ..unwrapped()
-            };
-            let want = fresh.layout_uncached(&words, &runs, &unwrapped).0.content_width;
+            let want = TextEngine::new().min_content_width(text, &runs, Some(18.0));
             assert_eq!(cached.min_content_width(text, &runs, Some(18.0)), want);
         }
         assert_eq!(cached.shaped.len(), texts.len());
