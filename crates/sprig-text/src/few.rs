@@ -89,6 +89,36 @@ impl<T: fmt::Debug> fmt::Debug for Few<T> {
     }
 }
 
+impl<'a, T> IntoIterator for &'a Few<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut Few<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl<T> Extend<T> for Few<T> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, items: I) {
+        if let Few::Many(v) = self {
+            v.extend(items);
+        } else {
+            for item in items {
+                self.push(item);
+            }
+        }
+    }
+}
+
 impl<T> From<Vec<T>> for Few<T> {
     fn from(v: Vec<T>) -> Self {
         Few::Many(v)
@@ -127,5 +157,14 @@ mod tests {
         h.extend_from_slice(&[1, 2]);
         assert_eq!(&*h, &[1, 2]);
         assert_eq!(format!("{h:?}"), "[1, 2]");
+
+        let mut e = Few::default();
+        e.extend([6]);
+        assert!(matches!(e, Few::One(6)));
+        e.extend([7, 8]);
+        assert_eq!(&*e, &[6, 7, 8]);
+        e.clear();
+        e.extend(std::iter::empty());
+        assert!(e.is_empty());
     }
 }

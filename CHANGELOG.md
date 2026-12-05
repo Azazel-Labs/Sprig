@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.32 — One line held in place
+
+- A paragraph's lines are held like its runs: a single line in place, more in a list (`Paragraph::lines` is now
+  `sprig_text::Few<Line>`, which reads as a slice and iterates like one). Most texts are one line, so a frame of
+  changing numbers allocates about a third less and a large page about 3,000 fewer times.
+
 ## 0.15.31 — One run held in place
 
 - A text's runs and run styles, and the text cache's copy of its runs, hold a single item in place instead of in

@@ -163,7 +163,8 @@ impl Line {
 #[derive(Clone, Debug, Default)]
 pub struct Paragraph {
     pub glyphs: Vec<Glyph>,
-    pub lines: Vec<Line>,
+    /// Mostly one line: held in place then.
+    pub lines: Few<Line>,
     /// The lines' height.
     pub height: f32,
     /// The widest line's ink advance, trailing spaces excluded: what the text needs.
