@@ -2856,7 +2856,8 @@ mod tests {
     fn texts_that_move_boxes_keep_an_automatic_page() {
         let html = r#"<div class="row"><span id="l">label</span><span id="v">1.00</span></div>
             <div class="tiny"><span id="o">short</span></div><div class="far"></div><p id="end">end</p>"#;
-        let css = "body { margin: 8px } .row { display: flex; justify-content: space-between; height: 20px; width: 200px }
+        let css =
+            "body { margin: 8px } .row { display: flex; justify-content: space-between; height: 20px; width: 200px }
             .tiny { height: 10px; width: 80px } .far { position: absolute; top: 400px; height: 10px; width: 10px }";
         let vp = Viewport {
             width: 400.0,
