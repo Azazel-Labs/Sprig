@@ -528,6 +528,8 @@ struct Builder<'a> {
     svg_tag: Option<Atom>,
     /// The `lottie` tag, and what its elements draw.
     lottie_tag: Option<Atom>,
+    /// The attributes a `lottie` element is drawn by: `src` and `loop`.
+    lottie_attrs: [Option<Atom>; 2],
     media: &'a Media,
     /// Working memory for drawing animations, with spare paths.
     lottie: lottie::Scratch,
@@ -721,6 +723,7 @@ pub fn rebuild(
         canvas_tag: atoms.get("canvas"),
         svg_tag: atoms.get("svg"),
         lottie_tag: atoms.get("lottie"),
+        lottie_attrs: [atoms.get("src"), atoms.get("loop")],
         media,
         runs: None,
         svg: svg_cache,
@@ -789,6 +792,7 @@ pub fn patch(
         canvas_tag: atoms.get("canvas"),
         svg_tag: atoms.get("svg"),
         lottie_tag: atoms.get("lottie"),
+        lottie_attrs: [atoms.get("src"), atoms.get("loop")],
         media,
         runs: Some(std::mem::take(&mut index.runs)),
         svg: std::mem::take(&mut index.svg),
@@ -1160,15 +1164,16 @@ impl Builder<'_> {
         let Some(e) = self.tree.element(b.node).filter(|e| Some(e.tag) == self.lottie_tag) else {
             return;
         };
-        let attr = |name: &str| self.atoms.get(name).and_then(|a| e.attr(a)).map(|a| a.value.as_str());
-        let Some(anim) = attr("src").and_then(|s| self.media.animations.get(s)) else {
+        let [src, looping] = self.lottie_attrs;
+        let attr = |name: Option<Atom>| name.and_then(|a| e.attr(a)).map(|a| a.value.as_str());
+        let Some(anim) = attr(src).and_then(|s| self.media.animations.get(s)) else {
             return;
         };
         let content = b.rect.inset(b.border).inset(b.padding);
         if content.w <= 0.0 || content.h <= 0.0 {
             return;
         }
-        let looping = attr("loop").is_some_and(|v| v != "false");
+        let looping = attr(looping).is_some_and(|v| v != "false");
         let s = (content.w / anim.width).min(content.h / anim.height);
         let to_page = [
             s,

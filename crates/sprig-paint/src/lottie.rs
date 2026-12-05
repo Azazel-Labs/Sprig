@@ -41,7 +41,12 @@ pub struct Animation {
     comps: HashMap<String, Vec<Layer>>,
     /// What the file uses that isn't drawn, once each.
     pub warnings: Vec<String>,
+    /// Which parse it came from (its clones share it), for [`Scratch`] to know its frames by.
+    id: u64,
 }
+
+/// The id of the next animation parsed.
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Animation {
     /// Parses a Lottie JSON file.
@@ -75,6 +80,7 @@ impl Animation {
             layers: top,
             comps,
             warnings: w.0,
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         })
     }
 
@@ -102,10 +108,39 @@ impl Animation {
     }
 
     /// [`Animation::draw`] with working memory kept from earlier frames, so drawing allocates little or nothing.
+    /// Each frame is drawn through `to_page` without its translation, kept, and moved into place: copies of the
+    /// animation drawn at the same frame and size (a list of spinners) draw it once.
     pub fn draw_with(&self, frame: f32, to_page: &Transform, out: &mut Vec<Cmd>, scratch: &mut Scratch) {
         let (w, h) = (self.width, self.height);
-        scratch.frame = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|p| vector::apply(to_page, p));
-        self.draw_comp(&self.layers, frame, to_page, 1.0, 0, out, scratch);
+        let linear = [to_page[0], to_page[1], to_page[2], to_page[3], 0.0, 0.0];
+        let key = [frame, w, h, linear[0], linear[1], linear[2], linear[3]].map(f32::to_bits);
+        let k = match scratch.drawn.iter().position(|d| d.id == self.id) {
+            Some(k) if scratch.drawn[k].key == key => k,
+            found => {
+                let k = found.unwrap_or_else(|| {
+                    if scratch.drawn.len() < DRAWN {
+                        scratch.drawn.push(Drawn::default());
+                        scratch.drawn.len() - 1
+                    } else {
+                        let k = scratch.next_drawn;
+                        scratch.next_drawn = (k + 1) % DRAWN;
+                        k
+                    }
+                });
+                let mut cmds = std::mem::take(&mut scratch.drawn[k].cmds);
+                for c in cmds.drain(..) {
+                    if let Cmd::Path { path, .. } = c {
+                        recycle(&mut scratch.work.paths, path);
+                    }
+                }
+                scratch.frame = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|p| vector::apply(&linear, p));
+                self.draw_comp(&self.layers, frame, &linear, 1.0, 0, &mut cmds, scratch);
+                scratch.drawn[k] = Drawn { id: self.id, key, cmds };
+                k
+            }
+        };
+        let by = [to_page[4], to_page[5]];
+        out.extend(scratch.drawn[k].cmds.iter().map(|c| moved(c, by)));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -213,6 +248,56 @@ pub struct Scratch {
     /// Always empty between frames: its memory is reused for each frame's paints, which borrow the animation.
     paints: Vec<Paint<'static>>,
     work: Work,
+    /// The last frame drawn of each of the last few animations, the oldest replaced first.
+    drawn: Vec<Drawn>,
+    next_drawn: usize,
+}
+
+/// A frame of an animation drawn without being moved into place: the animation's id, the frame, its size and
+/// the transform it was drawn through (as bits), and what it drew.
+#[derive(Clone, Debug, Default)]
+struct Drawn {
+    id: u64,
+    key: [u32; 7],
+    cmds: Vec<Cmd>,
+}
+
+/// How many animations a [`Scratch`] keeps a frame of.
+const DRAWN: usize = 8;
+
+/// `c` moved by `by` on the page.
+fn moved(c: &Cmd, [x, y]: [f32; 2]) -> Cmd {
+    let t = |t: &Transform| [t[0], t[1], t[2], t[3], t[4] + x, t[5] + y];
+    match c {
+        Cmd::Path {
+            path,
+            transform,
+            style,
+            brush,
+        } => Cmd::Path {
+            path: Arc::clone(path),
+            transform: t(transform),
+            style: *style,
+            brush: match brush {
+                Brush::Gradient(g) => Brush::Gradient(PathGradient {
+                    to_unit: vector::concat(&g.to_unit, &[1.0, 0.0, 0.0, 1.0, -x, -y]),
+                    ..g.clone()
+                }),
+                b => b.clone(),
+            },
+        },
+        Cmd::PushClipPath(c) => Cmd::PushClipPath(ClipPath {
+            parts: Arc::clone(&c.parts),
+            transform: t(&c.transform),
+        }),
+        c => {
+            debug_assert!(
+                matches!(c, Cmd::PopClip | Cmd::PushMask { .. } | Cmd::MaskContent | Cmd::PopMask),
+                "an animation drew {c:?}, which isn't moved"
+            );
+            c.clone()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2017,6 +2102,72 @@ mod tests {
             }
         }
         assert!(trimmed >= 80, "{trimmed}");
+    }
+
+    /// Copies of an animation, drawn at the same frame and size with one scratch, draw what each draws alone,
+    /// moved into place: masks, gradients and trims, at frames and sizes that come round again.
+    #[test]
+    fn copies_draw_as_alone() {
+        let a = anim(
+            r#"{"ty":4,"ind":1,"ip":0,"op":10,"st":0,"hasMask":true,
+                "masksProperties":[{"mode":"s","inv":false,"o":{"a":0,"k":100},
+                  "pt":{"a":0,"k":{"c":true,"i":[[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0]],"v":[[0,0],[60,0],[0,60]]}}}],
+                "ks":{"p":{"a":0,"k":[50,50]},"r":{"a":1,"k":[{"t":0,"s":[0]},{"t":10,"s":[360]}]}},
+                "shapes":[{"ty":"el","p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[40,40]}},
+                          {"ty":"gf","o":{"a":0,"k":100},"r":1,"t":1,"s":{"a":0,"k":[-20,0]},"e":{"a":0,"k":[20,0]},
+                           "g":{"p":2,"k":{"a":0,"k":[0,1,0,0, 1,0,0,1]}}},
+                          {"ty":"st","c":{"a":0,"k":[0,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":3}},
+                          {"ty":"tm","s":{"a":1,"k":[{"t":0,"s":[0]},{"t":10,"s":[60]}]},"e":{"a":0,"k":75},
+                           "o":{"a":0,"k":0},"m":1}]}"#,
+        );
+        let b = Animation::parse(&format!(
+            r##"{{"v":"5.7.0","fr":10,"ip":0,"op":10,"w":100,"h":100,"layers":[{}]}}"##,
+            r#"{"ty":4,"ind":1,"ip":0,"op":10,"st":0,"ks":{},
+                "shapes":[{"ty":"rc","p":{"a":0,"k":[50,50]},"s":{"a":0,"k":[30,30]},"r":{"a":0,"k":0}},
+                          {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}}]}"#
+        ))
+        .unwrap();
+        let mut scratch = Scratch::default();
+        let mut drew = 0;
+        for f in [0.0, 2.5, 2.5, 7.0, 0.0] {
+            for copy in 0..6 {
+                let s = if copy % 3 == 2 { 0.5 } else { 1.5 };
+                let to_page = [s, 0.0, 0.0, s, 37.25 * copy as f32, -11.5 * copy as f32];
+                for anim in [&a, &b] {
+                    let mut shared = Vec::new();
+                    anim.draw_with(f, &to_page, &mut shared, &mut scratch);
+                    let mut alone = Vec::new();
+                    anim.draw_with(f, &to_page, &mut alone, &mut Scratch::default());
+                    assert_eq!(shared, alone, "frame {f}, copy {copy}");
+                    drew += alone.len();
+                }
+            }
+        }
+        assert!(drew > 100, "{drew}");
+        // The gradient moves with its shape: it's where it is when drawn at the origin, then moved.
+        let mut at = |x: f32| {
+            let mut out = Vec::new();
+            a.draw_with(1.0, &[1.0, 0.0, 0.0, 1.0, x, 0.0], &mut out, &mut scratch);
+            out.into_iter()
+                .find_map(|c| match c {
+                    Cmd::Path {
+                        brush: Brush::Gradient(g),
+                        transform,
+                        ..
+                    } => Some((g.to_unit, transform)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let ((u0, t0), (u1, t1)) = (at(0.0), at(25.0));
+        let p = [3.0, 4.0];
+        let (q0, q1) = (vector::apply(&t0, p), vector::apply(&t1, p));
+        assert!((q1[0] - q0[0] - 25.0).abs() < 1e-4);
+        let (g0, g1) = (vector::apply(&u0, q0), vector::apply(&u1, q1));
+        assert!(
+            (g0[0] - g1[0]).abs() < 1e-5 && (g0[1] - g1[1]).abs() < 1e-5,
+            "{g0:?} {g1:?}"
+        );
     }
 
     #[test]
