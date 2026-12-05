@@ -425,10 +425,10 @@ from a browser today:
   Content that shrinks scrolls back with it at the next layout. There are no scrollbars, `overflow: auto` always
   scrolls, and a clip, layer or canvas inside a scroll container makes scrolling it upload everything again.
 - **Long lists are virtual lists.** `VirtualList` keeps as many copies of a scroll container's one element child,
-  the row template, as fit in view, plus one, each placed by a `transform` in its `style` attribute inside a
-  block as tall as the whole list, which is their containing block. A row that scrolls out of one end moves to the other and is bound to the item
-  that came into view, so a scroll that crosses one row restyles one row and sets its text, however long the
-  list. Making the rows, and adding more when the view grows taller, adds nodes, which runs the whole pipeline
+  the row template, as fit in view, plus one, each placed by a host translate (`Document::set_translate`) inside
+  a block as tall as the whole list, which is their containing block. A row that scrolls out of one end moves to
+  the other and is bound to the item that came into view, so a scroll that crosses one row moves one row, which
+  restyles nothing, and sets its text, however long the list. Making the rows, and adding more when the view grows taller, adds nodes, which runs the whole pipeline
   once; nothing else in Sprig adds or removes nodes yet. Rows are all the template's height (variable heights
   aren't supported), and each row has that height set on it, so it's a relayout boundary: binding a row lays
   out that row alone. Offsets are `f32`, so rows past about 16 million pixels down land to the nearest pixel or two.

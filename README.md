@@ -70,7 +70,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   (solid, dashed), radii per corner, outer and inset `box-shadow`, `opacity`, `visibility`.
 - **Transforms:** `transform` with `translate`, `scale`, `rotate`, `skew` (and their X and Y forms) and `matrix()`,
   and `transform-origin`. Edges stay antialiased at any angle, hit testing follows them, and changing one moves
-  everything inside by rewriting one GPU record.
+  everything inside by rewriting one GPU record. `Document::set_translate` moves a box from the host, before its
+  own `transform`, without restyling or laying out anything: what places or animates many boxes every frame
+  moves them this way.
 - **Vector drawing:** inline `<svg>` with `path` (all of SVG's path data, arcs included), `rect`, `circle`,
   `ellipse`, `line`, `polyline`, `polygon` and `g`; `viewBox` and `preserveAspectRatio`; fills (nonzero and
   even-odd), strokes with every join and cap and dashes, `linearGradient` and `radialGradient` (focal points,

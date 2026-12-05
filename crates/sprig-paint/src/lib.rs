@@ -508,7 +508,7 @@ impl Cmd {
 const ITALIC_SKEW: f32 = 0.2;
 
 /// What a page draws that isn't in its markup: loaded Lottie animations by their `src`, the time they're
-/// drawn at, and how far its scroll containers are scrolled.
+/// drawn at, how far its scroll containers are scrolled, and how far the host moved boxes.
 #[derive(Clone, Debug, Default)]
 pub struct Media {
     pub animations: HashMap<String, Arc<lottie::Animation>>,
@@ -517,12 +517,19 @@ pub struct Media {
     /// Each scrolled scroll container's offset, `(x, y)`: how far its content is moved left and up. Those
     /// missing aren't scrolled.
     pub scroll: FastMap<NodeId, (f32, f32)>,
+    /// Boxes the host moves, `(x, y)`, by a translate before their `transform` (see [`element_transform`]).
+    pub translate: FastMap<NodeId, (f32, f32)>,
 }
 
 impl Media {
     /// How far a scroll container is scrolled.
     pub fn scroll_offset(&self, node: NodeId) -> (f32, f32) {
         self.scroll.get(&node).copied().unwrap_or_default()
+    }
+
+    /// How far the host moved a box, if it did.
+    pub fn translate(&self, node: NodeId) -> Option<(f32, f32)> {
+        self.translate.get(&node).copied()
     }
 }
 
@@ -969,7 +976,7 @@ fn patch_with(
             continue;
         }
         let ctx = b.ctx(style);
-        let transform = box_transform(style, layout.boxes[i].rect, &ctx);
+        let transform = element_transform(style, layout.boxes[i].rect, &ctx, b.media.translate(node));
         if transform.is_some() != bc.transform.is_some() {
             return None;
         }
@@ -1263,6 +1270,24 @@ pub fn box_transform(style: &ComputedStyle, rect: Rect, ctx: &LengthCtx) -> Opti
     m.iter().all(|v| v.is_finite()).then_some(m)
 }
 
+/// [`box_transform`] after a translate the host moved the box by (see [`Media::translate`]), which comes first
+/// as CSS's `translate` property does: a box with one has a transform, even a translate by nothing.
+pub fn element_transform(
+    style: &ComputedStyle,
+    rect: Rect,
+    ctx: &LengthCtx,
+    translate: Option<(f32, f32)>,
+) -> Option<vector::Transform> {
+    let t = box_transform(style, rect, ctx);
+    let Some((x, y)) = translate else { return t };
+    let moved = [1.0, 0.0, 0.0, 1.0, x, y];
+    let m = match t {
+        Some(t) => vector::concat(&moved, &t),
+        None => moved,
+    };
+    m.iter().all(|v| v.is_finite()).then_some(m)
+}
+
 /// CSS propagates the root's background to the canvas, or the body's when the root has none.
 fn canvas_background(tree: &Tree, atoms: &Atoms, styles: &Styles) -> (Color, Option<NodeId>) {
     let tag = |n: NodeId, name: &str| tree.element(n).is_some_and(|e| Some(e.tag) == atoms.get(name));
@@ -1310,7 +1335,7 @@ impl<'a> Builder<'a> {
         if style.opacity <= 0.0 {
             return;
         }
-        let transform = box_transform(style, b.rect, &self.ctx(style));
+        let transform = element_transform(style, b.rect, &self.ctx(style), self.media.translate(b.node));
         let transform_at = self.cmds.len();
         if let Some(t) = transform {
             self.cmds.push(Cmd::PushTransform(t));

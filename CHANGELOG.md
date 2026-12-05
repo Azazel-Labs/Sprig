@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.0 — Translates that don't restyle
+
+- `Document::set_translate` moves a box by an offset the host gives, before its own `transform`, as CSS's
+  `translate` property does. Nothing is restyled or laid out: the next update rewrites the box's transform, and
+  hit testing follows it. `Document::translate` reads it back.
+- A virtual list places its rows this way, so a row that moves to the other end of the list no longer has its
+  `style` attribute rewritten and restyled; only showing or hiding a row changes its style.
+
 ## 0.14.1 — Rows that lay out alone
 
 - An absolutely positioned box whose width and height are set, or fixed by its insets, is laid out on its own

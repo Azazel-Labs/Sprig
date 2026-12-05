@@ -47,8 +47,9 @@ impl std::error::Error for VirtualListError {}
 /// came into view, so a scroll that crosses a row rewrites one row, however long the list is.
 ///
 /// Every row is as tall as the template's border box: give rows their spacing with padding, not margins. The
-/// template's own inline style is kept; the list adds `position`, the insets, `box-sizing`, `height`,
-/// `transform` and, for a row with no item, `visibility` to it. The rows move into one more child of the
+/// template's own inline style is kept; the list adds `position`, the insets, `box-sizing`, `height` and, for a
+/// row with no item, `visibility` to it, and places it with [`Document::set_translate`], so moving a row
+/// restyles nothing. The rows move into one more child of the
 /// container, a block as wide as it and as tall as the whole list, which gives it its scroll range and is the
 /// rows' containing block. A row of a set height is laid out on its own when what it shows changes, however
 /// much else the page holds.
@@ -229,6 +230,14 @@ impl VirtualList {
 
     /// Moves row `r` to `item`'s place, or hides it.
     fn place(&mut self, doc: &mut Document, r: usize, item: Option<usize>) {
+        let node = self.rows[r].node;
+        doc.set_translate(node, Some((0.0, item.unwrap_or(0) as f32 * self.row_height)));
+        // Its style changes only when it's first placed, or shown or hidden.
+        let was = self.shows[r];
+        self.shows[r] = item;
+        if was.is_some_and(|w| w != usize::MAX) == item.is_some() {
+            return;
+        }
         self.style.clear();
         if !self.template_style.is_empty() {
             self.style.push_str(&self.template_style);
@@ -236,16 +245,15 @@ impl VirtualList {
                 self.style.push(';');
             }
         }
-        let (h, y) = (self.row_height, item.unwrap_or(0) as f32 * self.row_height);
+        let h = self.row_height;
         let _ = write!(
             self.style,
-            "position:absolute;top:0;left:0;right:0;box-sizing:border-box;height:{h}px;transform:translateY({y}px)"
+            "position:absolute;top:0;left:0;right:0;box-sizing:border-box;height:{h}px"
         );
         if item.is_none() {
             self.style.push_str(";visibility:hidden");
         }
-        doc.set_attr(self.rows[r].node, "style", Some(&self.style));
-        self.shows[r] = item;
+        doc.set_attr(node, "style", Some(&self.style));
     }
 
     /// Makes the spacer, which holds the rows, as tall as every row together.

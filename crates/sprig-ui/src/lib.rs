@@ -80,6 +80,8 @@ pub struct Document {
     svgs_changed: Vec<NodeId>,
     /// Scroll containers scrolled since the last update.
     scrolled: Vec<NodeId>,
+    /// Elements moved by [`Document::set_translate`] since the last update.
+    translated: Vec<NodeId>,
     /// How far each scroll container asked about can scroll in the live frame's layout (see
     /// [`Document::scroll_range`]), until it's laid out again.
     scroll_ranges: Vec<(NodeId, (f32, f32))>,
@@ -107,6 +109,7 @@ struct UpdateWork {
     texts_changed: Vec<NodeId>,
     svgs_changed: Vec<NodeId>,
     scrolled: Vec<NodeId>,
+    translated: Vec<NodeId>,
     moved: Vec<NodeId>,
     nodes: Vec<NodeId>,
     texts: Vec<usize>,
@@ -122,6 +125,7 @@ impl UpdateWork {
         self.texts_changed.clear();
         self.svgs_changed.clear();
         self.scrolled.clear();
+        self.translated.clear();
         self.moved.clear();
         self.nodes.clear();
         self.texts.clear();
@@ -284,6 +288,7 @@ impl Document {
             texts_changed: Vec::new(),
             svgs_changed: Vec::new(),
             scrolled: Vec::new(),
+            translated: Vec::new(),
             scroll_ranges: Vec::new(),
             work: UpdateWork::default(),
             features: Vec::new(),
@@ -532,6 +537,7 @@ impl Document {
         std::mem::swap(&mut self.texts_changed, &mut work.texts_changed);
         std::mem::swap(&mut self.svgs_changed, &mut work.svgs_changed);
         std::mem::swap(&mut self.scrolled, &mut work.scrolled);
+        std::mem::swap(&mut self.translated, &mut work.translated);
         let damage = self.update_with(viewport, &mut work);
         work.clear();
         self.work = work;
@@ -545,6 +551,7 @@ impl Document {
             texts_changed,
             svgs_changed,
             scrolled,
+            translated,
             moved,
             nodes,
             texts,
@@ -600,8 +607,10 @@ impl Document {
                 nodes.extend_from_slice(readers);
             }
         }
-        let restyled = !changes.is_empty() || !svgs_changed.is_empty();
+        // Moved boxes are repainted as restyled ones are.
+        let restyled = !changes.is_empty() || !svgs_changed.is_empty() || !translated.is_empty();
         nodes.append(svgs_changed);
+        nodes.append(translated);
         let mut patchable = true;
         if relayout {
             self.scroll_ranges.clear();
@@ -852,7 +861,7 @@ impl Document {
                 let (mut x, mut y) = (x, y);
                 if let Some(t) = style.and_then(|s| {
                     let ctx = s.length_ctx(frame.styles.root, viewport);
-                    sprig_paint::box_transform(s, b.rect, &ctx)
+                    sprig_paint::element_transform(s, b.rect, &ctx, media.translate(b.node))
                 }) {
                     // A transform that flattens it leaves nothing to hit.
                     let Some(inv) = sprig_paint::vector::invert(&t) else {
@@ -929,6 +938,29 @@ impl Document {
         true
     }
 
+    /// Moves element `node`'s box by `offset`, `(x, y)` in pixels, through a translate before its `transform`,
+    /// as CSS's `translate` property does; `None` takes it away. Nothing is restyled or laid out: the next update
+    /// repaints the box alone, and hit testing follows it. What places or animates many boxes every frame (a
+    /// virtual list's rows, a dragged item) moves them this way. Returns whether it moved.
+    pub fn set_translate(&mut self, node: NodeId, offset: Option<(f32, f32)>) -> bool {
+        if self.tree.element(node).is_none() || self.media.translate(node) == offset {
+            return false;
+        }
+        match offset {
+            Some(o) => self.media.translate.insert(node, o),
+            None => self.media.translate.remove(&node),
+        };
+        if !self.translated.contains(&node) {
+            self.translated.push(node);
+        }
+        true
+    }
+
+    /// How far [`Document::set_translate`] moved element `node`, if it did.
+    pub fn translate(&self, node: NodeId) -> Option<(f32, f32)> {
+        self.media.translate(node)
+    }
+
     /// Scrolls scroll container `node` by `delta`, as [`Document::scroll_to`] does.
     pub fn scroll_by(&mut self, node: NodeId, delta: (f32, f32)) -> bool {
         let (x, y) = self.media.scroll_offset(node);
@@ -990,6 +1022,7 @@ impl Document {
         );
         if live {
             self.scrolled.clear();
+            self.translated.clear();
             self.scroll_ranges.clear();
         }
         let mut aside = Layouter::default();
@@ -1456,6 +1489,49 @@ mod tests {
             ..viewport()
         });
         assert_eq!(doc.current().unwrap().viewport.width, 500.0);
+    }
+
+    /// A translate the host sets moves a box without restyling it, before its own transform, and hit testing
+    /// follows it; taking it away draws the box as its style has it.
+    #[test]
+    fn translates_move_boxes_without_restyling() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 14px }
+            .card { width: 60px; height: 30px; background: #48c; border-radius: 4px }
+            #spun { transform: rotate(90deg) }
+        </style></head><body><div class="card" id="a">A</div><div class="card" id="spun">B</div>
+        <p id="p">text</p></body></html>"#;
+        let mut doc = Document::from_html("translate.html", html);
+        doc.update(viewport());
+        let (a, spun) = (doc.element_by_id("a").unwrap(), doc.element_by_id("spun").unwrap());
+        assert_eq!(doc.hit_test(10.0, 10.0), Some(a));
+        // A box without a transform gains one: the list is built again.
+        assert_eq!(
+            step(&mut doc, |d| assert!(d.set_translate(a, Some((100.0, 0.0))))),
+            Damage::Full
+        );
+        assert_eq!(doc.translate(a), Some((100.0, 0.0)));
+        assert_ne!(doc.hit_test(10.0, 10.0), Some(a));
+        assert_eq!(doc.hit_test(110.0, 10.0), Some(a));
+        // Moving it again rewrites its transform in place, and the same offset moves nothing.
+        for x in [140.0, 20.0, 200.5] {
+            let d = step(&mut doc, |d| assert!(d.set_translate(a, Some((x, 5.0)))));
+            assert!(matches!(d, Damage::Paint(_)), "{x}: {d:?}");
+        }
+        assert!(!doc.set_translate(a, Some((200.5, 5.0))));
+        assert_eq!(doc.update(viewport()), Damage::None);
+        assert_eq!(doc.hit_test(210.0, 30.0), Some(a));
+        // The translate comes before the box's own transform: the spun box is moved, not its turn.
+        step(&mut doc, |d| _ = d.set_translate(spun, Some((0.0, 50.0))));
+        let t = doc.translate(spun).unwrap();
+        assert_eq!(t, (0.0, 50.0));
+        assert_eq!(doc.hit_test(30.0, 95.0), Some(spun));
+        // A text node can't be moved, and taking the translate away draws the box where its style has it.
+        let text = doc.tree().children(doc.element_by_id("p").unwrap()).next().unwrap();
+        assert!(!doc.set_translate(text, Some((1.0, 1.0))));
+        step(&mut doc, |d| assert!(d.set_translate(a, None)));
+        assert_eq!(doc.hit_test(10.0, 10.0), Some(a));
+        assert!(!doc.set_translate(a, None));
     }
 
     #[test]
