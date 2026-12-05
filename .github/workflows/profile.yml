@@ -18,6 +18,10 @@ on:
         description: Parts of function names to show the hottest source lines inside of, separated by spaces (optional)
         default: ''
         required: false
+      within:
+        description: Part of a function name to report time inside of alone, such as a scene's timed closure (optional)
+        default: ''
+        required: false
       repeat:
         description: Times to run each scene's frames (more for scenes so quick that setup outweighs them)
         default: '5'
@@ -61,6 +65,7 @@ jobs:
           CALLERS: ${{ inputs.callers }}
           LINES: ${{ inputs.lines }}
           REPEAT: ${{ inputs.repeat }}
+          WITHIN: ${{ inputs.within }}
         run: |
           mkdir -p "$RUNNER_TEMP/perf"
           {
@@ -85,6 +90,15 @@ jobs:
               perf report -i "$data" --stdio --children --no-inline --sort symbol --percent-limit 1 -g none 2>/dev/null | grep -v '^#' | grep -v '^$' | cut -c1-180 | head -110
               echo '```'
               echo
+              # The same, over the samples inside one function alone.
+              if [ -n "$WITHIN" ]; then
+                echo "Inside \`$WITHIN\` alone:"
+                echo
+                echo '```'
+                perf script -i "$data" 2>/dev/null | python3 ../scripts/within.py "$WITHIN"
+                echo '```'
+                echo
+              fi
               # The hottest source lines, inlined code at the line it came from.
               echo "Hottest lines:"
               echo
