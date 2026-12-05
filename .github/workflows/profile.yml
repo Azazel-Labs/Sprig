@@ -10,6 +10,10 @@ on:
         description: Bench scene keys to profile, separated by spaces
         default: live-numbers restyle resize cold-start spinners
         required: true
+      callers:
+        description: Parts of function names to show the callers of, separated by spaces (optional)
+        default: ''
+        required: false
 
 permissions:
   contents: read
@@ -46,6 +50,7 @@ jobs:
         working-directory: bench
         env:
           SCENES: ${{ inputs.scenes }}
+          CALLERS: ${{ inputs.callers }}
         run: |
           mkdir -p "$RUNNER_TEMP/perf"
           {
@@ -74,7 +79,7 @@ jobs:
               echo "Hottest lines:"
               echo
               echo '```'
-              perf report -i "$data" --stdio --no-children --sort srcline --full-source-path -g none --percent-limit 0.6 2>/dev/null |
+              perf report -i "$data" --stdio --no-children --sort symbol,srcline --full-source-path -g none --percent-limit 0.6 2>/dev/null |
                 grep -v '^#' | grep -v '^$' | sed -E 's#/home/runner/(work/Sprig/Sprig|\.cargo/registry/src/[^/]+)/##; s#/rustc/[0-9a-f]+/library/#std/#' | head -45
               echo '```'
               echo
@@ -87,6 +92,16 @@ jobs:
                 grep -v '^#' | grep -v '^$' | grep -v -E '^ *\|? *$' | cut -c1-200 | head -60
               echo '```'
               echo
+              # Who calls the functions asked about, the same way (a leaf's own caller is skipped).
+              for name in $CALLERS; do
+                echo "Callers of functions matching \`$name\`:"
+                echo
+                echo '```'
+                perf report -i "$data" --stdio --no-children --symbol-filter="$name" --sort symbol --percent-limit 0.5 -g graph,0.5,callee,function --max-stack 8 2>/dev/null |
+                  grep -v '^#' | grep -v '^$' | grep -v -E '^ *\|? *$' | cut -c1-200 | head -60
+                echo '```'
+                echo
+              done
             } | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - uses: actions/upload-artifact@v7
