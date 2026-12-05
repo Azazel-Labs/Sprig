@@ -2236,6 +2236,7 @@ impl<'a> Builder<'a> {
                 font: over.font,
                 size: over.size,
                 style: over.style,
+                letter_spacing: 0.0,
             }];
             let params = ParagraphParams {
                 width: None,

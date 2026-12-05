@@ -427,9 +427,9 @@ dependencies = [
 
 [[package]]
 name = "glyphux"
-version = "0.5.9"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d93a013f674b7599e1ddcef7db6da47945fafddc1a0d4205f47232abe01eb10d"
+checksum = "217d5223785757e5a20345bc8082a74cc9db0d757c8fbd7f1ea86ed6a89bc530"
 dependencies = [
  "bytemuck",
  "ttf-parser",
@@ -437,9 +437,9 @@ dependencies = [
 
 [[package]]
 name = "glyphux-gpu"
-version = "0.5.9"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47054e2b8f59cabd825bbc7d167e3b6f21e14267de6ab49ad715fe32893d2206"
+checksum = "d5dc97822aa5a6d69b4b051683631540d9b3df6c0f3856d594de1108c8449142"
 dependencies = [
  "bytemuck",
  "glyphux",
@@ -1182,25 +1182,25 @@ dependencies = [
 
 [[package]]
 name = "sprig-dom"
-version = "0.15.50"
+version = "0.15.51"
 dependencies = [
  "sprig-hash",
 ]
 
 [[package]]
 name = "sprig-flow"
-version = "0.15.50"
+version = "0.15.51"
 dependencies = [
  "smallvec",
 ]
 
 [[package]]
 name = "sprig-hash"
-version = "0.15.50"
+version = "0.15.51"
 
 [[package]]
 name = "sprig-layout"
-version = "0.15.50"
+version = "0.15.51"
 dependencies = [
  "sprig-dom",
  "sprig-flow",
@@ -1210,7 +1210,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-paint"
-version = "0.15.50"
+version = "0.15.51"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-style"
-version = "0.15.50"
+version = "0.15.51"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1229,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-text"
-version = "0.15.50"
+version = "0.15.51"
 dependencies = [
  "glyphux-gpu",
  "sprig-hash",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-ui"
-version = "0.15.50"
+version = "0.15.51"
 dependencies = [
  "sprig-dom",
  "sprig-layout",
@@ -1248,7 +1248,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-wgpu"
-version = "0.15.50"
+version = "0.15.51"
 dependencies = [
  "bytemuck",
  "sprig-hash",

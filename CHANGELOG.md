@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.51 — letter spacing
+
+- `letter-spacing` (`normal` or a length, negative too) spaces page and svg text, where it was planned: it goes after each character, so a ligature or a letter with its marks takes it once, and wrapping, alignment and decorations see the wider text. An `em` is of the font size where it's declared, and descendants inherit those pixels, as in CSS. Changing it lays the text out again. Glyphux 0.6.0 spaces the glyphs as it shapes them. `TextRun` has a new `letter_spacing` field.
+
 ## 0.15.50 — Sprig's own box layout
 
 - Sprig lays out with its own crate, `sprig-flow`: a copy of taffy 0.16 (MIT, its notice kept in the crate) cut to the block, flexbox, grid and `calc()` paths Sprig uses. Its lengths are plain 64-bit values rather than tagged pointers, so it has no `unsafe` code, and taffy is no longer a dependency. Layout is unchanged; owning it is what lets its scratch come from pools next.

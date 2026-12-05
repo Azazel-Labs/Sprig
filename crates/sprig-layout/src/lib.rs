@@ -108,6 +108,7 @@ pub struct RunStyle {
     pub node: NodeId,
     pub font: FontId,
     pub synthetic_italic: bool,
+    pub letter_spacing: f32,
 }
 
 /// An inline element's share of a text leaf, for painting its background and borders line by line.
@@ -2197,6 +2198,7 @@ impl Builder<'_> {
             node,
             font: choice.font,
             synthetic_italic: choice.synthetic_italic,
+            letter_spacing: style.letter_spacing,
         };
         (run, style.font_size)
     }
@@ -2304,11 +2306,13 @@ impl InlineBuilder {
             let start = start.min(len);
             let end = self.starts.get(k + 1).map_or(len, |n| n.0.min(len));
             if start < end {
+                let s = &self.styles[style as usize];
                 runs.push(TextRun {
                     range: start..end,
-                    font: self.styles[style as usize].font,
+                    font: s.font,
                     size,
                     style,
+                    letter_spacing: s.letter_spacing,
                 });
             }
         }

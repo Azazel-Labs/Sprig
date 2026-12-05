@@ -487,6 +487,8 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     /// Shadows under the text, the first on top, their lengths in pixels (inherited as computed).
     pub text_shadow: Arc<[Shadow]>,
+    /// `letter-spacing` in pixels, added after each character; `normal` is 0.
+    pub letter_spacing: f32,
     /// The element's own `text-decoration-line` (not inherited; see `decorations`).
     pub text_decoration_line: DecorationLines,
     /// The element's own `text-decoration-color` (not inherited).
@@ -586,6 +588,7 @@ impl ComputedStyle {
             white_space: WhiteSpace::Normal,
             text_transform: TextTransform::None,
             text_shadow: Arc::from([]),
+            letter_spacing: 0.0,
             text_decoration_line: DecorationLines::default(),
             text_decoration_color: ColorValue::CurrentColor,
             text_decoration_style: DecorationStyle::Solid,
@@ -611,6 +614,7 @@ impl ComputedStyle {
             white_space: parent.white_space,
             text_transform: parent.text_transform,
             text_shadow: parent.text_shadow.clone(),
+            letter_spacing: parent.letter_spacing,
             decorations: parent.decorations,
             visibility: parent.visibility,
             cursor: parent.cursor.clone(),
@@ -731,4 +735,5 @@ pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         || a.text_align != b.text_align
         || a.white_space != b.white_space
         || a.text_transform != b.text_transform
+        || a.letter_spacing != b.letter_spacing
 }

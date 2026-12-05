@@ -2359,6 +2359,84 @@ mod tests {
         assert!(d.iter().any(|d| d.message.contains("text shadows")), "{d:?}");
     }
 
+    /// `letter-spacing` goes after each character, page and svg text alike. An `em` is of the font size where
+    /// it's declared, and descendants inherit those pixels. Changing it, or the text, lays out as a fresh frame
+    /// does.
+    #[test]
+    fn letter_spacing_spaces_characters() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 16px }
+            .wide { letter-spacing: 2px }
+            .tight { letter-spacing: -1px }
+            .em { font-size: 8px; letter-spacing: 0.25em }
+            .big { font-size: 32px }
+        </style></head><body>
+            <p id="a">Hello</p>
+            <p id="b" class="wide">Hello</p>
+            <p class="em"><b class="big">Hello</b></p>
+            <p class="big"><b>Hello</b></p>
+            <svg viewBox="0 0 200 20" width="200" height="20">
+                <text x="0" y="15">abc</text><text x="100" y="15" class="wide">abc</text>
+            </svg>
+        </body></html>"#;
+        let mut doc = Document::from_html("spacing.html", html);
+        doc.update(viewport());
+        assert!(doc.current().unwrap().diagnostics.is_empty());
+        // Each text's glyph positions, and its first line's width.
+        let texts = |doc: &Document| -> Vec<(Vec<f32>, f32)> {
+            let layout = &doc.current().unwrap().layout;
+            let x = |t: &sprig_layout::TextLayout| t.paragraph.glyphs.iter().map(|g| g.x).collect();
+            layout
+                .texts
+                .iter()
+                .map(|t| (x(t), t.paragraph.lines[0].width))
+                .collect()
+        };
+        let spaced = |plain: &(Vec<f32>, f32), spaced: &(Vec<f32>, f32), by: f32| {
+            assert_eq!(plain.0.len(), spaced.0.len());
+            for (i, (p, s)) in plain.0.iter().zip(&spaced.0).enumerate() {
+                assert!((s - p - by * i as f32).abs() < 0.01, "glyph {i}: {p} then {s}, by {by}");
+            }
+            assert!((spaced.1 - plain.1 - by * plain.0.len() as f32).abs() < 0.01);
+        };
+        let t = texts(&doc);
+        let plain = t[0].clone();
+        spaced(&plain, &t[1], 2.0);
+        // A quarter of 8px, inherited by the 32px text as 2px.
+        spaced(&t[3], &t[2], 2.0);
+        // The svg's spaced text is the plain one moved 100 and spaced 2 more per character.
+        let svg_x = |doc: &Document| -> Vec<Vec<f32>> {
+            let cmds = &doc.current().unwrap().display_list.cmds;
+            let runs: Vec<Vec<f32>> = cmds
+                .iter()
+                .filter_map(|c| match c {
+                    Cmd::Glyphs { glyphs, origin, .. } => Some(glyphs.iter().map(|g| origin[0] + g.x).collect()),
+                    _ => None,
+                })
+                .collect();
+            runs[runs.len() - 2..].to_vec()
+        };
+        let s = svg_x(&doc);
+        let (plain_svg, wide_svg) = (&s[0], &s[1]);
+        assert_eq!(plain_svg.len(), 3);
+        for i in 0..3 {
+            let moved = wide_svg[i] - plain_svg[i] - 100.0;
+            assert!((moved - 2.0 * i as f32).abs() < 0.01, "{plain_svg:?} {wide_svg:?}");
+        }
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (a, b) = (id(&doc, "a"), id(&doc, "b"));
+        step(&mut doc, |d| assert!(d.set_class(a, "tight", true)));
+        spaced(&plain, &texts(&doc)[0], -1.0);
+        step(&mut doc, |d| assert!(d.set_class(b, "wide", false)));
+        assert_eq!(texts(&doc)[1], plain);
+        step(&mut doc, |d| assert!(d.set_class(b, "wide", true)));
+        let hello = doc.tree().children(b).next().unwrap();
+        step(&mut doc, |d| _ = d.set_text(hello, "Hello"));
+        spaced(&plain, &texts(&doc)[1], 2.0);
+        step(&mut doc, |d| _ = d.set_text(hello, "Hi"));
+        assert_eq!(texts(&doc)[1].0.len(), 2);
+    }
+
     /// `text-transform` changes the text laid out, across inline elements, and a change to it or to the text
     /// lays out as a fresh frame does. Svg text takes it too.
     #[test]

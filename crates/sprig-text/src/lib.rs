@@ -98,6 +98,8 @@ pub struct TextRun {
     pub size: f32,
     /// The caller's style index, carried to the run's glyphs.
     pub style: u32,
+    /// Pixels added after each character (a cluster: a ligature or a letter with its marks takes it once).
+    pub letter_spacing: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +275,7 @@ fn shaped_key(text: &str, runs: &[TextRun], line_height: Option<u32>) -> u64 {
         r.font.hash(&mut h);
         r.size.to_bits().hash(&mut h);
         r.style.hash(&mut h);
+        r.letter_spacing.to_bits().hash(&mut h);
     }
     h.finish()
 }
@@ -766,6 +769,7 @@ impl TextEngine {
                 fonts: k,
                 size: r.size,
                 style: r.style,
+                letter_spacing: r.letter_spacing,
             });
         }
         let fallback = self.instance(self.builtin, 400);
@@ -948,6 +952,7 @@ mod tests {
             font: f,
             size,
             style: 0,
+            letter_spacing: 0.0,
         }]
     }
 

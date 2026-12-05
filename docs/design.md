@@ -433,6 +433,10 @@ from a browser today:
   thickness apart, centered where the solid one is; `dotted` is square dots one thickness wide and `dashed` is
   dashes three thicknesses long, each a repeating gradient started on a whole pixel; `wavy` is a stroked path
   one thickness wide, half waves two thicknesses long and high.
+- **`letter-spacing` goes after each cluster,** so a ligature or a letter with its marks takes it once, and
+  ligatures aren't turned off for it as CSS asks. It goes after a line's last character too, inside the line's
+  width (trailing spaces hang with theirs), as browsers draw it. A percentage is of the font size, as in CSS
+  Text 4. The `…` of `text-overflow: ellipsis` isn't spaced.
 - **Decoration lines are placed by the text's first decorated run:** its font's underline position
   and thickness, at its size, for every run of the text (a browser uses the font of the element that declared
   the line). A line-through sits a third of the ascent above the baseline, since the font's strikeout position
@@ -480,7 +484,7 @@ from a browser today:
   `fill-box` keywords). A mask is one layer: no `mask-mode`, `mask-repeat`, `mask-position`, `mask-size`,
   `mask-composite` or image files, and a gradient `mask-image` covers the border box. Svg text takes the first
   of a list of `x`, `y`, `dx` or `dy` (not one per character) and leaves out `textPath`, `textLength`, `rotate`,
-  `letter-spacing`, decorations and vertical writing; `middle` and `hanging` baselines are estimates (a quarter of
+  decorations and vertical writing; `middle` and `hanging` baselines are estimates (a quarter of
   an em, and 80% of the ascent). Not yet: patterns, markers, and a clip larger than the atlas, which is cut off.
 - **Lottie leaves out** mask expansion and feathering, track matte modes past alpha and luma, effects, image and text layers, expressions, 3D (drawn flat), round corners, merge paths, repeaters, offset,
   pucker, twist and zig-zag, and rounded star points; each is reported once per file. Every animation plays from

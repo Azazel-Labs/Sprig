@@ -242,6 +242,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     inh("white-space", "text", "normal | nowrap | pre | pre-wrap"),
     inh("text-shadow", "text", "none | [<color>? <x> <y> <blur>?]#"),
     p("text-overflow", "text", "clip | ellipsis"),
+    inh("letter-spacing", "text", "normal | <length>"),
     inh("text-transform", "text", "none | uppercase | lowercase | capitalize"),
     p(
         "text-decoration",
@@ -293,7 +294,6 @@ pub const PROPERTIES: &[PropSpec] = &[
         "auto | alphabetic | middle | central | hanging | text-top | text-bottom | ...",
     ),
     // Planned.
-    later("letter-spacing", "text", "normal | <length>", "M1"),
     later("z-index", "box", "auto | <integer>", "M3"),
     later(
         "transition",
@@ -445,6 +445,8 @@ pub enum Decl {
     WhiteSpace(WhiteSpace),
     TextOverflow(TextOverflow),
     TextTransform(TextTransform),
+    /// `normal` is 0.
+    LetterSpacing(Length),
     TextDecorationLine(DecorationLines),
     TextDecorationColor(ColorValue),
     TextDecorationStyle(DecorationStyle),
@@ -1290,6 +1292,14 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             "justify" => return Err(Some(DeclError::Planned { milestone: "M1" }))),
             ),
         ),
+        "letter-spacing" => {
+            let v = if i.eat_ident("normal") {
+                Length::ZERO
+            } else {
+                i.length().ok_or(None)?
+            };
+            push(out, Decl::LetterSpacing(v));
+        }
         "text-transform" => {
             if let Some(Tok::Ident(v)) = i.peek()
                 && matches!(lowercase(v).as_str(), "full-width" | "full-size-kana" | "math-auto")
@@ -1864,7 +1874,9 @@ pub fn is_early(d: &Decl) -> bool {
 /// viewport unit (other lengths stay relative until layout).
 pub fn uses_viewport(d: &Decl) -> bool {
     match d {
-        Decl::FontSize(FontSizeValue::Length(l)) | Decl::LineHeight(LineHeightValue::Length(l)) => l.uses_viewport(),
+        Decl::FontSize(FontSizeValue::Length(l))
+        | Decl::LineHeight(LineHeightValue::Length(l))
+        | Decl::LetterSpacing(l) => l.uses_viewport(),
         Decl::TextShadow(v) => v.iter().any(|s| [s.x, s.y, s.blur].iter().any(|l| l.uses_viewport())),
         _ => false,
     }
@@ -1997,6 +2009,9 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::WhiteSpace(v) => s.white_space = *v,
         Decl::TextOverflow(v) => s.text_overflow = *v,
         Decl::TextTransform(v) => s.text_transform = *v,
+        // Computed to pixels where it's declared, so descendants with another font size inherit those pixels;
+        // a percentage is of the font size, as CSS Text 4 has it.
+        Decl::LetterSpacing(l) => s.letter_spacing = l.resolve(s.font_size, &s.length_ctx(root, viewport)),
         Decl::TextDecorationLine(v) => s.text_decoration_line = *v,
         Decl::TextDecorationColor(v) => s.text_decoration_color = *v,
         Decl::TextDecorationStyle(v) => s.text_decoration_style = *v,
@@ -2109,6 +2124,26 @@ mod tests {
                 p.name
             );
         }
+    }
+
+    #[test]
+    fn letter_spacing_parses() {
+        assert_eq!(
+            parse_str("letter-spacing", "normal").unwrap(),
+            [Decl::LetterSpacing(Length::ZERO)]
+        );
+        assert_eq!(
+            parse_str("letter-spacing", "-0.5px").unwrap(),
+            [Decl::LetterSpacing(Length::Px(-0.5))]
+        );
+        assert_eq!(
+            parse_str("letter-spacing", "0.1em").unwrap(),
+            [Decl::LetterSpacing(Length::Em(0.1))]
+        );
+        assert!(matches!(
+            parse_str("letter-spacing", "wide"),
+            Err(DeclError::Invalid { .. })
+        ));
     }
 
     #[test]

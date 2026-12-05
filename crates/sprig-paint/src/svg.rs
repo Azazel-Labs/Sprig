@@ -1424,6 +1424,7 @@ impl Builder<'_> {
                             font: choice.font,
                             size: style.font_size,
                             style: index,
+                            letter_spacing: style.letter_spacing,
                         }),
                     }
                 }
