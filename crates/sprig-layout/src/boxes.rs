@@ -5,9 +5,10 @@
 //! cards has a few, not one per box), so the ones taffy reads stay in cache.
 
 use taffy::{
-    AvailableSpace, BlockContext, Cache, CacheTree, DetailedGridInfo, DetailedLayoutInfo, Layout, LayoutBlockContainer,
-    LayoutContainingBlock, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
-    NodeId, RunMode, Size, Style, TraversePartialTree, TraverseTree,
+    AlignContentKeyword, AlignItemsKeyword, AvailableSpace, BlockContext, Cache, CacheTree, CompactLength,
+    DetailedGridInfo, DetailedLayoutInfo, Layout, LayoutBlockContainer, LayoutContainingBlock, LayoutFlexboxContainer,
+    LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, RunMode, Size, Style,
+    TraversePartialTree, TraverseTree,
 };
 
 use sprig_style::values::{Calc, LengthCtx};
@@ -26,6 +27,8 @@ struct Node {
     /// Out-of-flow boxes it's the containing block of.
     hoisted: Vec<NodeId>,
     detailed: DetailedLayoutInfo,
+    /// Whether [`View::uniform_grid`] laid this grid out last, leaving `detailed` as it was.
+    uniform: Uniform,
     /// What a leaf was asked since it was last marked dirty, and what it answered: everything laid out since
     /// was laid out from these answers. The first of its [`Asked`] records in [`Boxes::asked`] ([`NONE`] for
     /// none), `asked_len` of them; kept for up to [`ASKED`] different questions, past which `full` is set.
@@ -63,6 +66,139 @@ fn fixed_size(style: &Style) -> bool {
         && set(style.size.height, style.inset.top, style.inset.bottom)
 }
 
+/// How a grid was laid out last, when [`View::uniform_grid`] did it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Uniform {
+    /// Not by it: by taffy, or not as a grid.
+    #[default]
+    No,
+    /// Its columns were fr shares this wide.
+    Shares(f32),
+    /// Its columns had a fixed width.
+    Fixed,
+}
+
+/// The width of the columns of a grid [`View::uniform_grid`] can lay out: all `minmax(auto, Nfr)` with `N` at
+/// least 1 (`1fr` and the like), or all one fixed width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Columns {
+    Fr(f32),
+    Px(f32),
+}
+
+/// The most columns [`View::uniform_grid`] lays out.
+const UNIFORM_COLUMNS: usize = 1000;
+
+/// A grid's columns, and how many, when they're all the same and [`View::uniform_grid`] can lay them out.
+fn uniform_columns(style: &Style) -> Option<(Columns, usize)> {
+    let mut first = None;
+    let mut same = |t: &taffy::TrackSizingFunction| *first.get_or_insert(*t) == *t;
+    let mut count = 0;
+    for c in &style.grid_template_columns {
+        match c {
+            taffy::GridTemplateComponent::Single(t) => {
+                if !same(t) {
+                    return None;
+                }
+                count += 1;
+            }
+            taffy::GridTemplateComponent::Repeat(r) => {
+                let taffy::RepetitionCount::Count(n) = r.count else {
+                    return None;
+                };
+                if !r.tracks.iter().all(&mut same) {
+                    return None;
+                }
+                count += n as usize * r.tracks.len();
+            }
+        }
+    }
+    let t = first?;
+    let (min, max) = (t.min.into_raw(), t.max.into_raw());
+    let columns = if t.min.is_auto() && t.max.is_fr() && max.value() >= 1.0 {
+        Columns::Fr(max.value())
+    } else if min.tag() == CompactLength::LENGTH_TAG && max.tag() == CompactLength::LENGTH_TAG && min == max {
+        Columns::Px(min.value())
+    } else {
+        return None;
+    };
+    (1..=UNIFORM_COLUMNS).contains(&count).then_some((columns, count))
+}
+
+/// Whether a length is plain pixels, and how many.
+fn pixels(l: taffy::LengthPercentage) -> Option<f32> {
+    let raw = l.into_raw();
+    (raw.tag() == CompactLength::LENGTH_TAG).then(|| raw.value())
+}
+
+/// Whether a grid's own style is one [`View::uniform_grid`] lays out (its columns aside): rows made as needed,
+/// `auto` high, items placed row by row and stretched, the tracks from the start, no size limits and no
+/// scrollbar room.
+fn uniform_container(style: &Style) -> bool {
+    let stretch = |a: taffy::AlignItems| matches!(a.keyword, AlignItemsKeyword::Normal | AlignItemsKeyword::Stretch);
+    let start = |a: taffy::AlignContent| {
+        use AlignContentKeyword::{FlexStart, Normal, Start, Stretch};
+        matches!(a.keyword, Normal | Start | Stretch | FlexStart)
+    };
+    let auto = taffy::LengthPercentageAuto::auto();
+    style.grid_template_rows.is_empty()
+        && style.grid_auto_rows.iter().all(|t| t.min.is_auto() && t.max.is_auto())
+        && style.grid_template_areas.is_none()
+        && style.grid_auto_flow == taffy::GridAutoFlow::Row
+        && style.direction == taffy::Direction::Ltr
+        && style.overflow.x != taffy::Overflow::Scroll
+        && style.overflow.y != taffy::Overflow::Scroll
+        && style.size.height.is_auto()
+        && style.min_size.width == auto
+        && style.min_size.height == auto
+        && style.max_size.width == auto
+        && style.max_size.height == auto
+        && style.aspect_ratio.is_none()
+        && stretch(style.align_items)
+        && stretch(style.justify_items)
+        && start(style.align_content)
+        && start(style.justify_content)
+        && pixels(style.gap.width).is_some()
+        && pixels(style.gap.height).is_some()
+}
+
+/// Whether a grid item is one [`View::uniform_grid`] lays out: placed and sized by the grid alone, without
+/// margins, and not a scroll container (whose least size is its own).
+fn uniform_item(style: &Style) -> bool {
+    let stretch = |a: Option<taffy::AlignSelf>| {
+        a.is_none_or(|a| matches!(a.keyword, AlignItemsKeyword::Normal | AlignItemsKeyword::Stretch))
+    };
+    let auto = taffy::LengthPercentageAuto::auto();
+    let zero = taffy::LengthPercentageAuto::length(0.0);
+    let placed = |p: &taffy::Line<taffy::GridPlacement<String>>| {
+        matches!(
+            (&p.start, &p.end),
+            (taffy::GridPlacement::Auto, taffy::GridPlacement::Auto)
+        )
+    };
+    let m = style.margin;
+    let i = style.inset;
+    style.display != taffy::Display::None
+        && !style.position.is_out_of_flow()
+        && placed(&style.grid_row)
+        && placed(&style.grid_column)
+        && [m.left, m.right, m.top, m.bottom].iter().all(|&m| m == zero)
+        && [i.left, i.right, i.top, i.bottom].iter().all(|&i| i == auto)
+        && style.size.width.is_auto()
+        && style.size.height.is_auto()
+        && style.min_size.width == auto
+        && style.min_size.height == auto
+        && style.max_size.width == auto
+        && style.max_size.height == auto
+        && style.aspect_ratio.is_none()
+        && stretch(style.align_self)
+        && stretch(style.justify_self)
+        && !style.item_is_replaced
+        && !style.item_is_table
+        && style.overflow.x == taffy::Overflow::Visible
+        && style.overflow.y == taffy::Overflow::Visible
+}
+
 /// The widths a box was laid out at.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Widths {
@@ -89,6 +225,9 @@ const ASKED: u8 = 8;
 
 /// No record.
 const NONE: u32 = u32::MAX;
+
+/// What a grid [`View::uniform_grid`] laid out tells of its tracks: nothing.
+static NO_DETAIL: DetailedLayoutInfo = DetailedLayoutInfo::None;
 
 /// What a text leaf's records answer, as long as its text stays on one line: the line's height, at widths of
 /// at least `width`, and widths within `column` where they're its column's (see [`crate::Built::neutral`]). Text
@@ -160,6 +299,14 @@ pub(crate) struct Boxes {
     /// How many blocks were laid out at another width from their [`Elastic`] records.
     #[cfg(test)]
     pub(crate) stretched: usize,
+    /// Lays every grid out with taffy, as a reference for the tests.
+    pub(crate) plain_grid: bool,
+    /// Track sizes and column edges, for [`View::uniform_grid`].
+    tracks: Vec<f32>,
+    edges: Vec<[f32; 2]>,
+    /// How many grids [`View::uniform_grid`] laid out.
+    #[cfg(test)]
+    pub(crate) uniform_grids: usize,
 }
 
 /// An element's math functions, as [`Boxes::set_calcs`] takes them.
@@ -195,6 +342,11 @@ impl Default for Boxes {
             alone: 0,
             #[cfg(test)]
             stretched: 0,
+            plain_grid: false,
+            tracks: Vec::new(),
+            edges: Vec::new(),
+            #[cfg(test)]
+            uniform_grids: 0,
         }
     }
 }
@@ -219,10 +371,10 @@ fn index(n: NodeId) -> usize {
     usize::from(n)
 }
 
-const LENGTH: usize = taffy::CompactLength::LENGTH_TAG;
-const AUTO: usize = taffy::CompactLength::AUTO_TAG;
+const LENGTH: usize = CompactLength::LENGTH_TAG;
+const AUTO: usize = CompactLength::AUTO_TAG;
 
-fn tag(l: taffy::CompactLength) -> usize {
+fn tag(l: CompactLength) -> usize {
     l.tag()
 }
 
@@ -350,6 +502,7 @@ impl Boxes {
                 n.watched = false;
                 n.widths = Widths::None;
                 n.input = None;
+                n.uniform = Uniform::No;
                 n
             }
             None => Node {
@@ -360,6 +513,7 @@ impl Boxes {
                 room: 0,
                 hoisted: Vec::new(),
                 detailed: DetailedLayoutInfo::None,
+                uniform: Uniform::No,
                 asked: NONE,
                 asked_len: 0,
                 full: false,
@@ -486,7 +640,19 @@ impl Boxes {
     }
 
     pub(crate) fn detailed(&self, n: NodeId) -> &DetailedLayoutInfo {
-        &self.nodes[index(n)].detailed
+        let node = &self.nodes[index(n)];
+        match node.uniform {
+            Uniform::No => &node.detailed,
+            _ => &NO_DETAIL,
+        }
+    }
+
+    /// The width of grid `n`'s columns, when [`View::uniform_grid`] laid it out last and they're fr shares.
+    pub(crate) fn uniform_column(&self, n: NodeId) -> Option<f32> {
+        match self.nodes[index(n)].uniform {
+            Uniform::Shares(w) => Some(w),
+            _ => None,
+        }
     }
 
     /// The width `n` was always given since what it measured was last dropped, if it was given one width and
@@ -934,7 +1100,10 @@ where
                 }
                 (taffy::Display::FlowRoot, true) => taffy::compute_block_layout(tree, n, inputs, None),
                 (taffy::Display::Flex, true) => taffy::compute_flexbox_layout(tree, n, inputs),
-                (taffy::Display::Grid, true) => taffy::compute_grid_layout(tree, n, inputs),
+                (taffy::Display::Grid, true) => match tree.uniform_grid(n, inputs) {
+                    Some(output) => output,
+                    None => taffy::compute_grid_layout(tree, n, inputs),
+                },
                 (_, false) => {
                     let kind = tree.boxes.nodes[index(n)].kind;
                     let (output, from) = (tree.measure)(inputs, kind, tree.boxes.style_at(n));
@@ -950,6 +1119,265 @@ where
             }
             output
         })
+    }
+}
+
+impl<M> View<'_, M>
+where
+    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+{
+    /// Lays out a grid of the shape most are, as taffy would, without taffy's bookkeeping for every shape a grid
+    /// can take: columns all the same (see [`uniform_columns`]), at the width it's given, and rows made as items
+    /// fill them, each as tall as its tallest item, of items that take their place and size from the grid (see
+    /// [`uniform_container`] and [`uniform_item`]). `None` for any other grid, or when taffy would size a track
+    /// some other way than this does: an item too wide for its fr share, or one of another height under a
+    /// min-content than a max-content height. The numbers come out as taffy's do, worked out in the same order.
+    fn uniform_grid(&mut self, n: NodeId, inputs: LayoutInput) -> Option<LayoutOutput> {
+        if self.boxes.plain_grid
+            || (inputs.known_dimensions.height.is_some() && inputs.run_mode == RunMode::ComputeSize)
+            || (inputs.run_mode == RunMode::ComputeSize && inputs.axis == taffy::RequestedAxis::Horizontal)
+        {
+            return None;
+        }
+        let mut tracks = std::mem::take(&mut self.boxes.tracks);
+        let mut edges = std::mem::take(&mut self.boxes.edges);
+        let output = self.uniform_grid_in(n, inputs, &mut tracks, &mut edges);
+        self.boxes.tracks = tracks;
+        self.boxes.edges = edges;
+        output
+    }
+
+    fn uniform_grid_in(
+        &mut self,
+        n: NodeId,
+        inputs: LayoutInput,
+        tracks: &mut Vec<f32>,
+        edges: &mut Vec<[f32; 2]>,
+    ) -> Option<LayoutOutput> {
+        use taffy::{Line, Point, Rect, RequestedAxis, ResolveOrZero, SizingMode};
+        let width = inputs.known_dimensions.width?;
+        let style = self.boxes.style_at(n);
+        let (columns, count) = uniform_columns(style)?;
+        if !uniform_container(style) {
+            return None;
+        }
+        let calc = |v, basis| self.boxes.resolve_calc(v, basis);
+        let padding: Rect<f32> = style.padding.resolve_or_zero(inputs.parent_size.width, calc);
+        let border: Rect<f32> = style.border.resolve_or_zero(inputs.parent_size.width, calc);
+        let (column_gap, row_gap) = (pixels(style.gap.width)?, pixels(style.gap.height)?);
+        let baseline_hidden = style.contain.suppresses_baseline();
+        let len = self.node(n).len as usize;
+        if len == 0
+            || !self
+                .boxes
+                .kids_of(n)
+                .iter()
+                .all(|&k| uniform_item(self.boxes.style_at(k)))
+        {
+            return None;
+        }
+        let inset = padding + border;
+        let pb = inset.sum_axes();
+        let outer_width = width.max(pb.width);
+        let inner = outer_width - inset.horizontal_axis_sum();
+        let kid = |view: &Self, i: usize| view.boxes.kids_of(n)[i];
+        let definite = Size {
+            width: true,
+            height: true,
+        };
+
+        // The columns: a fr share each, as long as every item's minimum contribution (its min-content width, for
+        // these items) fits in it, and leaves room over.
+        let column = match columns {
+            Columns::Px(w) => w,
+            Columns::Fr(factor) => {
+                tracks.clear();
+                tracks.resize(count, 0.0);
+                for i in 0..len {
+                    let input = LayoutInput {
+                        run_mode: RunMode::ComputeSize,
+                        sizing_mode: SizingMode::InherentSize,
+                        axis: RequestedAxis::Horizontal,
+                        known_dimensions: Size::NONE,
+                        known_dimensions_are_definite: definite,
+                        parent_size: Size::NONE,
+                        available_space: Size {
+                            width: AvailableSpace::MinContent,
+                            height: AvailableSpace::MinContent,
+                        },
+                        vertical_margins_are_collapsible: Line::FALSE,
+                    };
+                    let least = self.compute_child_layout(kid(self, i), input).size.width;
+                    let t = &mut tracks[i % count];
+                    *t = t.max(least);
+                }
+                // The tracks in order, with the gutters (none at the edges).
+                let (mut used, mut gutters, mut factors) = (0.0f32, 0.0f32, 0.0f32);
+                for (c, &base) in tracks.iter().enumerate() {
+                    if c > 0 {
+                        used += column_gap;
+                        gutters += column_gap;
+                    }
+                    used += base;
+                    factors += factor;
+                }
+                if inner - used <= 0.0 {
+                    return None;
+                }
+                let share = factor * ((inner - gutters) / factors.max(1.0));
+                if tracks.iter().any(|&base| share < base) {
+                    return None;
+                }
+                share
+            }
+        };
+
+        // The rows: each as tall as its tallest item at the column width, the same under a min-content height as
+        // a max-content one.
+        let rows = len.div_ceil(count);
+        tracks.clear();
+        for r in 0..rows {
+            let (mut least, mut most) = (0.0f32, 0.0f32);
+            for i in r * count..len.min((r + 1) * count) {
+                let k = kid(self, i);
+                let item = self.boxes.style_at(k);
+                let calc = |v, basis| self.boxes.resolve_calc(v, basis);
+                let item_pb = (item.padding.resolve_or_zero(Some(column), calc)
+                    + item.border.resolve_or_zero(Some(column), calc))
+                .sum_axes();
+                let mut input = LayoutInput {
+                    run_mode: RunMode::ComputeSize,
+                    sizing_mode: SizingMode::InherentSize,
+                    axis: RequestedAxis::Vertical,
+                    known_dimensions: Size {
+                        width: Some(column.max(0.0).max(item_pb.width)),
+                        height: None,
+                    },
+                    known_dimensions_are_definite: definite,
+                    parent_size: Size {
+                        width: Some(column),
+                        height: None,
+                    },
+                    available_space: Size {
+                        width: AvailableSpace::Definite(column.max(0.0)),
+                        height: AvailableSpace::MinContent,
+                    },
+                    vertical_margins_are_collapsible: Line::FALSE,
+                };
+                least = least.max(self.compute_child_layout(k, input).size.height);
+                input.available_space.height = AvailableSpace::MaxContent;
+                most = most.max(self.compute_child_layout(k, input).size.height);
+            }
+            if least != most.max(least) {
+                return None;
+            }
+            tracks.push(least);
+        }
+        let mut sum = 0.0f32;
+        for (r, &h) in tracks.iter().enumerate() {
+            if r > 0 {
+                sum += row_gap;
+            }
+            sum += h;
+        }
+        let size = Size {
+            width: outer_width,
+            height: (sum + inset.vertical_axis_sum()).max(pb.height),
+        };
+        if inputs.run_mode == RunMode::ComputeSize {
+            return Some(LayoutOutput::from_outer_size(size));
+        }
+        // A height it's given (as a flex item's final size is) leaves the rows as they are only when it's the one
+        // they make; with room over, taffy stretches them.
+        if inputs.known_dimensions.height.is_some_and(|h| h != size.height) {
+            return None;
+        }
+
+        // Where the tracks go, from the start of the content box.
+        edges.clear();
+        let mut x = padding.left + border.left;
+        for c in 0..count {
+            if c > 0 {
+                x += column_gap;
+            }
+            let left = x;
+            x += column;
+            edges.push([left, x]);
+        }
+        let mut y = padding.top + border.top;
+        let mut baseline = None;
+        for (r, &h) in tracks.iter().enumerate() {
+            if r > 0 {
+                y += row_gap;
+            }
+            let top = y;
+            y += h;
+            for i in r * count..len.min((r + 1) * count) {
+                let k = kid(self, i);
+                let [left, right] = edges[i % count];
+                let area = Size {
+                    width: right - left,
+                    height: y - top,
+                };
+                let item = self.boxes.style_at(k);
+                let calc = |v, basis| self.boxes.resolve_calc(v, basis);
+                let item_padding: Rect<f32> = item.padding.resolve_or_zero(Some(area.width), calc);
+                let item_border: Rect<f32> = item.border.resolve_or_zero(Some(area.width), calc);
+                let item_pb = (item_padding + item_border).sum_axes();
+                let item_size = Size {
+                    width: area.width.max(0.0).max(item_pb.width),
+                    height: area.height.max(0.0).max(item_pb.height),
+                };
+                let input = LayoutInput {
+                    run_mode: RunMode::PerformLayout,
+                    sizing_mode: SizingMode::InherentSize,
+                    axis: RequestedAxis::Both,
+                    known_dimensions: item_size.map(Some),
+                    known_dimensions_are_definite: definite,
+                    parent_size: area.map(Some),
+                    available_space: Size {
+                        width: AvailableSpace::Definite(area.width.max(0.0)),
+                        height: AvailableSpace::Definite(area.height.max(0.0)),
+                    },
+                    vertical_margins_are_collapsible: Line::FALSE,
+                };
+                let output = self.compute_child_layout(k, input);
+                // What's positioned inside goes up through the grid, which taffy's own layout passes on.
+                if !output.oof_candidates.is_empty() {
+                    return None;
+                }
+                let mut layout = Layout::with_order(i as u32);
+                layout.location = Point { x: left, y: top };
+                layout.size = item_size;
+                layout.padding = item_padding;
+                layout.border = item_border;
+                self.set_unrounded_layout(k, &layout);
+                if i == 0 && !baseline_hidden {
+                    baseline = Some(top + output.baselines.first.unwrap_or(item_size.height));
+                }
+            }
+        }
+        self.boxes.nodes[index(n)].uniform = match columns {
+            Columns::Fr(_) => Uniform::Shares(column),
+            Columns::Px(_) => Uniform::Fixed,
+        };
+        #[cfg(test)]
+        {
+            self.boxes.uniform_grids += 1;
+        }
+        let mut output = LayoutOutput::from_outer_size(size);
+        output.baselines = taffy::Baselines::from_first(baseline);
+        output.oof_positioning_area = Some(taffy::OofPositioningArea {
+            size: Size {
+                width: size.width - border.horizontal_axis_sum(),
+                height: size.height - border.vertical_axis_sum(),
+            },
+            offset: Point {
+                x: border.left,
+                y: border.top,
+            },
+        });
+        Some(output)
     }
 }
 
@@ -1031,7 +1459,7 @@ where
     }
 
     fn get_detailed_layout_info(&self, n: NodeId) -> &DetailedLayoutInfo {
-        &self.node(n).detailed
+        self.boxes.detailed(n)
     }
 }
 
@@ -1129,6 +1557,7 @@ where
     }
 
     fn set_detailed_grid_info(&mut self, n: NodeId, info: DetailedGridInfo) {
+        self.boxes.nodes[index(n)].uniform = Uniform::No;
         // Into the box it had, when it had one.
         match &mut self.boxes.nodes[index(n)].detailed {
             DetailedLayoutInfo::Grid(b) => **b = info,

@@ -493,6 +493,8 @@ pub struct Layouter {
     built: Option<Built>,
     /// Lays flex rows of text out as flex containers, as a reference for the tests.
     plain_flex: bool,
+    /// Lays every grid out with taffy, as a reference for the tests.
+    plain_grid: bool,
     /// A result done with, whose buffers the next pass fills (see [`Layouter::recycle`]).
     spare: Option<LayoutResult>,
     /// Item stacks for reading a pass out: in-flow and positioned children of the boxes being read.
@@ -745,6 +747,9 @@ impl Layouter {
         if !kept {
             let old = self.built.take();
             self.built = Some(Built::new(tree, atoms, styles, engine, viewport, self.plain_flex, old));
+        }
+        if let Some(built) = &mut self.built {
+            built.boxes.plain_grid = self.plain_grid;
         }
         let mut out = self.spare.take().unwrap_or_default();
         self.pass += 1;
@@ -1372,6 +1377,14 @@ fn shared_column(boxes: &Boxes, grid: taffy::NodeId) -> Option<f32> {
         .all(|s| !in_flow(s) || one_column(&s.grid_column))
     {
         return None;
+    }
+    // Laid out on the uniform path, whose columns are each the share it worked out.
+    if let Some(width) = boxes.uniform_column(grid) {
+        let l = boxes.layout(grid);
+        return boxes
+            .given_width(grid)
+            .is_some_and(|w| w == l.size.width)
+            .then_some(width);
     }
     let taffy::DetailedLayoutInfo::Grid(info) = boxes.detailed(grid) else {
         return None;
@@ -2824,6 +2837,248 @@ mod tests {
         }
     }
 
+    /// Grids of the shape [`boxes`] lays out without taffy's grid layout come out as taffy lays them out, to the
+    /// bit, and so do those of other shapes next to them, laid out afresh and as a resize lays them out again.
+    #[test]
+    fn uniform_grids_lay_out_as_taffy_does() {
+        let mut cards = String::new();
+        for i in 0..11 {
+            cards += &format!(
+                r#"<div class="card c{i}"><p class="label">Label {i}</p><p class="value">{}</p><button>Open</button><div class="nest"><span>deep</span> <span>{i}</span></div></div>"#,
+                i * 1234
+            );
+        }
+        let mut numbers = String::new();
+        for i in 0..23 {
+            numbers += &format!(r#"<span class="n">{}.{:02}</span>"#, i * 37 % 1000, i * 7 % 100);
+        }
+        let mut words = String::new();
+        for i in 0..7 {
+            words += &format!("<p>some words that wrap {}</p>", "and more ".repeat(i));
+        }
+        let card_css = ".card { border: 1px solid; padding: 8px } .label { margin: 0; font-size: 11px }
+            .value { margin: 2px 0 6px; font-size: 18px } button { padding: 2px 8px; border: 1px solid }
+            .nest { margin: 4px 2px; padding: 3px }";
+        let grid = |columns: &str, extra: &str| {
+            format!(
+                ".grid {{ display: grid; grid-template-columns: {columns}; gap: 8px; padding: 8px }} {card_css} {extra}"
+            )
+        };
+        // Each page, and whether its grids all take the uniform path at some width.
+        let pages: Vec<(&str, String, String, bool)> = vec![
+            (
+                "cards",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(4, 1fr)", ""),
+                true,
+            ),
+            (
+                "numbers",
+                format!(r#"<div class="grid">{numbers}</div>"#),
+                ".grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px 8px; padding: 8px;
+                    font-size: 12px } .n { text-align: right }"
+                    .into(),
+                true,
+            ),
+            (
+                "fixed",
+                format!(r#"<div class="grid">{words}</div>"#),
+                grid("repeat(5, 40px)", "p { margin: 0 }"),
+                true,
+            ),
+            (
+                "singles",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("2fr 2fr 2fr", ""),
+                true,
+            ),
+            (
+                "repeats",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(2, 1fr 1fr) 1fr", ""),
+                true,
+            ),
+            (
+                "wrapping",
+                format!(r#"<div class="grid">{words}</div>"#),
+                grid("repeat(3, 1fr)", "p { margin: 0 }"),
+                true,
+            ),
+            (
+                "percent",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid(
+                    "repeat(3, 1fr)",
+                    ".grid { padding: 3% 1%; border: 2px solid } .card { padding: 2% }",
+                ),
+                true,
+            ),
+            (
+                "nested",
+                format!(r#"<div class="grid"><div class="grid">{numbers}</div>{cards}</div>"#),
+                grid("repeat(2, 1fr)", ""),
+                true,
+            ),
+            (
+                "flex inside",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".nest { display: flex; flex-wrap: wrap; gap: 30px }"),
+                true,
+            ),
+            (
+                "baseline",
+                format!(r#"<div class="row"><span>Text</span><div class="grid">{cards}</div><span>more</span></div>"#),
+                grid(
+                    "repeat(2, 1fr)",
+                    ".row { display: flex; align-items: baseline } .row > .grid { width: 70% }",
+                ),
+                true,
+            ),
+            // Uniform where the cards fit their shares, and taffy's where they don't.
+            (
+                "too wide",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(8, 1fr)", ""),
+                true,
+            ),
+            // Shapes it leaves to taffy.
+            (
+                "span",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".c0 { grid-column: span 2 }"),
+                false,
+            ),
+            (
+                "margin",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".card { margin: 3px }"),
+                false,
+            ),
+            // Not a box at all, and no item.
+            (
+                "hidden",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".c1 { display: none }"),
+                true,
+            ),
+            (
+                "positioned",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid(
+                    "repeat(3, 1fr)",
+                    ".grid { position: relative } .c1 { position: absolute; top: 3px }",
+                ),
+                false,
+            ),
+            // Every box holds what's positioned inside it, so nothing goes up through the items.
+            (
+                "positioned inside",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".label { position: absolute; left: 4px }"),
+                true,
+            ),
+            (
+                "centered",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".grid { align-items: center }"),
+                false,
+            ),
+            (
+                "tall",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".grid { min-height: 900px }"),
+                false,
+            ),
+            (
+                "set height",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".grid { height: 300px }"),
+                false,
+            ),
+            (
+                "rows",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".grid { grid-template-rows: 40px 60px }"),
+                false,
+            ),
+            (
+                "mixed",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("1fr 2fr 1fr", ""),
+                false,
+            ),
+            (
+                "auto columns",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, auto)", ""),
+                false,
+            ),
+            // Given its own height and the width flex works out.
+            (
+                "in a flex row",
+                format!(r#"<div class="row"><div class="grid">{cards}</div></div>"#),
+                grid("repeat(3, 1fr)", ".row { display: flex }"),
+                true,
+            ),
+            (
+                "stretched",
+                format!(r#"<div class="row"><div class="grid">{cards}</div></div>"#),
+                grid(
+                    "repeat(3, 1fr)",
+                    ".row { display: flex; flex-direction: column; height: 2000px } .grid { flex-grow: 1 }",
+                ),
+                false,
+            ),
+            (
+                "scrolling",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".card { overflow: hidden }"),
+                false,
+            ),
+        ];
+        let widths = [800.0, 420.0, 300.0, 120.0, 61.5, 1000.0];
+        let vp = |w| Viewport {
+            width: w,
+            height: 600.0,
+            auto_height: true,
+        };
+        let strict = |a: &LayoutResult, b: &LayoutResult, what: &str| {
+            assert_same_layout(a, b, what);
+            for (x, y) in a.boxes.iter().zip(&b.boxes) {
+                assert_eq!(x.rect, y.rect, "{what}: {:?}", x.node);
+            }
+        };
+        for (name, html, css, uniform) in &pages {
+            let (tree, atoms, styles) = styled(html, css, vp(widths[0]));
+            let mut engine = TextEngine::new();
+            let mut live = Layouter::default();
+            let mut used = 0;
+            for (step, &w) in widths.iter().enumerate() {
+                let what = format!("{name} at {w}");
+                let mut fresh = Layouter::default();
+                let fast = fresh.layout(&tree, &atoms, &styles, &mut engine, vp(w), None);
+                used += fresh.built.as_ref().unwrap().boxes.uniform_grids;
+                let mut reference = Layouter {
+                    plain_grid: true,
+                    ..Default::default()
+                };
+                let plain = reference.layout(&tree, &atoms, &styles, &mut engine, vp(w), None);
+                assert_eq!(reference.built.as_ref().unwrap().boxes.uniform_grids, 0, "{what}");
+                strict(&fast, &plain, &what);
+                let again = live.layout(
+                    &tree,
+                    &atoms,
+                    &styles,
+                    &mut engine,
+                    vp(w),
+                    (step > 0).then_some(&[][..]),
+                );
+                strict(&again, &plain, &format!("{what}, resized"));
+            }
+            assert_eq!(used > 0, *uniform, "{name}: uniform grids laid out");
+        }
+    }
+
     #[test]
     fn flex_rows_of_text_lay_out_as_flex_containers() {
         // Labels that fit: taffy sizes a fit-content flex container at its max-content width even when that
@@ -3041,7 +3296,7 @@ mod tests {
         let mut cards = String::new();
         for i in 0..12 {
             cards += &format!(
-                r#"<div class="card"><p class="label">Label {i}</p><p class="value" id="v{i}">{}</p><button>Open</button><div class="nest"><p>deep {i}</p></div></div>"#,
+                r#"<div class="card c{i}"><p class="label">Label {i}</p><p class="value" id="v{i}">{}</p><button>Open</button><div class="nest"><p>deep {i}</p></div></div>"#,
                 i * 1234
             );
         }

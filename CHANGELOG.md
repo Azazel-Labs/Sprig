@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.25 — Grids of equal columns laid out directly
+
+- Grids of equal columns (`repeat(4, 1fr)`, `repeat(6, 40px)` and the like) filled row by row are laid out
+  without taffy's general grid algorithm: one column share, one height per row, each item placed in its cell. The
+  boxes come out exactly as taffy places them; grids of any other shape still go to taffy.
+
 ## 0.15.24 — Text moved, not drawn again
 
 - Repainting a page in full (a resize, say) moves the glyph runs of text that only moved from the last display

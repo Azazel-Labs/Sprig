@@ -141,6 +141,12 @@ Not in v0: `filter`, `backdrop-filter`, `mask`, 3D transforms, `float`, `display
 - **A box of only text is one layout node.** A block holding just inline content, and a flex row whose one item
   would be its text (a button's label, a centered caption), are laid out as their text: taffy measures it inside
   the box, and the text is placed where block or flex layout would put it. Labels are most of a UI's boxes.
+- **A grid of like columns skips taffy's grid layout.** Most grids are a run of equal columns (`repeat(4, 1fr)`,
+  `repeat(6, 40px)`) filled row by row with items that take their place and size from it. Sprig lays those out
+  itself: a column share, one height per row, each item at its cell. It works the numbers out in taffy's order and
+  hands any other shape to taffy (spans, margins, set row sizes, centering, an item too wide for its share, rows
+  that a min- and a max-content height would size apart). A test lays grids out both ways and expects the same
+  boxes to the bit.
 - **Memory is reused, not reallocated.** Shaping entries, leaf contents, layout results, glyph runs and computed
   styles that a pass replaces are kept and filled again by the next, once nothing else holds them.
 - **Paint is retained on the GPU.** Each node owns a range of instance records in the GPU scene; repainting a node
