@@ -1183,18 +1183,22 @@ impl Renderer {
                 ok = false;
                 break;
             }
-            // The room it no longer fills draws nothing.
-            let blank = Instance::default();
-            let mut changed = patch.changed;
-            for inst in &mut b.instances[patch.at..end] {
-                changed |= !words(inst).iter().all(|&w| w == 0);
-                *inst = blank;
+            // The room it no longer fills draws nothing. Room that was empty already is empty on the GPU too, so
+            // what's written ends where the instances it fills, or filled, end.
+            let mut filled = patch.at;
+            for (k, inst) in b.instances[patch.at..end].iter_mut().enumerate() {
+                if !words(inst).iter().all(|&w| w == 0) {
+                    *inst = Instance::default();
+                    filled = patch.at + k + 1;
+                }
             }
+            let changed = patch.changed || filled > patch.at;
+            let written = rec.first..filled as u32;
             // What draws the same is left as it is on the GPU; what's only another color has its colors written.
-            if rec.count > 0 && changed {
-                writes.push(rec.first..rec.first + rec.count);
-            } else if rec.count > 0 && patch.recolored {
-                recolors.push(rec.first..rec.first + rec.count);
+            if !written.is_empty() && changed {
+                writes.push(written);
+            } else if !written.is_empty() && patch.recolored {
+                recolors.push(written);
             }
             self.records[i].key = key;
         }

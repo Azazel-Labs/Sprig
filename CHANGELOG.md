@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.14 — Patched glyph runs upload what they fill
+
+- A glyph run patched in place uploads its instances only as far as they're filled, or were: the room it keeps
+  to grow into, empty on the GPU already, isn't written again. Live numbers uploads about half as much a frame.
+
 ## 0.15.13 — Clipped content stays off automatic pages
 
 - What a box that clips its overflow holds (a scroll container's content) no longer reaches the bottom of a page

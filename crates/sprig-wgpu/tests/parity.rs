@@ -224,7 +224,7 @@ fn patched_frames_match_the_cpu_reference() {
     let (icon, icon_path) = (doc.element_by_id("i").unwrap(), doc.element_by_id("ip").unwrap());
     let tilt = doc.element_by_id("t").unwrap();
     type Step = (&'static str, Box<dyn Fn(&mut Document)>);
-    let steps: [Step; 13] = [
+    let steps: [Step; 15] = [
         // A transform that changes moves everything in it by rewriting one record.
         ("tilt-hover", Box::new(move |d| d.set_hovered(None, Some(tilt)))),
         ("tilt-leave", Box::new(move |d| d.set_hovered(Some(tilt), None))),
@@ -247,6 +247,9 @@ fn patched_frames_match_the_cpu_reference() {
         ("grow", Box::new(move |d| _ = d.set_class(a, "grow", true))),
         // A glyph more than before, drawn in the run's spare instances.
         ("longer", Box::new(move |d| _ = d.set_text(text, "Hover me!"))),
+        // Fewer glyphs: the room they leave is blanked, and only as far as it was filled is written.
+        ("shorter", Box::new(move |d| _ = d.set_text(text, "Hi"))),
+        ("longer-again", Box::new(move |d| _ = d.set_text(text, "Hover me!"))),
     ];
     for (name, change) in steps {
         change(&mut doc);
