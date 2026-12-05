@@ -22,7 +22,9 @@ use sprig_style::computed::{
     BoxSizing, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, FontStyle, GridAutoFlow, ItemAlign,
     Overflow, Position, TextAlign, WhiteSpace,
 };
-use sprig_style::values::{Breadth, GridLine, Length, LengthAuto, LengthCtx, Repeat, Size, Track, TrackSize};
+use sprig_style::values::{
+    Breadth, Calc, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
+};
 use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextEngine, TextRun};
 use taffy::{AvailableSpace, CheapCloneStr};
 
@@ -406,6 +408,8 @@ struct NodeInfo {
     leaves: Range<u32>,
     /// Whether its style made it a flex row that a lone text item is laid out as (see [`Place`]).
     flex_text: bool,
+    /// Whether its taffy style has had a length in viewport units, and it's in [`Built::viewport_boxes`].
+    viewport: bool,
 }
 
 /// Layout that lasts between passes: the taffy tree and text leaves of the last pass, updated in place when only
@@ -436,7 +440,7 @@ struct Built {
     /// By DOM node index.
     info: Vec<NodeInfo>,
     viewport: Viewport,
-    root_font_size: f32,
+    root: Root,
     plain_flex: bool,
     /// The leaves an update takes in, kept for the next.
     dirty: Vec<u32>,
@@ -444,6 +448,9 @@ struct Built {
     replay: Replay,
     /// Whether the last update changed more than texts that move nothing.
     moved: bool,
+    /// Elements whose taffy styles have had lengths in viewport units, which are pixels there, for a resize to
+    /// work out again.
+    viewport_boxes: Vec<NodeId>,
     /// How many leaves took new content without moving anything.
     #[cfg(test)]
     kept: usize,
@@ -609,11 +616,12 @@ impl Built {
         old: Option<Built>,
     ) -> Built {
         // A tree built before is cleared and filled again, its leaves' contents kept to fill.
-        let (mut boxes, mut leaves, mut spare, mut info, dirty, replay) = match old {
-            Some(b) => (b.boxes, b.leaves, b.spare, b.info, b.dirty, b.replay),
+        let (mut boxes, mut leaves, mut spare, mut info, dirty, replay, mut viewport_boxes) = match old {
+            Some(b) => (b.boxes, b.leaves, b.spare, b.info, b.dirty, b.replay, b.viewport_boxes),
             None => Default::default(),
         };
         boxes.clear();
+        viewport_boxes.clear();
         for leaf in leaves.drain(..) {
             if spare.len() < SPARE_TEXTS {
                 spare.push_back(leaf.content);
@@ -630,11 +638,12 @@ impl Built {
             spare,
             info,
             viewport,
-            root_font_size: styles.root_font_size,
+            root: styles.root,
             plain_flex,
             dirty,
             replay,
             moved: true,
+            viewport_boxes,
             #[cfg(test)]
             kept: 0,
         };
@@ -659,6 +668,16 @@ impl Built {
         built
     }
 
+    /// Notes that element `n`'s taffy style has a length in viewport units.
+    fn uses_viewport(&mut self, n: NodeId) {
+        if let Some(info) = self.info.get_mut(n.index())
+            && !info.viewport
+        {
+            info.viewport = true;
+            self.viewport_boxes.push(n);
+        }
+    }
+
     /// Takes in `changed` in place. Returns false if it can't, and everything must be built again.
     fn update(
         &mut self,
@@ -669,7 +688,7 @@ impl Built {
         viewport: Viewport,
         changed: &[NodeId],
     ) -> bool {
-        if self.info.len() != tree.capacity() || self.root_font_size != styles.root_font_size {
+        if self.info.len() != tree.capacity() || self.root != styles.root {
             return false;
         }
         self.moved = false;
@@ -680,6 +699,18 @@ impl Built {
             self.boxes.set_style(self.doc, doc_style(viewport));
             self.viewport = viewport;
             self.moved = true;
+            let replaced = Replaced::new(atoms);
+            let mut rel = Relative::default();
+            for &n in &self.viewport_boxes {
+                let (Some(style), Some(t)) = (styles.get(n), self.info.get(n.index()).and_then(|i| i.taffy)) else {
+                    return false;
+                };
+                let ctx = style.length_ctx(styles.root, (viewport.width, viewport.height));
+                rel.calcs.clear();
+                let ts = replaced.style(tree, n, style, &ctx, &mut rel);
+                self.boxes.set_calcs(n.index(), &ctx, &rel.calcs);
+                self.boxes.set_style(t, ts);
+            }
         }
         let mut dirty = std::mem::take(&mut self.dirty);
         dirty.clear();
@@ -702,14 +733,21 @@ impl Built {
                         dirty.push(l);
                     }
                     self.moved = true;
+                    let mut viewport_lengths = false;
                     if let Some(t) = info.taffy {
-                        let ctx = style.length_ctx(styles.root_font_size, (viewport.width, viewport.height));
-                        let ts = Replaced::new(atoms).style(tree, n, style, &ctx);
+                        let ctx = style.length_ctx(styles.root, (viewport.width, viewport.height));
+                        let mut rel = Relative::default();
+                        let ts = Replaced::new(atoms).style(tree, n, style, &ctx, &mut rel);
+                        self.boxes.set_calcs(n.index(), &ctx, &rel.calcs);
                         self.boxes.set_style(t, ts);
+                        viewport_lengths = rel.viewport;
                         dirty.extend(info.leaves.clone().filter(|&l| self.leaves[l as usize].owner == n));
                     }
                     if info.leaf.is_none() && info.taffy.is_none() {
                         return false;
+                    }
+                    if viewport_lengths {
+                        self.uses_viewport(n);
                     }
                 }
                 NodeKind::Document => return false,
@@ -1018,8 +1056,15 @@ impl Replaced {
     /// The element's taffy style. An svg takes its size from its `width` and `height` attributes where CSS
     /// leaves it auto, and its aspect ratio from its `viewBox`; without either, it's 300 by 150, as in browsers.
     /// A lottie sizes the same way, without a viewBox (its animation fits in whatever box it gets).
-    fn style(&self, tree: &Tree, node: NodeId, style: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
-        let mut t = to_taffy(style, ctx);
+    fn style(
+        &self,
+        tree: &Tree,
+        node: NodeId,
+        style: &ComputedStyle,
+        ctx: &LengthCtx,
+        rel: &mut Relative,
+    ) -> taffy::Style {
+        let mut t = to_taffy(style, ctx, node, rel);
         let Some(e) = tree.element(node).filter(|e| {
             (self.svg.is_some() && Some(e.tag) == self.svg) || (self.lottie.is_some() && Some(e.tag) == self.lottie)
         }) else {
@@ -1242,7 +1287,8 @@ impl Builder<'_> {
                 self.kids.push(n);
             }
         }
-        let ctx = style.length_ctx(self.styles.root_font_size, (self.viewport.width, self.viewport.height));
+        let ctx = style.length_ctx(self.styles.root, (self.viewport.width, self.viewport.height));
+        let mut rel = Relative::default();
         // A block of nothing but inline content is that content's leaf. (Not when it scrolls or clips: taffy
         // lays out scroll containers' contents its own way.)
         let visible = style.overflow_x == Overflow::Visible && style.overflow_y == Overflow::Visible;
@@ -1252,7 +1298,12 @@ impl Builder<'_> {
             && let Some(run) = run
             && let Some(c) = self.leaf_content(node, run)
         {
-            let n = self.new_leaf(node, run, c, to_taffy(style, &ctx), |leaf| Kind::TextBox(node, leaf));
+            let ts = to_taffy(style, &ctx, node, &mut rel);
+            self.built.boxes.set_calcs(node.index(), &ctx, &rel.calcs);
+            if rel.viewport {
+                self.built.uses_viewport(node);
+            }
+            let n = self.new_leaf(node, run, c, ts, |leaf| Kind::TextBox(node, leaf));
             if let Some(leaf) = self.built.leaves.last_mut() {
                 leaf.place = place;
             }
@@ -1266,11 +1317,12 @@ impl Builder<'_> {
         }
         self.flush(node, run.take());
 
-        let n = self.built.boxes.node(
-            self.replaced.style(self.tree, node, style, &ctx),
-            Kind::Element(node),
-            &self.kids[base..],
-        );
+        let ts = self.replaced.style(self.tree, node, style, &ctx, &mut rel);
+        self.built.boxes.set_calcs(node.index(), &ctx, &rel.calcs);
+        if rel.viewport {
+            self.built.uses_viewport(node);
+        }
+        let n = self.built.boxes.node(ts, Kind::Element(node), &self.kids[base..]);
         self.kids.truncate(base);
         if let Some(info) = self.built.info.get_mut(node.index()) {
             info.taffy = Some(n);
@@ -1559,41 +1611,170 @@ impl InlineBuilder {
     }
 }
 
-fn lp(l: Length, ctx: &LengthCtx) -> taffy::LengthPercentage {
-    match l {
-        Length::Percent(p) => taffy::LengthPercentage::percent(p / 100.0),
-        l => taffy::LengthPercentage::length(l.to_px(ctx).unwrap_or(0.0)),
+/// A length as taffy takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lp {
+    Px(f32),
+    /// A fraction of the basis.
+    Fraction(f32),
+    Calc(taffy::CalcHandle),
+}
+
+/// What converting an element's style to taffy's finds that layout must keep (see [`Lengths`]).
+#[derive(Default)]
+struct Relative {
+    /// The math functions taffy refers to by [`boxes::kept`] handle, for [`Boxes::set_calcs`].
+    calcs: Vec<Calc>,
+    /// Whether a length is in viewport units, so a resize must convert it again.
+    viewport: bool,
+}
+
+/// Turns a computed style's lengths into taffy's: relative units into pixels, and a math function with a
+/// percentage in it into a handle that taffy gives back to [`Boxes::resolve_calc`] with the basis. A linear one
+/// (pixels plus a fraction of the basis) is packed into its handle; any other is kept in the element `owner`'s
+/// list in `out`.
+struct Lengths<'a> {
+    ctx: &'a LengthCtx,
+    owner: NodeId,
+    out: &'a mut Relative,
+}
+
+impl Lengths<'_> {
+    fn of(&mut self, l: Length) -> Lp {
+        self.out.viewport |= l.uses_viewport();
+        match l {
+            Length::Percent(p) => Lp::Fraction(p / 100.0),
+            Length::Calc(c) if c.has_percent() => {
+                if c.is_linear() {
+                    let k = c.resolve(0.0, self.ctx);
+                    let a = (c.resolve(100.0, self.ctx) - k) / 100.0;
+                    return match (k, a) {
+                        (_, 0.0) => Lp::Px(k),
+                        (0.0, _) => Lp::Fraction(a),
+                        _ => boxes::linear(k, a).map_or(Lp::Px(k), Lp::Calc),
+                    };
+                }
+                let calcs = &mut self.out.calcs;
+                let slot = match calcs.iter().position(|&k| k == c) {
+                    Some(i) => i,
+                    None => {
+                        calcs.push(c);
+                        calcs.len() - 1
+                    }
+                };
+                Lp::Calc(boxes::kept(self.owner.index(), slot))
+            }
+            l => Lp::Px(l.to_px(self.ctx).unwrap_or(0.0)),
+        }
+    }
+
+    fn lp(&mut self, l: Length) -> taffy::LengthPercentage {
+        match self.of(l) {
+            Lp::Px(v) => taffy::LengthPercentage::length(v),
+            Lp::Fraction(f) => taffy::LengthPercentage::percent(f),
+            Lp::Calc(h) => taffy::LengthPercentage::calc(h),
+        }
+    }
+
+    fn lpa(&mut self, l: LengthAuto) -> taffy::LengthPercentageAuto {
+        let LengthAuto::Length(l) = l else {
+            return taffy::LengthPercentageAuto::auto();
+        };
+        match self.of(l) {
+            Lp::Px(v) => taffy::LengthPercentageAuto::length(v),
+            Lp::Fraction(f) => taffy::LengthPercentageAuto::percent(f),
+            Lp::Calc(h) => taffy::LengthPercentageAuto::calc(h),
+        }
+    }
+
+    fn dimension(&mut self, s: Size) -> taffy::Dimension {
+        match s {
+            Size::Auto | Size::None => taffy::Dimension::auto(),
+            Size::Length(l) => match self.of(l) {
+                Lp::Px(v) => taffy::Dimension::length(v),
+                Lp::Fraction(f) => taffy::Dimension::percent(f),
+                Lp::Calc(h) => taffy::Dimension::calc(h),
+            },
+            Size::MinContent => taffy::Dimension::min_content(),
+            Size::MaxContent => taffy::Dimension::max_content(),
+            Size::FitContent => taffy::Dimension::fit_content(),
+        }
+    }
+
+    /// Min and max sizes take only lengths in taffy; the content keywords act as `auto` there.
+    fn limit(&mut self, s: Size) -> taffy::LengthPercentageAuto {
+        match s {
+            Size::Length(l) => self.lpa(LengthAuto::Length(l)),
+            _ => taffy::LengthPercentageAuto::auto(),
+        }
+    }
+
+    fn min_breadth(&mut self, b: Breadth) -> taffy::MinTrackSizingFunction {
+        use taffy::MinTrackSizingFunction as M;
+        match b {
+            Breadth::Length(l) => match self.of(l) {
+                Lp::Px(v) => M::length(v),
+                Lp::Fraction(f) => M::percent(f),
+                Lp::Calc(h) => M::calc(h),
+            },
+            Breadth::Fr(_) | Breadth::Auto => M::auto(),
+            Breadth::MinContent => M::min_content(),
+            Breadth::MaxContent => M::max_content(),
+        }
+    }
+
+    fn max_breadth(&mut self, b: Breadth) -> taffy::MaxTrackSizingFunction {
+        use taffy::MaxTrackSizingFunction as M;
+        match b {
+            Breadth::Length(l) => match self.of(l) {
+                Lp::Px(v) => M::length(v),
+                Lp::Fraction(f) => M::percent(f),
+                Lp::Calc(h) => M::calc(h),
+            },
+            Breadth::Fr(f) => M::fr(f),
+            Breadth::Auto => M::auto(),
+            Breadth::MinContent => M::min_content(),
+            Breadth::MaxContent => M::max_content(),
+        }
+    }
+
+    fn track_size(&mut self, t: TrackSize) -> taffy::TrackSizingFunction {
+        use taffy::MaxTrackSizingFunction as M;
+        match t {
+            TrackSize::MinMax(a, b) => taffy::MinMax {
+                min: self.min_breadth(a),
+                max: self.max_breadth(b),
+            },
+            TrackSize::FitContent(l) => taffy::MinMax {
+                min: taffy::MinTrackSizingFunction::auto(),
+                max: match self.of(l) {
+                    Lp::Px(v) => M::fit_content_px(v),
+                    Lp::Fraction(f) => M::fit_content_percent(f),
+                    Lp::Calc(h) => M::fit_content_calc(h),
+                },
+            },
+        }
+    }
+
+    fn tracks<S: CheapCloneStr>(&mut self, list: &[Track]) -> Vec<taffy::GridTemplateComponent<S>> {
+        list.iter()
+            .map(|t| match t {
+                Track::Single(s) => taffy::GridTemplateComponent::Single(self.track_size(*s)),
+                Track::Repeat(r, sizes) => taffy::GridTemplateComponent::Repeat(taffy::GridTemplateRepetition {
+                    count: match *r {
+                        Repeat::Count(n) => taffy::RepetitionCount::Count(n),
+                        Repeat::AutoFill => taffy::RepetitionCount::AutoFill,
+                        Repeat::AutoFit => taffy::RepetitionCount::AutoFit,
+                    },
+                    tracks: sizes.iter().map(|s| self.track_size(*s)).collect(),
+                    line_names: Vec::new(),
+                }),
+            })
+            .collect()
     }
 }
 
-fn lpa(l: LengthAuto, ctx: &LengthCtx) -> taffy::LengthPercentageAuto {
-    match l {
-        LengthAuto::Auto => taffy::LengthPercentageAuto::auto(),
-        LengthAuto::Length(Length::Percent(p)) => taffy::LengthPercentageAuto::percent(p / 100.0),
-        LengthAuto::Length(l) => taffy::LengthPercentageAuto::length(l.to_px(ctx).unwrap_or(0.0)),
-    }
-}
-
-fn dimension(s: Size, ctx: &LengthCtx) -> taffy::Dimension {
-    match s {
-        Size::Auto | Size::None => taffy::Dimension::auto(),
-        Size::Length(Length::Percent(p)) => taffy::Dimension::percent(p / 100.0),
-        Size::Length(l) => taffy::Dimension::length(l.to_px(ctx).unwrap_or(0.0)),
-        Size::MinContent => taffy::Dimension::min_content(),
-        Size::MaxContent => taffy::Dimension::max_content(),
-        Size::FitContent => taffy::Dimension::fit_content(),
-    }
-}
-
-/// Min and max sizes take only lengths in taffy; the content keywords act as `auto` there.
-fn limit(s: Size, ctx: &LengthCtx) -> taffy::LengthPercentageAuto {
-    match s {
-        Size::Length(l) => lpa(LengthAuto::Length(l), ctx),
-        _ => taffy::LengthPercentageAuto::auto(),
-    }
-}
-
-fn sides<T: Copy, U>(s: [T; 4], f: impl Fn(T) -> U) -> taffy::Rect<U> {
+fn sides<T: Copy, U>(s: [T; 4], mut f: impl FnMut(T) -> U) -> taffy::Rect<U> {
     taffy::Rect {
         top: f(s[0]),
         right: f(s[1]),
@@ -1638,62 +1819,6 @@ fn overflow(o: Overflow) -> taffy::Overflow {
     }
 }
 
-fn min_breadth(b: Breadth, ctx: &LengthCtx) -> taffy::MinTrackSizingFunction {
-    use taffy::MinTrackSizingFunction as M;
-    match b {
-        Breadth::Length(Length::Percent(p)) => M::percent(p / 100.0),
-        Breadth::Length(l) => M::length(l.to_px(ctx).unwrap_or(0.0)),
-        Breadth::Fr(_) | Breadth::Auto => M::auto(),
-        Breadth::MinContent => M::min_content(),
-        Breadth::MaxContent => M::max_content(),
-    }
-}
-
-fn max_breadth(b: Breadth, ctx: &LengthCtx) -> taffy::MaxTrackSizingFunction {
-    use taffy::MaxTrackSizingFunction as M;
-    match b {
-        Breadth::Length(Length::Percent(p)) => M::percent(p / 100.0),
-        Breadth::Length(l) => M::length(l.to_px(ctx).unwrap_or(0.0)),
-        Breadth::Fr(f) => M::fr(f),
-        Breadth::Auto => M::auto(),
-        Breadth::MinContent => M::min_content(),
-        Breadth::MaxContent => M::max_content(),
-    }
-}
-
-fn track_size(t: TrackSize, ctx: &LengthCtx) -> taffy::TrackSizingFunction {
-    match t {
-        TrackSize::MinMax(a, b) => taffy::MinMax {
-            min: min_breadth(a, ctx),
-            max: max_breadth(b, ctx),
-        },
-        TrackSize::FitContent(l) => taffy::MinMax {
-            min: taffy::MinTrackSizingFunction::auto(),
-            max: match l {
-                Length::Percent(p) => taffy::MaxTrackSizingFunction::fit_content_percent(p / 100.0),
-                l => taffy::MaxTrackSizingFunction::fit_content_px(l.to_px(ctx).unwrap_or(0.0)),
-            },
-        },
-    }
-}
-
-fn tracks<S: CheapCloneStr>(list: &[Track], ctx: &LengthCtx) -> Vec<taffy::GridTemplateComponent<S>> {
-    list.iter()
-        .map(|t| match t {
-            Track::Single(s) => taffy::GridTemplateComponent::Single(track_size(*s, ctx)),
-            Track::Repeat(r, sizes) => taffy::GridTemplateComponent::Repeat(taffy::GridTemplateRepetition {
-                count: match *r {
-                    Repeat::Count(n) => taffy::RepetitionCount::Count(n),
-                    Repeat::AutoFill => taffy::RepetitionCount::AutoFill,
-                    Repeat::AutoFit => taffy::RepetitionCount::AutoFit,
-                },
-                tracks: sizes.iter().map(|s| track_size(*s, ctx)).collect(),
-                line_names: Vec::new(),
-            }),
-        })
-        .collect()
-}
-
 fn placement<S: CheapCloneStr>(l: GridLine) -> taffy::GridPlacement<S> {
     match l {
         GridLine::Auto => taffy::GridPlacement::Auto,
@@ -1702,12 +1827,14 @@ fn placement<S: CheapCloneStr>(l: GridLine) -> taffy::GridPlacement<S> {
     }
 }
 
-/// Converts a computed style to taffy's, resolving relative lengths through `ctx`. An inline element that
-/// gets a box of its own (at the root, or as a flex or grid item) is block-level.
-pub fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
+/// Converts element `owner`'s computed style to taffy's, resolving relative lengths through `ctx`, and noting in
+/// `out` what layout must keep (see [`Lengths`]). An inline element that gets a box of its own (at the root, or
+/// as a flex or grid item) is block-level.
+fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative) -> taffy::Style {
+    let mut l = Lengths { ctx, owner, out };
     let size = taffy::Size {
-        width: dimension(s.width, ctx),
-        height: dimension(s.height, ctx),
+        width: l.dimension(s.width),
+        height: l.dimension(s.height),
     };
     taffy::Style {
         display: match s.display {
@@ -1729,22 +1856,22 @@ pub fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
             Position::Relative => taffy::Position::Relative,
             Position::Absolute => taffy::Position::Absolute,
         },
-        inset: sides(s.inset, |l| lpa(l, ctx)),
+        inset: sides(s.inset, |v| l.lpa(v)),
         size,
         min_size: taffy::Size {
-            width: limit(s.min_width, ctx),
-            height: limit(s.min_height, ctx),
+            width: l.limit(s.min_width),
+            height: l.limit(s.min_height),
         },
         max_size: taffy::Size {
-            width: limit(s.max_width, ctx),
-            height: limit(s.max_height, ctx),
+            width: l.limit(s.max_width),
+            height: l.limit(s.max_height),
         },
         // CSS ignores the ratio when both sizes are given; taffy would stretch the height to it.
         aspect_ratio: s
             .aspect_ratio
             .filter(|_| !(definite(size.width) && definite(size.height))),
-        margin: sides(s.margin, |l| lpa(l, ctx)),
-        padding: sides(s.padding, |l| lp(l, ctx)),
+        margin: sides(s.margin, |v| l.lpa(v)),
+        padding: sides(s.padding, |v| l.lp(v)),
         border: sides([0, 1, 2, 3], |side| {
             taffy::LengthPercentage::length(s.border_px(side, ctx))
         }),
@@ -1755,8 +1882,8 @@ pub fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
         align_content: s.align_content.map_or(taffy::AlignContent::NORMAL, content_align),
         justify_content: s.justify_content.map_or(taffy::AlignContent::NORMAL, content_align),
         gap: taffy::Size {
-            width: lp(s.column_gap, ctx),
-            height: lp(s.row_gap, ctx),
+            width: l.lp(s.column_gap),
+            height: l.lp(s.row_gap),
         },
         flex_direction: match s.flex_direction {
             FlexDirection::Row => taffy::FlexDirection::Row,
@@ -1769,11 +1896,11 @@ pub fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx) -> taffy::Style {
             FlexWrap::Wrap => taffy::FlexWrap::Wrap,
             FlexWrap::WrapReverse => taffy::FlexWrap::WrapReverse,
         },
-        flex_basis: dimension(s.flex_basis, ctx),
+        flex_basis: l.dimension(s.flex_basis),
         flex_grow: s.flex_grow,
         flex_shrink: s.flex_shrink,
-        grid_template_columns: tracks(&s.grid_template_columns, ctx),
-        grid_template_rows: tracks(&s.grid_template_rows, ctx),
+        grid_template_columns: l.tracks(&s.grid_template_columns),
+        grid_template_rows: l.tracks(&s.grid_template_rows),
         grid_auto_flow: match s.grid_auto_flow {
             GridAutoFlow::Row => taffy::GridAutoFlow::Row,
             GridAutoFlow::Column => taffy::GridAutoFlow::Column,
@@ -2304,6 +2431,72 @@ mod tests {
                 &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
                 &what,
             );
+        }
+    }
+
+    #[test]
+    fn math_functions_resolve_against_their_basis() {
+        let p = page(
+            r#"<div id="c"><div id="a"></div><div id="b"></div><div id="b2"></div><div id="d"></div>
+            <div id="e"></div><div id="f"></div><div id="h"></div><div id="i"></div><div id="j"></div>
+            <div id="g"><div id="g1"></div><div id="g2"></div></div></div>"#,
+            "body { margin: 0 } #c { width: 400px; height: 200px } #c div { height: 1px }
+             #a { width: calc(50% - 20px) } #b { width: max(100px, 30%) } #b2 { width: min(100px, 30%) }
+             #d { width: clamp(50px, 60% - 150px, 300px) } #e { padding-left: calc(10% + 1em) }
+             #f { margin-left: calc(25% + 5px); width: 10px } #h { width: calc(100% / 3) }
+             #c #i { height: calc(50% + 2px) } #j { width: 10px; min-width: max(20%, 30px) }
+             #g { display: grid; grid-template-columns: calc(25% + 10px) 1fr; column-gap: calc(1% + 1px) }",
+            fixed(400.0, 300.0),
+        );
+        let w = |id| p.by_id(id).rect.w;
+        assert_eq!(w("a"), 180.0);
+        assert_eq!(w("b"), 120.0);
+        assert_eq!(w("b2"), 100.0);
+        assert_eq!(w("d"), 90.0);
+        assert_eq!(p.by_id("e").padding[3], 56.0);
+        assert_eq!(p.by_id("f").rect.x, 105.0);
+        assert!((w("h") - 400.0 / 3.0).abs() < 0.01, "{}", w("h"));
+        assert_eq!(p.by_id("i").rect.h, 102.0);
+        assert_eq!(w("j"), 80.0);
+        assert_eq!(w("g1"), 110.0);
+        assert_eq!(p.by_id("g2").rect.x, 115.0);
+    }
+
+    /// A kept tree laid out at a new viewport, or with an element's style changed, matches a fresh layout.
+    #[test]
+    fn viewport_lengths_and_math_follow_changes() {
+        let html = r#"<div id="a"></div><div id="b"></div><div id="c"><div id="d"></div></div>"#;
+        let css = "body { margin: 0 } div { height: 4px } #a { width: calc(50% - 2vw); height: 10vh }
+             #b { width: max(10vw, 100px); margin-left: min(5%, 2vh) } #c { width: 25vw; padding: calc(1vmin + 2%) }
+             #d { width: clamp(10px, 50% + 1vw, 90%) }";
+        let vp = fixed(400.0, 300.0);
+        let (tree, atoms, styles) = styled(html, css, vp);
+        assert!(!styles.viewport_dependent);
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        for vp in [fixed(800.0, 600.0), fixed(300.0, 900.0), fixed(400.0, 300.0)] {
+            let got = live.layout(&tree, &atoms, &styles, &mut engine, vp, Some(&[]));
+            let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp);
+            assert_same_layout(&got, &fresh, &format!("{vp:?}"));
+        }
+        let a = {
+            let id = atoms.get("a").unwrap();
+            tree.descendants(tree.root())
+                .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(id)))
+                .unwrap()
+        };
+        for width in [
+            "max(30%, 10px)",
+            "calc(20% + 3px)",
+            "min(30%, 1vw)",
+            "40px",
+            "calc(10% + 1em)",
+        ] {
+            let (_, _, styles) = styled(html, &format!("{css} #a {{ width: {width} }}"), vp);
+            let got = live.layout(&tree, &atoms, &styles, &mut engine, vp, Some(&[a]));
+            let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp);
+            assert_same_layout(&got, &fresh, width);
         }
     }
 }

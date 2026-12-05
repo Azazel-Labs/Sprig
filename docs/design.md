@@ -108,9 +108,17 @@ nodes.
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
 
-Values: `px`, `%`, `em`, `rem`, `vw`/`vh`, `fr` (grid), `auto`, numbers; colors as `#rgb`, `#rrggbb(aa)`, `rgb()`,
-`rgba()`, `hsl()` and named colors; `var(--name, fallback)` and custom properties for theme tokens. `calc()` comes
-later, if layout can do it without a slow path.
+Values: every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `cap`, `ic`, `lh`, `rlh`, `vw`, `vh`, `vmin`,
+`vmax` and their `s`/`l`/`d`/container forms, the absolute units), `fr` (grid), `auto`, numbers; `calc()`, `min()`,
+`max()` and `clamp()`; colors as `#rgb`, `#rrggbb(aa)`, `rgb()`, `rgba()`, `hsl()` and named colors;
+`var(--name, fallback)` and custom properties for theme tokens.
+
+Math functions fold at parse to a plain length when they have one unit, and otherwise to an interned program. Units
+that aren't percentages resolve when the style is converted for layout. One with a percentage goes to taffy as a
+handle: a linear one (pixels plus a fraction of the basis, which is most) carries both numbers in the handle, so
+resolving it is a multiply-add; any other names an entry in a per-element list that layout keeps beside the tree.
+Viewport units are pixels in layout's styles, so a resize converts again the styles of the elements that have
+them, and nothing else.
 
 Not in v0: `filter`, `backdrop-filter`, `mask`, 3D transforms, `float`, `display: inline-block` /
 `table`, `@media` (except a later `width` query), `@keyframes` (transitions first; keyframes reuse the same tracks),

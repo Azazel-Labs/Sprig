@@ -687,7 +687,7 @@ impl Document {
                 // The point in the box's own coordinates.
                 let (mut x, mut y) = (x, y);
                 if let Some(t) = style.and_then(|s| {
-                    let ctx = s.length_ctx(frame.styles.root_font_size, viewport);
+                    let ctx = s.length_ctx(frame.styles.root, viewport);
                     sprig_paint::box_transform(s, b.rect, &ctx)
                 }) {
                     // A transform that flattens it leaves nothing to hit.

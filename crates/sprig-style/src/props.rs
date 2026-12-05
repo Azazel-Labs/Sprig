@@ -1332,12 +1332,28 @@ fn user_length(i: &mut Input<'_, '_>) -> Option<Length> {
     }
 }
 
+/// A length that can't be negative. A negative one doesn't parse, but a math function's is clamped to 0, as CSS
+/// has it (when it's known only at layout, by `max(0, ...)`).
 fn non_negative(i: &mut Input<'_, '_>) -> Option<Length> {
+    let math = i.at_math();
     let l = i.length()?;
     let v = match l {
-        Length::Px(v) | Length::Percent(v) | Length::Em(v) | Length::Rem(v) | Length::Vw(v) | Length::Vh(v) => v,
+        Length::Calc(c) => return c.at_least_zero(),
+        Length::Px(v)
+        | Length::Percent(v)
+        | Length::Em(v)
+        | Length::Rem(v)
+        | Length::Vw(v)
+        | Length::Vh(v)
+        | Length::Vmin(v)
+        | Length::Vmax(v)
+        | Length::Lh(v)
+        | Length::Rlh(v) => v,
     };
-    (v >= 0.0).then_some(l)
+    match v >= 0.0 {
+        true => Some(l),
+        false => math.then_some(Length::ZERO),
+    }
 }
 
 fn overflow(i: &mut Input<'_, '_>) -> Result<Overflow, Option<DeclError>> {
@@ -1422,19 +1438,17 @@ pub fn is_early(d: &Decl) -> bool {
     matches!(d, Decl::FontSize(_) | Decl::Custom(..))
 }
 
-/// Whether a declaration's computed value depends on the viewport's size: a font size or line height in `vw` or
-/// `vh` (other lengths stay relative until layout).
+/// Whether a declaration's computed value depends on the viewport's size: a font size or line height in a
+/// viewport unit (other lengths stay relative until layout).
 pub fn uses_viewport(d: &Decl) -> bool {
-    let vp = |l: &Length| matches!(l, Length::Vw(_) | Length::Vh(_));
     match d {
-        Decl::FontSize(FontSizeValue::Length(l)) => vp(l),
-        Decl::LineHeight(LineHeightValue::Length(l)) => vp(l),
+        Decl::FontSize(FontSizeValue::Length(l)) | Decl::LineHeight(LineHeightValue::Length(l)) => l.uses_viewport(),
         _ => false,
     }
 }
 
 /// Applies a declaration to `s`, whose parent's computed style is `parent`.
-pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_size: f32, viewport: (f32, f32)) {
+pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root, viewport: (f32, f32)) {
     match d {
         Decl::Display(v) => s.display = *v,
         Decl::Position(v) => s.position = *v,
@@ -1490,10 +1504,12 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_
                 FontSizeValue::Smaller => base / 1.2,
                 FontSizeValue::Larger => base * 1.2,
                 FontSizeValue::Length(l) => {
-                    // `em` and percentages are of the parent's font size here.
+                    // `em`, `lh` and percentages are of the parent's font size and line height here.
                     let ctx = LengthCtx {
                         font_size: base,
-                        root_font_size,
+                        line_height: parent.lh(),
+                        root_font_size: root.font_size,
+                        root_line_height: root.line_height,
                         viewport,
                     };
                     l.resolve(base, &ctx)
@@ -1517,9 +1533,13 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root_font_
             s.line_height = match *v {
                 LineHeightValue::Normal => LineHeight::Normal,
                 LineHeightValue::Number(n) => LineHeight::Number(n),
-                LineHeightValue::Length(Length::Percent(p)) => LineHeight::Px(p * s.font_size / 100.0),
                 LineHeightValue::Length(l) => {
-                    LineHeight::Px(l.to_px(&s.length_ctx(root_font_size, viewport)).unwrap_or(0.0))
+                    // Percentages are of the font size, and `lh` of the parent's line height.
+                    let ctx = LengthCtx {
+                        line_height: parent.lh(),
+                        ..s.length_ctx(root, viewport)
+                    };
+                    LineHeight::Px(l.resolve(s.font_size, &ctx))
                 }
             }
         }

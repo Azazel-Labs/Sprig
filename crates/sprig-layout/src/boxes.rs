@@ -7,6 +7,8 @@ use taffy::{
     NodeId, RunMode, Size, Style, TraversePartialTree, TraverseTree,
 };
 
+use sprig_style::values::{Calc, LengthCtx};
+
 use crate::Kind;
 
 struct Node {
@@ -79,6 +81,15 @@ pub(crate) struct Boxes {
     /// those a leaf let go of are linked from `free`.
     asked: Vec<Asked>,
     free: u32,
+    /// By DOM node index: the math functions in the element's style that taffy resolves through
+    /// [`Boxes::resolve_calc`] by handle (see [`kept`]), and what their relative units are of.
+    calcs: Vec<Calcs>,
+}
+
+/// An element's math functions, as [`Boxes::set_calcs`] takes them.
+struct Calcs {
+    ctx: LengthCtx,
+    list: Vec<Calc>,
 }
 
 impl Default for Boxes {
@@ -89,8 +100,25 @@ impl Default for Boxes {
             spare: Vec::new(),
             asked: Vec::new(),
             free: NONE,
+            calcs: Vec::new(),
         }
     }
+}
+
+/// Marks a [`kept`] handle; a [`linear`] one has the bit clear.
+const KEPT: u64 = 0b1000;
+
+/// The handle of a linear math function: `px` plus `fraction` of the basis, both in the handle (the fraction's
+/// lowest four bits dropped, for taffy's tag and [`KEPT`]). `None` if the fraction is too small to keep.
+pub(crate) fn linear(px: f32, fraction: f32) -> Option<taffy::CalcHandle> {
+    let low = fraction.to_bits() & !0xF;
+    (low != 0).then(|| taffy::CalcHandle::from_bits((u64::from(px.to_bits()) << 32) | u64::from(low)))
+}
+
+/// The handle of the `slot`th math function in the list [`Boxes::set_calcs`] keeps for the element at DOM index
+/// `owner`.
+pub(crate) fn kept(owner: usize, slot: usize) -> taffy::CalcHandle {
+    taffy::CalcHandle::from_bits(((owner as u64 + 1) << 32) | ((slot as u64 & 0x0FFF_FFFF) << 4) | KEPT)
 }
 
 fn index(n: NodeId) -> usize {
@@ -109,6 +137,44 @@ impl Boxes {
         self.kids.clear();
         self.asked.clear();
         self.free = NONE;
+        for c in &mut self.calcs {
+            c.list.clear();
+        }
+    }
+
+    /// Keeps the math functions of the element at DOM index `owner` that its taffy style refers to by [`kept`]
+    /// handles, with the context their relative units resolve in, in place of any it had.
+    pub(crate) fn set_calcs(&mut self, owner: usize, ctx: &LengthCtx, calcs: &[Calc]) {
+        if calcs.is_empty() {
+            if let Some(c) = self.calcs.get_mut(owner) {
+                c.list.clear();
+            }
+            return;
+        }
+        if self.calcs.len() <= owner {
+            self.calcs.resize_with(owner + 1, || Calcs {
+                ctx: *ctx,
+                list: Vec::new(),
+            });
+        }
+        let c = &mut self.calcs[owner];
+        c.ctx = *ctx;
+        c.list.clear();
+        c.list.extend_from_slice(calcs);
+    }
+
+    /// The pixels the math function behind `handle` comes to, with percentages of `basis`.
+    pub(crate) fn resolve_calc(&self, handle: taffy::CalcHandle, basis: f32) -> f32 {
+        let bits = handle.to_bits();
+        if bits & KEPT == 0 {
+            return f32::from_bits((bits >> 32) as u32) + f32::from_bits(bits as u32) * basis;
+        }
+        let owner = ((bits >> 32) - 1) as usize;
+        let slot = ((bits as u32) >> 4) as usize;
+        self.calcs
+            .get(owner)
+            .and_then(|c| Some(c.list.get(slot)?.resolve(basis, &c.ctx)))
+            .unwrap_or(0.0)
     }
 
     /// A new node without children.
@@ -421,6 +487,10 @@ where
 
     fn get_core_container_style(&self, n: NodeId) -> &Style {
         &self.node(n).style
+    }
+
+    fn resolve_calc_value(&self, val: taffy::CalcHandle, basis: f32) -> f32 {
+        self.boxes.resolve_calc(val, basis)
     }
 
     fn set_unrounded_layout(&mut self, n: NodeId, layout: &Layout) {

@@ -1061,7 +1061,7 @@ fn over_white(c: Color) -> Color {
 
 impl Builder<'_> {
     fn ctx(&self, style: &ComputedStyle) -> LengthCtx {
-        style.length_ctx(self.styles.root_font_size, self.viewport)
+        style.length_ctx(self.styles.root, self.viewport)
     }
 
     fn item(&mut self, item: Item) {
@@ -1740,7 +1740,9 @@ mod tests {
     fn gradient_stops_spread_evenly() {
         let ctx = LengthCtx {
             font_size: 16.0,
+            line_height: 19.2,
             root_font_size: 16.0,
+            root_line_height: 19.2,
             viewport: (100.0, 100.0),
         };
         let g = Gradient {

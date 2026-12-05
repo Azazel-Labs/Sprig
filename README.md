@@ -93,7 +93,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   isn't drawn.
 - **Text:** `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`.
   Inter (variable weight, upright and italic) is built in, so a page renders the same on every machine.
-- **Values:** `px`, `%`, `em`, `rem`, `vw`, `vh`, and custom properties with `var(--name, fallback)`.
+- **Values:** every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `lh`, `rlh`, `vw`, `vh`, `vmin`, `vmax` and
+  their small, large, dynamic and container forms, `cm`, `mm`, `in`, `pt`, `pc`, `Q`), `calc()`, `min()`, `max()`
+  and `clamp()` of them, percentages included, and custom properties with `var(--name, fallback)`.
 
 `sprig spec` lists all of it, with each planned feature's milestone.
 

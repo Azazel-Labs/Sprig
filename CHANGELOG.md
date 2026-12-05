@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.8 — Every length unit, and calc()
+
+- Lengths take every CSS unit: `vmin`, `vmax`, `lh`, `rlh`, `ex`, `ch`, `cap`, `ic` and their root forms, the
+  small, large, dynamic and container forms of the viewport units, and `cm`, `mm`, `Q`, `in` and `pc`.
+- `calc()`, `min()`, `max()` and `clamp()` work wherever a length or number does, with percentages, nested, and
+  with `var()` inside. One with a percentage resolves at layout against what the percentage is of; a linear one
+  costs layout a multiply-add.
+- A resize lays out again elements sized in viewport units, which kept their old size when nothing else changed.
+
 ## 0.12.7 — Leaves keep their answers once they change
 
 - A text leaf keeps what layout asked it only once its text has changed, so a first frame and a resize don't

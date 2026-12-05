@@ -3,7 +3,7 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::values::{
-    Color, ColorValue, Gradient, GridLine, Length, LengthAuto, LengthCtx, Shadow, Size, Track, TransformFn,
+    Color, ColorValue, Gradient, GridLine, Length, LengthAuto, LengthCtx, Root, Shadow, Size, Track, TransformFn,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +314,9 @@ pub type Sides<T> = [T; 4];
 /// Top-left, top-right, bottom-right, bottom-left.
 pub type Corners<T> = [T; 4];
 
+/// The line height `normal` is taken as where the font isn't known: for `lh` and `rlh`.
+pub const NORMAL_LINE_HEIGHT: f32 = 1.2;
+
 /// An element's computed style.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
@@ -496,6 +499,12 @@ impl ComputedStyle {
         }
     }
 
+    /// The line height in pixels, as `lh` has it: [`NORMAL_LINE_HEIGHT`] for `normal`, which style doesn't
+    /// know the font's own of.
+    pub fn lh(&self) -> f32 {
+        self.line_height_px(NORMAL_LINE_HEIGHT)
+    }
+
     /// The line height in pixels, given the font's own line height (in em) for `normal`.
     pub fn line_height_px(&self, font_line_height_em: f32) -> f32 {
         match self.line_height {
@@ -506,10 +515,12 @@ impl ComputedStyle {
     }
 
     /// The relative-length context of this element.
-    pub fn length_ctx(&self, root_font_size: f32, viewport: (f32, f32)) -> LengthCtx {
+    pub fn length_ctx(&self, root: Root, viewport: (f32, f32)) -> LengthCtx {
         LengthCtx {
             font_size: self.font_size,
-            root_font_size,
+            line_height: self.lh(),
+            root_font_size: root.font_size,
+            root_line_height: root.line_height,
             viewport,
         }
     }

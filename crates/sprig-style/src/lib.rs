@@ -4,6 +4,7 @@
 //! reported with a reason, through the same diagnostics as a typo. [`props::PROPERTIES`] is the list; `sprig spec`
 //! prints it.
 
+mod calc;
 pub mod cascade;
 pub mod computed;
 pub mod props;

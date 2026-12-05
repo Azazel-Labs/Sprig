@@ -2,10 +2,19 @@
 
 use std::sync::Arc;
 
+pub use crate::calc::Calc;
+use crate::calc::{self, Value};
 use crate::token::{Tok, Token};
 
 /// A length as written. Computed styles keep lengths in this form: relative units resolve against the element's own
-/// font size, the root's, or the viewport at layout and paint, through [`LengthCtx`].
+/// font size and line height, the root's, or the viewport at layout and paint, through [`LengthCtx`].
+///
+/// Absolute units (`cm`, `mm`, `Q`, `in`, `pt`, `pc`) are pixels once parsed, at 96 to the inch. The small, large
+/// and dynamic viewport units (`svh`, `lvw`, `dvmin` and so on) are the viewport's, which doesn't change with
+/// browser chrome here, and so are the logical ones (`vi`, `vb`) in horizontal writing. Container units (`cqw` and
+/// so on) are the viewport's too, as CSS has them with no container to query. `ex` and `ch` are half an `em`,
+/// `cap` 0.7 of one and `ic` one, as CSS has them when the font doesn't say (and their root forms, `rex` and so
+/// on, the same of a `rem`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {
     Px(f32),
@@ -14,12 +23,20 @@ pub enum Length {
     Rem(f32),
     Vw(f32),
     Vh(f32),
+    Vmin(f32),
+    Vmax(f32),
+    /// Of the element's line height.
+    Lh(f32),
+    /// Of the root's line height.
+    Rlh(f32),
+    /// `calc()`, `min()`, `max()` or `clamp()` of more than one unit.
+    Calc(Calc),
 }
 
 impl Length {
     pub const ZERO: Length = Length::Px(0.0);
 
-    /// Pixels, or `None` for a percentage (which only the caller can resolve).
+    /// Pixels, or `None` for a percentage (which only the caller can resolve), or a calc with one.
     pub fn to_px(self, ctx: &LengthCtx) -> Option<f32> {
         Some(match self {
             Length::Px(v) => v,
@@ -28,6 +45,11 @@ impl Length {
             Length::Rem(v) => v * ctx.root_font_size,
             Length::Vw(v) => v * ctx.viewport.0 / 100.0,
             Length::Vh(v) => v * ctx.viewport.1 / 100.0,
+            Length::Vmin(v) => v * ctx.viewport.0.min(ctx.viewport.1) / 100.0,
+            Length::Vmax(v) => v * ctx.viewport.0.max(ctx.viewport.1) / 100.0,
+            Length::Lh(v) => v * ctx.line_height,
+            Length::Rlh(v) => v * ctx.root_line_height,
+            Length::Calc(c) => return c.to_px(ctx),
         })
     }
 
@@ -35,7 +57,26 @@ impl Length {
     pub fn resolve(self, basis: f32, ctx: &LengthCtx) -> f32 {
         match self {
             Length::Percent(p) => p * basis / 100.0,
+            Length::Calc(c) => c.resolve(basis, ctx),
             l => l.to_px(ctx).unwrap_or(0.0),
+        }
+    }
+
+    /// Whether it's a percentage, or a calc with one.
+    pub fn has_percent(self) -> bool {
+        match self {
+            Length::Percent(_) => true,
+            Length::Calc(c) => c.has_percent(),
+            _ => false,
+        }
+    }
+
+    /// Whether it depends on the viewport's size.
+    pub fn uses_viewport(self) -> bool {
+        match self {
+            Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_) => true,
+            Length::Calc(c) => c.uses_viewport(),
+            _ => false,
         }
     }
 }
@@ -44,8 +85,64 @@ impl Length {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LengthCtx {
     pub font_size: f32,
+    /// The element's line height in pixels, for `lh`.
+    pub line_height: f32,
     pub root_font_size: f32,
+    /// The root's line height in pixels, for `rlh`.
+    pub root_line_height: f32,
     pub viewport: (f32, f32),
+}
+
+/// The root element's sizes, which root-relative lengths (`rem`, `rlh`) are of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Root {
+    pub font_size: f32,
+    pub line_height: f32,
+}
+
+impl Default for Root {
+    fn default() -> Self {
+        Root {
+            font_size: 16.0,
+            line_height: 16.0 * crate::computed::NORMAL_LINE_HEIGHT,
+        }
+    }
+}
+
+/// The length `v` `unit`s is (ASCII case-insensitive), or `None` for a unit that isn't a length's.
+pub(crate) fn dimension(v: f32, unit: &str) -> Option<Length> {
+    let mut buf = [0u8; 6];
+    let bytes = unit.as_bytes();
+    if bytes.len() > buf.len() {
+        return None;
+    }
+    let buf = &mut buf[..bytes.len()];
+    buf.copy_from_slice(bytes);
+    buf.make_ascii_lowercase();
+    Some(match &*buf {
+        b"px" => Length::Px(v),
+        b"em" => Length::Em(v),
+        b"rem" => Length::Rem(v),
+        b"ex" | b"ch" => Length::Em(v * 0.5),
+        b"rex" | b"rch" => Length::Rem(v * 0.5),
+        b"cap" => Length::Em(v * 0.7),
+        b"rcap" => Length::Rem(v * 0.7),
+        b"ic" => Length::Em(v),
+        b"ric" => Length::Rem(v),
+        b"lh" => Length::Lh(v),
+        b"rlh" => Length::Rlh(v),
+        b"vw" | b"svw" | b"lvw" | b"dvw" | b"vi" | b"svi" | b"lvi" | b"dvi" | b"cqw" | b"cqi" => Length::Vw(v),
+        b"vh" | b"svh" | b"lvh" | b"dvh" | b"vb" | b"svb" | b"lvb" | b"dvb" | b"cqh" | b"cqb" => Length::Vh(v),
+        b"vmin" | b"svmin" | b"lvmin" | b"dvmin" | b"cqmin" => Length::Vmin(v),
+        b"vmax" | b"svmax" | b"lvmax" | b"dvmax" | b"cqmax" => Length::Vmax(v),
+        b"in" => Length::Px(v * 96.0),
+        b"cm" => Length::Px(v * 96.0 / 2.54),
+        b"mm" => Length::Px(v * 96.0 / 25.4),
+        b"q" => Length::Px(v * 96.0 / 101.6),
+        b"pt" => Length::Px(v * 4.0 / 3.0),
+        b"pc" => Length::Px(v * 16.0),
+        _ => return None,
+    })
 }
 
 /// A width, height, min or max size, or flex basis.
@@ -390,30 +487,53 @@ impl<'t, 'a> Input<'t, 'a> {
         Input::new(&self.toks[start..self.pos])
     }
 
+    /// A number, or a math function of numbers (`calc(1 / 3)`).
     pub fn number(&mut self) -> Option<f32> {
         match self.peek()? {
             Tok::Number(v) => {
                 self.pos += 1;
                 Some(v)
             }
+            Tok::Function(f) if calc::is_math(f) => match self.math()? {
+                Value::Number(v) => Some(v),
+                Value::Length(_) => None,
+            },
             _ => None,
         }
     }
 
-    /// A length or percentage; unitless zero counts.
+    /// A math function, next; `None`, with nothing consumed, if it doesn't parse.
+    fn math(&mut self) -> Option<Value> {
+        let save = self.pos;
+        let v = calc::parse(self);
+        if v.is_none() {
+            self.pos = save;
+        }
+        v
+    }
+
+    /// Whether a math function is next.
+    pub(crate) fn at_math(&mut self) -> bool {
+        matches!(self.peek(), Some(Tok::Function(f)) if calc::is_math(f))
+    }
+
+    /// A length or percentage, in any unit, or a math function of them (`calc()`, `min()`, `max()`, `clamp()`);
+    /// unitless zero counts.
     pub fn length(&mut self) -> Option<Length> {
         let l = match self.peek()? {
             Tok::Number(0.0) => Length::Px(0.0),
             Tok::Percentage(v) => Length::Percent(v),
-            Tok::Dimension(v, unit) => match unit.to_ascii_lowercase().as_str() {
-                "px" => Length::Px(v),
-                "em" => Length::Em(v),
-                "rem" => Length::Rem(v),
-                "vw" => Length::Vw(v),
-                "vh" => Length::Vh(v),
-                "pt" => Length::Px(v * 4.0 / 3.0),
-                _ => return None,
-            },
+            Tok::Dimension(v, unit) => dimension(v, unit)?,
+            Tok::Function(f) if calc::is_math(f) => {
+                let save = self.pos;
+                return match self.math()? {
+                    Value::Length(l) => Some(l),
+                    Value::Number(_) => {
+                        self.pos = save;
+                        None
+                    }
+                };
+            }
             _ => return None,
         };
         self.pos += 1;
@@ -808,8 +928,8 @@ fn track_size(input: &mut Input<'_, '_>) -> Option<TrackSize> {
             let l = a.length()?;
             return a.at_end().then_some(TrackSize::FitContent(l));
         }
-        return None;
     }
+    // A length, which may be a math function.
     breadth(input).map(TrackSize::single)
 }
 

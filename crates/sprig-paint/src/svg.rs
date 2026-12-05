@@ -1055,10 +1055,8 @@ impl Builder<'_> {
         }
         let ctx = self.ctx(style);
         // A percentage is of the viewport's diagonal over the square root of 2.
-        let user = |l: Length| match l {
-            Length::Percent(p) => p / 100.0 * basis[0].hypot(basis[1]) / std::f32::consts::SQRT_2,
-            l => l.to_px(&ctx).unwrap_or(0.0),
-        };
+        let diagonal = basis[0].hypot(basis[1]) / std::f32::consts::SQRT_2;
+        let user = |l: Length| l.resolve(diagonal, &ctx);
         let width = user(svg.stroke_width);
         let brush = if width > 0.0 {
             self.svg_brush(

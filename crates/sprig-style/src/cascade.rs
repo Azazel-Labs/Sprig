@@ -11,6 +11,7 @@ use crate::props::{self, Decl};
 use crate::selector::{MatchAtoms, Pseudo, Selector, matches};
 use crate::sheet::{Declaration, Origin, StyleSheet, decl_error, parse_inline};
 use crate::token::{Tok, tokenize};
+use crate::values::Root;
 
 /// Where a rule's selector is, plus what orders it.
 #[derive(Clone, Copy, Debug)]
@@ -109,8 +110,8 @@ impl RuleIndex {
 #[derive(Clone, Debug, Default)]
 pub struct Styles {
     by_slot: Vec<Option<Arc<ComputedStyle>>>,
-    /// The root element's font size, which `rem` is relative to.
-    pub root_font_size: f32,
+    /// The root element's font size and line height, which `rem` and `rlh` are of.
+    pub root: Root,
     /// Whether any computed value depends on the viewport's size (a font size or line height in `vw` or `vh`),
     /// so a resize must restyle.
     pub viewport_dependent: bool,
@@ -153,7 +154,7 @@ struct Scratch {
 struct Shared {
     hash: u64,
     parent: Option<Arc<ComputedStyle>>,
-    root_font_size: u32,
+    root: (u32, u32),
     matched: Vec<(u32, u32)>,
     style: Option<Arc<ComputedStyle>>,
     viewport_dependent: bool,
@@ -274,7 +275,7 @@ pub fn compute(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>) -> Styles {
 fn compute_with(input: CascadeInput<'_>, diags: &mut Vec<Diagnostic>, scratch: Scratch) -> Styles {
     let mut styles = Styles {
         by_slot: vec![None; input.tree.capacity()],
-        root_font_size: 16.0,
+        root: Root::default(),
         viewport_dependent: false,
         seen: FastSet::default(),
         spare: Vec::new(),
@@ -468,7 +469,10 @@ impl<'a> Cascader<'a> {
                 Styled::Shared(a) => &**a,
             };
             if is_root {
-                styles.root_font_size = style.font_size;
+                styles.root = Root {
+                    font_size: style.font_size,
+                    line_height: style.lh(),
+                };
             }
             let hidden = style.display == Display::None;
             let old = styles.take(node);
@@ -590,7 +594,8 @@ impl<'a> Cascader<'a> {
             let mut h = FastHasher::default();
             s.matched.hash(&mut h);
             (Arc::as_ptr(parent) as usize).hash(&mut h);
-            styles.root_font_size.to_bits().hash(&mut h);
+            let root = (styles.root.font_size.to_bits(), styles.root.line_height.to_bits());
+            root.hash(&mut h);
             let hash = h.finish();
             if s.shared.is_empty() {
                 s.shared.resize(SHARED_SLOTS, Shared::default());
@@ -600,7 +605,7 @@ impl<'a> Cascader<'a> {
             if let Some(style) = &e.style
                 && e.hash == hash
                 && e.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, parent))
-                && e.root_font_size == styles.root_font_size.to_bits()
+                && e.root == root
                 && e.matched == s.matched
             {
                 if e.viewport_dependent {
@@ -611,7 +616,7 @@ impl<'a> Cascader<'a> {
             // This element's style takes the slot, once it's made.
             e.hash = hash;
             e.parent = Some(parent.clone());
-            e.root_font_size = styles.root_font_size.to_bits();
+            e.root = root;
             e.matched.clear();
             e.matched.extend_from_slice(&s.matched);
             e.style = None;
@@ -662,7 +667,7 @@ impl<'a> Cascader<'a> {
                     && let Ok(decls) = props::parse_presentation(name, &tokenize(&a.value))
                 {
                     for d in &decls {
-                        props::apply(&mut style, d, parent_style, styles.root_font_size, self.viewport);
+                        props::apply(&mut style, d, parent_style, styles.root, self.viewport);
                     }
                 }
             }
@@ -674,14 +679,7 @@ impl<'a> Cascader<'a> {
             custom,
             ctx: &mut ctx,
         };
-        cascade_into(
-            &mut style,
-            parent_style,
-            decls,
-            styles.root_font_size,
-            self.viewport,
-            &mut work,
-        );
+        cascade_into(&mut style, parent_style, decls, styles.root, self.viewport, &mut work);
         if ctx.viewport_dependent {
             styles.viewport_dependent = true;
         }
@@ -740,7 +738,7 @@ fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration, bool)>>(
     style: &mut ComputedStyle,
     parent: &ComputedStyle,
     matched: impl Fn() -> I,
-    root_font_size: f32,
+    root: Root,
     viewport: (f32, f32),
     work: &mut Work<'_, '_>,
 ) {
@@ -803,10 +801,10 @@ fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration, bool)>>(
         ctx.viewport_dependent = true;
     }
     for d in resolved.iter().filter(|d| props::is_early(d)) {
-        props::apply(style, d, parent, root_font_size, viewport);
+        props::apply(style, d, parent, root, viewport);
     }
     for d in resolved.iter().filter(|d| !props::is_early(d)) {
-        props::apply(style, d, parent, root_font_size, viewport);
+        props::apply(style, d, parent, root, viewport);
     }
 }
 
@@ -1187,7 +1185,7 @@ mod tests {
         assert_eq!(e.color, Color::from_hex(0x123456));
         assert_eq!(e.font_style, FontStyle::Italic);
         assert_eq!(e.line_height, LineHeight::Px(36.0));
-        assert_eq!(d.styles.root_font_size, 20.0);
+        assert_eq!(d.styles.root.font_size, 20.0);
     }
 
     #[test]
@@ -1208,6 +1206,22 @@ mod tests {
             Color::from_hex(0x00ff00),
             "inherits when its own var() fails"
         );
+    }
+
+    #[test]
+    fn math_functions_take_custom_properties() {
+        let d = doc(
+            r#"<div id="a"></div>"#,
+            ":root { --gap: 4px; --n: 3 } #a { padding: calc(var(--gap) * var(--n)) max(var(--gap), 10%) }",
+        );
+        let a = d.by_id("a");
+        assert_eq!(a.padding[0], Length::Px(12.0));
+        let Length::Calc(c) = a.padding[1] else {
+            panic!("{:?}", a.padding[1])
+        };
+        let ctx = a.length_ctx(d.styles.root, (800.0, 600.0));
+        assert_eq!(c.resolve(100.0, &ctx), 10.0);
+        assert_eq!(c.resolve(10.0, &ctx), 4.0);
     }
 
     #[test]
