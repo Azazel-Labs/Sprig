@@ -146,6 +146,10 @@ struct Scratch {
     shared: Vec<Shared>,
     /// Counts lookups in `shared`, to tell which style in a set was used longest ago.
     shared_clock: u64,
+    /// The last few changes from one held style to a shared one (see [`Cascader::diff`]).
+    diffed: Vec<Diffed>,
+    /// The entry in `diffed` to replace next.
+    diffed_next: usize,
     /// Makes every style anew, for the tests to compare sharing with.
     no_share: bool,
     /// How many styles were made, not shared, for the tests.
@@ -170,6 +174,19 @@ struct Shared {
 
 /// How many styles a run keeps to share, by the hash of what made them.
 const SHARED_SLOTS: usize = 64;
+
+/// A change from an element's old style to a shared one: whether they're the same, and if not, whether the
+/// change affects layout. Both styles are held, so their addresses can't be others' while this lasts.
+#[derive(Clone, Debug)]
+struct Diffed {
+    old: Arc<ComputedStyle>,
+    new: Arc<ComputedStyle>,
+    same: bool,
+    layout: bool,
+}
+
+/// How many such changes a run remembers.
+const DIFFED: usize = 8;
 
 /// How many of them a hash may be in: the styles elements alternate between (a card's label, then its button)
 /// can share a hash's set without pushing each other out.
@@ -488,13 +505,17 @@ impl<'a> Cascader<'a> {
             }
             let hidden = style.display == Display::None;
             let old = styles.take(node);
-            let same = old
-                .as_ref()
-                .is_some_and(|o| matches!(&styled, Styled::Shared(a) if Arc::ptr_eq(o, a)) || **o == *style);
+            let (same, layout) = match (&old, &styled) {
+                (Some(o), Styled::Shared(a)) => self.diff(o, a),
+                (Some(o), Styled::Fresh(..)) => {
+                    let same = **o == *style;
+                    (same, !same && affects_layout(o, style))
+                }
+                (None, _) => (false, true),
+            };
             // Children inherit from this element, so they're restyled when it changed; a subtree that was hidden
             // has no styles yet and is styled whole.
             let was_hidden = old.as_ref().is_none_or(|o| o.display == Display::None);
-            let layout = !same && old.as_deref().is_none_or(|o| affects_layout(o, style));
             let new = match styled {
                 // A shared style takes the place of an equal one, so the elements share it from now on.
                 Styled::Shared(a) => {
@@ -549,6 +570,40 @@ impl<'a> Cascader<'a> {
             e.parent = None;
             e.style = None;
         }
+        let mut diffed = std::mem::take(&mut self.scratch.diffed);
+        for d in diffed.drain(..) {
+            drop(d.new);
+            styles.release(d.old);
+        }
+        self.scratch.diffed = diffed;
+        self.scratch.diffed_next = 0;
+    }
+
+    /// Whether an element's `old` style is the same as the shared one it now has, and if not, whether the change
+    /// affects layout: remembered, since the elements sharing a style mostly had the same one before it too.
+    fn diff(&mut self, old: &Arc<ComputedStyle>, new: &Arc<ComputedStyle>) -> (bool, bool) {
+        if Arc::ptr_eq(old, new) {
+            return (true, false);
+        }
+        let s = &mut self.scratch;
+        if let Some(d) = s.diffed.iter().find(|d| Arc::ptr_eq(&d.old, old) && Arc::ptr_eq(&d.new, new)) {
+            return (d.same, d.layout);
+        }
+        let same = **old == **new;
+        let d = Diffed {
+            old: old.clone(),
+            new: new.clone(),
+            same,
+            layout: !same && affects_layout(old, new),
+        };
+        let found = (d.same, d.layout);
+        if s.diffed.len() < DIFFED {
+            s.diffed.push(d);
+        } else {
+            s.diffed[s.diffed_next] = d;
+            s.diffed_next = (s.diffed_next + 1) % DIFFED;
+        }
+        found
     }
 
     /// The computed style of one element, given its parent's: one made before when it can share it, else a new
@@ -1308,5 +1363,64 @@ mod tests {
         assert_eq!(changes.len(), 201);
         // The grid, then a card, its label, value and button.
         assert_eq!(d.styles.scratch.made, 5);
+    }
+
+    /// Elements changing from one shared style to another are told apart from the rest just as each would be
+    /// alone: the same or not, and changed in layout or not.
+    #[test]
+    fn shared_changes_are_told_as_alone() {
+        let mut html = String::from(r#"<div id="a">"#);
+        for i in 0..30 {
+            html.push_str(&format!(
+                r#"<div class="card"><p class="label">L{i}</p><p class="value">{i}</p><button>Open</button></div>"#
+            ));
+        }
+        html.push_str("</div>");
+        let css = ":root { --panel: white; --line: gray } .dark { --panel: black; --line: #333 }
+            .card { background: var(--panel); border: 1px solid var(--line); padding: 8px }
+            .label { margin: 0; font-size: 11px } .value { margin: 2px 0 6px; font-size: 18px }
+            .dark .value { font-size: 20px } .dark .card:nth-child(3n) .label { color: red }
+            button { padding: 2px 8px; border: 1px solid var(--line); background: var(--panel) }";
+        let mut d = doc(&html, css);
+        let a = d.node("a");
+        let dark = d.atoms.intern("dark");
+        for step in 0..4 {
+            let classes = &mut d.tree.element_mut(a).unwrap().classes;
+            if step % 2 == 0 {
+                classes.push(dark);
+            } else {
+                classes.retain(|c| *c != dark);
+            }
+            let nodes: Vec<NodeId> = d.tree.descendants(a).collect();
+            let before: Vec<Option<ComputedStyle>> = nodes.iter().map(|&n| d.styles.get(n).cloned()).collect();
+            let changes = restyle(
+                CascadeInput {
+                    tree: &d.tree,
+                    atoms: &mut d.atoms,
+                    sheets: &d.sheets,
+                    index: &d.index,
+                    source: SourceId(0),
+                    viewport: (800.0, 600.0),
+                },
+                &mut d.styles,
+                &[RestyleRoot { node: a, deep: false }],
+                &mut d.diags,
+            );
+            let mut want = Vec::new();
+            for (&n, old) in nodes.iter().zip(&before) {
+                let (Some(old), Some(new)) = (old, d.styles.get(n)) else { continue };
+                if old != new {
+                    want.push(StyleChange {
+                        node: n,
+                        layout: affects_layout(old, new),
+                    });
+                }
+            }
+            let mut got = changes.clone();
+            got.sort_by_key(|c| c.node);
+            want.sort_by_key(|c| c.node);
+            assert_eq!(got, want, "step {step}");
+            assert!(got.iter().any(|c| c.layout) && got.iter().any(|c| !c.layout));
+        }
     }
 }
