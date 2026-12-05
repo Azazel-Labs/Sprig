@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.45 — set_class in place
+
+- `Document::set_class` spells the `class` attribute again in place, rather than through a list and a joined
+  string: switching a theme class on and off allocates nothing.
+
 ## 0.15.44 — Wrapped layouts reused sooner
 
 - Text dropped from the cache gives its wrapped layouts straight back for the next text that wraps, rather than

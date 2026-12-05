@@ -785,14 +785,27 @@ impl Document {
         } else {
             e.classes.retain(|&c| c != class);
         }
-        let value = e
-            .classes
-            .iter()
-            .map(|&c| self.atoms.name(c))
-            .collect::<Vec<_>>()
-            .join(" ");
+        // The attribute spelled again from the classes, in place.
         let name = self.atoms.intern("class");
-        set_attr_value(e, name, Some(&value));
+        let at = match e.attrs.iter().position(|a| a.name == name) {
+            Some(i) => i,
+            None => {
+                e.attrs.push(Attr {
+                    name,
+                    value: "".into(),
+                    value_span: Span::default(),
+                });
+                e.attrs.len() - 1
+            }
+        };
+        let value = &mut e.attrs[at].value;
+        value.clear();
+        for (k, &c) in e.classes.iter().enumerate() {
+            if k > 0 {
+                value.push(' ');
+            }
+            value.push_str(self.atoms.name(c));
+        }
         self.restyle_from(node, &[Feature::Class(class)]);
         true
     }
@@ -2189,6 +2202,38 @@ mod tests {
         doc.update(viewport());
         let d = &doc.current().unwrap().diagnostics;
         assert!(d.iter().any(|d| d.code == "unsupported-value"), "{d:?}");
+    }
+
+    /// Setting a class spells the `class` attribute again, as a fresh parse of it would have it.
+    #[test]
+    fn set_class_spells_the_attribute() {
+        let html = r#"<html><head><style>.on { color: red }</style></head><body><p id="p">a</p><p id="q" class="x">b</p></body></html>"#;
+        let mut doc = Document::from_html("classes.html", html);
+        doc.update(viewport());
+        let class = |doc: &Document, id: &str| {
+            let name = doc.atoms.get("class")?;
+            let e = doc.tree().element(doc.element_by_id(id)?)?;
+            Some(e.attr(name)?.value.to_string())
+        };
+        let (p, q) = (doc.element_by_id("p").unwrap(), doc.element_by_id("q").unwrap());
+        step(&mut doc, |doc| assert!(doc.set_class(p, "on", true)));
+        assert_eq!(class(&doc, "p").as_deref(), Some("on"));
+        step(&mut doc, |doc| assert!(doc.set_class(q, "on", true)));
+        assert_eq!(class(&doc, "q").as_deref(), Some("x on"));
+        step(&mut doc, |doc| {
+            assert!(doc.set_class(q, "a-class-long-enough-to-leave-the-inline-bytes", true))
+        });
+        assert_eq!(
+            class(&doc, "q").as_deref(),
+            Some("x on a-class-long-enough-to-leave-the-inline-bytes")
+        );
+        step(&mut doc, |doc| assert!(doc.set_class(q, "x", false)));
+        assert_eq!(
+            class(&doc, "q").as_deref(),
+            Some("on a-class-long-enough-to-leave-the-inline-bytes")
+        );
+        step(&mut doc, |doc| assert!(doc.set_class(p, "on", false)));
+        assert_eq!(class(&doc, "p").as_deref(), Some(""));
     }
 
     /// The ranges a host gives back are the ones the next patch fills.
