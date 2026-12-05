@@ -609,7 +609,6 @@ impl Document {
         }
         // Moved boxes are repainted as restyled ones are.
         let restyled = !changes.is_empty() || !svgs_changed.is_empty() || !translated.is_empty();
-        nodes.append(svgs_changed);
         nodes.append(translated);
         let mut patchable = true;
         if relayout {
@@ -657,10 +656,16 @@ impl Document {
         if patchable {
             nodes.sort_unstable();
             nodes.dedup();
+            // Boxes that only draw something else in their content box (an animation's next frame, an svg's
+            // drawing), unless they're repainted whole anyway.
+            svgs_changed.sort_unstable();
+            svgs_changed.dedup();
+            svgs_changed.retain(|n| nodes.binary_search(n).is_err());
             if let Some(ranges) = sprig_paint::patch(
                 &mut frame.display_list,
                 paint_index,
                 nodes,
+                svgs_changed,
                 texts,
                 &self.tree,
                 &self.atoms,

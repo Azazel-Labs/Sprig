@@ -8,7 +8,7 @@
 //! beyond that is listed in [`Animation::warnings`] and left out: mask expansion and feathering, effects, images,
 //! text, expressions, and some shape modifiers.
 
-use std::collections::HashMap;
+use sprig_hash::FastMap;
 use std::sync::Arc;
 
 use sprig_dom::json::{self, Value};
@@ -38,7 +38,7 @@ pub struct Animation {
     pub in_point: f32,
     pub out_point: f32,
     layers: Vec<Layer>,
-    comps: HashMap<String, Vec<Layer>>,
+    comps: FastMap<String, Vec<Layer>>,
     /// What the file uses that isn't drawn, once each.
     pub warnings: Vec<String>,
     /// Which parse it came from (its clones share it), for [`Scratch`] to know its frames by.
@@ -61,7 +61,7 @@ impl Animation {
         }
         let mut w = Warnings::default();
         let top = layers(v.at("layers"), &mut w);
-        let mut comps = HashMap::new();
+        let mut comps = FastMap::default();
         for a in v.at("assets").items() {
             match (a.at("id").as_str(), a.get("layers")) {
                 (Some(id), Some(l)) => {
@@ -94,7 +94,16 @@ impl Animation {
         let frames = f64::from((self.out_point - self.in_point).max(0.0));
         let mut f = seconds.max(0.0) * f64::from(self.fps);
         if looping && frames > 0.0 {
-            f = f.rem_euclid(frames);
+            // The loops gone round, dropped by a conversion rather than `%`, which is a call into a software
+            // fmod for every element drawn.
+            let r = f - (f / frames) as u64 as f64 * frames;
+            f = if r >= frames {
+                r - frames
+            } else if r < 0.0 {
+                r + frames
+            } else {
+                r
+            };
         } else {
             // Just before the out point, so what ends there is still drawn.
             f = f.min((frames - 1e-3).max(0.0));

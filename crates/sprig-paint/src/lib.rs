@@ -16,8 +16,6 @@ pub mod vector;
 
 pub use sprig_dom::NodeId;
 
-use std::collections::HashMap;
-
 use sprig_hash::FastMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -511,7 +509,7 @@ const ITALIC_SKEW: f32 = 0.2;
 /// drawn at, how far its scroll containers are scrolled, and how far the host moved boxes.
 #[derive(Clone, Debug, Default)]
 pub struct Media {
-    pub animations: HashMap<String, Arc<lottie::Animation>>,
+    pub animations: FastMap<String, Arc<lottie::Animation>>,
     /// Seconds since the animations started.
     pub time: f64,
     /// Each scrolled scroll container's offset, `(x, y)`: how far its content is moved left and up. Those
@@ -824,8 +822,10 @@ pub fn rebuild(
 }
 
 /// Repaints in place the boxes of `nodes` and the text they style, and the texts at `texts` (indices into the
-/// layout's texts), after changes to their styles or their layout. The layout must have the same boxes and texts
-/// in the same order as the one the list was built from. Returns the ranges of commands that changed, merged and
+/// layout's texts), after changes to their styles or their layout; of the boxes of `redrawn`, none of them in
+/// `nodes`, it repaints only what they draw in their content box (an animation's frame, an svg's drawing), their
+/// style and box being as they were. The layout must have the same boxes and texts in the same order as the one
+/// the list was built from. Returns the ranges of commands that changed, merged and
 /// in order. `None` means the change altered the list's shape (a box gained or lost a shadow, a layer or its
 /// paint, a clip moved, text gained a line, say) and it must be built again; nothing is changed then.
 #[allow(clippy::too_many_arguments)]
@@ -833,6 +833,7 @@ pub fn patch(
     list: &mut DisplayList,
     index: &mut PaintIndex,
     nodes: &[NodeId],
+    redrawn: &[NodeId],
     texts: &[usize],
     tree: &Tree,
     atoms: &Atoms,
@@ -875,7 +876,7 @@ pub fn patch(
         read_outside: std::cell::Cell::new(false),
     };
     let mut work = std::mem::take(&mut index.work);
-    let result = patch_with(&mut b, &mut work, list, index, nodes, texts, canvas);
+    let result = patch_with(&mut b, &mut work, list, index, nodes, redrawn, texts, canvas);
     index.work = work;
     index.work.text_runs = std::mem::take(&mut b.text_runs);
     // Whatever happened, the builder's memory goes back for the next patch.
@@ -921,12 +922,14 @@ pub fn scroll(
 }
 
 /// [`patch`]'s work, with its builder.
+#[allow(clippy::too_many_arguments)]
 fn patch_with(
     b: &mut Builder<'_>,
     work: &mut PatchWork,
     list: &mut DisplayList,
     index: &mut PaintIndex,
     nodes: &[NodeId],
+    redrawn: &[NodeId],
     texts: &[usize],
     canvas: Color,
 ) -> Option<Vec<Range<usize>>> {
@@ -1023,6 +1026,21 @@ fn patch_with(
             return None;
         }
         edits.push((bc.decor.clone(), at));
+        let at = b.cmds.len();
+        b.content(&layout.boxes[i], style);
+        if b.cmds.len() - at != bc.content.len() {
+            return None;
+        }
+        edits.push((bc.content.clone(), at));
+    }
+    // A box that only draws something else in its content box keeps the rest of what it drew.
+    for &node in redrawn {
+        let Some(i) = layout.box_index(node) else { continue };
+        let bc = &index.boxes[i];
+        if !bc.painted {
+            continue;
+        }
+        let style = styles.get(node)?;
         let at = b.cmds.len();
         b.content(&layout.boxes[i], style);
         if b.cmds.len() - at != bc.content.len() {

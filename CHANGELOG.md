@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.3 — Animations repaint only their frames
+
+- A box whose animation moved to its next frame, or whose svg drawing changed, repaints only what it draws in its
+  content box; its transform, clips, mask, background and border are kept as they were.
+- Animations are found by their `src` with a faster hash, and a looping animation's frame is found without a
+  call into a software `fmod`.
+
 ## 0.15.2 — Labels laid out in one step
 
 - glyphux 0.5.8: a one-span ASCII label whose kerning pairs are known is laid out straight from the font's
