@@ -19,7 +19,7 @@ on:
         default: ''
         required: false
       within:
-        description: Part of a function name to report time inside of alone, such as a scene's timed closure (optional)
+        description: Part of a function name to report time inside of alone, such as a scene's timed closure, then parts of names to break down by callee, separated by spaces (optional)
         default: ''
         required: false
       repeat:
@@ -95,7 +95,8 @@ jobs:
                 echo "Inside \`$WITHIN\` alone:"
                 echo
                 echo '```'
-                perf script -i "$data" 2>/dev/null | python3 ../scripts/within.py "$WITHIN"
+                # shellcheck disable=SC2086 # the names are separate arguments
+                perf script -i "$data" 2>/dev/null | python3 ../scripts/within.py $WITHIN
                 echo '```'
                 echo
               fi

@@ -1,9 +1,10 @@
 """Self and total time over the perf samples whose stack passes through a function.
 
-Reads `perf script` output on stdin; the argument is part of the function's name. Shares are of those samples
-alone, so time outside the function (a bench's setup, say) doesn't dilute them.
+Reads `perf script` output on stdin; the first argument is part of the function's name. Shares are of those
+samples alone, so time outside the function (a bench's setup, say) doesn't dilute them. Any further arguments
+are parts of other functions' names: for each, where its time goes, by the function it called next.
 
-    perf script -i perf.data | python3 scripts/within.py 'run::{closure#3}'
+    perf script -i perf.data | python3 scripts/within.py 'run::{closure#3}' 'Builder>::element'
 """
 
 import collections
@@ -29,17 +30,27 @@ def frames(lines):
 
 
 def main():
-    within = sys.argv[1]
+    within, focus = sys.argv[1], sys.argv[2:]
     own = collections.Counter()
+    # Self time with frames perf couldn't name given to the first it could.
+    named = collections.Counter()
     total = collections.Counter()
+    under = {f: collections.Counter() for f in focus}
     samples = 0
     for stack in frames(sys.stdin):
         if not any(within in f for f in stack):
             continue
         samples += 1
         own[stack[0]] += 1
+        known = next((f for f in stack if f != "[unknown]"), "[unknown]")
+        named[known if stack[0] != "[unknown]" else f"[unknown] in {known}"] += 1
         for f in set(stack):
             total[f] += 1
+        for name, callees in under.items():
+            # The outermost frame matching, and what it called next (itself when the sample is in it).
+            at = max((i for i, f in enumerate(stack) if name in f), default=None)
+            if at is not None:
+                callees["(self)" if at == 0 else stack[at - 1]] += 1
     if samples == 0:
         print(f"no samples within {within}")
         return
@@ -49,9 +60,18 @@ def main():
     for name, n in own.most_common(45):
         print(f"{100 * n / samples:7.2f}%  {name[:160]}")
     print()
+    print("Self time, unnamed frames by the first named one:")
+    for name, n in named.most_common(30):
+        print(f"{100 * n / samples:7.2f}%  {name[:160]}")
+    print()
     print("Total time:")
     for name, n in total.most_common(90):
         print(f"{100 * n / samples:7.2f}%  {name[:160]}")
+    for name, callees in under.items():
+        print()
+        print(f"Under {name}, by what it called:")
+        for callee, n in callees.most_common(30):
+            print(f"{100 * n / samples:7.2f}%  {callee[:160]}")
 
 
 main()
