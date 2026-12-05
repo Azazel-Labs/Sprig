@@ -625,7 +625,8 @@ impl Document {
             frame.viewport = viewport;
             // Texts that move nothing are laid out again in place; anything else makes a new layout, compared
             // with the old for what moved.
-            if let Some(layout) = self.layouter.update(
+            let boxes = nodes.len();
+            match self.layouter.update(
                 &self.tree,
                 &self.atoms,
                 &frame.styles,
@@ -633,14 +634,34 @@ impl Document {
                 viewport,
                 moved,
                 &mut frame.layout,
+                nodes,
                 texts,
             ) {
-                let old = std::mem::replace(&mut frame.layout, layout);
-                patchable = layout_moves(&old, &frame.layout, nodes, texts);
-                self.layouter.recycle(old);
-                if !self.media.scroll.is_empty() {
-                    clamp_scrolls(&frame.styles, &frame.layout, &mut self.media, nodes, &mut self.scroll_ranges);
+                Some(layout) => {
+                    let old = std::mem::replace(&mut frame.layout, layout);
+                    patchable = layout_moves(&old, &frame.layout, nodes, texts);
+                    self.layouter.recycle(old);
+                    if !self.media.scroll.is_empty() {
+                        clamp_scrolls(
+                            &frame.styles,
+                            &frame.layout,
+                            &mut self.media,
+                            nodes,
+                            &mut self.scroll_ranges,
+                        );
+                    }
                 }
+                // Boxes moved in place: how far what they're in scrolls may have changed.
+                None if nodes.len() > boxes && !self.media.scroll.is_empty() => {
+                    clamp_scrolls(
+                        &frame.styles,
+                        &frame.layout,
+                        &mut self.media,
+                        nodes,
+                        &mut self.scroll_ranges,
+                    );
+                }
+                None => {}
             }
         } else if !restyled {
             if scrolled.is_empty() {
@@ -1043,7 +1064,13 @@ impl Document {
         let layouter = if live { &mut self.layouter } else { &mut aside };
         let layout = layouter.layout(&self.tree, &self.atoms, &styles, &mut self.engine, viewport, None);
         if live {
-            clamp_scrolls(&styles, &layout, &mut self.media, &mut Vec::new(), &mut self.scroll_ranges);
+            clamp_scrolls(
+                &styles,
+                &layout,
+                &mut self.media,
+                &mut Vec::new(),
+                &mut self.scroll_ranges,
+            );
         }
         let (display_list, paint_index) = sprig_paint::build_indexed(
             &self.tree,
@@ -2260,82 +2287,92 @@ mod tests {
 
     #[test]
     fn layout_updates_match_a_fresh_frame() {
-        let mut doc = Document::from_html("layout.html", LAYOUT);
-        let mut vp = viewport();
-        doc.update(vp);
-        // Each change, updated and checked against a frame from scratch, in order: the kept tree carries
-        // every earlier change into the next.
-        type Change = Box<dyn Fn(&mut Document)>;
-        let class = |el: &'static str, c: &'static str, on: bool| -> Change {
-            Box::new(move |d: &mut Document| {
-                let n = d.element_by_id(el).unwrap();
-                d.set_class(n, c, on);
-            })
-        };
-        let text = |el: &'static str, t: &'static str| -> Change {
-            Box::new(move |d: &mut Document| {
-                let n = d.tree().children(d.element_by_id(el).unwrap()).next().unwrap();
-                d.set_text(n, t);
-            })
-        };
-        let changes: Vec<(&str, Change)> = vec![
-            ("bigger inline", class("s", "big", true)),
-            ("bigger owner", class("p", "big", true)),
-            ("padding", class("row", "pad", true)),
-            ("longer text", text("r1", "one, and then some more words")),
-            ("shorter text", text("r1", "1")),
-            ("text in a span", text("s", "a much longer inline span of text")),
-            ("bold flex item", class("r3", "bold", true)),
-            ("centered", class("p", "center", true)),
-            ("line height", class("p", "tall", true)),
-            ("pre", class("p", "pre", true)),
-            ("not pre", class("p", "pre", false)),
-            ("hidden", class("g2", "gone", true)),
-            ("shown", class("g2", "gone", false)),
-            (
-                "grid item text",
-                text("g1", "a cell with text that wraps in its column"),
-            ),
-            ("display flex", class("p", "flex", true)),
-            ("display block", class("p", "flex", false)),
-            ("whitespace only", text("r1", "  ")),
-            ("text again", text("r1", "back")),
-            ("text from nothing", text("d", "now it has text")),
-            ("smaller inline", class("s", "big", false)),
-            // A button's label, laid out as the button: moved by its alignment, and laid out as a flex item
-            // again when its alignment can't be.
-            (
-                "button label",
-                text("btn", "a much longer label for the button, long enough to wrap"),
-            ),
-            ("button right", class("btn", "right", true)),
-            ("button top", class("btn", "top", true)),
-            ("button spread", class("btn", "spread", true)),
-            ("button unspread", class("btn", "spread", false)),
-            ("button column", class("btn", "col", true)),
-            ("button row", class("btn", "col", false)),
-            ("button short", text("btn", "OK")),
-        ];
-        let mut patched = 0;
-        for (what, change) in changes {
-            change(&mut doc);
-            patched += matches!(doc.update(vp), Damage::Paint(_)) as u32;
-            let live = doc.current().unwrap().display_list.clone();
-            // The layout too, read out into the buffers of the one before.
-            let live_boxes = doc.dump_json(doc.current().unwrap());
-            let fresh = doc.frame(vp);
-            assert_eq!(live_boxes, doc.dump_json(&fresh), "after {what}");
-            let fresh = fresh.display_list;
-            assert_eq!(live, fresh, "after {what}");
-            // And at another width, without a change.
-            vp.width = if vp.width == 800.0 { 333.0 } else { 800.0 };
+        // On a page of automatic height, and of a set one, where what only texts move is read out in place.
+        for auto_height in [true, false] {
+            let mut doc = Document::from_html("layout.html", LAYOUT);
+            let mut vp = Viewport {
+                auto_height,
+                ..viewport()
+            };
             doc.update(vp);
-            let live = doc.current().unwrap().display_list.clone();
-            assert_eq!(live, doc.frame(vp).display_list, "after {what}, resized");
+            // Each change, updated and checked against a frame from scratch, in order: the kept tree carries
+            // every earlier change into the next.
+            type Change = Box<dyn Fn(&mut Document)>;
+            let class = |el: &'static str, c: &'static str, on: bool| -> Change {
+                Box::new(move |d: &mut Document| {
+                    let n = d.element_by_id(el).unwrap();
+                    d.set_class(n, c, on);
+                })
+            };
+            let text = |el: &'static str, t: &'static str| -> Change {
+                Box::new(move |d: &mut Document| {
+                    let n = d.tree().children(d.element_by_id(el).unwrap()).next().unwrap();
+                    d.set_text(n, t);
+                })
+            };
+            let changes: Vec<(&str, Change)> = vec![
+                ("bigger inline", class("s", "big", true)),
+                ("bigger owner", class("p", "big", true)),
+                ("padding", class("row", "pad", true)),
+                ("longer text", text("r1", "one, and then some more words")),
+                ("shorter text", text("r1", "1")),
+                ("text in a span", text("s", "a much longer inline span of text")),
+                ("bold flex item", class("r3", "bold", true)),
+                ("centered", class("p", "center", true)),
+                ("line height", class("p", "tall", true)),
+                ("pre", class("p", "pre", true)),
+                ("not pre", class("p", "pre", false)),
+                ("hidden", class("g2", "gone", true)),
+                ("shown", class("g2", "gone", false)),
+                (
+                    "grid item text",
+                    text("g1", "a cell with text that wraps in its column"),
+                ),
+                ("display flex", class("p", "flex", true)),
+                ("display block", class("p", "flex", false)),
+                ("whitespace only", text("r1", "  ")),
+                ("text again", text("r1", "back")),
+                ("text from nothing", text("d", "now it has text")),
+                ("smaller inline", class("s", "big", false)),
+                // A button's label, laid out as the button: moved by its alignment, and laid out as a flex item
+                // again when its alignment can't be.
+                (
+                    "button label",
+                    text("btn", "a much longer label for the button, long enough to wrap"),
+                ),
+                ("button right", class("btn", "right", true)),
+                ("button top", class("btn", "top", true)),
+                ("button spread", class("btn", "spread", true)),
+                ("button unspread", class("btn", "spread", false)),
+                ("button column", class("btn", "col", true)),
+                ("button row", class("btn", "col", false)),
+                ("button short", text("btn", "OK")),
+            ];
+            let mut patched = 0;
+            for (what, change) in changes {
+                change(&mut doc);
+                patched += matches!(doc.update(vp), Damage::Paint(_)) as u32;
+                let live = doc.current().unwrap().display_list.clone();
+                // The layout too, read out into the buffers of the one before.
+                let live_boxes = doc.dump_json(doc.current().unwrap());
+                let fresh = doc.frame(vp);
+                assert_eq!(live_boxes, doc.dump_json(&fresh), "after {what} ({auto_height})");
+                let fresh = fresh.display_list;
+                assert_eq!(live, fresh, "after {what} ({auto_height})");
+                // And at another width, without a change.
+                vp.width = if vp.width == 800.0 { 333.0 } else { 800.0 };
+                doc.update(vp);
+                let live = doc.current().unwrap().display_list.clone();
+                assert_eq!(
+                    live,
+                    doc.frame(vp).display_list,
+                    "after {what}, resized ({auto_height})"
+                );
+            }
+            // On a page this small most changes move most of it, but text that keeps its line and a flex item that
+            // grows are patched.
+            assert!(patched >= 4, "{patched} patched");
         }
-        // On a page this small most changes move most of it, but text that keeps its line and a flex item that
-        // grows are patched.
-        assert!(patched >= 4, "{patched} patched");
     }
 
     #[test]

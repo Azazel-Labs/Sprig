@@ -502,6 +502,10 @@ pub struct Layouter {
     pass: u64,
     /// The texts an update lays out again in place: leaf, index in the texts, and its new layout.
     retexts: Vec<(u32, u32, Arc<Paragraph>, sprig_text::TextAlign)>,
+    /// The boxes an update reads out again in place, and the outermost of them, with where the boxes holding
+    /// them are (see [`Layouter::reread`]).
+    rereads: Vec<taffy::NodeId>,
+    reread_tops: Vec<(taffy::NodeId, (f32, f32))>,
 }
 
 struct Built {
@@ -522,6 +526,8 @@ struct Built {
     replay: Replay,
     /// Whether the last update changed more than texts that move nothing.
     moved: bool,
+    /// Whether the last update changed an element's style or the viewport, not only texts.
+    restyled: bool,
     /// Elements whose taffy styles have had lengths in viewport units, which are pixels there, for a resize to
     /// work out again.
     viewport_boxes: Vec<NodeId>,
@@ -574,8 +580,9 @@ impl Layouter {
     }
 
     /// [`Layouter::layout`] for changes since `last`, the result of its last pass, in place where it can: when
-    /// the only changes are texts that move nothing, it lays them out again in `last` and puts their indices in
-    /// `texts`. Otherwise it returns a new result.
+    /// the only changes are texts, it lays them out again in `last`, with the boxes they move (on a page of a set
+    /// height), and puts the boxes that moved in `moved` and the indices of the texts that changed in `texts`.
+    /// Otherwise it returns a new result.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -586,16 +593,94 @@ impl Layouter {
         viewport: Viewport,
         changed: &[NodeId],
         last: &mut LayoutResult,
+        moved: &mut Vec<NodeId>,
         texts: &mut Vec<usize>,
     ) -> Option<LayoutResult> {
         let kept = match &mut self.built {
             Some(built) => built.update(tree, atoms, styles, engine, viewport, changed),
             None => false,
         };
-        if kept && last.pass == self.pass && self.retext(engine, last, texts) {
+        if kept
+            && last.pass == self.pass
+            && (self.retext(engine, last, texts) || self.reread(styles, engine, last, moved, texts))
+        {
             return None;
         }
         Some(self.pass(tree, atoms, styles, engine, viewport, kept))
+    }
+
+    /// Lays the kept tree out after an update that changed only texts, and reads out again in `last` only the
+    /// boxes that moved or changed size and the texts that changed, with what's under them: every other box and
+    /// text is where it was, and the tree has the shape it had, so each has the index it had. Returns false, with
+    /// `last` as it was, when that won't do: the page's height is automatic (its bottom is everything's), or a
+    /// text is styled by other nodes than it was (see [`same_nodes`]).
+    fn reread(
+        &mut self,
+        styles: &Styles,
+        engine: &mut TextEngine,
+        last: &mut LayoutResult,
+        moved: &mut Vec<NodeId>,
+        texts: &mut Vec<usize>,
+    ) -> bool {
+        let Some(b) = self.built.as_mut().filter(|b| !b.restyled && !b.viewport.auto_height) else {
+            return false;
+        };
+        b.boxes.track_changes(true);
+        b.lay_out_boxes(engine);
+        b.boxes.track_changes(false);
+        let mut roots = std::mem::take(&mut self.rereads);
+        roots.clear();
+        roots.extend_from_slice(b.boxes.changed());
+        roots.extend(b.dirty.iter().map(|&l| b.leaves[l as usize].node));
+        roots.sort_unstable_by_key(|&n| u64::from(n));
+        roots.dedup();
+        // Only the outermost: what's under one is read with it. Where the box holding each is doesn't change, as
+        // it's under none of them.
+        let mut tops = std::mem::take(&mut self.reread_tops);
+        tops.clear();
+        let mut ok = true;
+        for &n in &roots {
+            let mut up = b.boxes.parent(n);
+            let mut under = false;
+            while let Some(p) = up {
+                if roots.binary_search_by_key(&u64::from(p), |&n| u64::from(n)).is_ok() {
+                    under = true;
+                    break;
+                }
+                up = b.boxes.parent(p);
+            }
+            if under {
+                continue;
+            }
+            let origin = b.boxes.parent(n).and_then(|p| match b.boxes.kind(p) {
+                Kind::Document => Some((0.0, 0.0)),
+                Kind::Element(dom) | Kind::TextBox(dom, _) => last.box_of(dom).map(|r| (r.rect.x, r.rect.y)),
+                Kind::Text(_) => None,
+            });
+            match origin {
+                Some(o) => tops.push((n, o)),
+                None => ok = false,
+            }
+        }
+        let mut walk = Walk {
+            boxes: &b.boxes,
+            leaves: &mut b.leaves,
+            engine,
+            styles,
+            out: last,
+            flow: &mut self.flow,
+            positioned: &mut self.positioned,
+            bottom: 0.0,
+        };
+        ok = ok && tops.iter().all(|&(n, o)| walk.reread(n, o, true, moved, texts));
+        if ok {
+            for &(n, o) in &tops {
+                walk.reread(n, o, false, moved, texts);
+            }
+        }
+        self.rereads = roots;
+        self.reread_tops = tops;
+        ok
     }
 
     /// Lays out the kept tree, or a new one.
@@ -719,6 +804,7 @@ impl Built {
             dirty,
             replay,
             moved: true,
+            restyled: true,
             viewport_boxes,
             inline: InlineBuilder::default(),
             #[cfg(test)]
@@ -769,6 +855,7 @@ impl Built {
             return false;
         }
         self.moved = false;
+        self.restyled = false;
         if self.viewport != viewport {
             if styles.viewport_dependent {
                 return false;
@@ -776,6 +863,7 @@ impl Built {
             self.boxes.set_style(self.doc, doc_style(viewport));
             self.viewport = viewport;
             self.moved = true;
+            self.restyled = true;
             let replaced = Replaced::new(atoms);
             let mut rel = Relative::default();
             for &n in &self.viewport_boxes {
@@ -810,6 +898,7 @@ impl Built {
                         dirty.push(l);
                     }
                     self.moved = true;
+                    self.restyled = true;
                     let mut viewport_lengths = false;
                     if let Some(t) = info.taffy {
                         let ctx = style.length_ctx(styles.root, (viewport.width, viewport.height));
@@ -906,16 +995,9 @@ impl Built {
         true
     }
 
-    /// Computes the layout and reads it out.
-    fn compute(
-        &mut self,
-        tree: &Tree,
-        styles: &Styles,
-        engine: &mut TextEngine,
-        viewport: Viewport,
-        mut out: LayoutResult,
-        (flow, positioned): (&mut Vec<Item>, &mut Vec<Item>),
-    ) -> LayoutResult {
+    /// Lays the box tree out in its viewport.
+    fn lay_out_boxes(&mut self, engine: &mut TextEngine) {
+        let viewport = self.viewport;
         let avail = taffy::Size {
             width: AvailableSpace::Definite(viewport.width),
             height: if viewport.auto_height {
@@ -928,7 +1010,19 @@ impl Built {
         self.boxes.compute(self.doc, avail, |inputs, kind, style| {
             measure_box(leaves, engine, inputs, kind, style)
         });
+    }
 
+    /// Computes the layout and reads it out.
+    fn compute(
+        &mut self,
+        tree: &Tree,
+        styles: &Styles,
+        engine: &mut TextEngine,
+        viewport: Viewport,
+        mut out: LayoutResult,
+        (flow, positioned): (&mut Vec<Item>, &mut Vec<Item>),
+    ) -> LayoutResult {
+        self.lay_out_boxes(engine);
         out.boxes.clear();
         out.texts.clear();
         out.items.clear();
@@ -1298,7 +1392,7 @@ impl Walk<'_> {
             match kind {
                 Kind::Document => {}
                 Kind::Text(i) => {
-                    let index = self.text(i, rect, false);
+                    let index = self.text(i, rect, false, None);
                     self.flow.push(Item::Text(index));
                 }
                 Kind::Element(dom) | Kind::TextBox(dom, _) => {
@@ -1320,8 +1414,8 @@ impl Walk<'_> {
                         // tall as its lines.
                         let content = rect.inset(border).inset(padding);
                         let text = match self.leaves[leaf].place {
-                            None => self.text(leaf, content, true),
-                            Some(place) => self.flex_text(leaf, content, place),
+                            None => self.text(leaf, content, true, None),
+                            Some(place) => self.flex_text(leaf, content, place, None),
                         };
                         let at = self.out.items.len() as u32;
                         self.out.items.push(Item::Text(text));
@@ -1345,8 +1439,111 @@ impl Walk<'_> {
         start..self.out.items.len() as u32
     }
 
-    /// Lays out leaf `i`'s text where a flex row with content box `c` would put it as its one item, and records it.
-    fn flex_text(&mut self, i: usize, c: Rect, place: Place) -> usize {
+    /// Reads `node`, a child of the box whose border box is at `origin`, and what's under it into the result
+    /// again, in place: the tree has the shape it had when the result was read, so every box and text has the
+    /// index it had. With `check`, it only finds whether it can: each text has its index and is styled by the
+    /// nodes it was. Otherwise it puts the boxes that moved in `moved` and the texts that changed in `texts`.
+    fn reread(
+        &mut self,
+        node: taffy::NodeId,
+        origin: (f32, f32),
+        check: bool,
+        moved: &mut Vec<NodeId>,
+        texts: &mut Vec<usize>,
+    ) -> bool {
+        let boxes = self.boxes;
+        let l = boxes.layout(node);
+        let rect = Rect::new(
+            origin.0 + l.location.x,
+            origin.1 + l.location.y,
+            l.size.width,
+            l.size.height,
+        );
+        match boxes.kind(node) {
+            Kind::Document => false,
+            Kind::Text(i) => {
+                let Walked::Text { index, .. } = self.leaves[i].walked else {
+                    return false;
+                };
+                let t = index as usize;
+                self.retext_at(t, i, check, texts, |w| w.text(i, rect, false, Some(t)))
+            }
+            Kind::Element(dom) | Kind::TextBox(dom, _) => {
+                let Some(index) = self.out.box_index(dom) else {
+                    return false;
+                };
+                let border = [l.border.top, l.border.right, l.border.bottom, l.border.left];
+                let padding = [l.padding.top, l.padding.right, l.padding.bottom, l.padding.left];
+                let b = &mut self.out.boxes[index];
+                if !check && (b.rect != rect || b.border != border || b.padding != padding) {
+                    (b.rect, b.border, b.padding) = (rect, border, padding);
+                    moved.push(dom);
+                }
+                if let Kind::TextBox(_, leaf) = boxes.kind(node) {
+                    let at = self.out.boxes[index].children.start as usize;
+                    let Some(&Item::Text(t)) = self.out.items.get(at) else {
+                        return false;
+                    };
+                    let content = rect.inset(border).inset(padding);
+                    let place = self.leaves[leaf].place;
+                    self.retext_at(t, leaf, check, texts, |w| match place {
+                        None => w.text(leaf, content, true, Some(t)),
+                        Some(p) => w.flex_text(leaf, content, p, Some(t)),
+                    })
+                } else {
+                    boxes
+                        .kids_of(node)
+                        .iter()
+                        .all(|&k| self.reread(k, (rect.x, rect.y), check, moved, texts))
+                }
+            }
+        }
+    }
+
+    /// Lays text `t`, leaf `leaf`'s, out again with `lay`, putting it in `texts` if it changed; with `check`, only
+    /// finds whether it can (see [`Walk::reread`]).
+    fn retext_at(
+        &mut self,
+        t: usize,
+        leaf: usize,
+        check: bool,
+        texts: &mut Vec<usize>,
+        lay: impl FnOnce(&mut Self) -> usize,
+    ) -> bool {
+        let Some(old) = self.out.texts.get(t) else {
+            return false;
+        };
+        let leaf = &self.leaves[leaf];
+        if check {
+            return old.owner == leaf.owner
+                && (Arc::ptr_eq(&old.content, &leaf.content) || same_nodes(&old.content, &leaf.content));
+        }
+        // The new content and paragraph were made while the old were held, so they're elsewhere if they're new.
+        let was = (
+            old.rect,
+            Arc::as_ptr(&old.content),
+            Arc::as_ptr(&old.paragraph),
+            old.align,
+            old.align_width,
+        );
+        lay(self);
+        let new = &self.out.texts[t];
+        let now = (
+            new.rect,
+            Arc::as_ptr(&new.content),
+            Arc::as_ptr(&new.paragraph),
+            new.align,
+            new.align_width,
+        );
+        if now != was {
+            texts.push(t);
+        }
+        true
+    }
+
+    /// Lays out leaf `i`'s text where a flex row with content box `c` would put it as its one item, and records it
+    /// (at index `at` of the texts, or after them).
+    fn flex_text(&mut self, i: usize, c: Rect, place: Place, at: Option<usize>) -> usize {
         let leaf = &self.leaves[i];
         let (text, runs) = (&leaf.content.text, &leaf.content.runs);
         let start = sprig_text::TextAlign::Start;
@@ -1368,16 +1565,17 @@ impl Walk<'_> {
             Some(a) => Rect::new(x, c.y + (c.h - h) * a, w, h),
         };
         self.bottom = self.bottom.max(rect.bottom());
-        let index = self.text(i, rect, false);
+        let index = self.text(i, rect, false, at);
         // It's placed by its widths, not where its box puts it.
         self.leaves[i].walked = Walked::None;
         index
     }
 
-    /// Lays out leaf `i`'s text in `rect` and records it; with `fit`, the rect is as tall as the lines.
-    fn text(&mut self, i: usize, mut rect: Rect, fit: bool) -> usize {
+    /// Lays out leaf `i`'s text in `rect` and records it (at index `at` of the texts, or after them); with `fit`,
+    /// the rect is as tall as the lines.
+    fn text(&mut self, i: usize, mut rect: Rect, fit: bool, at: Option<usize>) -> usize {
         let leaf = &mut self.leaves[i];
-        let index = self.out.texts.len();
+        let index = at.unwrap_or(self.out.texts.len());
         leaf.walked = Walked::Text {
             index: index as u32,
             rect,
@@ -1387,16 +1585,30 @@ impl Walk<'_> {
             rect.h = paragraph.height;
             self.bottom = self.bottom.max(rect.bottom());
         }
-        self.out.texts.push(TextLayout {
+        let t = TextLayout {
             owner: leaf.owner,
             rect,
             content: leaf.content.clone(),
             paragraph,
             align,
             align_width: rect.w + 1e-3,
-        });
+        };
+        match at {
+            Some(at) => self.out.texts[at] = t,
+            None => self.out.texts.push(t),
+        }
         index
     }
+}
+
+/// Whether two contents of a text are styled by the same nodes, in its runs and spans, so its paint can be
+/// patched from one to the other.
+fn same_nodes(a: &InlineText, b: &InlineText) -> bool {
+    a.run_styles
+        .iter()
+        .map(|r| r.node)
+        .eq(b.run_styles.iter().map(|r| r.node))
+        && a.spans.iter().map(|s| s.node).eq(b.spans.iter().map(|s| s.node))
 }
 
 impl Builder<'_> {
@@ -2521,6 +2733,7 @@ mod tests {
         let mut live = Layouter::default();
         let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
         let mut texts = Vec::new();
+        let mut moved = Vec::new();
         // Each change, whether it should move nothing, in order: the kept tree carries every one into the next.
         let changes = [
             // A leaf's first change is measured again: what it was asked is kept only from then on.
@@ -2563,22 +2776,41 @@ mod tests {
             *s = text_now.to_string();
             let before = live.built.as_ref().unwrap().kept;
             texts.clear();
-            let new = live.update(&tree, &atoms, &styles, &mut engine, vp, &[t], &mut last, &mut texts);
+            let new = live.update(
+                &tree,
+                &atoms,
+                &styles,
+                &mut engine,
+                vp,
+                &[t],
+                &mut last,
+                &mut moved,
+                &mut texts,
+            );
             let what = format!("{id} = {text_now:?}");
             assert_eq!(
                 live.built.as_ref().unwrap().kept - before,
                 kept as usize,
                 "{what}: kept"
             );
-            // What moves nothing is laid out again where it was, but for text a flex row places by its width.
-            assert_eq!(new.is_none(), kept && id != "r", "{what}: in place");
+            // What moves nothing is laid out again where it was, but for text a flex row places by its width. On
+            // a page of a set height, what moves boxes reads out again in place only the boxes it moved.
+            if kept && id != "r" {
+                assert!(new.is_none(), "{what}: in place");
+            }
             match new {
                 Some(new) => live.recycle(std::mem::replace(&mut last, new)),
                 None => {
                     let changed = last.texts.iter().position(|x| x.content.text == text_now).unwrap();
-                    assert_eq!(texts, [changed], "{what}: texts");
+                    if kept && id != "r" {
+                        assert_eq!(texts, [changed], "{what}: texts");
+                        assert!(moved.is_empty(), "{what}: moved");
+                    } else {
+                        assert!(texts.contains(&changed), "{what}: texts");
+                    }
                 }
             }
+            moved.clear();
             assert_same_layout(
                 &last,
                 &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
@@ -2609,6 +2841,7 @@ mod tests {
         let mut live = Layouter::default();
         let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
         let mut texts = Vec::new();
+        let mut moved = Vec::new();
         for i in 0..24u32 {
             for id in ["a", "p", "r"] {
                 let t = text(&tree, id);
@@ -2622,7 +2855,17 @@ mod tests {
                     format!("{}.{:02}", i * 7, i * 13 % 100)
                 };
                 texts.clear();
-                if let Some(new) = live.update(&tree, &atoms, &styles, &mut engine, vp, &[t], &mut last, &mut texts) {
+                if let Some(new) = live.update(
+                    &tree,
+                    &atoms,
+                    &styles,
+                    &mut engine,
+                    vp,
+                    &[t],
+                    &mut last,
+                    &mut moved,
+                    &mut texts,
+                ) {
                     live.recycle(std::mem::replace(&mut last, new));
                 }
                 assert_same_layout(
@@ -2665,7 +2908,10 @@ mod tests {
         let mut live = Layouter::default();
         let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
         let mut texts = Vec::new();
+        let mut moved = Vec::new();
         let alone = |live: &Layouter| live.built.as_ref().unwrap().boxes.alone;
+        // Only texts change, on a page of a set height: each update reads out again only what it moved.
+        let mut in_place = 0;
         for i in 0..16u32 {
             for id in ["a", "b", "c", "d", "e"] {
                 let t = text(&tree, id);
@@ -2679,8 +2925,19 @@ mod tests {
                 };
                 let before = alone(&live);
                 texts.clear();
-                if let Some(new) = live.update(&tree, &atoms, &styles, &mut engine, vp, &[t], &mut last, &mut texts) {
-                    live.recycle(std::mem::replace(&mut last, new));
+                match live.update(
+                    &tree,
+                    &atoms,
+                    &styles,
+                    &mut engine,
+                    vp,
+                    &[t],
+                    &mut last,
+                    &mut moved,
+                    &mut texts,
+                ) {
+                    Some(new) => live.recycle(std::mem::replace(&mut last, new)),
+                    None => in_place += 1,
                 }
                 assert_same_layout(
                     &last,
@@ -2693,6 +2950,7 @@ mod tests {
             }
         }
         assert!(alone(&live) >= 40, "rows laid out alone: {}", alone(&live));
+        assert_eq!(in_place, 80, "read out in place");
     }
 
     #[test]

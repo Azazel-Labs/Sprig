@@ -105,6 +105,9 @@ pub(crate) struct Boxes {
     calcs: Vec<Calcs>,
     /// Boxes of a fixed size that something inside changed in, to lay out again on their own.
     relayout: Vec<NodeId>,
+    /// While `track` is set, the boxes [`Boxes::compute`] laid out somewhere else or at another size.
+    track: bool,
+    changed: Vec<NodeId>,
     /// How many of those were laid out on their own, and kept their size.
     #[cfg(test)]
     pub(crate) alone: usize,
@@ -129,6 +132,8 @@ impl Default for Boxes {
             free: NONE,
             calcs: Vec::new(),
             relayout: Vec::new(),
+            track: false,
+            changed: Vec::new(),
             #[cfg(test)]
             alone: 0,
         }
@@ -170,6 +175,7 @@ impl Boxes {
         self.kids.clear();
         self.asked.clear();
         self.relayout.clear();
+        self.changed.clear();
         self.free = NONE;
         for c in &mut self.calcs {
             c.list.clear();
@@ -445,6 +451,21 @@ impl Boxes {
         }
     }
 
+    /// Starts or stops keeping the boxes [`Boxes::compute`] lays out differently (see [`Boxes::changed`]); starting
+    /// forgets those kept before.
+    pub(crate) fn track_changes(&mut self, on: bool) {
+        self.track = on;
+        if on {
+            self.changed.clear();
+        }
+    }
+
+    /// The boxes laid out somewhere else or at another size while changes were tracked, in no order, maybe more
+    /// than once.
+    pub(crate) fn changed(&self) -> &[NodeId] {
+        &self.changed
+    }
+
     /// Lays out the tree under `root` in `avail`, measuring leaves with `measure`.
     pub(crate) fn compute<M>(&mut self, root: NodeId, avail: Size<AvailableSpace>, measure: M)
     where
@@ -574,7 +595,11 @@ where
     }
 
     fn set_unrounded_layout(&mut self, n: NodeId, layout: &Layout) {
-        self.boxes.layouts[index(n)] = *layout;
+        let old = &mut self.boxes.layouts[index(n)];
+        if self.boxes.track && *old != *layout {
+            self.boxes.changed.push(n);
+        }
+        *old = *layout;
     }
 
     fn compute_child_layout(&mut self, n: NodeId, inputs: LayoutInput) -> LayoutOutput {

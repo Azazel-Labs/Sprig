@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.7 — Texts that move boxes read out only what moved
+
+- When a text change moves boxes but the layout keeps its shape (a fixed-height page, the same elements, the same
+  viewport), the update reads out only the boxes taffy changed and the texts inside them, in place, instead of the
+  whole layout and a diff of old against new. A virtual list whose rows rebind each frame no longer pays for the
+  rows that stayed put.
+
 ## 0.15.6 — Scroll ranges found once a layout
 
 - The scroll ranges an update finds as it keeps scroll offsets in bounds are kept for scrolling until the next
