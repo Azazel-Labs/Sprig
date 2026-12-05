@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use crate::atom::Atoms;
+use crate::atom::{Atom, Atoms};
 use crate::diag::{Diagnostic, SourceId, Span, suggest};
 use crate::tree::{Attr, Element, NodeId, NodeKind, Tree};
 
@@ -366,6 +366,8 @@ pub fn parse(source: SourceId, text: &str, atoms: &mut Atoms) -> Markup {
         out_styles: Vec::new(),
         out_links: Vec::new(),
         diags: Vec::new(),
+        specs: Vec::new(),
+        attributes: Vec::new(),
     };
     p.run();
     Markup {
@@ -393,9 +395,57 @@ struct Parser<'a> {
     out_styles: Vec<StyleBlock>,
     out_links: Vec<StyleLink>,
     diags: Vec<Diagnostic>,
+    /// What [`element_spec`] said of each tag name, by atom, once asked (see [`Parser::spec`]).
+    specs: Vec<Known>,
+    /// Whether each attribute name is one Sprig knows, by atom, once asked (see [`Parser::known_attribute`]).
+    attributes: Vec<Known>,
+}
+
+/// What a parser found out about a name, kept by its atom so each distinct name is looked up once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Known {
+    NotAsked,
+    No,
+    /// Yes: for a tag, its place in [`ELEMENTS`].
+    Yes(u16),
 }
 
 impl<'a> Parser<'a> {
+    /// [`element_spec`] of the tag name `name`, interned as `tag`.
+    fn spec(&mut self, tag: Atom, name: &str) -> Option<&'static ElementSpec> {
+        if self.specs.len() <= tag.index() {
+            self.specs.resize(self.atoms.len(), Known::NotAsked);
+        }
+        let known = match self.specs[tag.index()] {
+            Known::NotAsked => {
+                let k = ELEMENTS
+                    .iter()
+                    .position(|e| e.name == name)
+                    .map_or(Known::No, |i| Known::Yes(i as u16));
+                self.specs[tag.index()] = k;
+                k
+            }
+            k => k,
+        };
+        match known {
+            Known::Yes(i) => Some(&ELEMENTS[usize::from(i)]),
+            _ => None,
+        }
+    }
+
+    /// Whether the attribute name `name`, interned as `atom`, is one Sprig knows (or a `data-` or `on` one).
+    fn known_attribute(&mut self, atom: Atom, name: &str) -> bool {
+        if self.attributes.len() <= atom.index() {
+            self.attributes.resize(self.atoms.len(), Known::NotAsked);
+        }
+        if self.attributes[atom.index()] == Known::NotAsked {
+            let known =
+                ATTRIBUTES.iter().any(|(n, _)| *n == name) || name.starts_with("data-") || name.starts_with("on");
+            self.attributes[atom.index()] = if known { Known::Yes(0) } else { Known::No };
+        }
+        self.attributes[atom.index()] != Known::No
+    }
+
     fn parent(&self) -> NodeId {
         self.stack.last().map_or(self.tree.root(), |o| o.node)
     }
@@ -546,10 +596,14 @@ impl<'a> Parser<'a> {
     fn lowercase_name(&mut self, start: usize, end: usize, what: &str) -> Cow<'a, str> {
         let text = self.text;
         let raw = &text[start..end];
+        // Every SVG name has a capital.
+        if !raw.bytes().any(|b| b.is_ascii_uppercase()) {
+            return Cow::Borrowed(raw);
+        }
         if SVG_CASE.contains(&raw) {
             return Cow::Owned(raw.to_ascii_lowercase());
         }
-        if raw.bytes().any(|b| b.is_ascii_uppercase()) {
+        {
             let lower = raw.to_ascii_lowercase();
             self.warn(
                 "uppercase-name",
@@ -558,8 +612,6 @@ impl<'a> Parser<'a> {
             )
             .help = Some(format!("write `{lower}`"));
             Cow::Owned(lower)
-        } else {
-            Cow::Borrowed(raw)
         }
     }
 
@@ -570,7 +622,8 @@ impl<'a> Parser<'a> {
         let name_span = Span::new(self.pos + 1, name_end);
         self.pos = name_end;
 
-        match element_spec(&name) {
+        let tag = self.atoms.intern(&name);
+        match self.spec(tag, &name) {
             None => {
                 let help = suggest(&name, ELEMENTS.iter().map(|e| e.name)).map_or_else(
                     || "it renders as an inline text run; `sprig spec` lists the elements Sprig knows".to_string(),
@@ -594,7 +647,6 @@ impl<'a> Parser<'a> {
             Some(_) => {}
         }
 
-        let tag = self.atoms.intern(&name);
         let mut element = Element::new(tag);
         let mut self_closing = false;
         loop {
@@ -740,8 +792,8 @@ impl<'a> Parser<'a> {
             (String::new(), Span::new(end, end))
         };
 
-        let known = ATTRIBUTES.iter().any(|(n, _)| *n == name) || name.starts_with("data-") || name.starts_with("on");
-        if !known {
+        let atom = self.atoms.intern(&name);
+        if !self.known_attribute(atom, &name) {
             let help = suggest(&name, ATTRIBUTES.iter().map(|(n, _)| *n)).map_or_else(
                 || "use a `data-` attribute for your own data".to_string(),
                 |s| format!("did you mean `{s}`?"),
@@ -753,7 +805,6 @@ impl<'a> Parser<'a> {
             )
             .help = Some(help);
         }
-        let atom = self.atoms.intern(&name);
         if element.attr(atom).is_some() {
             self.warn("duplicate-attribute", name_span, format!("`{name}` is given twice"))
                 .help = Some("the first one counts".into());
@@ -945,6 +996,35 @@ mod tests {
         assert_eq!(codes(&m), ["unknown-element", "unknown-attribute"]);
         assert_eq!(help[0], "did you mean `<div>`?");
         assert_eq!(help[1], "did you mean `class`?");
+    }
+
+    /// Names are looked up once each, but every use of one is told about: an unknown or planned name each time it
+    /// appears, the same name as a tag and as an attribute apart, and SVG's capitals kept quiet.
+    #[test]
+    fn tells_every_use_of_a_name() {
+        let (m, atoms) = parse_str(
+            r#"<dvi clas="a"></dvi><dvi clas="b" class="c"></dvi><textarea style="x"></textarea>
+               <style></style><textarea style="y"></textarea><svg viewBox="0 0 1 1"></svg><div title="t" data-x="1"></div>"#,
+        );
+        assert_eq!(
+            codes(&m),
+            [
+                "unknown-element",
+                "unknown-attribute",
+                "unknown-element",
+                "unknown-attribute",
+                "planned-element",
+                "planned-element"
+            ]
+        );
+        assert_eq!(m.diagnostics[2].span, Span::new(21, 24));
+        let svg = m
+            .tree
+            .descendants(m.tree.root())
+            .find(|&n| m.tree.element(n).is_some_and(|e| atoms.name(e.tag) == "svg"))
+            .unwrap();
+        let attrs = &m.tree.element(svg).unwrap().attrs;
+        assert_eq!(atoms.name(attrs[0].name), "viewbox");
     }
 
     #[test]

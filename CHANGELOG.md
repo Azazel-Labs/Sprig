@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.28 — Names looked up once
+
+- Parsing a page looks up each distinct tag and attribute name among the ones Sprig knows once, not at every
+  use: a page of many elements no longer scans the element and attribute lists for each tag. Unknown and
+  planned names are still reported every time they appear.
+
 ## 0.15.27 — Intrinsic widths without wrapping
 
 - A text's min-content width, when that's all layout asks for (a grid sizing fr columns, a flex row its
