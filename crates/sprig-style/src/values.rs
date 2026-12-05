@@ -339,6 +339,32 @@ pub struct Gradient {
     pub repeating: bool,
 }
 
+/// One axis of a background layer's `background-repeat`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BgRepeat {
+    #[default]
+    Repeat,
+    NoRepeat,
+    /// Repeated, the tile scaled so a whole number of them fit.
+    Round,
+}
+
+/// A background layer's `background-size`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BgSize {
+    /// Width and height, `None` for `auto`.
+    Size(Option<Length>, Option<Length>),
+    Cover,
+    Contain,
+}
+
+impl BgSize {
+    pub const AUTO: BgSize = BgSize::Size(None, None);
+}
+
+/// The initial `background-position`: the top left corner.
+pub const BG_ORIGIN: (Length, Length) = (Length::Percent(0.0), Length::Percent(0.0));
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
     pub inset: bool,

@@ -857,7 +857,11 @@ fn paint_at(paint: &Paint, x: f32, y: f32) -> [f32; 4] {
             end,
             stops,
             repeat,
+            tile,
         } => {
+            let Some([x, y]) = tile.map_or(Some([x, y]), |t| t.place([x, y])) else {
+                return [0.0; 4];
+            };
             let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
             let len2 = dx * dx + dy * dy;
             let t = if len2 > 0.0 {
@@ -872,7 +876,11 @@ fn paint_at(paint: &Paint, x: f32, y: f32) -> [f32; 4] {
             radius,
             stops,
             repeat,
+            tile,
         } => {
+            let Some([x, y]) = tile.map_or(Some([x, y]), |t| t.place([x, y])) else {
+                return [0.0; 4];
+            };
             let t = ((x - center[0]) / radius[0]).hypot((y - center[1]) / radius[1]);
             sample(stops, if *repeat { wrap(stops, t) } else { t })
         }

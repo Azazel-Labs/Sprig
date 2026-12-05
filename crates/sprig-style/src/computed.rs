@@ -3,7 +3,8 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::values::{
-    Color, ColorValue, Gradient, GridLine, Length, LengthAuto, LengthCtx, Root, Shadow, Size, Track, TransformFn,
+    BgRepeat, BgSize, Color, ColorValue, Gradient, GridLine, Length, LengthAuto, LengthCtx, Root, Shadow, Size, Track,
+    TransformFn,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,6 +450,11 @@ pub struct ComputedStyle {
     pub background_color: ColorValue,
     /// The background's image layers, the first on top; `None` for none.
     pub background_image: Option<Arc<[Gradient]>>,
+    /// Each image layer's `background-position`, `-size` and `-repeat` (x then y), a list repeated when it's
+    /// shorter than the layers; `None` when every layer has the initial value.
+    pub background_position: Option<Arc<[(Length, Length)]>>,
+    pub background_size: Option<Arc<[BgSize]>>,
+    pub background_repeat: Option<Arc<[[BgRepeat; 2]]>>,
     pub border_width: Sides<Length>,
     pub border_style: Sides<BorderStyle>,
     pub border_color: Sides<ColorValue>,
@@ -550,6 +556,9 @@ impl ComputedStyle {
             grid_auto_flow: GridAutoFlow::Row,
             background_color: ColorValue::Color(Color::TRANSPARENT),
             background_image: None,
+            background_position: None,
+            background_size: None,
+            background_repeat: None,
             border_width: [Length::Px(3.0); 4],
             border_style: [BorderStyle::None; 4],
             border_color: [ColorValue::CurrentColor; 4],

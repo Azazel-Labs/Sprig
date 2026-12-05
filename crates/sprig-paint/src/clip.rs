@@ -146,7 +146,7 @@ impl Builder<'_> {
                 let ctx = self.ctx(style);
                 self.cmds.push(Cmd::Fill {
                     shape,
-                    paint: crate::gradient(g, r, style.color, &ctx),
+                    paint: crate::gradient(g, r, style.color, &ctx, None),
                 });
                 self.cmds.push(Cmd::MaskContent);
                 true

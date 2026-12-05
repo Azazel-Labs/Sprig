@@ -165,8 +165,12 @@ body { margin: 0; padding: 16px; background: #f4f1ea; font-family: inter; displa
 .decos i { text-decoration: underline dotted #264653; font-style: normal; }
 .decos s { text-decoration: line-through dashed #2a9d8f; }
 .decos u { text-decoration: underline wavy #6a4c93; }
+.grid { background: linear-gradient(#0000 7px, #8ecae6 7px) 3px 2px / 9px 9px, linear-gradient(90deg, #0000 7px, #219ebc 7px) 0 0 / 9px 9px #fff; border: 2px solid #023047; }
+.dots { background: radial-gradient(circle closest-side, #fb8500 80%, #0000) center / 14px 11px round, linear-gradient(45deg, #ffb703, #fff) center / 40px 30px repeat-y; }
 </style></head><body>
 <div class="tile decos"><b>double</b> <i>dotted</i><br><s>dashed</s> <u>wavy</u></div>
+<div class="tile grid"></div>
+<div class="tile dots"></div>
 <div class="tile round">Rounded <b>bold</b> corners</div>
 <div class="tile linear"></div>
 <div class="tile radial"></div>

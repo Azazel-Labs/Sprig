@@ -103,7 +103,7 @@ nodes.
 | Spacing | `margin`, `padding`, and their sides; `gap`, `row-gap`, `column-gap` |
 | Flex | `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content` |
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
-| Paint | `background` / `background-image` (any number of layers) / `background-color`, `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
+| Paint | `background` / `background-image` (any number of layers) / `background-color`, `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values), `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
 | Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style`: `solid`, `double`, `dotted`, `dashed`, `wavy`), `text-shadow` |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
@@ -446,6 +446,12 @@ from a browser today:
   with `…` after them, in the font, size and style of the glyph that crossed the edge (a browser uses the
   container's), and only at the end of left-to-right lines. Inline backgrounds and borders still reach past the
   cut to the clip. A string value is a warning.
+- **A background layer is drawn in its tile** in the shader, which brings each pixel into the first tile on an
+  axis that repeats and leaves it clear past the tile on one that doesn't, so a grid of any size is one item.
+  A gradient has no size of its own, so `auto`, `cover` and `contain` are the padding box's. A layer whose tile
+  is the padding box isn't tiled: its gradient reaches on into the border, where a browser repeats it.
+  `background-repeat: space` and positions from an edge (`right 10px bottom 5px`) are warnings: use `round`,
+  and `calc(100% - 10px)`.
 - **A repeating gradient finer than half a pixel is one color**, its stops' average, as CSS allows (stripes
   that fine would only shimmer). `conic-gradient()` is a warning: it would need a shader of its own.
 - **3D border styles shade a third darker or lighter.** `inset` and `outset` darken one pair of sides and

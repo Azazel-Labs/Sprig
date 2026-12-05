@@ -26,7 +26,9 @@ use sprig_style::Styles;
 use sprig_style::computed::{
     BorderStyle, ComputedStyle, Decoration, DecorationStyle, Overflow, TextOverflow, Visibility,
 };
-use sprig_style::values::{Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn};
+use sprig_style::values::{
+    BG_ORIGIN, BgRepeat, BgSize, Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn,
+};
 use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextAlign, TextEngine};
 
 /// A rectangle with circular corner radii, `[top-left, top-right, bottom-right, bottom-left]`.
@@ -216,13 +218,42 @@ pub enum Paint {
         stops: Arc<[Stop]>,
         /// The stops, from the first to the last, repeat along the gradient both ways.
         repeat: bool,
+        /// The gradient is drawn in this tile, `start` and `end` placed in its first.
+        tile: Option<Tile>,
     },
     Radial {
         center: [f32; 2],
         radius: [f32; 2],
         stops: Arc<[Stop]>,
         repeat: bool,
+        tile: Option<Tile>,
     },
+}
+
+/// A tile a gradient is drawn in, as a background layer's: from `origin`, `size` big, repeated on each axis
+/// whose `repeat` is set and drawn once on the others, with nothing past it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tile {
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+    pub repeat: [bool; 2],
+}
+
+impl Tile {
+    /// Point `p` brought into the first tile on each axis that repeats, or `None` when it's past the tile on an
+    /// axis that doesn't (paint.wgsl `tiled`).
+    pub fn place(&self, p: [f32; 2]) -> Option<[f32; 2]> {
+        let mut q = p;
+        for k in 0..2 {
+            let d = p[k] - self.origin[k];
+            if self.repeat[k] {
+                q[k] = self.origin[k] + d - self.size[k] * (d / self.size[k]).floor();
+            } else if !(d >= 0.0 && d < self.size[k]) {
+                return None;
+            }
+        }
+        Some(q)
+    }
 }
 
 /// A positioned glyph of a [`Cmd::Glyphs`] run: its origin on the baseline, in pixels from the run's origin.
@@ -415,22 +446,34 @@ impl Cmd {
                         end,
                         stops,
                         repeat,
+                        tile,
                     } => Paint::Linear {
                         start: p(*start),
                         end: p(*end),
                         stops: stops.clone(),
                         repeat: *repeat,
+                        tile: tile.map(|t| Tile {
+                            origin: p(t.origin),
+                            size: p(t.size),
+                            ..t
+                        }),
                     },
                     Paint::Radial {
                         center,
                         radius,
                         stops,
                         repeat,
+                        tile,
                     } => Paint::Radial {
                         center: p(*center),
                         radius: p(*radius),
                         stops: stops.clone(),
                         repeat: *repeat,
+                        tile: tile.map(|t| Tile {
+                            origin: p(t.origin),
+                            size: p(t.size),
+                            ..t
+                        }),
                     },
                 },
             },
@@ -1852,12 +1895,17 @@ impl<'a> Builder<'a> {
                 paint: Paint::Solid(bg),
             });
         }
-        // The image layers, the last at the bottom.
-        for g in style.background_image.iter().flat_map(|l| l.iter().rev()) {
-            self.cmds.push(Cmd::Fill {
-                shape,
-                paint: gradient(g, padding_shape.rect, current, ctx),
-            });
+        // The image layers, the last at the bottom, each in its tile.
+        if let Some(layers) = &style.background_image {
+            for (k, g) in layers.iter().enumerate().rev() {
+                let Some((rect, tile)) = layer_tile(style, k, padding_shape.rect, ctx) else {
+                    continue;
+                };
+                self.cmds.push(Cmd::Fill {
+                    shape,
+                    paint: gradient(g, rect, current, ctx, tile),
+                });
+            }
         }
         for s in style.box_shadow.iter().rev().filter(|s| s.inset) {
             let color = s.color.resolve(current);
@@ -2267,6 +2315,7 @@ impl<'a> Builder<'a> {
                         end: [x + 2.0 * on, rect.y],
                         stops: stops.map(|(offset, color)| Stop { offset, color }).into(),
                         repeat: true,
+                        tile: None,
                     },
                 ));
             }
@@ -2548,13 +2597,65 @@ fn radii(style: &ComputedStyle, rect: Rect, ctx: &LengthCtx) -> [f32; 4] {
     r.map(|v| v * f)
 }
 
-/// Resolves a gradient against the box it fills. A repeating one whose stops span less than [`FINEST_REPEAT`]
-/// is its stops' average color, as CSS allows: finer stripes would only shimmer.
-fn gradient(g: &Gradient, rect: Rect, current: Color, ctx: &LengthCtx) -> Paint {
+/// Where background layer `k` of a box with padding box `area` is drawn: the rect of its first tile, and the
+/// tile (`None` when that one fills the area, as with the initial size and position); `None` when it's empty.
+fn layer_tile(style: &ComputedStyle, k: usize, area: Rect, ctx: &LengthCtx) -> Option<(Rect, Option<Tile>)> {
+    fn nth<T: Copy>(list: &Option<Arc<[T]>>, k: usize, initial: T) -> T {
+        list.as_ref().map_or(initial, |l| l[k % l.len()])
+    }
+    let size = nth(&style.background_size, k, BgSize::AUTO);
+    let repeat = nth(&style.background_repeat, k, [BgRepeat::Repeat; 2]);
+    let (x, y) = nth(&style.background_position, k, BG_ORIGIN);
+    // A gradient has no size of its own: auto, cover and contain are the area's.
+    let (w0, h0) = match size {
+        BgSize::Size(w, h) => (
+            w.map_or(area.w, |l| l.resolve(area.w, ctx)),
+            h.map_or(area.h, |l| l.resolve(area.h, ctx)),
+        ),
+        BgSize::Cover | BgSize::Contain => (area.w, area.h),
+    };
+    // `round` fits a whole number of tiles; when it's on one axis, an auto size on the other keeps the shape.
+    let round = repeat.map(|r| r == BgRepeat::Round);
+    let fit = |len: f32, tile: f32| len / (len / tile).round().max(1.0);
+    let (mut w, mut h) = (w0, h0);
+    if round[0] && w0 > 0.0 {
+        w = fit(area.w, w0);
+    }
+    if round[1] && h0 > 0.0 {
+        h = fit(area.h, h0);
+    }
+    match (size, round) {
+        (BgSize::Size(_, None), [true, false]) if w0 > 0.0 => h = h0 * w / w0,
+        (BgSize::Size(None, _), [false, true]) if h0 > 0.0 => w = w0 * h / h0,
+        _ => {}
+    }
+    if !(w > 0.0 && h > 0.0) {
+        return None;
+    }
+    // A percentage places that point of the tile at that point of the area.
+    let rect = Rect::new(
+        area.x + x.resolve(area.w - w, ctx),
+        area.y + y.resolve(area.h - h, ctx),
+        w,
+        h,
+    );
+    let tile = (rect != area).then(|| Tile {
+        origin: [rect.x, rect.y],
+        size: [w, h],
+        repeat: repeat.map(|r| r != BgRepeat::NoRepeat),
+    });
+    Some((rect, tile))
+}
+
+/// Resolves a gradient against the box it's laid out in, drawn in `tile`. A repeating one whose stops span less
+/// than [`FINEST_REPEAT`] is its stops' average color, as CSS allows: finer stripes would only shimmer.
+fn gradient(g: &Gradient, rect: Rect, current: Color, ctx: &LengthCtx, tile: Option<Tile>) -> Paint {
     let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
     let repeat = g.repeating;
+    // A color can't stop at a tile's edge.
+    let everywhere = tile.is_none_or(|t| t.repeat == [true; 2]);
     let too_fine = |stops: &[Stop], len: f32| match stops {
-        [first, .., last] => repeat && (last.offset - first.offset) * len < FINEST_REPEAT,
+        [first, .., last] => everywhere && repeat && (last.offset - first.offset) * len < FINEST_REPEAT,
         _ => false,
     };
     match &g.kind {
@@ -2572,6 +2673,7 @@ fn gradient(g: &Gradient, rect: Rect, current: Color, ctx: &LengthCtx) -> Paint 
                 end: [cx + dx * half, cy + dy * half],
                 stops,
                 repeat,
+                tile,
             }
         }
         GradientKind::Radial { circle, size, center } => {
@@ -2610,6 +2712,7 @@ fn gradient(g: &Gradient, rect: Rect, current: Color, ctx: &LengthCtx) -> Paint 
                 radius: [len, radius[1].max(1e-3)],
                 stops,
                 repeat,
+                tile,
             }
         }
     }

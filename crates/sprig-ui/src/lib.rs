@@ -1518,6 +1518,73 @@ mod tests {
         assert!(matches!(toggle(&mut doc, "dark", false), Damage::Paint(_)));
     }
 
+    /// Background tiles: a gradient drawn in tiles of its size, placed by its position and repeated across, down,
+    /// both, neither or a whole number of times; switching between them draws as a fresh frame does.
+    #[test]
+    fn background_tiles_draw() {
+        let html = r#"<html><head><style>
+            body { margin: 0; background: #fff }
+            #b { width: 40px; height: 40px; background: linear-gradient(to right, #f00 50%, #00f 50%) 0 0 / 10px 10px }
+            #b.x { background-repeat: repeat-x }
+            #b.once { background-repeat: no-repeat; background-position: right bottom }
+            #b.round { background-size: 12px 10px; background-repeat: round }
+            #b.dots { background-image: radial-gradient(circle closest-side, #f00 99%, transparent) }
+        </style></head><body><div id="b"></div></body></html>"#;
+        let mut doc = Document::from_html("tiles.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let b = doc.element_by_id("b").unwrap();
+        let (red, blue, white) = ([255, 0, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]);
+        let check = |doc: &mut Document, name: &str, pixels: &[((u32, u32), [u8; 4])]| {
+            let frame = doc.frame(viewport());
+            let image = doc.render(&frame, 1.0);
+            for &((x, y), want) in pixels {
+                assert_eq!(image.pixel(x, y), want, "{name} at {x}, {y}");
+            }
+        };
+        let class = |doc: &mut Document, c: &str, on| step(doc, |d| assert!(d.set_class(b, c, on)));
+        let tiled = [((2, 2), red), ((7, 2), blue), ((12, 32), red), ((17, 32), blue)];
+        check(&mut doc, "repeat", &tiled);
+
+        class(&mut doc, "x", true);
+        check(
+            &mut doc,
+            "repeat-x",
+            &[((12, 2), red), ((17, 2), blue), ((12, 15), white)],
+        );
+        class(&mut doc, "x", false);
+
+        class(&mut doc, "once", true);
+        let once = [
+            ((32, 32), red),
+            ((37, 37), blue),
+            ((2, 2), white),
+            ((32, 2), white),
+            ((2, 32), white),
+        ];
+        check(&mut doc, "no-repeat", &once);
+        class(&mut doc, "once", false);
+
+        // 40px fits three and a third 12px tiles: three of 13.33px.
+        class(&mut doc, "round", true);
+        check(
+            &mut doc,
+            "round",
+            &[((5, 2), red), ((8, 2), blue), ((14, 2), red), ((21, 2), blue)],
+        );
+        class(&mut doc, "round", false);
+
+        // A radial gradient in each tile: a dot in its middle.
+        class(&mut doc, "dots", true);
+        check(
+            &mut doc,
+            "dots",
+            &[((5, 5), red), ((0, 0), white), ((25, 35), red), ((30, 30), white)],
+        );
+        class(&mut doc, "dots", false);
+        check(&mut doc, "repeat again", &tiled);
+    }
+
     /// Decoration styles: a double line is two lines centered where the solid one is, dots and dashes are a
     /// repeating gradient along it, a wavy line is a stroked path; and switching between them draws as a fresh
     /// frame does.
@@ -1578,6 +1645,7 @@ mod tests {
                             start,
                             end,
                             repeat: true,
+                            tile: None,
                             ..
                         },
                 } => Some((shape.rect, *start, *end)),

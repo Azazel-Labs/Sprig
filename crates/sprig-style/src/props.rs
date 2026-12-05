@@ -136,10 +136,25 @@ pub const PROPERTIES: &[PropSpec] = &[
     p(
         "background",
         "paint",
-        "[<gradient> ,]* [<gradient> <color>? | <color>] | none",
+        "[<gradient> || <position> [/ <size>]? || <repeat>]#, the last with a <color> or only one | none",
     ),
     p("background-color", "paint", "<color>"),
     p("background-image", "paint", "<gradient># | none"),
+    p(
+        "background-position",
+        "paint",
+        "[[left | center | right | <length>] [top | center | bottom | <length>]?]#",
+    ),
+    p(
+        "background-size",
+        "paint",
+        "[[<length> | auto]{1,2} | cover | contain]#",
+    ),
+    p(
+        "background-repeat",
+        "paint",
+        "[repeat-x | repeat-y | [repeat | no-repeat | round]{1,2}]#",
+    ),
     p("border", "paint", "<length> || <border-style> || <color>"),
     p("outline", "paint", "<length> || <outline-style> || <color>"),
     p("outline-width", "paint", "<length>"),
@@ -407,6 +422,9 @@ pub enum Decl {
     GridAutoFlow(GridAutoFlow),
     BackgroundColor(ColorValue),
     BackgroundImage(Option<Arc<[Gradient]>>),
+    BackgroundPosition(Option<Arc<[(Length, Length)]>>),
+    BackgroundSize(Option<Arc<[BgSize]>>),
+    BackgroundRepeat(Option<Arc<[[BgRepeat; 2]]>>),
     BorderWidth(usize, Length),
     BorderStyle(usize, BorderStyle),
     BorderColor(usize, ColorValue),
@@ -761,19 +779,24 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
         }
         "background-color" => push(out, Decl::BackgroundColor(i.color().ok_or(None)?)),
         "background" | "background-image" => {
+            let shorthand = name == "background";
             if i.eat_ident("none") {
                 push(out, Decl::BackgroundImage(None));
-                if name == "background" {
+                if shorthand {
                     push(out, Decl::BackgroundColor(ColorValue::Color(Color::TRANSPARENT)));
+                    push(out, Decl::BackgroundPosition(None));
+                    push(out, Decl::BackgroundSize(None));
+                    push(out, Decl::BackgroundRepeat(None));
                 }
                 return Ok(());
             }
-            // Layers split by commas, the first on top, each a gradient; `background`'s last can also have a
-            // color, or be one.
+            // Layers split by commas, the first on top, each a gradient; `background`'s can also have a position,
+            // a size after it and a repeat, and its last a color, or be only one.
             if i.ends_in_comma() {
                 return Err(None);
             }
             let mut layers = Vec::new();
+            let (mut positions, mut sizes, mut repeats) = (Vec::new(), Vec::new(), Vec::new());
             let mut color = None;
             while !i.at_end() {
                 if color.is_some() {
@@ -781,37 +804,94 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                     return Err(None);
                 }
                 let mut part = i.until_comma();
-                let empty = part.at_end();
-                if let Some(Tok::Function(f)) = part.peek() {
-                    let lower = lowercase(f);
-                    if lower.contains("conic") {
-                        return Err(Some(DeclError::UnsupportedValue { reason: CONIC }));
+                if part.at_end() {
+                    return Err(None);
+                }
+                let (mut image, mut at, mut size, mut repeat) = (None, None, None, None);
+                while !part.at_end() {
+                    if let Some(Tok::Function(f)) = part.peek() {
+                        let lower = lowercase(f);
+                        if lower.contains("conic") {
+                            return Err(Some(DeclError::UnsupportedValue { reason: CONIC }));
+                        }
+                        if lower == "url" {
+                            return Err(Some(DeclError::Planned { milestone: "M1" }));
+                        }
+                        if lower.ends_with("gradient") && image.is_none() {
+                            part.next();
+                            image = Some(gradient(f, &mut part.args().ok_or(None)?).ok_or(None)?);
+                            continue;
+                        }
                     }
-                    if lower == "url" {
-                        return Err(Some(DeclError::Planned { milestone: "M1" }));
+                    if !shorthand {
+                        return Err(None);
                     }
-                    if lower.ends_with("gradient") {
-                        part.next();
-                        layers.push(gradient(f, &mut part.args().ok_or(None)?).ok_or(None)?);
+                    if at.is_none()
+                        && let Some(p) = position(&mut part)
+                    {
+                        at = Some(p);
+                        if part.eat(Tok::Delim('/')) {
+                            size = Some(bg_size(&mut part).ok_or(None)?);
+                        }
+                    } else if repeat.is_none()
+                        && let Some(r) = bg_repeat(&mut part)?
+                    {
+                        repeat = Some(r);
+                    } else if color.is_none()
+                        && let Some(c) = part.color()
+                    {
+                        color = Some(c);
+                    } else {
+                        return Err(None);
                     }
                 }
-                if !part.at_end() || empty {
-                    if name != "background" {
-                        return Err(None);
-                    }
-                    color = Some(part.color().ok_or(None)?);
-                    if !part.at_end() {
-                        return Err(None);
-                    }
+                if let Some(g) = image {
+                    layers.push(g);
+                    positions.push(at.unwrap_or(BG_ORIGIN));
+                    sizes.push(size.unwrap_or(BgSize::AUTO));
+                    repeats.push(repeat.unwrap_or_default());
                 }
             }
             push(out, Decl::BackgroundImage((!layers.is_empty()).then(|| layers.into())));
-            if name == "background" {
+            if shorthand {
                 push(
                     out,
                     Decl::BackgroundColor(color.unwrap_or(ColorValue::Color(Color::TRANSPARENT))),
                 );
+                push(out, Decl::BackgroundPosition(layer_list(positions, BG_ORIGIN)));
+                push(out, Decl::BackgroundSize(layer_list(sizes, BgSize::AUTO)));
+                push(out, Decl::BackgroundRepeat(layer_list(repeats, [BgRepeat::Repeat; 2])));
             }
+        }
+        "background-position" | "background-size" | "background-repeat" => {
+            if i.ends_in_comma() {
+                return Err(None);
+            }
+            let (mut positions, mut sizes, mut repeats) = (Vec::new(), Vec::new(), Vec::new());
+            while !i.at_end() {
+                let mut part = i.until_comma();
+                match name {
+                    "background-position" => {
+                        positions.push(position(&mut part).ok_or(None)?);
+                        if edge_offsets(&mut part) {
+                            return Err(Some(DeclError::UnsupportedValue { reason: EDGE_OFFSETS }));
+                        }
+                    }
+                    "background-size" => sizes.push(bg_size(&mut part).ok_or(None)?),
+                    _ => repeats.push(bg_repeat(&mut part)?.ok_or(None)?),
+                }
+                if !part.at_end() {
+                    return Err(None);
+                }
+            }
+            push(
+                out,
+                match name {
+                    "background-position" => Decl::BackgroundPosition(layer_list(positions, BG_ORIGIN)),
+                    "background-size" => Decl::BackgroundSize(layer_list(sizes, BgSize::AUTO)),
+                    _ => Decl::BackgroundRepeat(layer_list(repeats, [BgRepeat::Repeat; 2])),
+                },
+            );
         }
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
             let mut width = None;
@@ -1441,20 +1521,26 @@ fn shape_radius(i: &mut Input<'_, '_>) -> Option<ShapeRadius> {
 
 /// A basic shape's `at <position>`, centered without one; `None` when what follows `at` isn't a position.
 fn at_position(i: &mut Input<'_, '_>) -> Option<(Length, Length)> {
-    let center = (Length::Percent(50.0), Length::Percent(50.0));
     if !i.eat_ident("at") {
-        return Some(center);
+        return Some((Length::Percent(50.0), Length::Percent(50.0)));
     }
-    // Each value a length or a keyword; a keyword says which axis it's on.
+    position(i)
+}
+
+/// A `<position>` of one or two values, if one is next (nothing is consumed when it isn't): each a length or a
+/// keyword, which says which axis it's on; lengths and `center` fill x first, then y, and a side left out is
+/// centered.
+fn position(i: &mut Input<'_, '_>) -> Option<(Length, Length)> {
+    let mut t = i.clone();
     let mut x = None;
     let mut y = None;
     let mut either = Vec::new();
     for _ in 0..2 {
-        if let Some(l) = i.length() {
+        if let Some(l) = t.length() {
             either.push(l);
             continue;
         }
-        let Some(Tok::Ident(k)) = i.peek() else { break };
+        let Some(Tok::Ident(k)) = t.peek() else { break };
         let v = match lowercase(k).as_str() {
             "left" => (Some(0.0), None),
             "right" => (Some(100.0), None),
@@ -1463,14 +1549,22 @@ fn at_position(i: &mut Input<'_, '_>) -> Option<(Length, Length)> {
             "center" => (None, None),
             _ => break,
         };
-        i.next();
-        match v {
-            (Some(p), _) => x = Some(Length::Percent(p)),
-            (_, Some(p)) => y = Some(Length::Percent(p)),
-            _ => either.push(Length::Percent(50.0)),
+        t.next();
+        let taken = match v {
+            (Some(p), _) => x.replace(Length::Percent(p)).is_some(),
+            (_, Some(p)) => y.replace(Length::Percent(p)).is_some(),
+            _ => {
+                either.push(Length::Percent(50.0));
+                false
+            }
+        };
+        if taken {
+            return None;
         }
     }
-    // Lengths and `center` fill x first, then y.
+    if x.is_none() && y.is_none() && either.is_empty() {
+        return None;
+    }
     for l in either {
         if x.is_none() {
             x = Some(l);
@@ -1480,7 +1574,80 @@ fn at_position(i: &mut Input<'_, '_>) -> Option<(Length, Length)> {
             return None;
         }
     }
-    Some((x.unwrap_or(center.0), y.unwrap_or(center.1)))
+    *i = t;
+    let center = Length::Percent(50.0);
+    Some((x.unwrap_or(center), y.unwrap_or(center)))
+}
+
+/// Why a three or four value position is refused.
+const EDGE_OFFSETS: &str = "positions from an edge (`right 10px bottom 5px`) aren't supported; use \
+                            `calc(100% - 10px) calc(100% - 5px)`";
+
+/// Whether a position's third value is next: a length or a position keyword.
+fn edge_offsets(i: &mut Input<'_, '_>) -> bool {
+    let mut t = i.clone();
+    t.length().is_some()
+        || ["left", "right", "top", "bottom", "center"]
+            .iter()
+            .any(|k| t.eat_ident(k))
+}
+
+/// One background layer's `background-size`, if one is next.
+fn bg_size(i: &mut Input<'_, '_>) -> Option<BgSize> {
+    if i.eat_ident("cover") {
+        return Some(BgSize::Cover);
+    }
+    if i.eat_ident("contain") {
+        return Some(BgSize::Contain);
+    }
+    // A side: `Some(None)` for auto, `None` when neither is next.
+    fn side(i: &mut Input<'_, '_>) -> Option<Option<Length>> {
+        if i.eat_ident("auto") {
+            return Some(None);
+        }
+        if matches!(i.peek(), Some(Tok::Dimension(v, _) | Tok::Percentage(v) | Tok::Number(v)) if v < 0.0) {
+            return None;
+        }
+        i.length().map(Some)
+    }
+    let w = side(i)?;
+    Some(BgSize::Size(w, side(i).flatten()))
+}
+
+/// Why `background-repeat: space` is refused.
+const SPACE: &str = "`space` would need gaps between tiles; use `repeat` or `round`";
+
+/// One background layer's `background-repeat`, x then y, if one is next; `space` is refused with a reason.
+fn bg_repeat(i: &mut Input<'_, '_>) -> Result<Option<[BgRepeat; 2]>, Option<DeclError>> {
+    if i.eat_ident("repeat-x") {
+        return Ok(Some([BgRepeat::Repeat, BgRepeat::NoRepeat]));
+    }
+    if i.eat_ident("repeat-y") {
+        return Ok(Some([BgRepeat::NoRepeat, BgRepeat::Repeat]));
+    }
+    fn one(i: &mut Input<'_, '_>) -> Result<Option<BgRepeat>, Option<DeclError>> {
+        let Some(Tok::Ident(s)) = i.peek() else {
+            return Ok(None);
+        };
+        let r = match lowercase(s).as_str() {
+            "repeat" => BgRepeat::Repeat,
+            "no-repeat" => BgRepeat::NoRepeat,
+            "round" => BgRepeat::Round,
+            "space" => return Err(Some(DeclError::UnsupportedValue { reason: SPACE })),
+            _ => return Ok(None),
+        };
+        i.next();
+        Ok(Some(r))
+    }
+    let Some(x) = one(i)? else {
+        return Ok(None);
+    };
+    Ok(Some([x, one(i)?.unwrap_or(x)]))
+}
+
+/// A list of background layers' values, `None` when every one is the initial value.
+fn layer_list<T: PartialEq>(list: Vec<T>, initial: T) -> Option<Arc<[T]>> {
+    list.iter().any(|v| *v != initial).then(|| list.into())
 }
 
 /// A polygon's or path's leading `nonzero,` or `evenodd,`.
@@ -1683,7 +1850,7 @@ fn decoration_lines_opt(i: &mut Input<'_, '_>) -> Result<Option<DecorationLines>
     Ok(any.then_some(lines))
 }
 
-/// Consumes `solid` if it's next; true if it did. Every other decoration style is reported.
+/// A decoration style, consumed, if one is next.
 fn decoration_style_opt(i: &mut Input<'_, '_>) -> Option<DecorationStyle> {
     let Some(Tok::Ident(s)) = i.peek() else {
         return None;
@@ -1756,6 +1923,9 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::GridAutoFlow(v) => s.grid_auto_flow = *v,
         Decl::BackgroundColor(v) => s.background_color = *v,
         Decl::BackgroundImage(v) => s.background_image = v.clone(),
+        Decl::BackgroundPosition(v) => s.background_position = v.clone(),
+        Decl::BackgroundSize(v) => s.background_size = v.clone(),
+        Decl::BackgroundRepeat(v) => s.background_repeat = v.clone(),
         Decl::BorderWidth(i, v) => s.border_width[*i] = *v,
         Decl::BorderStyle(i, v) => s.border_style[*i] = *v,
         Decl::BorderColor(i, v) => s.border_color[*i] = *v,
@@ -1927,6 +2097,7 @@ mod tests {
             ("transform", "rotate(45deg)"),
             ("transform-origin", "left top"),
             ("text-overflow", "ellipsis"),
+            ("background-repeat", "no-repeat"),
         ];
         for p in PROPERTIES.iter().filter(|p| p.status == Status::Supported) {
             let value = samples.iter().find(|(n, _)| *n == p.name).map(|(_, v)| *v);
@@ -2508,6 +2679,101 @@ mod tests {
         ] {
             assert!(
                 matches!(parse_str(name, v), Err(DeclError::Invalid { .. })),
+                "{name}: {v}"
+            );
+        }
+    }
+
+    /// Background layers' positions, sizes and repeats, as longhands and in the shorthand, where each layer has
+    /// its own; lists of only initial values are `None`.
+    #[test]
+    fn background_layers_take_positions_sizes_and_repeats() {
+        use BgRepeat::{NoRepeat, Repeat, Round};
+        let (px, pc) = (Length::Px, Length::Percent);
+        let one = |name, v| match parse_str(name, v).unwrap()[..] {
+            [ref d] => d.clone(),
+            ref d => panic!("{d:?}"),
+        };
+        let at = |l: &[(Length, Length)]| Decl::BackgroundPosition(Some(l.into()));
+        assert_eq!(
+            one("background-position", "right bottom"),
+            at(&[(pc(100.0), pc(100.0))])
+        );
+        assert_eq!(one("background-position", "bottom left"), at(&[(pc(0.0), pc(100.0))]));
+        assert_eq!(one("background-position", "10px"), at(&[(px(10.0), pc(50.0))]));
+        assert_eq!(
+            one("background-position", "center 25%, 5px 6px"),
+            at(&[(pc(50.0), pc(25.0)), (px(5.0), px(6.0))])
+        );
+        assert_eq!(one("background-position", "0% 0%"), Decl::BackgroundPosition(None));
+        let size = |l: &[BgSize]| Decl::BackgroundSize(Some(l.into()));
+        assert_eq!(
+            one("background-size", "10px"),
+            size(&[BgSize::Size(Some(px(10.0)), None)])
+        );
+        assert_eq!(
+            one("background-size", "auto 50%, cover, contain"),
+            size(&[BgSize::Size(None, Some(pc(50.0))), BgSize::Cover, BgSize::Contain])
+        );
+        assert_eq!(one("background-size", "auto auto"), Decl::BackgroundSize(None));
+        let rep = |l: &[[BgRepeat; 2]]| Decl::BackgroundRepeat(Some(l.into()));
+        assert_eq!(one("background-repeat", "repeat-x"), rep(&[[Repeat, NoRepeat]]));
+        assert_eq!(
+            one("background-repeat", "repeat-y, round, no-repeat repeat"),
+            rep(&[[NoRepeat, Repeat], [Round, Round], [NoRepeat, Repeat]])
+        );
+        assert_eq!(one("background-repeat", "repeat repeat"), Decl::BackgroundRepeat(None));
+
+        // The shorthand: each layer's in any order, the size after the position.
+        let d = parse_str(
+            "background",
+            "linear-gradient(red, blue) center / 10px 20px no-repeat, repeat-x 5px 6px radial-gradient(red, blue) red",
+        )
+        .unwrap();
+        assert_eq!(
+            d[1..],
+            [
+                Decl::BackgroundColor(ColorValue::Color(Color::from_hex(0xff0000))),
+                at(&[(pc(50.0), pc(50.0)), (px(5.0), px(6.0))]),
+                size(&[BgSize::Size(Some(px(10.0)), Some(px(20.0))), BgSize::AUTO]),
+                rep(&[[NoRepeat, NoRepeat], [Repeat, NoRepeat]]),
+            ]
+        );
+        // A plain one resets them.
+        let d = parse_str("background", "linear-gradient(red, blue)").unwrap();
+        assert_eq!(
+            d[2..],
+            [
+                Decl::BackgroundPosition(None),
+                Decl::BackgroundSize(None),
+                Decl::BackgroundRepeat(None)
+            ]
+        );
+        for (name, v) in [
+            ("background-position", "left left"),
+            ("background-position", "10px,"),
+            ("background-position", "red"),
+            ("background-size", "-1px"),
+            ("background-size", "1px 2px 3px"),
+            ("background-repeat", "repeat-x repeat"),
+            ("background", "linear-gradient(red, blue) / 10px"),
+            ("background", "linear-gradient(red, blue) left / 10px top"),
+            ("background", "linear-gradient(red, blue) no-repeat repeat-x"),
+            ("background-image", "linear-gradient(red, blue) center"),
+        ] {
+            assert!(
+                matches!(parse_str(name, v), Err(DeclError::Invalid { .. })),
+                "{name}: {v}"
+            );
+        }
+        for (name, v) in [
+            ("background-position", "right 10px bottom 5px"),
+            ("background-position", "left 10px top"),
+            ("background-repeat", "space"),
+            ("background", "linear-gradient(red, blue) space"),
+        ] {
+            assert!(
+                matches!(parse_str(name, v), Err(DeclError::UnsupportedValue { .. })),
                 "{name}: {v}"
             );
         }

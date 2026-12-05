@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.47 — Background tiles
+
+- `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values) and `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), per layer and in the `background` shorthand, where they were warnings. Each layer's gradient is drawn in its tile by the shader, so a grid, stripes or dots of any size are one item. `Paint::Linear` and `Paint::Radial` have a `tile: Option<Tile>`. `space` and positions from an edge are warnings that say what to use instead.
+
 ## 0.15.46 — Decoration styles
 
 - `text-decoration-style` and the `text-decoration` shorthand take `double`, `dotted`, `dashed` and `wavy`, where they were warnings. Double lines sit a thickness either side of the solid one, dots and dashes are a repeating gradient started on a whole pixel, and a wavy line is a stroked path. `Decorations` lines are now `Decoration { color, style }`.

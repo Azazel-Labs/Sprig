@@ -10,6 +10,12 @@ const RADIAL: u32 = 2u;
 const BORDER: u32 = 3u;
 // A border's flag: its sides are all the instance's color, not their own in aux1.
 const ONE_COLOR: u32 = 16u;
+// A gradient's flags in aux1.x (lib.rs `REPEATING`): its stops repeat; it's drawn in a tile; the tile repeats
+// across; and down.
+const REPEATING: u32 = 1u;
+const TILED: u32 = 2u;
+const TILE_X: u32 = 4u;
+const TILE_Y: u32 = 8u;
 const SHADOW: u32 = 4u;
 const INSET: u32 = 5u;
 const GLYPH: u32 = 6u;
@@ -323,6 +329,20 @@ fn path_paint(v: Varyings, c: vec2<f32>) -> vec4<f32> {
     return sample(v.tail.y, v.tail.w, t);
 }
 
+// A gradient's point lc brought into the first tile on each axis that repeats, its origin in aux1.yz and its
+// size in aux1.w and param (lib.rs `Tile::place`); z is 0 when it's past the tile on an axis that doesn't.
+fn tiled(aux1: vec4<u32>, param: f32, lc: vec2<f32>) -> vec3<f32> {
+    if (aux1.x & TILED) == 0u {
+        return vec3(lc, 1.0);
+    }
+    let o = bitcast<vec2<f32>>(aux1.yz);
+    let s = vec2(bitcast<f32>(aux1.w), param);
+    let d = lc - o;
+    let r = vec2((aux1.x & TILE_X) != 0u, (aux1.x & TILE_Y) != 0u);
+    let inside = all(r | (d >= vec2(0.0) & d < s));
+    return vec3(select(lc, o + d - s * floor(d / s), r), select(0.0, 1.0, inside));
+}
+
 // A repeating gradient's t brought into its first repeat, from its first stop to its last (cpu.rs `wrap`).
 fn wrap(start: u32, count: u32, t: f32) -> f32 {
     if count == 0u {
@@ -382,21 +402,23 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
         }
         case LINEAR: {
             cov = coverage_x(v.rect, v.radii, x, p);
+            let q = tiled(v.aux1, param, lc);
             let d = v.aux0.zw - v.aux0.xy;
             let len2 = dot(d, d);
-            var t = select(0.0, dot(lc - v.aux0.xy, d) / len2, len2 > 0.0);
-            if v.aux1.x != 0u {
+            var t = select(0.0, dot(q.xy - v.aux0.xy, d) / len2, len2 > 0.0);
+            if (v.aux1.x & REPEATING) != 0u {
                 t = wrap(v.tail.y, v.tail.w, t);
             }
-            src = sample(v.tail.y, v.tail.w, t);
+            src = sample(v.tail.y, v.tail.w, t) * q.z;
         }
         case RADIAL: {
             cov = coverage_x(v.rect, v.radii, x, p);
-            var t = length((lc - v.aux0.xy) / v.aux0.zw);
-            if v.aux1.x != 0u {
+            let q = tiled(v.aux1, param, lc);
+            var t = length((q.xy - v.aux0.xy) / v.aux0.zw);
+            if (v.aux1.x & REPEATING) != 0u {
                 t = wrap(v.tail.y, v.tail.w, t);
             }
-            src = sample(v.tail.y, v.tail.w, t);
+            src = sample(v.tail.y, v.tail.w, t) * q.z;
         }
         case BORDER: {
             let w = v.aux0;

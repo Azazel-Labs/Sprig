@@ -28,7 +28,7 @@ use sprig_paint::cpu::{
     GlyphMask, Image, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph_at, snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
-use sprig_paint::{Brush, ClipPath, Cmd, DisplayList, NodeId, Paint, RRect, Spread, Stop};
+use sprig_paint::{Brush, ClipPath, Cmd, DisplayList, NodeId, Paint, RRect, Spread, Stop, Tile};
 use sprig_style::values::Color;
 use sprig_text::{FontId, TextEngine};
 
@@ -52,6 +52,11 @@ const BARE_GLYPH: u32 = 16;
 /// A border's flag, after its four dashed sides': every side is the instance's color (`ONE_COLOR` in
 /// `paint.wgsl`), so recoloring it writes only that.
 const ONE_COLOR: u32 = 16;
+// A gradient's flags in aux1.x: its stops repeat; it's drawn in a tile; the tile repeats across; and down.
+const REPEATING: u32 = 1;
+const TILED: u32 = 2;
+const TILE_X: u32 = 4;
+const TILE_Y: u32 = 8;
 /// Side of the glyph atlas texture to start with; a page that doesn't fit doubles it, up to the device's limit.
 const ATLAS_SIZE: u32 = 2048;
 /// Stride of the per-pass uniforms (the minimum uniform offset alignment WebGPU guarantees).
@@ -73,6 +78,19 @@ struct Instance {
     stops: u32,
     tracks: u32,
     flags: u32,
+}
+
+/// A gradient's flags, in aux1.x, and its tile: the origin in aux1.yz, the width in aux1.w and the height in
+/// `param` (paint.wgsl `tiled`).
+fn gradient_tile(inst: &mut Instance, repeat: bool, tile: &Option<Tile>) {
+    inst.aux1[0] = if repeat { REPEATING } else { 0 };
+    if let Some(t) = tile {
+        inst.aux1[0] |= TILED | [0, TILE_X][usize::from(t.repeat[0])] | [0, TILE_Y][usize::from(t.repeat[1])];
+        inst.aux1[1] = t.origin[0].to_bits();
+        inst.aux1[2] = t.origin[1].to_bits();
+        inst.aux1[3] = t.size[0].to_bits();
+        inst.param = t.size[1];
+    }
 }
 
 impl Instance {
@@ -2449,10 +2467,11 @@ impl Build {
                         end,
                         stops,
                         repeat,
+                        tile,
                     } => {
                         inst.kind = LINEAR;
                         inst.aux0 = [start[0], start[1], end[0], end[1]];
-                        inst.aux1[0] = u32::from(*repeat);
+                        gradient_tile(&mut inst, *repeat, tile);
                         (inst.stops, inst.flags) = self.stops(stops);
                     }
                     Paint::Radial {
@@ -2460,10 +2479,11 @@ impl Build {
                         radius,
                         stops,
                         repeat,
+                        tile,
                     } => {
                         inst.kind = RADIAL;
                         inst.aux0 = [center[0], center[1], radius[0], radius[1]];
-                        inst.aux1[0] = u32::from(*repeat);
+                        gradient_tile(&mut inst, *repeat, tile);
                         (inst.stops, inst.flags) = self.stops(stops);
                     }
                 }
