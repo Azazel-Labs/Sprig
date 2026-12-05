@@ -861,6 +861,11 @@ impl Built {
         info.resize(tree.capacity(), NodeInfo::default());
         // At most a box per element and one for the document; text joins the box it's in.
         boxes.reserve(tree.len() + 1);
+        // A first build expects about a leaf per three nodes (a text, its element and a container's share): room
+        // made once rather than grown into.
+        if leaves.capacity() == 0 {
+            leaves.reserve(tree.len() / 3);
+        }
         // The document node is the initial containing block.
         let doc = boxes.leaf(doc_style(viewport), Kind::Document);
         let mut built = Built {

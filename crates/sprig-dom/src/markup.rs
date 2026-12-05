@@ -361,7 +361,8 @@ pub fn parse(source: SourceId, text: &str, atoms: &mut Atoms) -> Markup {
         bytes: text.as_bytes(),
         pos: 0,
         atoms,
-        tree: Tree::new(),
+        // A page has about a node per `<`: an element's start and end tags count it and the text beside it.
+        tree: Tree::with_capacity(text.bytes().filter(|&b| b == b'<').count() + 1),
         stack: Vec::new(),
         out_styles: Vec::new(),
         out_links: Vec::new(),
@@ -814,6 +815,10 @@ impl<'a> Parser<'a> {
             "id" => element.id = Some(self.atoms.intern(value.trim())),
             "class" => element.classes = value.split_ascii_whitespace().map(|c| self.atoms.intern(c)).collect(),
             _ => {}
+        }
+        // Most elements have one attribute: room for just it, not the four a first push makes.
+        if element.attrs.capacity() == 0 {
+            element.attrs.reserve_exact(1);
         }
         element.attrs.push(Attr {
             name: atom,

@@ -824,6 +824,8 @@ pub fn rebuild(
     let mut prev = std::mem::take(&mut index_now.prev);
     let mut cmds = std::mem::replace(&mut prev.cmds, std::mem::take(&mut list.cmds));
     cmds.clear();
+    // About a command per box (its background or border) and one per text: room made once, not grown into.
+    cmds.reserve(layout.boxes.len() + layout.texts.len());
     std::mem::swap(&mut prev.texts, &mut index_now.texts);
     std::mem::swap(&mut prev.run_ranges, &mut index_now.run_ranges);
     std::mem::swap(&mut prev.text_runs, &mut index_now.text_runs);

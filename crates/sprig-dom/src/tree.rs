@@ -197,8 +197,13 @@ impl Default for Tree {
 impl Tree {
     /// A tree holding only its [`NodeKind::Document`] root.
     pub fn new() -> Tree {
+        Tree::with_capacity(1)
+    }
+
+    /// A tree holding only its root, with room for `nodes` nodes (the root among them) before it grows.
+    pub fn with_capacity(nodes: usize) -> Tree {
         let mut t = Tree {
-            slots: Vec::new(),
+            slots: Vec::with_capacity(nodes.max(1)),
             free: Vec::new(),
             root: NodeId {
                 index: 0,

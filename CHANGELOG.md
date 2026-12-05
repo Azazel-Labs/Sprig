@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.29 — Room made up front
+
+- A first build makes room up front for what it's about to hold: the page's nodes (about one per `<` in its
+  source), its text leaves, and its display list's commands. Building a large page no longer copies these lists
+  over and over as they grow, and an element's first attribute takes room for one, not four.
+
 ## 0.15.28 — Names looked up once
 
 - Parsing a page looks up each distinct tag and attribute name among the ones Sprig knows once, not at every
