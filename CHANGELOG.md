@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.27 — Intrinsic widths without wrapping
+
+- A text's min-content width, when that's all layout asks for (a grid sizing fr columns, a flex row its
+  minimums), is its widest word: the text is no longer wrapped at that width just to measure a height nobody
+  reads.
+- A block's sizes under a min-content and a max-content height, which block layout never tells apart, are
+  worked out once.
+
 ## 0.15.26 — Plain text changes skip the inline walk
 
 - Text whose characters alone change (a number counting, a label rewritten) takes its new characters straight

@@ -1071,14 +1071,37 @@ where
     fn child_layout(
         &mut self,
         n: NodeId,
-        inputs: LayoutInput,
+        mut inputs: LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
         if inputs.run_mode == RunMode::PerformHiddenLayout {
             return taffy::compute_hidden_layout(self, n);
         }
+        // Block layout never reads the height it has room for (its children get the room they would under any):
+        // questions to a block that differ only there are one question to taffy's cache. A grid asks its items
+        // under a min-content height and a max-content one.
+        if matches!(
+            self.boxes.style_at(n).display,
+            taffy::Display::Block | taffy::Display::FlowRoot
+        ) && self.node(n).len > 0
+        {
+            inputs.available_space.height = AvailableSpace::MaxContent;
+        }
         if inputs.run_mode == RunMode::PerformLayout {
             self.boxes.nodes[index(n)].input = Some(inputs);
+        }
+        // A leaf asked its width alone answers only that (see `Leaf::measure`), which taffy's cache would give
+        // for its size: it's answered afresh, as its records have it.
+        if inputs.run_mode == RunMode::ComputeSize
+            && inputs.axis == taffy::RequestedAxis::Horizontal
+            && self.node(n).len == 0
+            && self.boxes.style_at(n).display != taffy::Display::None
+        {
+            self.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
+            let kind = self.boxes.nodes[index(n)].kind;
+            let (output, _) = (self.measure)(inputs, kind, self.boxes.style_at(n));
+            self.boxes.record(index(n), inputs, &output);
+            return output;
         }
         // A block in a formatting context of its own may be laid out at another width from its elastic record.
         let own_context = block_ctx.is_none();

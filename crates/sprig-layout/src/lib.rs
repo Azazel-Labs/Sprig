@@ -377,11 +377,14 @@ impl Leaf {
         self.cache_next = 0;
     }
 
+    /// Its size given `known` and `avail`. Only the width when `width_only` (a width taffy asks for alone): at a
+    /// min-content width, its widest word, without wrapping it there for a height nobody reads.
     fn measure(
         &mut self,
         engine: &mut TextEngine,
         known: taffy::Size<Option<f32>>,
         avail: taffy::Size<AvailableSpace>,
+        width_only: bool,
     ) -> taffy::Size<f32> {
         if let (Some(width), Some(height)) = (known.width, known.height) {
             return taffy::Size { width, height };
@@ -404,7 +407,16 @@ impl Leaf {
         } else {
             match (known.width, avail.width) {
                 (Some(w), _) | (None, AvailableSpace::Definite(w)) => Some(w),
-                (None, AvailableSpace::MinContent) => Some(self.min_content(engine)),
+                (None, AvailableSpace::MinContent) => {
+                    let w = self.min_content(engine);
+                    if width_only {
+                        return taffy::Size {
+                            width: w,
+                            height: known.height.unwrap_or(0.0),
+                        };
+                    }
+                    Some(w)
+                }
                 (None, AvailableSpace::MaxContent) => None,
             }
         };
@@ -1195,8 +1207,9 @@ fn measure_box(
     kind: Kind,
     style: &taffy::Style,
 ) -> taffy::LayoutOutput {
+    let width_only = inputs.run_mode == taffy::RunMode::ComputeSize && inputs.axis == taffy::RequestedAxis::Horizontal;
     let measure = |known, avail| match kind {
-        Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail),
+        Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail, width_only),
         _ => taffy::Size::ZERO,
     };
     if let Kind::Text(_) = kind {
@@ -3549,6 +3562,67 @@ mod tests {
                 &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
                 &what,
             );
+        }
+    }
+
+    /// Text whose min-content width taffy asks for alone (a grid's fr columns, a flex row's items) answers with
+    /// its widest word, and text changes that move it lay out as a fresh layout does: wider and narrower words,
+    /// one too wide for its column, and back.
+    #[test]
+    fn min_content_widths_follow_text_changes() {
+        let html = r#"<div class="grid"><div class="card"><p id="g">a label</p><button>Open</button></div>
+            <div class="card"><p>two words</p></div><div class="card"><p>three short words</p></div></div>
+            <div class="row"><span id="f">some text here</span><span>and more</span></div>"#;
+        let css = ".grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px }
+            .card { padding: 4px; border: 1px solid } p { margin: 2px 0 6px }
+            .row { display: flex; width: 120px } .row span { flex-shrink: 1 }";
+        let vp = fixed(300.0, 400.0);
+        let (mut tree, atoms, styles) = styled(html, css, vp);
+        let text = |tree: &Tree, id: &str| {
+            let a = atoms.get(id).unwrap();
+            let el = tree
+                .descendants(tree.root())
+                .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                .unwrap();
+            tree.children(el).next().unwrap()
+        };
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        let (mut texts, mut moved) = (Vec::new(), Vec::new());
+        let changes = [
+            ("g", "a much longer label"),
+            ("g", "anextraordinarilylongwordforitscolumn"),
+            ("g", "x"),
+            ("g", "back to words"),
+            ("f", "a"),
+            ("f", "unbreakablewordsthatoverflowtherow"),
+            ("f", "some text here"),
+        ];
+        for (id, text_now) in changes {
+            let t = text(&tree, id);
+            let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                panic!("text")
+            };
+            *s = text_now.to_string();
+            texts.clear();
+            let new = live.update(
+                &tree,
+                &atoms,
+                &styles,
+                &mut engine,
+                vp,
+                &[t],
+                &mut last,
+                &mut moved,
+                &mut texts,
+            );
+            if let Some(new) = new {
+                live.recycle(std::mem::replace(&mut last, new));
+            }
+            moved.clear();
+            let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp);
+            assert_same_layout(&last, &fresh, &format!("{id} = {text_now:?}"));
         }
     }
 

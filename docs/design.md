@@ -147,6 +147,10 @@ Not in v0: `filter`, `backdrop-filter`, `mask`, 3D transforms, `float`, `display
   hands any other shape to taffy (spans, margins, set row sizes, centering, an item too wide for its share, rows
   that a min- and a max-content height would size apart). A test lays grids out both ways and expects the same
   boxes to the bit.
+- **Intrinsic sizes ask for no more than they need.** A width asked for alone (a grid's fr columns, a flex row's
+  minimums) is a text's widest word, not a paragraph wrapped there for a height nobody reads; taffy's cache keys
+  don't tell such questions from whole ones, so they're answered outside it. Block layout reads no available
+  height, so a block's questions that differ only there share one cache entry.
 - **Memory is reused, not reallocated.** Shaping entries, leaf contents, layout results, glyph runs and computed
   styles that a pass replaces are kept and filled again by the next, once nothing else holds them.
 - **Paint is retained on the GPU.** Each node owns a range of instance records in the GPU scene; repainting a node
