@@ -192,11 +192,20 @@ fn scroll_range_in(styles: &Styles, layout: &LayoutResult, node: NodeId) -> Opti
 
 /// Keeps each scroll offset in `media` within its container's range in a new layout: content that shrank
 /// scrolls back with it, and a box that's no longer a scroll container isn't scrolled. Each one that moves goes
-/// in `moved`, to repaint.
-fn clamp_scrolls(styles: &Styles, layout: &LayoutResult, media: &mut Media, moved: &mut Vec<NodeId>) {
+/// in `moved`, to repaint. The ranges it finds go in `ranges`, kept until the next layout.
+fn clamp_scrolls(
+    styles: &Styles,
+    layout: &LayoutResult,
+    media: &mut Media,
+    moved: &mut Vec<NodeId>,
+    ranges: &mut Vec<(NodeId, (f32, f32))>,
+) {
     media.scroll.retain(|&node, offset| {
-        let to = scroll_range_in(styles, layout, node)
-            .map_or((0.0, 0.0), |(w, h)| (offset.0.clamp(0.0, w), offset.1.clamp(0.0, h)));
+        let range = scroll_range_in(styles, layout, node);
+        if let Some(r) = range {
+            ranges.push((node, r));
+        }
+        let to = range.map_or((0.0, 0.0), |(w, h)| (offset.0.clamp(0.0, w), offset.1.clamp(0.0, h)));
         if to != *offset {
             *offset = to;
             moved.push(node);
@@ -630,7 +639,7 @@ impl Document {
                 patchable = layout_moves(&old, &frame.layout, nodes, texts);
                 self.layouter.recycle(old);
                 if !self.media.scroll.is_empty() {
-                    clamp_scrolls(&frame.styles, &frame.layout, &mut self.media, nodes);
+                    clamp_scrolls(&frame.styles, &frame.layout, &mut self.media, nodes, &mut self.scroll_ranges);
                 }
             }
         } else if !restyled {
@@ -1034,7 +1043,7 @@ impl Document {
         let layouter = if live { &mut self.layouter } else { &mut aside };
         let layout = layouter.layout(&self.tree, &self.atoms, &styles, &mut self.engine, viewport, None);
         if live {
-            clamp_scrolls(&styles, &layout, &mut self.media, &mut Vec::new());
+            clamp_scrolls(&styles, &layout, &mut self.media, &mut Vec::new(), &mut self.scroll_ranges);
         }
         let (display_list, paint_index) = sprig_paint::build_indexed(
             &self.tree,
@@ -1610,6 +1619,11 @@ mod tests {
         });
         assert_eq!(doc.scroll_range(list), Some((0.0, 4.0 + 5.0 * 21.0 + 4.0 - 108.0)));
         assert_eq!(doc.scroll_offset(list), (0.0, 5.0));
+        // The range kept from clamping is the new layout's.
+        assert!(!doc.scroll_by(list, (0.0, 10_000.0)));
+        assert!(doc.scroll_by(list, (0.0, -1.0)));
+        step(&mut doc, |_| {});
+        assert_eq!(doc.scroll_offset(list), (0.0, 4.0));
         // Content that fits leaves it unscrolled.
         step(&mut doc, |d| _ = d.set_class(row(d, 45).unwrap(), "gone", true));
         assert_eq!(doc.scroll_offset(list), (0.0, 0.0));

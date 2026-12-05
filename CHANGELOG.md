@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.6 — Scroll ranges found once a layout
+
+- The scroll ranges an update finds as it keeps scroll offsets in bounds are kept for scrolling until the next
+  layout, so a list scrolled every frame doesn't walk its content twice a frame to find how far it scrolls.
+
 ## 0.15.5 — Borders recolor in their color
 
 - A border whose sides are all one color keeps it in the instance's color, so a theme that changes border colors
