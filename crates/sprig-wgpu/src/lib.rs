@@ -2444,14 +2444,26 @@ impl Build {
                         inst.kind = FILL;
                         inst.color = pack(*c);
                     }
-                    Paint::Linear { start, end, stops } => {
+                    Paint::Linear {
+                        start,
+                        end,
+                        stops,
+                        repeat,
+                    } => {
                         inst.kind = LINEAR;
                         inst.aux0 = [start[0], start[1], end[0], end[1]];
+                        inst.aux1[0] = u32::from(*repeat);
                         (inst.stops, inst.flags) = self.stops(stops);
                     }
-                    Paint::Radial { center, radius, stops } => {
+                    Paint::Radial {
+                        center,
+                        radius,
+                        stops,
+                        repeat,
+                    } => {
                         inst.kind = RADIAL;
                         inst.aux0 = [center[0], center[1], radius[0], radius[1]];
+                        inst.aux1[0] = u32::from(*repeat);
                         (inst.stops, inst.flags) = self.stops(stops);
                     }
                 }

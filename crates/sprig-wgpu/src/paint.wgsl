@@ -323,6 +323,20 @@ fn path_paint(v: Varyings, c: vec2<f32>) -> vec4<f32> {
     return sample(v.tail.y, v.tail.w, t);
 }
 
+// A repeating gradient's t brought into its first repeat, from its first stop to its last (cpu.rs `wrap`).
+fn wrap(start: u32, count: u32, t: f32) -> f32 {
+    if count == 0u {
+        return t;
+    }
+    let first = stops[start].offset;
+    let span = stops[start + count - 1u].offset - first;
+    if span <= 0.0 {
+        return t;
+    }
+    let d = t - first;
+    return first + d - span * floor(d / span);
+}
+
 // Interpolates between stops in premultiplied sRGB.
 fn sample(start: u32, count: u32, t: f32) -> vec4<f32> {
     if count == 0u {
@@ -370,12 +384,18 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
             cov = coverage_x(v.rect, v.radii, x, p);
             let d = v.aux0.zw - v.aux0.xy;
             let len2 = dot(d, d);
-            let t = select(0.0, dot(lc - v.aux0.xy, d) / len2, len2 > 0.0);
+            var t = select(0.0, dot(lc - v.aux0.xy, d) / len2, len2 > 0.0);
+            if v.aux1.x != 0u {
+                t = wrap(v.tail.y, v.tail.w, t);
+            }
             src = sample(v.tail.y, v.tail.w, t);
         }
         case RADIAL: {
             cov = coverage_x(v.rect, v.radii, x, p);
-            let t = length((lc - v.aux0.xy) / v.aux0.zw);
+            var t = length((lc - v.aux0.xy) / v.aux0.zw);
+            if v.aux1.x != 0u {
+                t = wrap(v.tail.y, v.tail.w, t);
+            }
             src = sample(v.tail.y, v.tail.w, t);
         }
         case BORDER: {

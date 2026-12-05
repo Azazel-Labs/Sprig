@@ -50,6 +50,10 @@ const MAX_SIZE: &str = "<length> | <percentage> | none | min-content | max-conte
 const CONTENT: &str =
     "start | end | flex-start | flex-end | center | stretch | space-between | space-around | space-evenly | normal";
 const ITEMS: &str = "start | end | flex-start | flex-end | center | baseline | stretch | normal";
+/// Why a conic gradient is refused.
+const CONIC: &str = "conic gradients would need a shader of their own; Sprig paints linear and radial gradients, \
+                     repeating or not";
+
 const BORDER_STYLE: &str = "none | solid | dashed | double | groove | ridge | inset | outset";
 const TRACKS: &str = "none | <track>+ where <track> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>) | repeat(<count> | auto-fill | auto-fit, <track>+)";
 const LINE: &str = "auto | <integer> | span <integer>";
@@ -757,10 +761,8 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             {
                 let lower = lowercase(f);
                 if lower.ends_with("gradient") {
-                    if lower.starts_with("repeating-") || lower.starts_with("conic") {
-                        return Err(Some(DeclError::UnsupportedValue {
-                            reason: "Sprig supports linear-gradient() and radial-gradient()",
-                        }));
+                    if lower.contains("conic") {
+                        return Err(Some(DeclError::UnsupportedValue { reason: CONIC }));
                     }
                     i.next();
                     let g = gradient(f, &mut i.args().ok_or(None)?).ok_or(None)?;
@@ -1312,10 +1314,8 @@ fn mask(i: &mut Input<'_, '_>) -> Result<MaskValue, Option<DeclError>> {
             Err(None)
         };
     }
-    if lower.starts_with("repeating-") || lower.starts_with("conic") {
-        return Err(Some(DeclError::UnsupportedValue {
-            reason: "Sprig supports linear-gradient() and radial-gradient()",
-        }));
+    if lower.contains("conic") {
+        return Err(Some(DeclError::UnsupportedValue { reason: CONIC }));
     }
     if !lower.ends_with("gradient") {
         return Err(None);
@@ -2424,6 +2424,26 @@ mod tests {
             origin("4px 25%"),
             [Decl::TransformOrigin(Length::Px(4.0), Length::Percent(25.0))]
         );
+    }
+
+    #[test]
+    fn repeating_gradients_parse_and_conic_ones_warn() {
+        for name in ["background", "background-image", "mask-image"] {
+            let d = parse_str(name, "repeating-linear-gradient(red 0 4px, blue 4px 8px)").unwrap();
+            let repeating = match &d[0] {
+                Decl::BackgroundImage(Some(g)) => g.repeating,
+                Decl::Mask(MaskValue::Image(g)) => g.repeating,
+                other => panic!("{name}: {other:?}"),
+            };
+            assert!(repeating, "{name}");
+            for conic in ["conic-gradient(red, blue)", "repeating-conic-gradient(red, blue)"] {
+                assert_eq!(
+                    parse_str(name, conic),
+                    Err(DeclError::UnsupportedValue { reason: CONIC }),
+                    "{name}: {conic}"
+                );
+            }
+        }
     }
 
     #[test]

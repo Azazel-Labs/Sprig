@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.41 — Repeating gradients
+
+- `repeating-linear-gradient()` and `repeating-radial-gradient()`, for backgrounds and masks: the stops, from
+  the first to the last, repeat across the whole box. One whose stops span less than half a pixel draws as
+  their average color. `Paint::Linear` and `Paint::Radial` gain `repeat`, and `Gradient` gains `repeating`.
+
 ## 0.15.40 — Fewer allocations
 
 - Cold start allocates less than half as often (about 49k allocations to 23k on the benchmark dashboard).

@@ -212,11 +212,14 @@ pub enum Paint {
         start: [f32; 2],
         end: [f32; 2],
         stops: Arc<[Stop]>,
+        /// The stops, from the first to the last, repeat along the gradient both ways.
+        repeat: bool,
     },
     Radial {
         center: [f32; 2],
         radius: [f32; 2],
         stops: Arc<[Stop]>,
+        repeat: bool,
     },
 }
 
@@ -405,15 +408,27 @@ impl Cmd {
                 shape: rr(*shape),
                 paint: match paint {
                     Paint::Solid(c) => Paint::Solid(*c),
-                    Paint::Linear { start, end, stops } => Paint::Linear {
+                    Paint::Linear {
+                        start,
+                        end,
+                        stops,
+                        repeat,
+                    } => Paint::Linear {
                         start: p(*start),
                         end: p(*end),
                         stops: stops.clone(),
+                        repeat: *repeat,
                     },
-                    Paint::Radial { center, radius, stops } => Paint::Radial {
+                    Paint::Radial {
+                        center,
+                        radius,
+                        stops,
+                        repeat,
+                    } => Paint::Radial {
                         center: p(*center),
                         radius: p(*radius),
                         stops: stops.clone(),
+                        repeat: *repeat,
                     },
                 },
             },
@@ -2456,19 +2471,30 @@ fn radii(style: &ComputedStyle, rect: Rect, ctx: &LengthCtx) -> [f32; 4] {
     r.map(|v| v * f)
 }
 
-/// Resolves a gradient against the box it fills.
+/// Resolves a gradient against the box it fills. A repeating one whose stops span less than [`FINEST_REPEAT`]
+/// is its stops' average color, as CSS allows: finer stripes would only shimmer.
 fn gradient(g: &Gradient, rect: Rect, current: Color, ctx: &LengthCtx) -> Paint {
     let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    let repeat = g.repeating;
+    let too_fine = |stops: &[Stop], len: f32| match stops {
+        [first, .., last] => repeat && (last.offset - first.offset) * len < FINEST_REPEAT,
+        _ => false,
+    };
     match &g.kind {
         GradientKind::Linear { angle } => {
             let a = angle.to_radians();
             let (dx, dy) = (a.sin(), -a.cos());
             let len = (rect.w * a.sin()).abs() + (rect.h * a.cos()).abs();
             let half = len / 2.0;
+            let stops = stops(g, len, current, ctx);
+            if too_fine(&stops, len) {
+                return Paint::Solid(average(&stops));
+            }
             Paint::Linear {
                 start: [cx - dx * half, cy - dy * half],
                 end: [cx + dx * half, cy + dy * half],
-                stops: stops(g, len, current, ctx),
+                stops,
+                repeat,
             }
         }
         GradientKind::Radial { circle, size, center } => {
@@ -2497,12 +2523,53 @@ fn gradient(g: &Gradient, rect: Rect, current: Color, ctx: &LengthCtx) -> Paint 
             } else {
                 [sx, sy]
             };
+            let len = radius[0].max(1e-3);
+            let stops = stops(g, len, current, ctx);
+            if too_fine(&stops, len.min(radius[1].max(1e-3))) {
+                return Paint::Solid(average(&stops));
+            }
             Paint::Radial {
                 center: c,
-                radius: [radius[0].max(1e-3), radius[1].max(1e-3)],
-                stops: stops(g, radius[0].max(1e-3), current, ctx),
+                radius: [len, radius[1].max(1e-3)],
+                stops,
+                repeat,
             }
         }
+    }
+}
+
+/// The narrowest span, in pixels, a repeating gradient's stops repeat over; any finer and it's one color.
+const FINEST_REPEAT: f32 = 0.5;
+
+/// The average color of one repeat of `stops`, in premultiplied sRGB as they're blended: each stretch between
+/// two stops counts by its length, or every stop the same when they're all at one place.
+fn average(stops: &[Stop]) -> Color {
+    let pm = |c: Color| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
+    let mut sum = [0.0f32; 4];
+    let mut total = 0.0;
+    for w in stops.windows(2) {
+        let len = w[1].offset - w[0].offset;
+        let (a, b) = (pm(w[0].color), pm(w[1].color));
+        for k in 0..4 {
+            sum[k] += len * (a[k] + b[k]) / 2.0;
+        }
+        total += len;
+    }
+    if total <= 0.0 {
+        sum = [0.0; 4];
+        for s in stops {
+            let c = pm(s.color);
+            for k in 0..4 {
+                sum[k] += c[k];
+            }
+        }
+        total = stops.len().max(1) as f32;
+    }
+    let [r, g, b, a] = sum.map(|v| v / total);
+    if a <= 0.0 {
+        Color::TRANSPARENT
+    } else {
+        Color::rgba(r / a, g / a, b / a, a)
     }
 }
 
@@ -2916,8 +2983,34 @@ mod tests {
                     position: None,
                 },
             ],
+            repeating: false,
         };
         let s = stops(&g, 100.0, Color::BLACK, &ctx);
         assert_eq!(s.iter().map(|s| s.offset).collect::<Vec<_>>(), [0.0, 0.5, 1.0]);
+    }
+
+    /// A repeat too fine to draw is one color: its stops' average, each stretch counted by its length, blended
+    /// premultiplied as the stops are.
+    #[test]
+    fn too_fine_repeats_average_their_stops() {
+        let stop = |offset, color| Stop { offset, color };
+        let (red, blue) = (Color::from_hex(0xff0000), Color::from_hex(0x0000ff));
+        assert_eq!(
+            average(&[stop(0.0, red), stop(1.0, blue)]),
+            Color::rgba(0.5, 0.0, 0.5, 1.0)
+        );
+        // Red for three quarters, then red to blue.
+        let a = average(&[stop(0.0, red), stop(0.75, red), stop(1.0, blue)]);
+        assert_eq!(a, Color::rgba(0.875, 0.0, 0.125, 1.0));
+        // All at one place: every stop the same.
+        assert_eq!(
+            average(&[stop(0.5, red), stop(0.5, blue)]),
+            Color::rgba(0.5, 0.0, 0.5, 1.0)
+        );
+        // Fading out keeps its color and halves its alpha.
+        assert_eq!(
+            average(&[stop(0.0, red), stop(1.0, Color::TRANSPARENT)]),
+            Color::rgba(1.0, 0.0, 0.0, 0.5)
+        );
     }
 }

@@ -335,6 +335,8 @@ pub enum GradientKind {
 pub struct Gradient {
     pub kind: GradientKind,
     pub stops: Vec<GradientStop>,
+    /// The `repeating-` form: the stops, from the first to the last, repeat along the gradient both ways.
+    pub repeating: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -733,9 +735,14 @@ fn hsl_function(a: &mut Input<'_, '_>) -> Option<Color> {
     ))
 }
 
-/// `linear-gradient(...)` or `radial-gradient(...)`, after its function token.
+/// `linear-gradient(...)` or `radial-gradient(...)`, or either's `repeating-` form, after its function token.
 pub fn gradient(name: &str, args: &mut Input<'_, '_>) -> Option<Gradient> {
-    let kind = match lowercase(name).as_str() {
+    let name = lowercase(name);
+    let (repeating, name) = match name.strip_prefix("repeating-") {
+        Some(rest) => (true, rest),
+        None => (false, name.as_str()),
+    };
+    let kind = match name {
         "linear-gradient" => {
             let mut head = args.until_comma();
             let angle = if let Some(a) = head.angle() {
@@ -833,7 +840,7 @@ pub fn gradient(name: &str, args: &mut Input<'_, '_>) -> Option<Gradient> {
             });
         }
     }
-    (stops.len() >= 2).then_some(Gradient { kind, stops })
+    (stops.len() >= 2).then_some(Gradient { kind, stops, repeating })
 }
 
 /// A `<position>`: one or two of a length, `left`/`center`/`right`, `top`/`center`/`bottom`.
@@ -1224,6 +1231,15 @@ mod tests {
             }
         ));
         assert_eq!(g("radial-gradient(white, black)").unwrap().stops.len(), 2);
+        assert!(!rad.repeating);
+        let rep = g("repeating-linear-gradient(45deg, red 0 4px, blue 4px 8px)").unwrap();
+        assert!(rep.repeating && rep.kind == GradientKind::Linear { angle: 45.0 } && rep.stops.len() == 4);
+        assert!(
+            g("REPEATING-RADIAL-GRADIENT(circle, red, blue 10px)")
+                .unwrap()
+                .repeating
+        );
+        assert!(g("repeating-conic-gradient(red, blue)").is_none());
         assert!(g("linear-gradient(red)").is_none());
     }
 

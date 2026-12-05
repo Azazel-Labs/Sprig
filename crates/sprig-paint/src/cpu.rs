@@ -852,7 +852,12 @@ fn rounded_box_shadow(lower: [f32; 2], upper: [f32; 2], point: [f32; 2], sigma: 
 fn paint_at(paint: &Paint, x: f32, y: f32) -> [f32; 4] {
     match paint {
         Paint::Solid(c) => premul(*c),
-        Paint::Linear { start, end, stops } => {
+        Paint::Linear {
+            start,
+            end,
+            stops,
+            repeat,
+        } => {
             let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
             let len2 = dx * dx + dy * dy;
             let t = if len2 > 0.0 {
@@ -860,13 +865,31 @@ fn paint_at(paint: &Paint, x: f32, y: f32) -> [f32; 4] {
             } else {
                 0.0
             };
-            sample(stops, t)
+            sample(stops, if *repeat { wrap(stops, t) } else { t })
         }
-        Paint::Radial { center, radius, stops } => {
+        Paint::Radial {
+            center,
+            radius,
+            stops,
+            repeat,
+        } => {
             let t = ((x - center[0]) / radius[0]).hypot((y - center[1]) / radius[1]);
-            sample(stops, t)
+            sample(stops, if *repeat { wrap(stops, t) } else { t })
         }
     }
+}
+
+/// A repeating gradient's `t` brought into its first repeat, from its first stop to its last (paint.wgsl `wrap`).
+fn wrap(stops: &[Stop], t: f32) -> f32 {
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
+        return t;
+    };
+    let span = last.offset - first.offset;
+    if span <= 0.0 {
+        return t;
+    }
+    let d = t - first.offset;
+    first.offset + d - span * (d / span).floor()
 }
 
 /// Interpolates between stops in premultiplied sRGB.

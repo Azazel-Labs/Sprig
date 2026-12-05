@@ -1702,6 +1702,80 @@ mod tests {
         class(&mut doc, s, "thick", false);
     }
 
+    /// Repeating gradients repeat their stops, from the first to the last, across the whole box, linear and
+    /// radial; one finer than half a pixel is its stops' average color; and switching between kinds draws as a
+    /// fresh frame does.
+    #[test]
+    fn repeating_gradients_repeat() {
+        let html = r#"<html><head><style>
+            body { margin: 0; background: #fff }
+            div { width: 100px; height: 20px }
+            #l { background: repeating-linear-gradient(90deg, #f00 0 10px, #00f 10px 20px) }
+            #l.plain { background: linear-gradient(90deg, #f00, #00f) }
+            #r { width: 41px; height: 41px; background: repeating-radial-gradient(circle, #f00 0 5px, #00f 5px 10px) }
+            #f { background: repeating-linear-gradient(90deg, #f00 0 0.1px, #00f 0.1px 0.2px) }
+        </style></head><body><div id="l"></div><div id="r"></div><div id="f"></div></body></html>"#;
+        let mut doc = Document::from_html("repeating.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        use sprig_paint::Paint;
+        let fills: Vec<Paint> = doc
+            .current()
+            .unwrap()
+            .display_list
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                Cmd::Fill { paint, .. } => Some(paint.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(
+                fills[..],
+                [
+                    Paint::Linear { repeat: true, .. },
+                    Paint::Radial { repeat: true, .. },
+                    Paint::Solid(_)
+                ]
+            ),
+            "{fills:?}"
+        );
+
+        let rect = |doc: &Document, id: &str| {
+            doc.current()
+                .unwrap()
+                .layout
+                .box_of(doc.element_by_id(id).unwrap())
+                .unwrap()
+                .rect
+        };
+        let frame = doc.frame(viewport());
+        let image = doc.render(&frame, 1.0);
+        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+        let l = rect(&doc, "l");
+        let y = (l.y + 10.0) as u32;
+        for (x, want) in [(5, red), (15, blue), (25, red), (35, blue), (85, red), (95, blue)] {
+            assert_eq!(image.pixel(x, y), want, "linear at {x}");
+        }
+        let r = rect(&doc, "r");
+        let (cx, cy) = ((r.x + 20.0) as u32, (r.y + 20.0) as u32);
+        for (dx, want) in [(0, red), (7, blue), (13, red), (17, blue)] {
+            assert_eq!(image.pixel(cx + dx, cy), want, "radial at {dx}");
+        }
+        let f = rect(&doc, "f");
+        let [pr, pg, pb, pa] = image.pixel(50, (f.y + 10.0) as u32);
+        assert!(
+            pr.abs_diff(128) <= 1 && pg == 0 && pb.abs_diff(128) <= 1 && pa == 255,
+            "{:?}",
+            [pr, pg, pb, pa]
+        );
+
+        let n = doc.element_by_id("l").unwrap();
+        step(&mut doc, |doc| assert!(doc.set_class(n, "plain", true)));
+        step(&mut doc, |doc| assert!(doc.set_class(n, "plain", false)));
+    }
+
     /// Double borders are two rings of a third of the width each; inset and outset shade their sides darker and
     /// lighter, grooves and ridges both ways in two halves, borders and outlines alike; and switching styles
     /// draws as a fresh frame does.
