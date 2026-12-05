@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.36 — Outline
+
+- `outline`, `outline-width`, `outline-style` (`solid`, `dashed`, `auto`), `outline-color` and `outline-offset`:
+  a ring outside the border box, its corners following the box's, drawn after the element's children and
+  outside its clip. Inline elements ring each line fragment over their text. Changing one repaints in place.
+
 ## 0.15.35 — Font shorthand
 
 - The `font` shorthand: style and weight in either order (or `normal`), then the size, an optional

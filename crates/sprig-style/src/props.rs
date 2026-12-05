@@ -133,6 +133,11 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("background-color", "paint", "<color>"),
     p("background-image", "paint", "<gradient> | none"),
     p("border", "paint", "<length> || <border-style> || <color>"),
+    p("outline", "paint", "<length> || <outline-style> || <color>"),
+    p("outline-width", "paint", "<length>"),
+    p("outline-style", "paint", "none | solid | dashed | auto"),
+    p("outline-color", "paint", "<color> | auto"),
+    p("outline-offset", "paint", "<length>"),
     p("border-top", "paint", "<length> || <border-style> || <color>"),
     p("border-right", "paint", "<length> || <border-style> || <color>"),
     p("border-bottom", "paint", "<length> || <border-style> || <color>"),
@@ -253,7 +258,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     later("letter-spacing", "text", "normal | <length>", "M1"),
     later("text-overflow", "text", "clip | ellipsis", "M1"),
     later("text-shadow", "text", "none | <x> <y> <blur>? <color>?", "M1"),
-    later("outline", "paint", "<length> || <outline-style> || <color>", "M2"),
     later("z-index", "box", "auto | <integer>", "M3"),
     later(
         "transition",
@@ -382,6 +386,10 @@ pub enum Decl {
     BorderWidth(usize, Length),
     BorderStyle(usize, BorderStyle),
     BorderColor(usize, ColorValue),
+    OutlineWidth(Length),
+    OutlineStyle(BorderStyle),
+    OutlineColor(ColorValue),
+    OutlineOffset(Length),
     BorderRadius(usize, Length),
     BoxShadow(Arc<[Shadow]>),
     Opacity(f32),
@@ -805,6 +813,33 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 push(out, Decl::BorderColor(s, color.unwrap_or(ColorValue::CurrentColor)));
             }
         }
+        "outline" => {
+            let (mut width, mut style, mut color) = (None, None, None);
+            while !i.at_end() {
+                if width.is_none()
+                    && let Some(l) = i.length_no_percent()
+                {
+                    width = Some(l);
+                } else if style.is_none()
+                    && let Some(s) = outline_style_opt(i)?
+                {
+                    style = Some(s);
+                } else if color.is_none()
+                    && let Some(c) = outline_color_opt(i)?
+                {
+                    color = Some(c);
+                } else {
+                    return Err(None);
+                }
+            }
+            push(out, Decl::OutlineWidth(width.unwrap_or(Length::Px(3.0))));
+            push(out, Decl::OutlineStyle(style.unwrap_or(BorderStyle::None)));
+            push(out, Decl::OutlineColor(color.unwrap_or(ColorValue::CurrentColor)));
+        }
+        "outline-width" => push(out, Decl::OutlineWidth(i.length_no_percent().ok_or(None)?)),
+        "outline-style" => push(out, Decl::OutlineStyle(outline_style_opt(i)?.ok_or(None)?)),
+        "outline-color" => push(out, Decl::OutlineColor(outline_color_opt(i)?.ok_or(None)?)),
+        "outline-offset" => push(out, Decl::OutlineOffset(i.length_no_percent().ok_or(None)?)),
         "border-width" => four(i, Input::length_no_percent)?
             .into_iter()
             .enumerate()
@@ -1549,6 +1584,32 @@ fn border_style_opt(i: &mut Input<'_, '_>) -> Result<Option<BorderStyle>, Option
     Ok(Some(v))
 }
 
+/// An outline's style, if next: a border style, or `auto`, which Sprig draws solid.
+fn outline_style_opt(i: &mut Input<'_, '_>) -> Result<Option<BorderStyle>, Option<DeclError>> {
+    if i.eat_ident("auto") {
+        return Ok(Some(BorderStyle::Solid));
+    }
+    if i.eat_ident("hidden") {
+        return Err(None);
+    }
+    border_style_opt(i)
+}
+
+/// An outline's color, if next: a color, or `auto`, the current color.
+fn outline_color_opt(i: &mut Input<'_, '_>) -> Result<Option<ColorValue>, Option<DeclError>> {
+    if i.eat_ident("auto") {
+        return Ok(Some(ColorValue::CurrentColor));
+    }
+    if let Some(Tok::Ident(v)) = i.peek()
+        && lowercase(v) == "invert"
+    {
+        return Err(Some(DeclError::UnsupportedValue {
+            reason: "Sprig doesn't invert what's behind an outline; name a color",
+        }));
+    }
+    Ok(i.color())
+}
+
 /// `none`, or any of `underline`, `overline` and `line-through` once each, if next.
 fn decoration_lines_opt(i: &mut Input<'_, '_>) -> Result<Option<DecorationLines>, Option<DeclError>> {
     if i.eat_ident("none") {
@@ -1652,6 +1713,10 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::BorderWidth(i, v) => s.border_width[*i] = *v,
         Decl::BorderStyle(i, v) => s.border_style[*i] = *v,
         Decl::BorderColor(i, v) => s.border_color[*i] = *v,
+        Decl::OutlineWidth(v) => s.outline_width = *v,
+        Decl::OutlineStyle(v) => s.outline_style = *v,
+        Decl::OutlineColor(v) => s.outline_color = *v,
+        Decl::OutlineOffset(v) => s.outline_offset = *v,
         Decl::BorderRadius(i, v) => s.border_radius[*i] = *v,
         Decl::BoxShadow(v) => s.box_shadow = v.clone(),
         Decl::Opacity(v) => s.opacity = *v,
@@ -1815,6 +1880,56 @@ mod tests {
                 candidates.iter().any(|v| parse_str(p.name, v).is_ok()),
                 "{} accepts none of {candidates:?}",
                 p.name
+            );
+        }
+    }
+
+    #[test]
+    fn outline_parses() {
+        let red = ColorValue::Color(Color::from_hex(0xff0000));
+        assert_eq!(
+            parse_str("outline", "red 2px dashed").unwrap(),
+            [
+                Decl::OutlineWidth(Length::Px(2.0)),
+                Decl::OutlineStyle(BorderStyle::Dashed),
+                Decl::OutlineColor(red)
+            ]
+        );
+        assert_eq!(
+            parse_str("outline", "none").unwrap(),
+            [
+                Decl::OutlineWidth(Length::Px(3.0)),
+                Decl::OutlineStyle(BorderStyle::None),
+                Decl::OutlineColor(ColorValue::CurrentColor)
+            ]
+        );
+        assert_eq!(
+            parse_str("outline", "auto").unwrap()[1],
+            Decl::OutlineStyle(BorderStyle::Solid)
+        );
+        assert_eq!(
+            parse_str("outline-color", "auto").unwrap(),
+            [Decl::OutlineColor(ColorValue::CurrentColor)]
+        );
+        assert_eq!(
+            parse_str("outline-offset", "-2px").unwrap(),
+            [Decl::OutlineOffset(Length::Px(-2.0))]
+        );
+        for (name, value) in [
+            ("outline", "2px 3px"),
+            ("outline", "solid dashed"),
+            ("outline-style", "hidden"),
+            ("outline-width", "50%"),
+        ] {
+            assert!(
+                matches!(parse_str(name, value), Err(DeclError::Invalid { .. })),
+                "{name}: {value}"
+            );
+        }
+        for (name, value) in [("outline", "dotted"), ("outline-color", "invert")] {
+            assert!(
+                matches!(parse_str(name, value), Err(DeclError::UnsupportedValue { .. })),
+                "{name}: {value}"
             );
         }
     }

@@ -1600,6 +1600,108 @@ mod tests {
         assert!(fills(&doc, red).len() > 2, "each line it's on is underlined");
     }
 
+    /// An outline rings the border box `outline-offset` out, its corners following the box's, after the box's
+    /// children and outside its clip; an inline element's rings each line fragment, over its text. Changes to
+    /// it repaint as a fresh frame draws.
+    #[test]
+    fn outlines_draw_and_update() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 20px; color: #000 }
+            #a { width: 100px; height: 40px; margin: 20px; border-radius: 6px; outline: 2px solid #f00;
+                 outline-offset: 3px }
+            #a.dash { outline-style: dashed }
+            #a.blue { outline-color: #00f }
+            #a.far { outline-offset: 10px }
+            #a.off { outline: none }
+            #k { width: 300px; height: 50px; overflow: hidden; outline: 4px auto; color: #0a0 }
+            #kid { width: 500px; height: 80px; background: #888 }
+            p { width: 120px }
+            #s { outline: 1px dashed #00f }
+            #s.thick { outline-width: 3px }
+        </style></head><body>
+            <div id="a"></div><div id="k"><div id="kid"></div></div>
+            <p id="t">plain <span id="s">outlined words</span> end</p>
+        </body></html>"#;
+        let mut doc = Document::from_html("outline.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        use sprig_style::values::Color;
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (a, k, s) = (id(&doc, "a"), id(&doc, "k"), id(&doc, "s"));
+        let rect = |doc: &Document, n| doc.current().unwrap().layout.box_of(n).unwrap().rect;
+        // Each ring drawn in `color`: where it is in the list, and its shape, widths and dashes.
+        let rings = |doc: &Document, color: u32| -> Vec<(usize, RRect, [f32; 4], [bool; 4])> {
+            let color = Color::from_hex(color);
+            let cmds = &doc.current().unwrap().display_list.cmds;
+            cmds.iter()
+                .enumerate()
+                .filter_map(|(i, c)| match c {
+                    Cmd::Border {
+                        outer,
+                        widths,
+                        colors,
+                        dashed,
+                    } if *colors == [color; 4] => Some((i, *outer, *widths, *dashed)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let red = rings(&doc, 0xff0000);
+        assert_eq!(red.len(), 1, "{red:?}");
+        let r = rect(&doc, a);
+        let (_, outer, widths, dashed) = red[0];
+        assert_eq!(outer.rect, Rect::new(r.x - 5.0, r.y - 5.0, r.w + 10.0, r.h + 10.0));
+        assert_eq!((outer.radii, widths, dashed), ([11.0; 4], [2.0; 4], [false; 4]));
+        let frame = doc.frame(viewport());
+        let image = doc.render(&frame, 1.0);
+        let mid = (r.y + 0.5 * r.h) as u32;
+        assert_eq!(image.pixel((r.x - 4.5) as u32, mid), [255, 0, 0, 255]);
+        assert_ne!(
+            image.pixel((r.x - 1.5) as u32, mid),
+            [255, 0, 0, 255],
+            "the offset is a gap"
+        );
+
+        // `auto` is solid in the current color, drawn after the overflowing child and the clip it's in.
+        let green = rings(&doc, 0x00aa00);
+        assert_eq!(green.len(), 1, "{green:?}");
+        let (at, outer, ..) = green[0];
+        let kr = rect(&doc, k);
+        assert_eq!(outer.rect, Rect::new(kr.x - 4.0, kr.y - 4.0, kr.w + 8.0, kr.h + 8.0));
+        let cmds = doc.current().unwrap().display_list.cmds.clone();
+        assert!(matches!(cmds[at - 1], Cmd::PopClip), "{:?}", &cmds[at - 2..=at]);
+        assert!(
+            matches!(cmds[at - 2], Cmd::Fill { .. }),
+            "the child's background is under it"
+        );
+
+        // The inline outline is dashed around each line of the span, over all the text's glyphs.
+        let blue = rings(&doc, 0x0000ff);
+        assert!(blue.len() >= 2, "one ring a line: {blue:?}");
+        let last_glyphs = cmds.iter().rposition(|c| matches!(c, Cmd::Glyphs { .. })).unwrap();
+        for (at, outer, widths, dashed) in &blue {
+            assert!(*at > last_glyphs, "over the text");
+            assert_eq!((*widths, *dashed), ([1.0; 4], [true; 4]));
+            assert!(outer.rect.h > 20.0 && outer.rect.h < 30.0, "{outer:?}");
+        }
+
+        let class = |doc: &mut Document, n, c: &str, on| step(doc, |d| assert!(d.set_class(n, c, on)));
+        for c in ["dash", "blue", "far"] {
+            assert!(matches!(class(&mut doc, a, c, true), Damage::Paint(_)), "{c}");
+            class(&mut doc, a, c, false);
+        }
+        class(&mut doc, a, "off", true);
+        assert!(rings(&doc, 0xff0000).is_empty());
+        class(&mut doc, a, "off", false);
+        class(&mut doc, s, "thick", true);
+        assert!(rings(&doc, 0x0000ff).iter().all(|r| r.2 == [3.0; 4]));
+        let words = doc.tree().children(s).next().unwrap();
+        step(&mut doc, |d| _ = d.set_text(words, "outlined"));
+        assert_eq!(rings(&doc, 0x0000ff).len(), 1);
+        step(&mut doc, |d| d.set_hovered(None, Some(s)));
+        class(&mut doc, s, "thick", false);
+    }
+
     /// `text-transform` changes the text laid out, across inline elements, and a change to it or to the text
     /// lays out as a fresh frame does. Svg text takes it too.
     #[test]

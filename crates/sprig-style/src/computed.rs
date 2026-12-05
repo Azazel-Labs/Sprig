@@ -413,6 +413,11 @@ pub struct ComputedStyle {
     pub border_color: Sides<ColorValue>,
     pub border_radius: Corners<Length>,
     pub box_shadow: Arc<[Shadow]>,
+    /// The outline: a ring `outline_offset` outside the border box, taking no room. `auto` is solid.
+    pub outline_width: Length,
+    pub outline_style: BorderStyle,
+    pub outline_color: ColorValue,
+    pub outline_offset: Length,
     pub opacity: f32,
     /// Empty for `none`.
     pub transform: Arc<[TransformFn]>,
@@ -504,6 +509,10 @@ impl ComputedStyle {
             border_color: [ColorValue::CurrentColor; 4],
             border_radius: [zero; 4],
             box_shadow: Arc::from([]),
+            outline_width: Length::Px(3.0),
+            outline_style: BorderStyle::None,
+            outline_color: ColorValue::CurrentColor,
+            outline_offset: zero,
             opacity: 1.0,
             transform: Arc::from([]),
             transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),

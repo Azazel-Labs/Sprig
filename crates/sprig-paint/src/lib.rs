@@ -21,11 +21,11 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, Tree};
-use sprig_layout::{BoxLayout, Item, LayoutResult, Rect, TextLayout};
+use sprig_layout::{BoxLayout, InlineSpan, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{BorderStyle, ComputedStyle, Overflow, Visibility};
 use sprig_style::values::{Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn};
-use sprig_text::{FontId, Paragraph, TextAlign, TextEngine};
+use sprig_text::{FontId, Line, Paragraph, TextAlign, TextEngine};
 
 /// A rectangle with circular corner radii, `[top-left, top-right, bottom-right, bottom-left]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -766,6 +766,8 @@ struct BoxCmds {
     scroll: Option<usize>,
     /// An svg's or a lottie's drawing, inside its clip.
     content: Range<usize>,
+    /// Its outline, after its children and outside its clip.
+    outline: Range<usize>,
 }
 
 /// Builds the display list of a laid-out page.
@@ -1109,6 +1111,12 @@ fn patch_with(
             return None;
         }
         edits.push((bc.content.clone(), at));
+        let at = b.cmds.len();
+        b.box_outline(&layout.boxes[i], style);
+        if b.cmds.len() - at != bc.outline.len() {
+            return None;
+        }
+        edits.push((bc.outline.clone(), at));
     }
     // A box that only draws something else in its content box keeps the rest of what it drew.
     for &node in redrawn {
@@ -1327,12 +1335,57 @@ fn drawn_in(style: &ComputedStyle) -> bool {
     style.visibility == Visibility::Visible && !style.color.is_transparent()
 }
 
-/// Whether an inline element draws a background or border behind its text.
+/// The font metrics (as fractions of the font size) and edges an inline element's line fragments are measured
+/// with.
+struct SpanEdges {
+    ascent: f32,
+    descent: f32,
+    /// Padding plus border, top, right, bottom, left.
+    outer: [f32; 4],
+    border: [f32; 4],
+}
+
+/// Inline element `span`'s fragment on `line` of text `t`: around its glyphs there, as tall as its font, out to
+/// its border edge and rounded by its radii. None if it has no glyphs on that line.
+fn span_fragment(
+    t: &TextLayout,
+    line: &Line,
+    span: &InlineSpan,
+    style: &ComputedStyle,
+    ctx: &LengthCtx,
+    edges: &SpanEdges,
+) -> Option<RRect> {
+    let p = &t.paragraph;
+    let shift = t.shift(line);
+    let mut x0 = f32::INFINITY;
+    let mut x1 = f32::NEG_INFINITY;
+    for g in &p.glyphs[line.glyphs.clone()] {
+        if span.range.contains(&g.cluster) {
+            let x = g.x + shift;
+            x0 = x0.min(x);
+            x1 = x1.max(x + g.advance);
+        }
+    }
+    if x0 >= x1 {
+        return None;
+    }
+    let outer = edges.outer;
+    let rect = Rect::new(
+        t.rect.x + x0 - outer[3],
+        t.rect.y + line.baseline - edges.ascent * style.font_size - outer[0],
+        x1 - x0 + outer[1] + outer[3],
+        (edges.ascent + edges.descent) * style.font_size + outer[0] + outer[2],
+    );
+    Some(RRect::new(rect, radii(style, rect, ctx)))
+}
+
+/// Whether an inline element draws a background, border or outline around its text.
 fn span_decorated(style: &ComputedStyle) -> bool {
     let decorated = !style.background_color.resolve(style.color).is_transparent()
         || style.background_image.is_some()
         || !style.box_shadow.is_empty()
-        || style.border_style.iter().any(|&s| s != BorderStyle::None);
+        || style.border_style.iter().any(|&s| s != BorderStyle::None)
+        || style.outline_style != BorderStyle::None;
     decorated && style.visibility == Visibility::Visible
 }
 
@@ -1473,6 +1526,7 @@ impl<'a> Builder<'a> {
                 clip: None,
                 scroll: None,
                 content: 0..0,
+                outline: 0..0,
             };
         }
         let clip = style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible;
@@ -1506,6 +1560,11 @@ impl<'a> Builder<'a> {
         }
         if clip {
             self.cmds.push(Cmd::PopClip);
+        }
+        let outline = self.cmds.len();
+        self.box_outline(b, style);
+        if let Some(index) = &mut self.index {
+            index.boxes[i].outline = outline..self.cmds.len();
         }
         if masked {
             self.cmds.push(Cmd::PopMask);
@@ -1591,6 +1650,33 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+    }
+
+    /// A box's outline, if it's visible and has one.
+    fn box_outline(&mut self, b: &BoxLayout, style: &ComputedStyle) {
+        if style.visibility == Visibility::Visible {
+            let ctx = self.ctx(style);
+            self.outline(style, &ctx, RRect::new(b.rect, radii(style, b.rect, &ctx)));
+        }
+    }
+
+    /// The outline around `shape` (a border box, or an inline element's line fragment): a ring outside it, its
+    /// corners following the shape's.
+    fn outline(&mut self, style: &ComputedStyle, ctx: &LengthCtx, shape: RRect) {
+        if style.outline_style == BorderStyle::None {
+            return;
+        }
+        let width = px(style.outline_width, ctx).max(0.0);
+        let color = style.outline_color.resolve(style.color);
+        if width <= 0.0 || color.is_transparent() {
+            return;
+        }
+        self.cmds.push(Cmd::Border {
+            outer: shape.outset(px(style.outline_offset, ctx) + width),
+            widths: [width; 4],
+            colors: [color; 4],
+            dashed: [style.outline_style == BorderStyle::Dashed; 4],
+        });
     }
 
     /// Shadows, background and border of one box (or one line fragment of an inline element).
@@ -1701,46 +1787,11 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let ctx = self.ctx(style);
-            let font = p
-                .glyphs
-                .iter()
-                .find(|g| span.range.contains(&g.cluster))
-                .map(|g| g.font);
-            let (ascent, descent) = font.map_or((0.8, 0.2), |f| {
-                let (a, d, _) = self.engine.metrics(f);
-                (a, d)
-            });
-            let padding = [0, 1, 2, 3].map(|i| style.padding[i].resolve(0.0, &ctx));
-            let border = [0, 1, 2, 3].map(|i| style.border_px(i, &ctx));
+            let edges = self.span_edges(p, span, style, &ctx);
             for line in &p.lines {
-                let shift = t.shift(line);
-                let mut x0 = f32::INFINITY;
-                let mut x1 = f32::NEG_INFINITY;
-                for g in &p.glyphs[line.glyphs.clone()] {
-                    if span.range.contains(&g.cluster) {
-                        let x = g.x + shift;
-                        x0 = x0.min(x);
-                        x1 = x1.max(x + g.advance);
-                    }
+                if let Some(shape) = span_fragment(t, line, span, style, &ctx, &edges) {
+                    self.decorate(span.node, style, &ctx, shape, shape.inset(edges.border), edges.border);
                 }
-                if x0 >= x1 {
-                    continue;
-                }
-                let content = Rect::new(
-                    ox + x0,
-                    oy + line.baseline - ascent * style.font_size,
-                    x1 - x0,
-                    (ascent + descent) * style.font_size,
-                );
-                let outer = [0, 1, 2, 3].map(|i| padding[i] + border[i]);
-                let rect = Rect::new(
-                    content.x - outer[3],
-                    content.y - outer[0],
-                    content.w + outer[1] + outer[3],
-                    content.h + outer[0] + outer[2],
-                );
-                let shape = RRect::new(rect, radii(style, rect, &ctx));
-                self.decorate(span.node, style, &ctx, shape, shape.inset(border), border);
             }
         }
 
@@ -1793,6 +1844,48 @@ impl<'a> Builder<'a> {
             if let Some((d, by)) = decorations.zip(placed_by) {
                 self.decoration(t, i..j, by, [None, None, d.line_through]);
             }
+        }
+
+        // Inline elements' outlines, over their text, one per line fragment.
+        for span in &t.content.spans {
+            let Some(style) = self.styles.get(span.node) else {
+                continue;
+            };
+            if span.range.is_empty()
+                || style.outline_style == BorderStyle::None
+                || style.visibility != Visibility::Visible
+            {
+                continue;
+            }
+            let ctx = self.ctx(style);
+            let edges = self.span_edges(p, span, style, &ctx);
+            for line in &p.lines {
+                if let Some(shape) = span_fragment(t, line, span, style, &ctx, &edges) {
+                    self.outline(style, &ctx, shape);
+                }
+            }
+        }
+    }
+
+    /// What inline element `span`'s line fragments are measured with: the ascent and descent of the font its
+    /// first glyph is in, and its padding and border widths.
+    fn span_edges(&self, p: &Paragraph, span: &InlineSpan, style: &ComputedStyle, ctx: &LengthCtx) -> SpanEdges {
+        let font = p
+            .glyphs
+            .iter()
+            .find(|g| span.range.contains(&g.cluster))
+            .map(|g| g.font);
+        let (ascent, descent) = font.map_or((0.8, 0.2), |f| {
+            let (a, d, _) = self.engine.metrics(f);
+            (a, d)
+        });
+        let padding = [0, 1, 2, 3].map(|i| style.padding[i].resolve(0.0, ctx));
+        let border = [0, 1, 2, 3].map(|i| style.border_px(i, ctx));
+        SpanEdges {
+            ascent,
+            descent,
+            outer: [0, 1, 2, 3].map(|i| padding[i] + border[i]),
+            border,
         }
     }
 
