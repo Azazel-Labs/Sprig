@@ -412,8 +412,9 @@ from a browser today:
   atlas, so the two agree; Glyphux MSDF glyphs, for large and transformed text, aren't in yet.
 - **A paragraph's text starts on a whole device pixel.** Its glyphs keep their spacing to a quarter pixel from
   there, but the paragraph's origin snaps to the nearest pixel, so text that moves (a resize, an animated
-  offset) moves by whole pixels and doesn't shimmer. A full build moves the instances of a glyph run that only
-  moved, without looking up its glyphs again. SVG and Lottie text is placed to a quarter pixel from the page's
+  offset) moves by whole pixels and doesn't shimmer. When the page is painted again in full, a text whose
+  paragraph and alignment didn't change moves its glyph runs from the last display list instead of reading its
+  glyphs again, and the GPU moves their instances without looking up its glyphs again. SVG and Lottie text is placed to a quarter pixel from the page's
   origin instead, so it animates smoothly.
 - **A canvas is a block, 300 by 150 pixels unless styled,** not an inline replaced element, and has no `width`
   and `height` attributes: size it with CSS.

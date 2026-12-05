@@ -25,7 +25,7 @@ use sprig_layout::{BoxLayout, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{BorderStyle, ComputedStyle, Overflow, Visibility};
 use sprig_style::values::{Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn};
-use sprig_text::{FontId, Paragraph, TextEngine};
+use sprig_text::{FontId, Paragraph, TextAlign, TextEngine};
 
 /// A rectangle with circular corner radii, `[top-left, top-right, bottom-right, bottom-left]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -589,6 +589,9 @@ struct Builder<'a> {
     pool: Vec<Vec<GlyphPos>>,
     /// When patching, where glyph runs go instead of runs of their own, to be copied into the list's runs.
     runs: Option<PatchRuns>,
+    /// When building a whole list, the list it replaces, whose text commands are moved rather than made again
+    /// when their text only moved.
+    prev: Option<Prev>,
     /// What the last text drew from, as `PaintIndex::text_runs` keeps it.
     text_runs: Vec<TextRun>,
     /// The boxes whose drawing reads an element outside their own svg (a used symbol, a clip path, a gradient).
@@ -640,6 +643,11 @@ pub struct PaintIndex {
     /// What each text drew from, text after text: its inline spans and glyph runs, so a text that's only
     /// recolored is recolored from these and the styles, without reading its layout.
     text_runs: Vec<TextRun>,
+    /// Parallel to `texts`: the paragraph and alignment each text's glyph runs were made from, or `NO_KEY` when
+    /// a patch redrew them.
+    keys: Vec<TextKey>,
+    /// The last build's list and index while building the next, and their emptied buffers between builds.
+    prev: Prev,
     propagated: Option<NodeId>,
     /// Glyph runs that were replaced, emptied, to fill again.
     glyphs: Vec<Vec<GlyphPos>>,
@@ -689,8 +697,50 @@ struct PatchWork {
 enum TextRun {
     /// An inline element over some of its text, which draws a background or border behind it when decorated.
     Span(NodeId),
-    /// A glyph run, in the style of `node`, and whether it was drawn (then it's the text's next `Glyphs`).
-    Glyphs { node: NodeId, drawn: bool },
+    /// A glyph run, in the style of `node` (the text's run style `style`), and whether it was drawn (then it's
+    /// the text's next `Glyphs`).
+    Glyphs { node: NodeId, drawn: bool, style: u32 },
+}
+
+/// What a text's glyph runs are made from, besides its styles and where it is: its paragraph (by
+/// [`Paragraph::id`]) and how its lines are aligned. Text with the same key draws the same glyphs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TextKey {
+    paragraph: u64,
+    align: TextAlign,
+    /// The width the lines are aligned in, as bits; 0 for start-aligned text, which doesn't move.
+    width: u32,
+}
+
+/// The key of no text.
+const NO_KEY: TextKey = TextKey {
+    paragraph: 0,
+    align: TextAlign::Start,
+    width: 0,
+};
+
+impl TextKey {
+    fn of(t: &TextLayout) -> TextKey {
+        TextKey {
+            paragraph: t.paragraph.id,
+            align: t.align,
+            width: if t.align == TextAlign::Start {
+                0
+            } else {
+                t.align_width.to_bits()
+            },
+        }
+    }
+}
+
+/// The list a rebuild replaces and where its texts' commands are (see [`PaintIndex`]), to move them from.
+#[derive(Clone, Debug, Default)]
+struct Prev {
+    cmds: Vec<Cmd>,
+    texts: Vec<Range<usize>>,
+    run_ranges: Vec<Range<u32>>,
+    text_runs: Vec<TextRun>,
+    keys: Vec<TextKey>,
 }
 
 /// A text's place in `PaintIndex::run_ranges` once a patch changed how many runs it has: recolored from its layout.
@@ -767,11 +817,19 @@ pub fn rebuild(
     media: &Media,
 ) {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
-    let mut pool = std::mem::take(&mut index.glyphs);
-    let mut lottie = std::mem::take(&mut index.lottie);
-    let mut cmds = std::mem::take(&mut list.cmds);
-    recycle_glyphs(&mut pool, &mut lottie, cmds.drain(..));
+    let pool = std::mem::take(&mut index.glyphs);
+    let lottie = std::mem::take(&mut index.lottie);
     let mut index_now = std::mem::take(index);
+    // The old list and where its texts are become the previous build's, and their emptied buffers this one's.
+    let mut prev = std::mem::take(&mut index_now.prev);
+    let mut cmds = std::mem::replace(&mut prev.cmds, std::mem::take(&mut list.cmds));
+    cmds.clear();
+    std::mem::swap(&mut prev.texts, &mut index_now.texts);
+    std::mem::swap(&mut prev.run_ranges, &mut index_now.run_ranges);
+    std::mem::swap(&mut prev.text_runs, &mut index_now.text_runs);
+    std::mem::swap(&mut prev.keys, &mut index_now.keys);
+    index_now.keys.clear();
+    index_now.keys.resize(layout.texts.len(), NO_KEY);
     index_now.boxes.clear();
     index_now.boxes.resize(layout.boxes.len(), BoxCmds::default());
     index_now.texts.clear();
@@ -794,6 +852,7 @@ pub fn rebuild(
         svg_tag: atoms.get("svg"),
         media,
         runs: None,
+        prev: Some(prev),
         text_runs,
         svg: svg_cache,
         svg_gen,
@@ -814,6 +873,14 @@ pub fn rebuild(
         b.item(item);
     }
     *index = b.index.take().unwrap_or_default();
+    // What wasn't moved from the old list is emptied to fill again, and its buffers kept for the next build.
+    let mut prev = b.prev.take().unwrap_or_default();
+    recycle_glyphs(&mut b.pool, &mut b.lottie, prev.cmds.drain(..));
+    prev.texts.clear();
+    prev.run_ranges.clear();
+    prev.text_runs.clear();
+    prev.keys.clear();
+    index.prev = prev;
     index.work.text_runs = std::mem::take(&mut b.text_runs);
     index.node_texts.sort_unstable();
     index.node_texts.dedup();
@@ -866,6 +933,7 @@ pub fn patch(
         svg_tag: atoms.get("svg"),
         media,
         runs: Some(std::mem::take(&mut index.runs)),
+        prev: None,
         text_runs: std::mem::take(&mut index.work.text_runs),
         svg: std::mem::take(&mut index.svg),
         svg_gen: index.svg_gen,
@@ -1078,6 +1146,10 @@ fn patch_with(
         if b.cmds.len() - at != range.len() {
             return None;
         }
+        // Drawn now from a layout its key may not say (aligned in another width, say): a rebuild makes it again.
+        if let Some(k) = index.keys.get_mut(t as usize) {
+            *k = NO_KEY;
+        }
         // What it draws from now, in place, unless it has more or fewer runs than it had.
         let runs = index.run_ranges.get(t as usize).cloned().unwrap_or(STALE_RUNS);
         if runs != STALE_RUNS && runs.len() == b.text_runs.len() {
@@ -1177,7 +1249,7 @@ fn recolor_runs(styles: &Styles, runs: &[TextRun], cmds: Range<usize>, out: &mut
                     return false;
                 }
             }
-            TextRun::Glyphs { node, drawn } => {
+            TextRun::Glyphs { node, drawn, .. } => {
                 let style = styles.get(node).filter(|s| drawn_in(s));
                 if style.is_some() != drawn {
                     out.truncate(mark);
@@ -1585,10 +1657,13 @@ impl<'a> Builder<'a> {
         let t = &layout.texts[i];
         let start = self.cmds.len();
         self.text_runs.clear();
-        self.text_cmds(t);
+        if !self.moved_text(i, t) {
+            self.text_cmds(t);
+        }
         let end = self.cmds.len();
         if let Some(index) = &mut self.index {
             index.texts[i] = start..end;
+            index.keys[i] = TextKey::of(t);
             let from = index.text_runs.len() as u32;
             index.text_runs.append(&mut self.text_runs);
             index.run_ranges[i] = from..index.text_runs.len() as u32;
@@ -1673,6 +1748,7 @@ impl<'a> Builder<'a> {
                 self.text_runs.push(TextRun::Glyphs {
                     node: run.node,
                     drawn: style.is_some(),
+                    style: first.style,
                 });
             }
             if let Some(style) = style {
@@ -1695,6 +1771,89 @@ impl<'a> Builder<'a> {
                 self.push_glyphs(first.font, first.size, style.color, skew, [ox, oy], positions);
             }
         }
+    }
+
+    /// Draws text `i`, laid out as `t`, by moving the glyph runs the previous build drew for it, when it has the
+    /// same [`TextKey`], draws the same runs and no inline element's background or border: its glyphs are where
+    /// they were in its paragraph, so only its origin, colors and skew are set again. Returns false, drawing
+    /// nothing, otherwise; then its old runs are emptied to fill again.
+    fn moved_text(&mut self, i: usize, t: &TextLayout) -> bool {
+        let styles = self.styles;
+        let Some(prev) = &mut self.prev else {
+            return false;
+        };
+        let range = prev.texts.get(i).cloned().unwrap_or(0..0);
+        let runs = prev.run_ranges.get(i).cloned().unwrap_or(STALE_RUNS);
+        let key = TextKey::of(t);
+        let same = key.paragraph != 0
+            && prev.keys.get(i) == Some(&key)
+            && runs != STALE_RUNS
+            && (runs.end as usize) <= prev.text_runs.len()
+            && range.end <= prev.cmds.len()
+            && prev.cmds[range.clone()].iter().all(|c| matches!(c, Cmd::Glyphs { .. }));
+        let spans = t.content.spans.iter().filter(|s| !s.range.is_empty());
+        let old = &prev.text_runs[if same {
+            runs.start as usize..runs.end as usize
+        } else {
+            0..0
+        }];
+        let mut drawn = 0;
+        let same = same
+            && !spans.clone().any(|s| styles.get(s.node).is_some_and(span_decorated))
+            && old.iter().all(|r| match *r {
+                TextRun::Span(_) => true,
+                TextRun::Glyphs { drawn: was, style, .. } => {
+                    let now = t
+                        .content
+                        .run_styles
+                        .get(style as usize)
+                        .map(|r| styles.get(r.node).is_some_and(drawn_in));
+                    drawn += usize::from(was);
+                    now == Some(was)
+                }
+            })
+            && drawn == range.len();
+        if !same {
+            // Its old runs aren't wanted: emptied now, they're there for what's made instead.
+            for c in prev.cmds.get_mut(range).into_iter().flatten() {
+                if let Cmd::Glyphs { glyphs, .. } = c
+                    && self.pool.len() < SPARE_RUNS
+                {
+                    let mut glyphs = std::mem::take(glyphs);
+                    glyphs.clear();
+                    self.pool.push(glyphs);
+                }
+            }
+            return false;
+        }
+        self.text_runs.extend(spans.map(|s| TextRun::Span(s.node)));
+        let mut at = range.start;
+        for r in &prev.text_runs[runs.start as usize..runs.end as usize] {
+            let &TextRun::Glyphs { drawn, style, .. } = r else {
+                continue;
+            };
+            let run = &t.content.run_styles[style as usize];
+            self.text_runs.push(TextRun::Glyphs {
+                node: run.node,
+                drawn,
+                style,
+            });
+            let Some(s) = styles.get(run.node).filter(|_| drawn) else {
+                continue;
+            };
+            let mut cmd = std::mem::replace(&mut prev.cmds[at], Cmd::PopClip);
+            at += 1;
+            if let Cmd::Glyphs {
+                color, skew, origin, ..
+            } = &mut cmd
+            {
+                *color = s.color;
+                *skew = if run.synthetic_italic { ITALIC_SKEW } else { 0.0 };
+                *origin = [t.rect.x, t.rect.y];
+            }
+            self.cmds.push(cmd);
+        }
+        true
     }
 
     /// The style a text's glyph run of style `style` is drawn in, if it's drawn: visible, and not transparent.
@@ -1988,6 +2147,111 @@ mod tests {
     }
 
     const BASE: &str = "body { margin: 0 } ";
+
+    /// A rebuild moves the glyph runs of text that only moved, and its list is the one a fresh build makes, as
+    /// the page is resized and restyled.
+    #[test]
+    fn rebuilt_lists_match_a_fresh_build() {
+        let mut atoms = Atoms::default();
+        let cards: String = (0..9)
+            .map(|i| format!("<div class=card><p>Card {i} <span class=s>bold</span></p><p class=c>Middle</p></div>"))
+            .collect();
+        let html = format!("<html><body><div class=grid>{cards}</div><p class=i>Slanted</p></body></html>");
+        let m = parse(SourceId(0), &html, &mut atoms);
+        let mut diags = Vec::new();
+        let ua = parse_sheet(
+            USER_AGENT_CSS,
+            SourceId(1),
+            0,
+            Origin::UserAgent,
+            &mut atoms,
+            &mut diags,
+        );
+        let mut engine = TextEngine::new();
+        let mut list_index: Option<(DisplayList, PaintIndex)> = None;
+        let base = ".grid { display: grid; grid-template-columns: repeat(3, 1fr) } .c { text-align: center } \
+                    .i { font-style: italic }";
+        let steps = [
+            (300.0, ""),
+            (320.0, ""),
+            (321.5, ".s { color: red }"),
+            (321.5, ".s { visibility: hidden }"),
+            (300.0, ".s { background: yellow }"),
+            (300.0, ""),
+            (280.0, ".c { text-align: right }"),
+        ];
+        for (w, css) in steps {
+            let author = parse_sheet(
+                &format!("{BASE}{base} {css}"),
+                SourceId(2),
+                0,
+                Origin::Author,
+                &mut atoms,
+                &mut diags,
+            );
+            let sheets = vec![ua.clone(), author];
+            let index = RuleIndex::new(&sheets);
+            let styles = compute(
+                CascadeInput {
+                    tree: &m.tree,
+                    atoms: &mut atoms,
+                    sheets: &sheets,
+                    index: &index,
+                    source: SourceId(0),
+                    viewport: (w, 400.0),
+                },
+                &mut diags,
+            );
+            assert!(diags.is_empty(), "{diags:?}");
+            let viewport = Viewport {
+                width: w,
+                height: 400.0,
+                auto_height: false,
+            };
+            let layout = sprig_layout::layout(&m.tree, &atoms, &styles, &mut engine, viewport);
+            let fresh = build(&m.tree, &atoms, &styles, &layout, &mut engine, (w, 400.0));
+            match &mut list_index {
+                None => {
+                    list_index = Some(build_indexed(
+                        &m.tree,
+                        &atoms,
+                        &styles,
+                        &layout,
+                        &mut engine,
+                        (w, 400.0),
+                        &NO_MEDIA,
+                    ))
+                }
+                Some((list, index)) => {
+                    let runs = |list: &DisplayList| -> Vec<*const GlyphPos> {
+                        list.cmds
+                            .iter()
+                            .filter_map(|c| match c {
+                                Cmd::Glyphs { glyphs, .. } => Some(glyphs.as_ptr()),
+                                _ => None,
+                            })
+                            .collect()
+                    };
+                    let before = runs(list);
+                    rebuild(
+                        list,
+                        index,
+                        &m.tree,
+                        &atoms,
+                        &styles,
+                        &layout,
+                        &mut engine,
+                        (w, 400.0),
+                        &NO_MEDIA,
+                    );
+                    assert_eq!(list.cmds, fresh.cmds, "rebuilt at {w} with {css:?}");
+                    // The same text drawn again moved its runs rather than make new ones.
+                    let moved = runs(list).iter().filter(|r| before.contains(r)).count();
+                    assert!(moved >= 9, "{moved} runs moved at {w} with {css:?}");
+                }
+            }
+        }
+    }
 
     /// Many changes, marked, merge as few do, sorted.
     #[test]

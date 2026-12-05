@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.24 — Text moved, not drawn again
+
+- Repainting a page in full (a resize, say) moves the glyph runs of text that only moved from the last display
+  list, rather than reading every glyph of every paragraph again. Paragraphs now carry an `id` that changes
+  each time they're laid out, which is how paint tells.
+
 ## 0.15.23 — Text moved by whole pixels
 
 - A paragraph's text starts on a whole device pixel: its glyphs keep their quarter-pixel spacing from there,

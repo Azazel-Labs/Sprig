@@ -157,7 +157,7 @@ impl Line {
 }
 
 /// Laid out text, its lines aligned in the width it was laid out in (or the widest line's).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Paragraph {
     pub glyphs: Vec<Glyph>,
     pub lines: Vec<Line>,
@@ -165,6 +165,25 @@ pub struct Paragraph {
     pub height: f32,
     /// The widest line's ink advance, trailing spaces excluded: what the text needs.
     pub content_width: f32,
+    /// Which laying out made it: a new one each time it's laid out (0 for none), and a copy's is its original's.
+    /// Two paragraphs with the same id are the same, so what's drawn from one can be drawn again for the other.
+    pub id: u64,
+}
+
+/// Paragraphs are equal when they lay out the same, whichever laying out made them.
+impl PartialEq for Paragraph {
+    fn eq(&self, other: &Paragraph) -> bool {
+        self.glyphs == other.glyphs
+            && self.lines == other.lines
+            && self.height == other.height
+            && self.content_width == other.content_width
+    }
+}
+
+/// A [`Paragraph::id`] not given before.
+fn paragraph_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A glyph outline segment in em units, y up.
@@ -782,6 +801,7 @@ impl TextEngine {
             paragraph::layout_into(&mut self.shaper, text, &spans, &lists, &style, has, &mut self.laid);
         }
         let laid = &self.laid;
+        out.id = paragraph_id();
         out.glyphs.clear();
         out.glyphs.extend(laid.glyphs.iter().map(|g| Glyph {
             font: if g.font == 0 { ids[g.fonts] } else { fallback },
@@ -890,6 +910,7 @@ fn realign(p: &Paragraph, width: Option<f32>, align: TextAlign) -> Paragraph {
     let width = width.unwrap_or(p.content_width);
     let mut out = p.clone();
     if align != TextAlign::Start {
+        out.id = paragraph_id();
         for line in &mut out.lines {
             let shift = line.shift(width, align);
             for g in &mut out.glyphs[line.glyphs.clone()] {
