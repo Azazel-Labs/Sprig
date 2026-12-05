@@ -1182,28 +1182,35 @@ dependencies = [
 
 [[package]]
 name = "sprig-dom"
-version = "0.15.49"
+version = "0.15.50"
 dependencies = [
  "sprig-hash",
 ]
 
 [[package]]
+name = "sprig-flow"
+version = "0.15.50"
+dependencies = [
+ "smallvec",
+]
+
+[[package]]
 name = "sprig-hash"
-version = "0.15.49"
+version = "0.15.50"
 
 [[package]]
 name = "sprig-layout"
-version = "0.15.49"
+version = "0.15.50"
 dependencies = [
  "sprig-dom",
+ "sprig-flow",
  "sprig-style",
  "sprig-text",
- "taffy",
 ]
 
 [[package]]
 name = "sprig-paint"
-version = "0.15.49"
+version = "0.15.50"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1214,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-style"
-version = "0.15.49"
+version = "0.15.50"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1222,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-text"
-version = "0.15.49"
+version = "0.15.50"
 dependencies = [
  "glyphux-gpu",
  "sprig-hash",
@@ -1230,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-ui"
-version = "0.15.49"
+version = "0.15.50"
 dependencies = [
  "sprig-dom",
  "sprig-layout",
@@ -1241,7 +1248,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-wgpu"
-version = "0.15.49"
+version = "0.15.50"
 dependencies = [
  "bytemuck",
  "sprig-hash",
@@ -1294,17 +1301,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "taffy"
-version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0540afe6467b1fe9ac55f748212d517f3ae349e77c00aaafb3e57095576c2c8b"
-dependencies = [
- "serde",
- "slotmap",
- "smallvec",
 ]
 
 [[package]]

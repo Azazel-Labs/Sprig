@@ -1,12 +1,12 @@
-//! Sprig's layout: computed styles and text into CSS block, flex and grid boxes with taffy.
+//! Sprig's layout: computed styles and text into CSS block, flex and grid boxes with sprig-flow.
 //!
-//! [`layout`] builds a taffy tree from the document: one node per rendered element, plus one anonymous leaf
+//! [`layout`] builds a sprig-flow tree from the document: one node per rendered element, plus one anonymous leaf
 //! for each run of inline content (text and inline elements). A leaf is measured by shaping its text with
 //! the [`TextEngine`], so block, flex and grid containers size around real glyphs. The result holds every
 //! box in absolute page coordinates, each text leaf's final [`Paragraph`], and the order to paint them in.
 //!
-//! A [`Layouter`] keeps the taffy tree and text leaves between passes. Told which elements' styles and which
-//! texts changed, it updates those nodes in place, so taffy re-measures only what they reach; a change it can't
+//! A [`Layouter`] keeps the sprig-flow tree and text leaves between passes. Told which elements' styles and which
+//! texts changed, it updates those nodes in place, so sprig-flow re-measures only what they reach; a change it can't
 //! take in place (a different `display`, a leaf appearing or going away) builds the tree again.
 //!
 //! Inline elements do not get boxes of their own: their text joins the surrounding leaf as styled runs, and
@@ -17,6 +17,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, NodeId, NodeKind, Tree};
+use sprig_flow::{AvailableSpace, CheapCloneStr};
 use sprig_style::Styles;
 use sprig_style::computed::{
     BoxSizing, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, FontStyle, GridAutoFlow, ItemAlign,
@@ -26,7 +27,6 @@ use sprig_style::values::{
     Breadth, Calc, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
 };
 use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextEngine, TextRun};
-use taffy::{AvailableSpace, CheapCloneStr};
 
 mod boxes;
 use boxes::Boxes;
@@ -199,14 +199,14 @@ pub struct Viewport {
     pub auto_height: bool,
 }
 
-/// What a taffy node stands for.
+/// What a sprig-flow node stands for.
 #[derive(Clone, Copy)]
 enum Kind {
     Document,
     Element(NodeId),
     /// An anonymous text leaf.
     Text(usize),
-    /// A block element whose content is one text leaf, laid out as that leaf (taffy measures it directly,
+    /// A block element whose content is one text leaf, laid out as that leaf (sprig-flow measures it directly,
     /// inside the element's padding and border) instead of as a block holding it. Also a flex row whose only
     /// item would be that text (a button's label, say): see [`Place`].
     TextBox(NodeId, usize),
@@ -249,8 +249,8 @@ fn flex_place(style: &ComputedStyle) -> Option<Place> {
 /// A text leaf, kept between passes.
 struct Leaf {
     owner: NodeId,
-    /// Its taffy node: its own, or its owner's when the owner is a [`Kind::TextBox`].
-    node: taffy::NodeId,
+    /// Its sprig-flow node: its own, or its owner's when the owner is a [`Kind::TextBox`].
+    node: sprig_flow::NodeId,
     /// The first and last of the inline-level children of `owner` it was made from (see [`Builder::run_nodes`]).
     run: (NodeId, NodeId),
     content: Arc<InlineText>,
@@ -291,7 +291,7 @@ enum Walked {
     },
 }
 
-/// A text leaf's settings, before it has a taffy node.
+/// A text leaf's settings, before it has a sprig-flow node.
 /// How many replaced leaf contents a layout keeps to fill again.
 const SPARE_TEXTS: usize = 4096;
 
@@ -379,17 +379,17 @@ impl Leaf {
         self.cache_next = 0;
     }
 
-    /// Its size given `known` and `avail`. Only the width when `width_only` (a width taffy asks for alone): at a
+    /// Its size given `known` and `avail`. Only the width when `width_only` (a width sprig-flow asks for alone): at a
     /// min-content width, its widest word, without wrapping it there for a height nobody reads.
     fn measure(
         &mut self,
         engine: &mut TextEngine,
-        known: taffy::Size<Option<f32>>,
-        avail: taffy::Size<AvailableSpace>,
+        known: sprig_flow::Size<Option<f32>>,
+        avail: sprig_flow::Size<AvailableSpace>,
         width_only: bool,
-    ) -> taffy::Size<f32> {
+    ) -> sprig_flow::Size<f32> {
         if let (Some(width), Some(height)) = (known.width, known.height) {
-            return taffy::Size { width, height };
+            return sprig_flow::Size { width, height };
         }
         // A flex row's lone item is as wide as flex layout makes it, which is the row's width when it shrinks to fit
         // (as CSS fit-content is), not its widest line's.
@@ -399,7 +399,7 @@ impl Leaf {
         {
             let width = self.flex_width(engine, w);
             let height = self.measured(engine, Some(width)).1;
-            return taffy::Size {
+            return sprig_flow::Size {
                 width: known.width.unwrap_or(width),
                 height: known.height.unwrap_or(height),
             };
@@ -412,7 +412,7 @@ impl Leaf {
                 (None, AvailableSpace::MinContent) => {
                     let w = self.min_content(engine);
                     if width_only {
-                        return taffy::Size {
+                        return sprig_flow::Size {
                             width: w,
                             height: known.height.unwrap_or(0.0),
                         };
@@ -423,7 +423,7 @@ impl Leaf {
             }
         };
         let (w, h) = self.measured(engine, limit);
-        taffy::Size {
+        sprig_flow::Size {
             width: known.width.unwrap_or(w),
             height: known.height.unwrap_or(h),
         }
@@ -486,8 +486,8 @@ impl Leaf {
 /// What the last pass made of a DOM node.
 #[derive(Clone, Debug, Default)]
 struct NodeInfo {
-    /// The element's taffy node, if it got a box.
-    taffy: Option<taffy::NodeId>,
+    /// The element's sprig-flow node, if it got a box.
+    flow: Option<sprig_flow::NodeId>,
     /// The display it was laid out with: elements with boxes, and inline content.
     display: Option<Display>,
     /// The text leaf holding it, for inline content.
@@ -496,18 +496,18 @@ struct NodeInfo {
     leaves: Range<u32>,
     /// Whether its style made it a flex row that a lone text item is laid out as (see [`Place`]).
     flex_text: bool,
-    /// Whether its taffy style has had a length in viewport units, and it's in [`Built::viewport_boxes`].
+    /// Whether its sprig-flow style has had a length in viewport units, and it's in [`Built::viewport_boxes`].
     viewport: bool,
 }
 
-/// Layout that lasts between passes: the taffy tree and text leaves of the last pass, updated in place when only
-/// some styles or some text changed, so taffy reuses what it measured of the rest.
+/// Layout that lasts between passes: the sprig-flow tree and text leaves of the last pass, updated in place when only
+/// some styles or some text changed, so sprig-flow reuses what it measured of the rest.
 #[derive(Default)]
 pub struct Layouter {
     built: Option<Built>,
     /// Lays flex rows of text out as flex containers, as a reference for the tests.
     plain_flex: bool,
-    /// Lays every grid out with taffy, as a reference for the tests.
+    /// Lays every grid out with sprig-flow, as a reference for the tests.
     plain_grid: bool,
     /// A result done with, whose buffers the next pass fills (see [`Layouter::recycle`]).
     spare: Option<LayoutResult>,
@@ -520,7 +520,7 @@ pub struct Layouter {
     retexts: Vec<(u32, u32, Arc<Paragraph>, sprig_text::TextAlign)>,
     /// The boxes an update reads out again in place, and the outermost of them, with where the boxes holding
     /// them are (see [`Layouter::reread`]).
-    rereads: Vec<taffy::NodeId>,
+    rereads: Vec<sprig_flow::NodeId>,
     reread_tops: Vec<Top>,
     /// The elements holding one of them.
     held: Vec<NodeId>,
@@ -528,7 +528,7 @@ pub struct Layouter {
 
 struct Built {
     boxes: Boxes,
-    doc: taffy::NodeId,
+    doc: sprig_flow::NodeId,
     leaves: Vec<Leaf>,
     /// Leaf contents that were replaced, oldest first, to fill again once the layouts that shared them are gone
     /// (by the next pass).
@@ -546,7 +546,7 @@ struct Built {
     moved: bool,
     /// Whether the last update changed an element's style or the viewport, not only texts.
     restyled: bool,
-    /// Elements whose taffy styles have had lengths in viewport units, which are pixels there, for a resize to
+    /// Elements whose sprig-flow styles have had lengths in viewport units, which are pixels there, for a resize to
     /// work out again.
     viewport_boxes: Vec<NodeId>,
     /// The buffers an update gathers leaves' new text in, kept for the next.
@@ -565,8 +565,8 @@ struct Built {
 /// what [`shared_column`] made of them.
 #[derive(Default)]
 struct Replay {
-    answers: Vec<taffy::LayoutOutput>,
-    grids: Vec<(taffy::NodeId, Option<f32>)>,
+    answers: Vec<sprig_flow::LayoutOutput>,
+    grids: Vec<(sprig_flow::NodeId, Option<f32>)>,
 }
 
 /// Lays out a styled document from scratch.
@@ -822,15 +822,15 @@ impl Layouter {
     }
 }
 
-fn doc_style(viewport: Viewport) -> taffy::Style {
-    taffy::Style {
-        display: taffy::Display::Block,
-        size: taffy::Size {
-            width: taffy::Dimension::length(viewport.width),
+fn doc_style(viewport: Viewport) -> sprig_flow::Style {
+    sprig_flow::Style {
+        display: sprig_flow::Display::Block,
+        size: sprig_flow::Size {
+            width: sprig_flow::Dimension::length(viewport.width),
             height: if viewport.auto_height {
-                taffy::Dimension::auto()
+                sprig_flow::Dimension::auto()
             } else {
-                taffy::Dimension::length(viewport.height)
+                sprig_flow::Dimension::length(viewport.height)
             },
         },
         ..Default::default()
@@ -913,7 +913,7 @@ impl Built {
         built
     }
 
-    /// Notes that element `n`'s taffy style has a length in viewport units.
+    /// Notes that element `n`'s sprig-flow style has a length in viewport units.
     fn uses_viewport(&mut self, n: NodeId) {
         if let Some(info) = self.info.get_mut(n.index())
             && !info.viewport
@@ -949,7 +949,7 @@ impl Built {
             let replaced = Replaced::new(atoms);
             let mut rel = Relative::default();
             for &n in &self.viewport_boxes {
-                let (Some(style), Some(t)) = (styles.get(n), self.info.get(n.index()).and_then(|i| i.taffy)) else {
+                let (Some(style), Some(t)) = (styles.get(n), self.info.get(n.index()).and_then(|i| i.flow)) else {
                     return false;
                 };
                 let ctx = style.length_ctx(styles.root, (viewport.width, viewport.height));
@@ -982,7 +982,7 @@ impl Built {
                     self.moved = true;
                     self.restyled = true;
                     let mut viewport_lengths = false;
-                    if let Some(t) = info.taffy {
+                    if let Some(t) = info.flow {
                         let ctx = style.length_ctx(styles.root, (viewport.width, viewport.height));
                         let mut rel = Relative::default();
                         let ts = Replaced::new(atoms).style(tree, n, style, &ctx, &mut rel);
@@ -991,7 +991,7 @@ impl Built {
                         viewport_lengths = rel.viewport;
                         dirty.extend(info.leaves.clone().filter(|&l| self.leaves[l as usize].owner == n));
                     }
-                    if info.leaf.is_none() && info.taffy.is_none() {
+                    if info.leaf.is_none() && info.flow.is_none() {
                         return false;
                     }
                     if viewport_lengths {
@@ -1133,7 +1133,7 @@ impl Built {
     /// Lays the box tree out in its viewport.
     fn lay_out_boxes(&mut self, engine: &mut TextEngine) {
         let viewport = self.viewport;
-        let avail = taffy::Size {
+        let avail = sprig_flow::Size {
             width: AvailableSpace::Definite(viewport.width),
             height: if viewport.auto_height {
                 AvailableSpace::MaxContent
@@ -1145,7 +1145,7 @@ impl Built {
         self.boxes.compute(self.doc, avail, |inputs, kind, style| {
             let output = measure_box(leaves, engine, inputs, kind, style);
             let from = match inputs.run_mode {
-                taffy::RunMode::PerformLayout => stretch_from(leaves, engine, &inputs, kind, style),
+                sprig_flow::RunMode::PerformLayout => stretch_from(leaves, engine, &inputs, kind, style),
                 _ => f32::INFINITY,
             };
             (output, from)
@@ -1210,24 +1210,28 @@ impl Built {
 fn measure_box(
     leaves: &mut [Leaf],
     engine: &mut TextEngine,
-    inputs: taffy::LayoutInput,
+    inputs: sprig_flow::LayoutInput,
     kind: Kind,
-    style: &taffy::Style,
-) -> taffy::LayoutOutput {
-    let width_only = inputs.run_mode == taffy::RunMode::ComputeSize && inputs.axis == taffy::RequestedAxis::Horizontal;
+    style: &sprig_flow::Style,
+) -> sprig_flow::LayoutOutput {
+    let width_only =
+        inputs.run_mode == sprig_flow::RunMode::ComputeSize && inputs.axis == sprig_flow::RequestedAxis::Horizontal;
     let measure = |known, avail| match kind {
         Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail, width_only),
-        _ => taffy::Size::ZERO,
+        _ => sprig_flow::Size::ZERO,
     };
     if let Kind::Text(_) = kind {
-        debug_assert!(*style == taffy::Style::DEFAULT, "a text leaf's style is the default");
+        debug_assert!(
+            *style == sprig_flow::Style::DEFAULT,
+            "a text leaf's style is the default"
+        );
         return plain_leaf_layout(inputs, false, measure);
     }
     // A text box as plain as a text leaf (a number in a table, a label) is laid out as one, without resolving
     // what it doesn't have.
     match plain_style(style) {
         Some(collapsible) => plain_leaf_layout(inputs, collapsible, measure),
-        None => taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, measure),
+        None => sprig_flow::compute_leaf_layout(inputs, style, |_, _| 0.0, measure),
     }
 }
 
@@ -1238,9 +1242,9 @@ fn measure_box(
 fn stretch_from(
     leaves: &mut [Leaf],
     engine: &mut TextEngine,
-    inputs: &taffy::LayoutInput,
+    inputs: &sprig_flow::LayoutInput,
     kind: Kind,
-    style: &taffy::Style,
+    style: &sprig_flow::Style,
 ) -> f32 {
     let (Some(width), Kind::Text(l) | Kind::TextBox(_, l)) = (inputs.known_dimensions.width, kind) else {
         return f32::INFINITY;
@@ -1264,25 +1268,25 @@ fn stretch_from(
     }
 }
 
-/// Whether a box's style has nothing [`taffy::compute_leaf_layout`] resolves: no padding, border, size, min or
+/// Whether a box's style has nothing [`sprig_flow::compute_leaf_layout`] resolves: no padding, border, size, min or
 /// max size or aspect ratio, and visible overflow, so it lays out as [`plain_leaf_layout`] has it. Then returns
 /// whether it may be collapsed through: when it's a block in flow that doesn't contain its layout or paint.
-fn plain_style(style: &taffy::Style) -> Option<bool> {
-    use taffy::CoreStyle;
-    let zero = taffy::LengthPercentage::length(0.0);
-    let auto = taffy::Dimension::auto();
-    let none = |r: &taffy::Rect<taffy::LengthPercentage>| [r.left, r.right, r.top, r.bottom] == [zero; 4];
-    let auto_size = |s: &taffy::Size<taffy::Dimension>| [s.width, s.height] == [auto; 2];
-    let auto = taffy::LengthPercentageAuto::auto();
-    let auto_limit = |s: &taffy::Size<taffy::LengthPercentageAuto>| [s.width, s.height] == [auto; 2];
+fn plain_style(style: &sprig_flow::Style) -> Option<bool> {
+    use sprig_flow::CoreStyle;
+    let zero = sprig_flow::LengthPercentage::length(0.0);
+    let auto = sprig_flow::Dimension::auto();
+    let none = |r: &sprig_flow::Rect<sprig_flow::LengthPercentage>| [r.left, r.right, r.top, r.bottom] == [zero; 4];
+    let auto_size = |s: &sprig_flow::Size<sprig_flow::Dimension>| [s.width, s.height] == [auto; 2];
+    let auto = sprig_flow::LengthPercentageAuto::auto();
+    let auto_limit = |s: &sprig_flow::Size<sprig_flow::LengthPercentageAuto>| [s.width, s.height] == [auto; 2];
     let plain = none(&style.padding)
         && none(&style.border)
         && auto_size(&style.size)
         && auto_limit(&style.min_size)
         && auto_limit(&style.max_size)
         && style.aspect_ratio.is_none()
-        && style.overflow.x == taffy::Overflow::Visible
-        && style.overflow.y == taffy::Overflow::Visible;
+        && style.overflow.x == sprig_flow::Overflow::Visible
+        && style.overflow.y == sprig_flow::Overflow::Visible;
     plain.then(|| {
         style.is_block()
             && !style.position().is_out_of_flow()
@@ -1290,22 +1294,22 @@ fn plain_style(style: &taffy::Style) -> Option<bool> {
     })
 }
 
-/// [`taffy::compute_leaf_layout`] for a box with a plain style (see [`plain_style`]), as a text leaf's is: no
+/// [`sprig_flow::compute_leaf_layout`] for a box with a plain style (see [`plain_style`]), as a text leaf's is: no
 /// padding, border or size of its own, so it's as big as it's known to be, or else as it measures. A
 /// `collapsible` one (a block) with no height is collapsed through; a text leaf, displayed as flex, never is.
 fn plain_leaf_layout(
-    inputs: taffy::LayoutInput,
+    inputs: sprig_flow::LayoutInput,
     collapsible: bool,
-    measure: impl FnOnce(taffy::Size<Option<f32>>, taffy::Size<AvailableSpace>) -> taffy::Size<f32>,
-) -> taffy::LayoutOutput {
+    measure: impl FnOnce(sprig_flow::Size<Option<f32>>, sprig_flow::Size<AvailableSpace>) -> sprig_flow::Size<f32>,
+) -> sprig_flow::LayoutOutput {
     let known = inputs.known_dimensions;
-    let compute = inputs.run_mode == taffy::RunMode::ComputeSize;
+    let compute = inputs.run_mode == sprig_flow::RunMode::ComputeSize;
     let kept_open = !collapsible || known.height.is_some_and(|h| h > 0.0);
     let mut measured_height = None;
     let (width, height) = match (known.width, known.height) {
         (Some(w), Some(h)) if compute && kept_open => (w, h),
         _ => {
-            let avail = taffy::Size {
+            let avail = sprig_flow::Size {
                 width: known
                     .width
                     .map_or(inputs.available_space.width, AvailableSpace::Definite),
@@ -1313,7 +1317,7 @@ fn plain_leaf_layout(
                     .height
                     .map_or(inputs.available_space.height, AvailableSpace::Definite),
             };
-            let m = measure(if compute { known } else { taffy::Size::NONE }, avail);
+            let m = measure(if compute { known } else { sprig_flow::Size::NONE }, avail);
             measured_height = Some(m.height);
             (
                 known.width.unwrap_or(m.width + 0.0),
@@ -1321,21 +1325,21 @@ fn plain_leaf_layout(
             )
         }
     };
-    let size = taffy::Size {
+    let size = sprig_flow::Size {
         width: width.max(0.0),
         height: height.max(0.0),
     };
-    taffy::LayoutOutput {
+    sprig_flow::LayoutOutput {
         size,
         margins_can_collapse_through: !kept_open && size.height == 0.0 && measured_height == Some(0.0),
-        ..taffy::LayoutOutput::DEFAULT
+        ..sprig_flow::LayoutOutput::DEFAULT
     }
 }
 
 /// Whether a box is asked for its min- or max-content width: a grid item's contribution to its column.
-fn intrinsic_width(input: &taffy::LayoutInput) -> bool {
-    input.run_mode == taffy::RunMode::ComputeSize
-        && input.axis == taffy::RequestedAxis::Horizontal
+fn intrinsic_width(input: &sprig_flow::LayoutInput) -> bool {
+    input.run_mode == sprig_flow::RunMode::ComputeSize
+        && input.axis == sprig_flow::RequestedAxis::Horizontal
         && input.known_dimensions.width.is_none()
         && matches!(
             input.available_space.width,
@@ -1346,7 +1350,11 @@ fn intrinsic_width(input: &taffy::LayoutInput) -> bool {
 /// How wide grid item `n`'s min- and max-content width may be without moving anything: its column's width, less
 /// its margins, when the grid's columns are shared out whatever its items' widths, as long as each fits its
 /// column (see [`shared_column`]).
-fn grid_column(boxes: &Boxes, n: taffy::NodeId, grids: &mut Vec<(taffy::NodeId, Option<f32>)>) -> Option<f32> {
+fn grid_column(
+    boxes: &Boxes,
+    n: sprig_flow::NodeId,
+    grids: &mut Vec<(sprig_flow::NodeId, Option<f32>)>,
+) -> Option<f32> {
     let grid = boxes.parent(n)?;
     let width = match grids.iter().find(|g| g.0 == grid) {
         Some(g) => g.1,
@@ -1370,34 +1378,35 @@ const COLUMN_SLACK: f32 = 0.01;
 /// `minmax(auto, Nfr)` (`1fr` and the like), the grid was always given the width it has, and every item spans one
 /// column: then the columns take the fr share unless an item's minimum contribution is wider, so if they came
 /// out equal and filled the grid, they took it, and do again with any contributions that fit.
-fn shared_column(boxes: &Boxes, grid: taffy::NodeId) -> Option<f32> {
+fn shared_column(boxes: &Boxes, grid: sprig_flow::NodeId) -> Option<f32> {
     let style = boxes.style(grid);
-    if style.display != taffy::Display::Grid {
+    if style.display != sprig_flow::Display::Grid {
         return None;
     }
     let mut first = None;
-    let mut shared = |t: &taffy::TrackSizingFunction| {
+    let mut shared = |t: &sprig_flow::TrackSizingFunction| {
         *first.get_or_insert(*t) == *t && t.min.is_auto() && t.max.is_fr() && t.max.into_raw().value() >= 1.0
     };
     for c in &style.grid_template_columns {
         let ok = match c {
-            taffy::GridTemplateComponent::Single(t) => shared(t),
-            taffy::GridTemplateComponent::Repeat(r) => {
-                matches!(r.count, taffy::RepetitionCount::Count(_)) && r.tracks.iter().all(&mut shared)
+            sprig_flow::GridTemplateComponent::Single(t) => shared(t),
+            sprig_flow::GridTemplateComponent::Repeat(r) => {
+                matches!(r.count, sprig_flow::RepetitionCount::Count(_)) && r.tracks.iter().all(&mut shared)
             }
         };
         if !ok {
             return None;
         }
     }
-    let one_column = |p: &taffy::Line<taffy::GridPlacement>| {
-        use taffy::GridPlacement::{Auto, Line, Span};
+    let one_column = |p: &sprig_flow::Line<sprig_flow::GridPlacement>| {
+        use sprig_flow::GridPlacement::{Auto, Line, Span};
         matches!(
             (&p.start, &p.end),
             (Auto | Line(_) | Span(1), Auto) | (Auto | Line(_), Span(1)) | (Auto, Line(_))
         )
     };
-    let in_flow = |s: &taffy::Style| s.position != taffy::Position::Absolute && s.display != taffy::Display::None;
+    let in_flow =
+        |s: &sprig_flow::Style| s.position != sprig_flow::Position::Absolute && s.display != sprig_flow::Display::None;
     if !boxes
         .kids_of(grid)
         .iter()
@@ -1414,7 +1423,7 @@ fn shared_column(boxes: &Boxes, grid: taffy::NodeId) -> Option<f32> {
             .is_some_and(|w| w == l.size.width)
             .then_some(width);
     }
-    let taffy::DetailedLayoutInfo::Grid(info) = boxes.detailed(grid) else {
+    let sprig_flow::DetailedLayoutInfo::Grid(info) = boxes.detailed(grid) else {
         return None;
     };
     let columns = &info.columns;
@@ -1446,7 +1455,7 @@ struct Builder<'a> {
     replaced: Replaced,
     built: &'a mut Built,
     /// Children of the elements being built, innermost last: each element's are on top while it's built.
-    kids: Vec<taffy::NodeId>,
+    kids: Vec<sprig_flow::NodeId>,
     /// Reused for every leaf's text.
     scratch: InlineBuilder,
 }
@@ -1483,7 +1492,7 @@ impl Replaced {
         })
     }
 
-    /// The element's taffy style. An svg takes its size from its `width` and `height` attributes where CSS
+    /// The element's sprig-flow style. An svg takes its size from its `width` and `height` attributes where CSS
     /// leaves it auto, and its aspect ratio from its `viewBox`; without either, it's 300 by 150, as in browsers.
     /// A lottie sizes the same way, without a viewBox (its animation fits in whatever box it gets).
     fn style(
@@ -1493,8 +1502,8 @@ impl Replaced {
         style: &ComputedStyle,
         ctx: &LengthCtx,
         rel: &mut Relative,
-    ) -> taffy::Style {
-        let mut t = to_taffy(style, ctx, node, rel);
+    ) -> sprig_flow::Style {
+        let mut t = to_flow(style, ctx, node, rel);
         let Some(e) = tree.element(node).filter(|e| {
             (self.svg.is_some() && Some(e.tag) == self.svg) || (self.lottie.is_some() && Some(e.tag) == self.lottie)
         }) else {
@@ -1516,7 +1525,7 @@ impl Replaced {
             if size.is_auto() {
                 match attr(a).and_then(svg_length) {
                     Some(d) => *size = d,
-                    None if ratio.is_none() => *size = taffy::Dimension::length(fallback),
+                    None if ratio.is_none() => *size = sprig_flow::Dimension::length(fallback),
                     None => {}
                 }
             }
@@ -1528,26 +1537,26 @@ impl Replaced {
     }
 }
 
-/// Whether a taffy size is given (a length or a percentage), not auto.
-fn definite(d: taffy::Dimension) -> bool {
+/// Whether a sprig-flow size is given (a length or a percentage), not auto.
+fn definite(d: sprig_flow::Dimension) -> bool {
     !d.is_auto()
 }
 
 /// An svg's `width` or `height`: a number of pixels, with or without `px`, or a percentage.
-fn svg_length(v: &str) -> Option<taffy::Dimension> {
+fn svg_length(v: &str) -> Option<sprig_flow::Dimension> {
     let v = v.trim();
     if let Some(p) = v.strip_suffix('%') {
         return p
             .trim()
             .parse::<f32>()
             .ok()
-            .map(|p| taffy::Dimension::percent(p / 100.0));
+            .map(|p| sprig_flow::Dimension::percent(p / 100.0));
     }
     let n: f32 = v.strip_suffix("px").unwrap_or(v).trim().parse().ok()?;
-    (n >= 0.0).then(|| taffy::Dimension::length(n))
+    (n >= 0.0).then(|| sprig_flow::Dimension::length(n))
 }
 
-/// Reads the computed taffy tree back out into page coordinates.
+/// Reads the computed sprig-flow tree back out into page coordinates.
 struct Walk<'a> {
     boxes: &'a Boxes,
     leaves: &'a mut [Leaf],
@@ -1571,7 +1580,7 @@ struct Walk<'a> {
 /// box it's in clips it (see [`Walk`]).
 #[derive(Clone, Copy, Debug)]
 struct Top {
-    node: taffy::NodeId,
+    node: sprig_flow::NodeId,
     origin: (f32, f32),
     depth: u32,
     clipped: bool,
@@ -1604,7 +1613,7 @@ impl Walk<'_> {
     }
 
     /// Records `node`'s descendants, and its children in paint order as a run of items, which it returns.
-    fn collect(&mut self, node: taffy::NodeId, origin: (f32, f32)) -> Range<u32> {
+    fn collect(&mut self, node: sprig_flow::NodeId, origin: (f32, f32)) -> Range<u32> {
         let (flow, positioned) = (self.flow.len(), self.positioned.len());
         let boxes = self.boxes;
         for &child in boxes.kids_of(node) {
@@ -1675,7 +1684,7 @@ impl Walk<'_> {
     /// nodes it was. Otherwise it puts the boxes that moved in `moved` and the texts that changed in `texts`.
     fn reread(
         &mut self,
-        node: taffy::NodeId,
+        node: sprig_flow::NodeId,
         origin: (f32, f32),
         check: bool,
         moved: &mut Vec<NodeId>,
@@ -1867,9 +1876,9 @@ fn same_nodes(a: &InlineText, b: &InlineText) -> bool {
 }
 
 impl Builder<'_> {
-    /// Builds the taffy node for a rendered element, or `None` for text and `display: none`. Inline elements
+    /// Builds the sprig-flow node for a rendered element, or `None` for text and `display: none`. Inline elements
     /// that get here (at the root, or as flex and grid items) are block-level.
-    fn element(&mut self, node: NodeId) -> Option<taffy::NodeId> {
+    fn element(&mut self, node: NodeId) -> Option<sprig_flow::NodeId> {
         let replaced = self.replaced.is(self.tree, node);
         let style = self.styles.get(node)?;
         if style.display == Display::None {
@@ -1905,7 +1914,7 @@ impl Builder<'_> {
         }
         let ctx = style.length_ctx(self.styles.root, (self.viewport.width, self.viewport.height));
         let mut rel = Relative::default();
-        // A block of nothing but inline content is that content's leaf. (Not when it scrolls or clips: taffy
+        // A block of nothing but inline content is that content's leaf. (Not when it scrolls or clips: sprig-flow
         // lays out scroll containers' contents its own way.)
         let visible = style.overflow_x == Overflow::Visible && style.overflow_y == Overflow::Visible;
         if !blocks
@@ -1914,7 +1923,7 @@ impl Builder<'_> {
             && let Some(run) = run
             && let Some(c) = self.leaf_content(node, run)
         {
-            let ts = to_taffy(style, &ctx, node, &mut rel);
+            let ts = to_flow(style, &ctx, node, &mut rel);
             self.built.boxes.set_calcs(node.index(), &ctx, &rel.calcs);
             if rel.viewport {
                 self.built.uses_viewport(node);
@@ -1924,7 +1933,7 @@ impl Builder<'_> {
                 leaf.place = place;
             }
             if let Some(info) = self.built.info.get_mut(node.index()) {
-                info.taffy = Some(n);
+                info.flow = Some(n);
                 info.display = Some(style.display);
                 info.leaves = first_leaf..self.built.leaves.len() as u32;
                 info.flex_text = place.is_some();
@@ -1941,7 +1950,7 @@ impl Builder<'_> {
         let n = self.built.boxes.node(ts, Kind::Element(node), &self.kids[base..]);
         self.kids.truncate(base);
         if let Some(info) = self.built.info.get_mut(node.index()) {
-            info.taffy = Some(n);
+            info.flow = Some(n);
             info.display = Some(style.display);
             info.leaves = first_leaf..self.built.leaves.len() as u32;
             info.flex_text = place.is_some();
@@ -1955,19 +1964,19 @@ impl Builder<'_> {
         let Some(c) = self.leaf_content(owner, run) else {
             return;
         };
-        let n = self.new_leaf(owner, run, c, taffy::Style::default(), Kind::Text);
+        let n = self.new_leaf(owner, run, c, sprig_flow::Style::default(), Kind::Text);
         self.kids.push(n);
     }
 
-    /// Makes a text leaf of `run` with its taffy node, styled `style` and standing for `kind(leaf)`.
+    /// Makes a text leaf of `run` with its sprig-flow node, styled `style` and standing for `kind(leaf)`.
     fn new_leaf(
         &mut self,
         owner: NodeId,
         run: (NodeId, NodeId),
         c: LeafContent,
-        style: taffy::Style,
+        style: sprig_flow::Style,
         kind: impl FnOnce(usize) -> Kind,
-    ) -> taffy::NodeId {
+    ) -> sprig_flow::NodeId {
         let leaf = self.built.leaves.len();
         let mut next = Some(run.0);
         while let Some(n) = next {
@@ -2309,26 +2318,26 @@ impl InlineBuilder {
     }
 }
 
-/// A length as taffy takes it.
+/// A length as sprig-flow takes it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Lp {
     Px(f32),
     /// A fraction of the basis.
     Fraction(f32),
-    Calc(taffy::CalcHandle),
+    Calc(sprig_flow::CalcHandle),
 }
 
-/// What converting an element's style to taffy's finds that layout must keep (see [`Lengths`]).
+/// What converting an element's style to sprig-flow's finds that layout must keep (see [`Lengths`]).
 #[derive(Default)]
 struct Relative {
-    /// The math functions taffy refers to by [`boxes::kept`] handle, for [`Boxes::set_calcs`].
+    /// The math functions sprig-flow refers to by [`boxes::kept`] handle, for [`Boxes::set_calcs`].
     calcs: Vec<Calc>,
     /// Whether a length is in viewport units, so a resize must convert it again.
     viewport: bool,
 }
 
-/// Turns a computed style's lengths into taffy's: relative units into pixels, and a math function with a
-/// percentage in it into a handle that taffy gives back to [`Boxes::resolve_calc`] with the basis. A linear one
+/// Turns a computed style's lengths into sprig-flow's: relative units into pixels, and a math function with a
+/// percentage in it into a handle that sprig-flow gives back to [`Boxes::resolve_calc`] with the basis. A linear one
 /// (pixels plus a fraction of the basis) is packed into its handle; any other is kept in the element `owner`'s
 /// list in `out`.
 struct Lengths<'a> {
@@ -2366,49 +2375,49 @@ impl Lengths<'_> {
         }
     }
 
-    fn lp(&mut self, l: Length) -> taffy::LengthPercentage {
+    fn lp(&mut self, l: Length) -> sprig_flow::LengthPercentage {
         match self.of(l) {
-            Lp::Px(v) => taffy::LengthPercentage::length(v),
-            Lp::Fraction(f) => taffy::LengthPercentage::percent(f),
-            Lp::Calc(h) => taffy::LengthPercentage::calc(h),
+            Lp::Px(v) => sprig_flow::LengthPercentage::length(v),
+            Lp::Fraction(f) => sprig_flow::LengthPercentage::percent(f),
+            Lp::Calc(h) => sprig_flow::LengthPercentage::calc(h),
         }
     }
 
-    fn lpa(&mut self, l: LengthAuto) -> taffy::LengthPercentageAuto {
+    fn lpa(&mut self, l: LengthAuto) -> sprig_flow::LengthPercentageAuto {
         let LengthAuto::Length(l) = l else {
-            return taffy::LengthPercentageAuto::auto();
+            return sprig_flow::LengthPercentageAuto::auto();
         };
         match self.of(l) {
-            Lp::Px(v) => taffy::LengthPercentageAuto::length(v),
-            Lp::Fraction(f) => taffy::LengthPercentageAuto::percent(f),
-            Lp::Calc(h) => taffy::LengthPercentageAuto::calc(h),
+            Lp::Px(v) => sprig_flow::LengthPercentageAuto::length(v),
+            Lp::Fraction(f) => sprig_flow::LengthPercentageAuto::percent(f),
+            Lp::Calc(h) => sprig_flow::LengthPercentageAuto::calc(h),
         }
     }
 
-    fn dimension(&mut self, s: Size) -> taffy::Dimension {
+    fn dimension(&mut self, s: Size) -> sprig_flow::Dimension {
         match s {
-            Size::Auto | Size::None => taffy::Dimension::auto(),
+            Size::Auto | Size::None => sprig_flow::Dimension::auto(),
             Size::Length(l) => match self.of(l) {
-                Lp::Px(v) => taffy::Dimension::length(v),
-                Lp::Fraction(f) => taffy::Dimension::percent(f),
-                Lp::Calc(h) => taffy::Dimension::calc(h),
+                Lp::Px(v) => sprig_flow::Dimension::length(v),
+                Lp::Fraction(f) => sprig_flow::Dimension::percent(f),
+                Lp::Calc(h) => sprig_flow::Dimension::calc(h),
             },
-            Size::MinContent => taffy::Dimension::min_content(),
-            Size::MaxContent => taffy::Dimension::max_content(),
-            Size::FitContent => taffy::Dimension::fit_content(),
+            Size::MinContent => sprig_flow::Dimension::min_content(),
+            Size::MaxContent => sprig_flow::Dimension::max_content(),
+            Size::FitContent => sprig_flow::Dimension::fit_content(),
         }
     }
 
-    /// Min and max sizes take only lengths in taffy; the content keywords act as `auto` there.
-    fn limit(&mut self, s: Size) -> taffy::LengthPercentageAuto {
+    /// Min and max sizes take only lengths in sprig-flow; the content keywords act as `auto` there.
+    fn limit(&mut self, s: Size) -> sprig_flow::LengthPercentageAuto {
         match s {
             Size::Length(l) => self.lpa(LengthAuto::Length(l)),
-            _ => taffy::LengthPercentageAuto::auto(),
+            _ => sprig_flow::LengthPercentageAuto::auto(),
         }
     }
 
-    fn min_breadth(&mut self, b: Breadth) -> taffy::MinTrackSizingFunction {
-        use taffy::MinTrackSizingFunction as M;
+    fn min_breadth(&mut self, b: Breadth) -> sprig_flow::MinTrackSizingFunction {
+        use sprig_flow::MinTrackSizingFunction as M;
         match b {
             Breadth::Length(l) => match self.of(l) {
                 Lp::Px(v) => M::length(v),
@@ -2421,8 +2430,8 @@ impl Lengths<'_> {
         }
     }
 
-    fn max_breadth(&mut self, b: Breadth) -> taffy::MaxTrackSizingFunction {
-        use taffy::MaxTrackSizingFunction as M;
+    fn max_breadth(&mut self, b: Breadth) -> sprig_flow::MaxTrackSizingFunction {
+        use sprig_flow::MaxTrackSizingFunction as M;
         match b {
             Breadth::Length(l) => match self.of(l) {
                 Lp::Px(v) => M::length(v),
@@ -2436,15 +2445,15 @@ impl Lengths<'_> {
         }
     }
 
-    fn track_size(&mut self, t: TrackSize) -> taffy::TrackSizingFunction {
-        use taffy::MaxTrackSizingFunction as M;
+    fn track_size(&mut self, t: TrackSize) -> sprig_flow::TrackSizingFunction {
+        use sprig_flow::MaxTrackSizingFunction as M;
         match t {
-            TrackSize::MinMax(a, b) => taffy::MinMax {
+            TrackSize::MinMax(a, b) => sprig_flow::MinMax {
                 min: self.min_breadth(a),
                 max: self.max_breadth(b),
             },
-            TrackSize::FitContent(l) => taffy::MinMax {
-                min: taffy::MinTrackSizingFunction::auto(),
+            TrackSize::FitContent(l) => sprig_flow::MinMax {
+                min: sprig_flow::MinTrackSizingFunction::auto(),
                 max: match self.of(l) {
                     Lp::Px(v) => M::fit_content_px(v),
                     Lp::Fraction(f) => M::fit_content_percent(f),
@@ -2454,26 +2463,28 @@ impl Lengths<'_> {
         }
     }
 
-    fn tracks<S: CheapCloneStr>(&mut self, list: &[Track]) -> Vec<taffy::GridTemplateComponent<S>> {
+    fn tracks<S: CheapCloneStr>(&mut self, list: &[Track]) -> Vec<sprig_flow::GridTemplateComponent<S>> {
         list.iter()
             .map(|t| match t {
-                Track::Single(s) => taffy::GridTemplateComponent::Single(self.track_size(*s)),
-                Track::Repeat(r, sizes) => taffy::GridTemplateComponent::Repeat(taffy::GridTemplateRepetition {
-                    count: match *r {
-                        Repeat::Count(n) => taffy::RepetitionCount::Count(n),
-                        Repeat::AutoFill => taffy::RepetitionCount::AutoFill,
-                        Repeat::AutoFit => taffy::RepetitionCount::AutoFit,
-                    },
-                    tracks: sizes.iter().map(|s| self.track_size(*s)).collect(),
-                    line_names: Vec::new(),
-                }),
+                Track::Single(s) => sprig_flow::GridTemplateComponent::Single(self.track_size(*s)),
+                Track::Repeat(r, sizes) => {
+                    sprig_flow::GridTemplateComponent::Repeat(sprig_flow::GridTemplateRepetition {
+                        count: match *r {
+                            Repeat::Count(n) => sprig_flow::RepetitionCount::Count(n),
+                            Repeat::AutoFill => sprig_flow::RepetitionCount::AutoFill,
+                            Repeat::AutoFit => sprig_flow::RepetitionCount::AutoFit,
+                        },
+                        tracks: sizes.iter().map(|s| self.track_size(*s)).collect(),
+                        line_names: Vec::new(),
+                    })
+                }
             })
             .collect()
     }
 }
 
-fn sides<T: Copy, U>(s: [T; 4], mut f: impl FnMut(T) -> U) -> taffy::Rect<U> {
-    taffy::Rect {
+fn sides<T: Copy, U>(s: [T; 4], mut f: impl FnMut(T) -> U) -> sprig_flow::Rect<U> {
+    sprig_flow::Rect {
         top: f(s[0]),
         right: f(s[1]),
         bottom: f(s[2]),
@@ -2481,8 +2492,8 @@ fn sides<T: Copy, U>(s: [T; 4], mut f: impl FnMut(T) -> U) -> taffy::Rect<U> {
     }
 }
 
-fn content_align(a: ContentAlign) -> taffy::AlignContent {
-    use taffy::AlignContent as A;
+fn content_align(a: ContentAlign) -> sprig_flow::AlignContent {
+    use sprig_flow::AlignContent as A;
     match a {
         ContentAlign::Start => A::START,
         ContentAlign::End => A::END,
@@ -2496,8 +2507,8 @@ fn content_align(a: ContentAlign) -> taffy::AlignContent {
     }
 }
 
-fn item_align(a: ItemAlign) -> taffy::AlignItems {
-    use taffy::AlignItems as A;
+fn item_align(a: ItemAlign) -> sprig_flow::AlignItems {
+    use sprig_flow::AlignItems as A;
     match a {
         ItemAlign::Start => A::START,
         ItemAlign::End => A::END,
@@ -2509,90 +2520,92 @@ fn item_align(a: ItemAlign) -> taffy::AlignItems {
     }
 }
 
-fn overflow(o: Overflow) -> taffy::Overflow {
+fn overflow(o: Overflow) -> sprig_flow::Overflow {
     match o {
-        Overflow::Visible => taffy::Overflow::Visible,
-        Overflow::Hidden => taffy::Overflow::Hidden,
-        Overflow::Scroll => taffy::Overflow::Scroll,
+        Overflow::Visible => sprig_flow::Overflow::Visible,
+        Overflow::Hidden => sprig_flow::Overflow::Hidden,
+        Overflow::Scroll => sprig_flow::Overflow::Scroll,
     }
 }
 
-fn placement<S: CheapCloneStr>(l: GridLine) -> taffy::GridPlacement<S> {
+fn placement<S: CheapCloneStr>(l: GridLine) -> sprig_flow::GridPlacement<S> {
     match l {
-        GridLine::Auto => taffy::GridPlacement::Auto,
-        GridLine::Line(n) => taffy::GridPlacement::Line(n.into()),
-        GridLine::Span(n) => taffy::GridPlacement::Span(n),
+        GridLine::Auto => sprig_flow::GridPlacement::Auto,
+        GridLine::Line(n) => sprig_flow::GridPlacement::Line(n.into()),
+        GridLine::Span(n) => sprig_flow::GridPlacement::Span(n),
     }
 }
 
-/// Converts element `owner`'s computed style to taffy's, resolving relative lengths through `ctx`, and noting in
+/// Converts element `owner`'s computed style to sprig-flow's, resolving relative lengths through `ctx`, and noting in
 /// `out` what layout must keep (see [`Lengths`]). An inline element that gets a box of its own (at the root, or
 /// as a flex or grid item) is block-level.
-fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative) -> taffy::Style {
+fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative) -> sprig_flow::Style {
     let mut l = Lengths { ctx, owner, out };
-    let size = taffy::Size {
+    let size = sprig_flow::Size {
         width: l.dimension(s.width),
         height: l.dimension(s.height),
     };
-    taffy::Style {
+    sprig_flow::Style {
         display: match s.display {
-            Display::None => taffy::Display::None,
-            Display::Block | Display::Inline => taffy::Display::Block,
-            Display::Flex => taffy::Display::Flex,
-            Display::Grid => taffy::Display::Grid,
+            Display::None => sprig_flow::Display::None,
+            Display::Block | Display::Inline => sprig_flow::Display::Block,
+            Display::Flex => sprig_flow::Display::Flex,
+            Display::Grid => sprig_flow::Display::Grid,
         },
         box_sizing: match s.box_sizing {
-            BoxSizing::ContentBox => taffy::BoxSizing::ContentBox,
-            BoxSizing::BorderBox => taffy::BoxSizing::BorderBox,
+            BoxSizing::ContentBox => sprig_flow::BoxSizing::ContentBox,
+            BoxSizing::BorderBox => sprig_flow::BoxSizing::BorderBox,
         },
-        overflow: taffy::Point {
+        overflow: sprig_flow::Point {
             x: overflow(s.overflow_x),
             y: overflow(s.overflow_y),
         },
         scrollbar_width: 0.0,
         position: match s.position {
-            Position::Relative => taffy::Position::Relative,
-            Position::Absolute => taffy::Position::Absolute,
+            Position::Relative => sprig_flow::Position::Relative,
+            Position::Absolute => sprig_flow::Position::Absolute,
         },
         inset: sides(s.inset, |v| l.lpa(v)),
         size,
-        min_size: taffy::Size {
+        min_size: sprig_flow::Size {
             width: l.limit(s.min_width),
             height: l.limit(s.min_height),
         },
-        max_size: taffy::Size {
+        max_size: sprig_flow::Size {
             width: l.limit(s.max_width),
             height: l.limit(s.max_height),
         },
-        // CSS ignores the ratio when both sizes are given; taffy would stretch the height to it.
+        // CSS ignores the ratio when both sizes are given; sprig-flow would stretch the height to it.
         aspect_ratio: s
             .aspect_ratio
             .filter(|_| !(definite(size.width) && definite(size.height))),
         margin: sides(s.margin, |v| l.lpa(v)),
         padding: sides(s.padding, |v| l.lp(v)),
         border: sides([0, 1, 2, 3], |side| {
-            taffy::LengthPercentage::length(s.border_px(side, ctx))
+            sprig_flow::LengthPercentage::length(s.border_px(side, ctx))
         }),
-        align_items: s.align_items.map_or(taffy::AlignItems::NORMAL, item_align),
+        align_items: s.align_items.map_or(sprig_flow::AlignItems::NORMAL, item_align),
         align_self: s.align_self.map(item_align),
-        justify_items: s.justify_items.map_or(taffy::AlignItems::NORMAL, item_align),
+        justify_items: s.justify_items.map_or(sprig_flow::AlignItems::NORMAL, item_align),
         justify_self: s.justify_self.map(item_align),
-        align_content: s.align_content.map_or(taffy::AlignContent::NORMAL, content_align),
-        justify_content: s.justify_content.map_or(taffy::AlignContent::NORMAL, content_align),
-        gap: taffy::Size {
+        align_content: s.align_content.map_or(sprig_flow::AlignContent::NORMAL, content_align),
+        justify_content: s
+            .justify_content
+            .map_or(sprig_flow::AlignContent::NORMAL, content_align),
+        gap: sprig_flow::Size {
             width: l.lp(s.column_gap),
             height: l.lp(s.row_gap),
         },
         flex_direction: match s.flex_direction {
-            FlexDirection::Row => taffy::FlexDirection::Row,
-            FlexDirection::RowReverse => taffy::FlexDirection::RowReverse,
-            FlexDirection::Column => taffy::FlexDirection::Column,
-            FlexDirection::ColumnReverse => taffy::FlexDirection::ColumnReverse,
+            FlexDirection::Row => sprig_flow::FlexDirection::Row,
+            FlexDirection::RowReverse => sprig_flow::FlexDirection::RowReverse,
+            FlexDirection::Column => sprig_flow::FlexDirection::Column,
+            FlexDirection::ColumnReverse => sprig_flow::FlexDirection::ColumnReverse,
         },
         flex_wrap: match s.flex_wrap {
-            FlexWrap::NoWrap => taffy::FlexWrap::NoWrap,
-            FlexWrap::Wrap => taffy::FlexWrap::Wrap,
-            FlexWrap::WrapReverse => taffy::FlexWrap::WrapReverse,
+            FlexWrap::NoWrap => sprig_flow::FlexWrap::NoWrap,
+            FlexWrap::Wrap => sprig_flow::FlexWrap::Wrap,
+            FlexWrap::WrapReverse => sprig_flow::FlexWrap::WrapReverse,
         },
         flex_basis: l.dimension(s.flex_basis),
         flex_grow: s.flex_grow,
@@ -2600,16 +2613,16 @@ fn to_taffy(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relativ
         grid_template_columns: l.tracks(&s.grid_template_columns),
         grid_template_rows: l.tracks(&s.grid_template_rows),
         grid_auto_flow: match s.grid_auto_flow {
-            GridAutoFlow::Row => taffy::GridAutoFlow::Row,
-            GridAutoFlow::Column => taffy::GridAutoFlow::Column,
-            GridAutoFlow::RowDense => taffy::GridAutoFlow::RowDense,
-            GridAutoFlow::ColumnDense => taffy::GridAutoFlow::ColumnDense,
+            GridAutoFlow::Row => sprig_flow::GridAutoFlow::Row,
+            GridAutoFlow::Column => sprig_flow::GridAutoFlow::Column,
+            GridAutoFlow::RowDense => sprig_flow::GridAutoFlow::RowDense,
+            GridAutoFlow::ColumnDense => sprig_flow::GridAutoFlow::ColumnDense,
         },
-        grid_column: taffy::Line {
+        grid_column: sprig_flow::Line {
             start: placement(s.grid_column.0),
             end: placement(s.grid_column.1),
         },
-        grid_row: taffy::Line {
+        grid_row: sprig_flow::Line {
             start: placement(s.grid_row.0),
             end: placement(s.grid_row.1),
         },
@@ -2741,7 +2754,7 @@ mod tests {
 
     #[test]
     fn a_box_of_only_text_is_its_text() {
-        // Laid out as one taffy leaf: the text sits in the content box, as wide as it, and as tall as its lines.
+        // Laid out as one sprig-flow leaf: the text sits in the content box, as wide as it, and as tall as its lines.
         let p = page(
             r#"<div id="a">some words</div><div id="b">text taller than its box</div><div id="c">after</div>"#,
             "body { margin: 0; font-size: 16px; line-height: 20px }
@@ -2943,10 +2956,10 @@ mod tests {
         }
     }
 
-    /// Grids of the shape [`boxes`] lays out without taffy's grid layout come out as taffy lays them out, to the
+    /// Grids of the shape [`boxes`] lays out without sprig-flow's grid layout come out as sprig-flow lays them out, to the
     /// bit, and so do those of other shapes next to them, laid out afresh and as a resize lays them out again.
     #[test]
-    fn uniform_grids_lay_out_as_taffy_does() {
+    fn uniform_grids_lay_out_as_sprig_flow_does() {
         let mut cards = String::new();
         for i in 0..11 {
             cards += &format!(
@@ -3040,14 +3053,14 @@ mod tests {
                 ),
                 true,
             ),
-            // Uniform where the cards fit their shares, and taffy's where they don't.
+            // Uniform where the cards fit their shares, and sprig-flow's where they don't.
             (
                 "too wide",
                 format!(r#"<div class="grid">{cards}</div>"#),
                 grid("repeat(8, 1fr)", ""),
                 true,
             ),
-            // Shapes it leaves to taffy.
+            // Shapes it leaves to sprig-flow.
             (
                 "span",
                 format!(r#"<div class="grid">{cards}</div>"#),
@@ -3187,13 +3200,13 @@ mod tests {
 
     #[test]
     fn flex_rows_of_text_lay_out_as_flex_containers() {
-        // Labels that fit: taffy sizes a fit-content flex container at its max-content width even when that
+        // Labels that fit: sprig-flow sizes a fit-content flex container at its max-content width even when that
         // overflows, where CSS (and Sprig, see the next test) wraps the text.
         let short = r#"<div class="blk"><div class="b">OK</div><div class="b">Save</div><button>Button</button></div>
             <div class="grid"><div class="b">OK</div><div class="b">Wide label</div></div>
             <div class="row"><div class="b">OK</div><div class="b">Label</div></div>
             <div class="abs"><div class="b">positioned</div></div>"#;
-        // Percentage widths only in a block: in a grid or flex parent, taffy sizes a flex container's height from
+        // Percentage widths only in a block: in a grid or flex parent, sprig-flow sizes a flex container's height from
         // its text wrapped at its min-content width, not at the width it gets (as CSS does, and Sprig).
         let block = r#"<div class="blk"><div class="b">OK</div><div class="b">Save changes</div>
             <div class="b">a much longer label that wraps across several lines</div><button>Button</button></div>"#;
@@ -3591,7 +3604,7 @@ mod tests {
         }
     }
 
-    /// Text whose min-content width taffy asks for alone (a grid's fr columns, a flex row's items) answers with
+    /// Text whose min-content width sprig-flow asks for alone (a grid's fr columns, a flex row's items) answers with
     /// its widest word, and text changes that move it lay out as a fresh layout does: wider and narrower words,
     /// one too wide for its column, and back.
     #[test]
@@ -4113,11 +4126,11 @@ mod tests {
         }
     }
 
-    /// A text leaf's layout, and a plain box's, worked out directly, is taffy's for its style, whatever it's
+    /// A text leaf's layout, and a plain box's, worked out directly, is sprig-flow's for its style, whatever it's
     /// asked.
     #[test]
-    fn plain_leaves_lay_out_as_taffy_has_them() {
-        use taffy::{AvailableSpace as A, Size};
+    fn plain_leaves_lay_out_as_sprig_flow_has_them() {
+        use sprig_flow::{AvailableSpace as A, Size};
         let spaces = [
             A::Definite(0.0),
             A::Definite(57.5),
@@ -4144,30 +4157,30 @@ mod tests {
             width: known.width.unwrap_or(0.0),
             height: known.height.unwrap_or(0.0),
         };
-        let block = taffy::Style {
-            display: taffy::Display::Block,
-            ..taffy::Style::DEFAULT
+        let block = sprig_flow::Style {
+            display: sprig_flow::Display::Block,
+            ..sprig_flow::Style::DEFAULT
         };
         let plain = [
-            (taffy::Style::DEFAULT, false),
+            (sprig_flow::Style::DEFAULT, false),
             (block.clone(), true),
             (
-                taffy::Style {
-                    display: taffy::Display::Grid,
-                    ..taffy::Style::DEFAULT
+                sprig_flow::Style {
+                    display: sprig_flow::Display::Grid,
+                    ..sprig_flow::Style::DEFAULT
                 },
                 false,
             ),
             (
-                taffy::Style {
-                    position: taffy::Position::Absolute,
+                sprig_flow::Style {
+                    position: sprig_flow::Position::Absolute,
                     ..block.clone()
                 },
                 false,
             ),
             (
-                taffy::Style {
-                    contain: taffy::Contain::PAINT,
+                sprig_flow::Style {
+                    contain: sprig_flow::Contain::PAINT,
                     ..block.clone()
                 },
                 false,
@@ -4176,11 +4189,11 @@ mod tests {
         for (style, collapsible) in &plain {
             assert_eq!(plain_style(style), Some(*collapsible), "{style:?}");
         }
-        // What isn't plain is laid out by taffy.
-        let lp = taffy::LengthPercentage::length(2.0);
+        // What isn't plain is laid out by sprig-flow.
+        let lp = sprig_flow::LengthPercentage::length(2.0);
         let not_plain = [
-            taffy::Style {
-                padding: taffy::Rect {
+            sprig_flow::Style {
+                padding: sprig_flow::Rect {
                     left: lp,
                     right: lp,
                     top: lp,
@@ -4188,17 +4201,17 @@ mod tests {
                 },
                 ..block.clone()
             },
-            taffy::Style {
+            sprig_flow::Style {
                 min_size: Size {
-                    width: taffy::LengthPercentageAuto::auto(),
-                    height: taffy::LengthPercentageAuto::length(10.0),
+                    width: sprig_flow::LengthPercentageAuto::auto(),
+                    height: sprig_flow::LengthPercentageAuto::length(10.0),
                 },
                 ..block.clone()
             },
-            taffy::Style {
-                overflow: taffy::Point {
-                    x: taffy::Overflow::Visible,
-                    y: taffy::Overflow::Hidden,
+            sprig_flow::Style {
+                overflow: sprig_flow::Point {
+                    x: sprig_flow::Overflow::Visible,
+                    y: sprig_flow::Overflow::Hidden,
                 },
                 ..block.clone()
             },
@@ -4209,7 +4222,7 @@ mod tests {
         for (style, collapsible) in &plain {
             for measure in [&text as &dyn Fn(Size<Option<f32>>, Size<A>) -> Size<f32>, &empty] {
                 each_leaf_input(&spaces, &knowns, |input| {
-                    let want = taffy::compute_leaf_layout(input, style, |_, _| 0.0, measure);
+                    let want = sprig_flow::compute_leaf_layout(input, style, |_, _| 0.0, measure);
                     let got = plain_leaf_layout(input, *collapsible, measure);
                     assert_eq!(got, want, "{style:?} {input:?}");
                 });
@@ -4219,13 +4232,16 @@ mod tests {
 
     /// Calls `f` with leaf layout inputs of every run and sizing mode, known size and available space from
     /// those given.
-    fn each_leaf_input(spaces: &[AvailableSpace], knowns: &[Option<f32>], mut f: impl FnMut(taffy::LayoutInput)) {
-        use taffy::{RunMode, Size};
+    fn each_leaf_input(spaces: &[AvailableSpace], knowns: &[Option<f32>], mut f: impl FnMut(sprig_flow::LayoutInput)) {
+        use sprig_flow::{RunMode, Size};
         for run_mode in [RunMode::ComputeSize, RunMode::PerformLayout] {
-            for sizing_mode in [taffy::SizingMode::InherentSize, taffy::SizingMode::ContentSize] {
+            for sizing_mode in [
+                sprig_flow::SizingMode::InherentSize,
+                sprig_flow::SizingMode::ContentSize,
+            ] {
                 for (w, h) in knowns.iter().flat_map(|&w| knowns.iter().map(move |&h| (w, h))) {
                     for (aw, ah) in spaces.iter().flat_map(|&w| spaces.iter().map(move |&h| (w, h))) {
-                        let input = taffy::LayoutInput {
+                        let input = sprig_flow::LayoutInput {
                             run_mode,
                             sizing_mode,
                             known_dimensions: Size { width: w, height: h },
@@ -4234,7 +4250,7 @@ mod tests {
                                 width: Some(100.0),
                                 height: None,
                             },
-                            ..taffy::LayoutInput::HIDDEN
+                            ..sprig_flow::LayoutInput::HIDDEN
                         };
                         f(input);
                     }

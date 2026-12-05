@@ -1,0 +1,15 @@
+[package]
+name = "sprig-flow"
+description = "Sprig's box layout: CSS block, flexbox and grid, grown from Taffy"
+version.workspace = true
+edition.workspace = true
+# Taffy's license, which its code keeps (see LICENSE).
+license = "MIT"
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+smallvec.workspace = true
+
+[lints]
+workspace = true

@@ -1,10 +1,10 @@
-//! The box tree taffy lays out: flat arrays that a rebuild clears and fills again, with every node's children in
-//! one shared list, so building and laying out allocate only while the arrays grow. What taffy reads most, styles,
+//! The box tree sprig-flow lays out: flat arrays that a rebuild clears and fills again, with every node's children in
+//! one shared list, so building and laying out allocate only while the arrays grow. What sprig-flow reads most, styles,
 //! caches and layouts, each have an array of their own, so going through a box's children reads them close
 //! together rather than a whole node apart. Styles are kept once each however many boxes have them (a page of
-//! cards has a few, not one per box), so the ones taffy reads stay in cache.
+//! cards has a few, not one per box), so the ones sprig-flow reads stay in cache.
 
-use taffy::{
+use sprig_flow::{
     AlignContentKeyword, AlignItemsKeyword, AvailableSpace, BlockContext, Cache, CacheTree, CompactLength,
     DetailedGridInfo, DetailedLayoutInfo, Layout, LayoutBlockContainer, LayoutContainingBlock, LayoutFlexboxContainer,
     LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, RunMode, Size, Style,
@@ -58,10 +58,10 @@ struct Node {
 /// height are each set, or fixed by both insets. The boxes holding it don't lay out what it holds, so a change
 /// inside it lays out it alone (see [`Boxes::mark_dirty`]).
 fn fixed_size(style: &Style) -> bool {
-    let auto = taffy::LengthPercentageAuto::auto();
-    let set = |size: taffy::Dimension, a, b| size != taffy::Dimension::auto() || (a != auto && b != auto);
-    style.position == taffy::Position::Absolute
-        && style.display != taffy::Display::None
+    let auto = sprig_flow::LengthPercentageAuto::auto();
+    let set = |size: sprig_flow::Dimension, a, b| size != sprig_flow::Dimension::auto() || (a != auto && b != auto);
+    style.position == sprig_flow::Position::Absolute
+        && style.display != sprig_flow::Display::None
         && set(style.size.width, style.inset.left, style.inset.right)
         && set(style.size.height, style.inset.top, style.inset.bottom)
 }
@@ -69,7 +69,7 @@ fn fixed_size(style: &Style) -> bool {
 /// How a grid was laid out last, when [`View::uniform_grid`] did it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Uniform {
-    /// Not by it: by taffy, or not as a grid.
+    /// Not by it: by sprig-flow, or not as a grid.
     #[default]
     No,
     /// Its columns were fr shares this wide.
@@ -92,18 +92,18 @@ const UNIFORM_COLUMNS: usize = 1000;
 /// A grid's columns, and how many, when they're all the same and [`View::uniform_grid`] can lay them out.
 fn uniform_columns(style: &Style) -> Option<(Columns, usize)> {
     let mut first = None;
-    let mut same = |t: &taffy::TrackSizingFunction| *first.get_or_insert(*t) == *t;
+    let mut same = |t: &sprig_flow::TrackSizingFunction| *first.get_or_insert(*t) == *t;
     let mut count = 0;
     for c in &style.grid_template_columns {
         match c {
-            taffy::GridTemplateComponent::Single(t) => {
+            sprig_flow::GridTemplateComponent::Single(t) => {
                 if !same(t) {
                     return None;
                 }
                 count += 1;
             }
-            taffy::GridTemplateComponent::Repeat(r) => {
-                let taffy::RepetitionCount::Count(n) = r.count else {
+            sprig_flow::GridTemplateComponent::Repeat(r) => {
+                let sprig_flow::RepetitionCount::Count(n) = r.count else {
                     return None;
                 };
                 if !r.tracks.iter().all(&mut same) {
@@ -126,7 +126,7 @@ fn uniform_columns(style: &Style) -> Option<(Columns, usize)> {
 }
 
 /// Whether a length is plain pixels, and how many.
-fn pixels(l: taffy::LengthPercentage) -> Option<f32> {
+fn pixels(l: sprig_flow::LengthPercentage) -> Option<f32> {
     let raw = l.into_raw();
     (raw.tag() == CompactLength::LENGTH_TAG).then(|| raw.value())
 }
@@ -135,19 +135,20 @@ fn pixels(l: taffy::LengthPercentage) -> Option<f32> {
 /// `auto` high, items placed row by row and stretched, the tracks from the start, no size limits and no
 /// scrollbar room.
 fn uniform_container(style: &Style) -> bool {
-    let stretch = |a: taffy::AlignItems| matches!(a.keyword, AlignItemsKeyword::Normal | AlignItemsKeyword::Stretch);
-    let start = |a: taffy::AlignContent| {
+    let stretch =
+        |a: sprig_flow::AlignItems| matches!(a.keyword, AlignItemsKeyword::Normal | AlignItemsKeyword::Stretch);
+    let start = |a: sprig_flow::AlignContent| {
         use AlignContentKeyword::{FlexStart, Normal, Start, Stretch};
         matches!(a.keyword, Normal | Start | Stretch | FlexStart)
     };
-    let auto = taffy::LengthPercentageAuto::auto();
+    let auto = sprig_flow::LengthPercentageAuto::auto();
     style.grid_template_rows.is_empty()
         && style.grid_auto_rows.iter().all(|t| t.min.is_auto() && t.max.is_auto())
         && style.grid_template_areas.is_none()
-        && style.grid_auto_flow == taffy::GridAutoFlow::Row
-        && style.direction == taffy::Direction::Ltr
-        && style.overflow.x != taffy::Overflow::Scroll
-        && style.overflow.y != taffy::Overflow::Scroll
+        && style.grid_auto_flow == sprig_flow::GridAutoFlow::Row
+        && style.direction == sprig_flow::Direction::Ltr
+        && style.overflow.x != sprig_flow::Overflow::Scroll
+        && style.overflow.y != sprig_flow::Overflow::Scroll
         && style.size.height.is_auto()
         && style.min_size.width == auto
         && style.min_size.height == auto
@@ -165,20 +166,20 @@ fn uniform_container(style: &Style) -> bool {
 /// Whether a grid item is one [`View::uniform_grid`] lays out: placed and sized by the grid alone, without
 /// margins, and not a scroll container (whose least size is its own).
 fn uniform_item(style: &Style) -> bool {
-    let stretch = |a: Option<taffy::AlignSelf>| {
+    let stretch = |a: Option<sprig_flow::AlignSelf>| {
         a.is_none_or(|a| matches!(a.keyword, AlignItemsKeyword::Normal | AlignItemsKeyword::Stretch))
     };
-    let auto = taffy::LengthPercentageAuto::auto();
-    let zero = taffy::LengthPercentageAuto::length(0.0);
-    let placed = |p: &taffy::Line<taffy::GridPlacement<String>>| {
+    let auto = sprig_flow::LengthPercentageAuto::auto();
+    let zero = sprig_flow::LengthPercentageAuto::length(0.0);
+    let placed = |p: &sprig_flow::Line<sprig_flow::GridPlacement<String>>| {
         matches!(
             (&p.start, &p.end),
-            (taffy::GridPlacement::Auto, taffy::GridPlacement::Auto)
+            (sprig_flow::GridPlacement::Auto, sprig_flow::GridPlacement::Auto)
         )
     };
     let m = style.margin;
     let i = style.inset;
-    style.display != taffy::Display::None
+    style.display != sprig_flow::Display::None
         && !style.position.is_out_of_flow()
         && placed(&style.grid_row)
         && placed(&style.grid_column)
@@ -195,8 +196,8 @@ fn uniform_item(style: &Style) -> bool {
         && stretch(style.justify_self)
         && !style.item_is_replaced
         && !style.item_is_table
-        && style.overflow.x == taffy::Overflow::Visible
-        && style.overflow.y == taffy::Overflow::Visible
+        && style.overflow.x == sprig_flow::Overflow::Visible
+        && style.overflow.y == sprig_flow::Overflow::Visible
 }
 
 /// The widths a box was laid out at.
@@ -257,7 +258,7 @@ struct Asked {
     next: u32,
 }
 
-/// The tree of boxes for taffy, by index.
+/// The tree of boxes for sprig-flow, by index.
 pub(crate) struct Boxes {
     nodes: Vec<Node>,
     /// Each style boxes have, once, with how many boxes have it; those no box has any more are in `free_styles`,
@@ -283,7 +284,7 @@ pub(crate) struct Boxes {
     free_elastics: Vec<u32>,
     /// Boxes still to go through, for [`Boxes::shift_widths`].
     walk: Vec<NodeId>,
-    /// By DOM node index: the math functions in the element's style that taffy resolves through
+    /// By DOM node index: the math functions in the element's style that sprig-flow resolves through
     /// [`Boxes::resolve_calc`] by handle (see [`kept`]), and what their relative units are of.
     calcs: Vec<Calcs>,
     /// Boxes of a fixed size that something inside changed in, to lay out again on their own.
@@ -299,7 +300,7 @@ pub(crate) struct Boxes {
     /// How many blocks were laid out at another width from their [`Elastic`] records.
     #[cfg(test)]
     pub(crate) stretched: usize,
-    /// Lays every grid out with taffy, as a reference for the tests.
+    /// Lays every grid out with sprig-flow, as a reference for the tests.
     pub(crate) plain_grid: bool,
     /// Track sizes and column edges, for [`View::uniform_grid`].
     tracks: Vec<f32>,
@@ -355,16 +356,16 @@ impl Default for Boxes {
 const KEPT: u64 = 0b1000;
 
 /// The handle of a linear math function: `px` plus `fraction` of the basis, both in the handle (the fraction's
-/// lowest four bits dropped, for taffy's tag and [`KEPT`]). `None` if the fraction is too small to keep.
-pub(crate) fn linear(px: f32, fraction: f32) -> Option<taffy::CalcHandle> {
+/// lowest four bits dropped, for sprig-flow's tag and [`KEPT`]). `None` if the fraction is too small to keep.
+pub(crate) fn linear(px: f32, fraction: f32) -> Option<sprig_flow::CalcHandle> {
     let low = fraction.to_bits() & !0xF;
-    (low != 0).then(|| taffy::CalcHandle::from_bits((u64::from(px.to_bits()) << 32) | u64::from(low)))
+    (low != 0).then(|| sprig_flow::CalcHandle::from_bits((u64::from(px.to_bits()) << 32) | u64::from(low)))
 }
 
 /// The handle of the `slot`th math function in the list [`Boxes::set_calcs`] keeps for the element at DOM index
 /// `owner`.
-pub(crate) fn kept(owner: usize, slot: usize) -> taffy::CalcHandle {
-    taffy::CalcHandle::from_bits(((owner as u64 + 1) << 32) | ((slot as u64 & 0x0FFF_FFFF) << 4) | KEPT)
+pub(crate) fn kept(owner: usize, slot: usize) -> sprig_flow::CalcHandle {
+    sprig_flow::CalcHandle::from_bits(((owner as u64 + 1) << 32) | ((slot as u64 & 0x0FFF_FFFF) << 4) | KEPT)
 }
 
 fn index(n: NodeId) -> usize {
@@ -386,9 +387,9 @@ pub(crate) fn fixed_edges(style: &Style) -> Option<(f32, f32)> {
     let sides = [p.left, p.right, p.top, p.bottom, b.left, b.right, b.top, b.bottom];
     let fixed = sides.iter().all(|s| tag(s.into_raw()) == LENGTH)
         && style.aspect_ratio.is_none()
-        && style.overflow.x == taffy::Overflow::Visible
-        && style.overflow.y == taffy::Overflow::Visible;
-    let value = |s: taffy::LengthPercentage| s.into_raw().value();
+        && style.overflow.x == sprig_flow::Overflow::Visible
+        && style.overflow.y == sprig_flow::Overflow::Visible;
+    let value = |s: sprig_flow::LengthPercentage| s.into_raw().value();
     fixed.then(|| {
         (
             value(p.left) + value(b.left),
@@ -400,7 +401,8 @@ pub(crate) fn fixed_edges(style: &Style) -> Option<(f32, f32)> {
 /// Whether a box is a leaf as wide as its content however wide the box holding it is, while that has room
 /// (`fit-content`, as buttons are) or regardless (`max-content`): so it neither stretches nor moves with it.
 fn holds_width(style: &Style, leaf: bool) -> bool {
-    leaf && (style.size.width == taffy::Dimension::fit_content() || style.size.width == taffy::Dimension::max_content())
+    leaf && (style.size.width == sprig_flow::Dimension::fit_content()
+        || style.size.width == sprig_flow::Dimension::max_content())
 }
 
 /// How many styles a new box's is compared with before it's kept as another: a page's boxes mostly repeat a
@@ -450,7 +452,7 @@ impl Boxes {
         self.kids.reserve(n.saturating_sub(self.kids.len()));
     }
 
-    /// Keeps the math functions of the element at DOM index `owner` that its taffy style refers to by [`kept`]
+    /// Keeps the math functions of the element at DOM index `owner` that its sprig-flow style refers to by [`kept`]
     /// handles, with the context their relative units resolve in, in place of any it had.
     pub(crate) fn set_calcs(&mut self, owner: usize, ctx: &LengthCtx, calcs: &[Calc]) {
         if calcs.is_empty() {
@@ -472,7 +474,7 @@ impl Boxes {
     }
 
     /// The pixels the math function behind `handle` comes to, with percentages of `basis`.
-    pub(crate) fn resolve_calc(&self, handle: taffy::CalcHandle, basis: f32) -> f32 {
+    pub(crate) fn resolve_calc(&self, handle: sprig_flow::CalcHandle, basis: f32) -> f32 {
         let bits = handle.to_bits();
         if bits & KEPT == 0 {
             return f32::from_bits((bits >> 32) as u32) + f32::from_bits(bits as u32) * basis;
@@ -781,12 +783,12 @@ impl Boxes {
         let mut any = false;
         for &k in self.kids_of(n) {
             let ks = self.style_at(k);
-            if ks.display == taffy::Display::None {
+            if ks.display == sprig_flow::Display::None {
                 continue;
             }
             let leaf = self.nodes[index(k)].len == 0;
-            let unlimited = taffy::LengthPercentageAuto::auto();
-            let placed = ks.position != taffy::Position::Absolute
+            let unlimited = sprig_flow::LengthPercentageAuto::auto();
+            let placed = ks.position != sprig_flow::Position::Absolute
                 && ks.min_size.width == unlimited
                 && ks.max_size.width == unlimited
                 && [ks.inset.left, ks.inset.right, ks.inset.top, ks.inset.bottom] == [unlimited; 4]
@@ -810,8 +812,8 @@ impl Boxes {
                 from = from.max(l.size.width + margins + SAME);
             } else {
                 let k_from = self.nodes[index(k)].stretch_from;
-                let stretches =
-                    (leaf || ks.display == taffy::Display::Block) && ks.size.width == taffy::Dimension::auto();
+                let stretches = (leaf || ks.display == sprig_flow::Display::Block)
+                    && ks.size.width == sprig_flow::Dimension::auto();
                 if !stretches || k_from == f32::INFINITY || (l.size.width + margins - inner).abs() > SAME {
                     return f32::INFINITY;
                 }
@@ -867,7 +869,7 @@ impl Boxes {
         while let Some(d) = walk.pop() {
             let i = index(d);
             let style = self.style_at(d);
-            if style.display == taffy::Display::None || holds_width(style, self.nodes[i].len == 0) {
+            if style.display == sprig_flow::Display::None || holds_width(style, self.nodes[i].len == 0) {
                 continue;
             }
             let l = &mut self.layouts[i];
@@ -970,7 +972,7 @@ impl Boxes {
             self.unstretch(index(n));
             let node = &mut self.nodes[index(n)];
             node.widths = Widths::None;
-            if matches!(self.caches[index(n)].clear(), taffy::ClearState::AlreadyEmpty) && !first {
+            if matches!(self.caches[index(n)].clear(), sprig_flow::ClearState::AlreadyEmpty) && !first {
                 break;
             }
             // `n` itself changed, maybe in how it's placed: only a box it's in can be laid out on its own.
@@ -1023,7 +1025,7 @@ impl Boxes {
         M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
     {
         let mut view = View { boxes: self, measure };
-        taffy::compute_root_layout(&mut view, root, avail);
+        sprig_flow::compute_root_layout(&mut view, root, avail);
         // Lay the boxes of a fixed size that changed inside out again on their own, as they were last laid out,
         // unless that was just done. One that comes out a different size after all (its style changed too) has
         // the boxes holding it laid out again.
@@ -1049,12 +1051,12 @@ impl Boxes {
         relayout.clear();
         view.boxes.relayout = relayout;
         if again {
-            taffy::compute_root_layout(&mut view, root, avail);
+            sprig_flow::compute_root_layout(&mut view, root, avail);
         }
     }
 }
 
-/// The tree with the measure function, as taffy sees it.
+/// The tree with the measure function, as sprig-flow sees it.
 struct View<'a, M> {
     boxes: &'a mut Boxes,
     measure: M,
@@ -1075,14 +1077,14 @@ where
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
         if inputs.run_mode == RunMode::PerformHiddenLayout {
-            return taffy::compute_hidden_layout(self, n);
+            return sprig_flow::compute_hidden_layout(self, n);
         }
         // Block layout never reads the height it has room for (its children get the room they would under any):
-        // questions to a block that differ only there are one question to taffy's cache. A grid asks its items
+        // questions to a block that differ only there are one question to sprig-flow's cache. A grid asks its items
         // under a min-content height and a max-content one.
         if matches!(
             self.boxes.style_at(n).display,
-            taffy::Display::Block | taffy::Display::FlowRoot
+            sprig_flow::Display::Block | sprig_flow::Display::FlowRoot
         ) && self.node(n).len > 0
         {
             inputs.available_space.height = AvailableSpace::MaxContent;
@@ -1090,12 +1092,12 @@ where
         if inputs.run_mode == RunMode::PerformLayout {
             self.boxes.nodes[index(n)].input = Some(inputs);
         }
-        // A leaf asked its width alone answers only that (see `Leaf::measure`), which taffy's cache would give
+        // A leaf asked its width alone answers only that (see `Leaf::measure`), which sprig-flow's cache would give
         // for its size: it's answered afresh, as its records have it.
         if inputs.run_mode == RunMode::ComputeSize
-            && inputs.axis == taffy::RequestedAxis::Horizontal
+            && inputs.axis == sprig_flow::RequestedAxis::Horizontal
             && self.node(n).len == 0
-            && self.boxes.style_at(n).display != taffy::Display::None
+            && self.boxes.style_at(n).display != sprig_flow::Display::None
         {
             self.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
             let kind = self.boxes.nodes[index(n)].kind;
@@ -1105,15 +1107,15 @@ where
         }
         // A block in a formatting context of its own may be laid out at another width from its elastic record.
         let own_context = block_ctx.is_none();
-        taffy::compute_cached_layout(self, n, inputs, |tree, n, inputs| {
+        sprig_flow::compute_cached_layout(self, n, inputs, |tree, n, inputs| {
             tree.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
             let mut output = match (tree.boxes.style_at(n).display, tree.node(n).len > 0) {
-                (taffy::Display::None, _) => taffy::compute_hidden_layout(tree, n),
-                (taffy::Display::Block, true) => {
+                (sprig_flow::Display::None, _) => sprig_flow::compute_hidden_layout(tree, n),
+                (sprig_flow::Display::Block, true) => {
                     match own_context.then(|| tree.boxes.stretched(n, &inputs)).flatten() {
                         Some(output) => output,
                         None => {
-                            let output = taffy::compute_block_layout(tree, n, inputs, block_ctx);
+                            let output = sprig_flow::compute_block_layout(tree, n, inputs, block_ctx);
                             if inputs.run_mode == RunMode::PerformLayout {
                                 tree.boxes.elastic(n, &inputs, &output);
                             }
@@ -1121,11 +1123,11 @@ where
                         }
                     }
                 }
-                (taffy::Display::FlowRoot, true) => taffy::compute_block_layout(tree, n, inputs, None),
-                (taffy::Display::Flex, true) => taffy::compute_flexbox_layout(tree, n, inputs),
-                (taffy::Display::Grid, true) => match tree.uniform_grid(n, inputs) {
+                (sprig_flow::Display::FlowRoot, true) => sprig_flow::compute_block_layout(tree, n, inputs, None),
+                (sprig_flow::Display::Flex, true) => sprig_flow::compute_flexbox_layout(tree, n, inputs),
+                (sprig_flow::Display::Grid, true) => match tree.uniform_grid(n, inputs) {
                     Some(output) => output,
-                    None => taffy::compute_grid_layout(tree, n, inputs),
+                    None => sprig_flow::compute_grid_layout(tree, n, inputs),
                 },
                 (_, false) => {
                     let kind = tree.boxes.nodes[index(n)].kind;
@@ -1138,7 +1140,7 @@ where
                 }
             };
             if inputs.run_mode == RunMode::PerformLayout {
-                taffy::compute_oof_layout(tree, n, &mut output);
+                sprig_flow::compute_oof_layout(tree, n, &mut output);
             }
             output
         })
@@ -1149,16 +1151,16 @@ impl<M> View<'_, M>
 where
     M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
-    /// Lays out a grid of the shape most are, as taffy would, without taffy's bookkeeping for every shape a grid
+    /// Lays out a grid of the shape most are, as sprig-flow would, without sprig-flow's bookkeeping for every shape a grid
     /// can take: columns all the same (see [`uniform_columns`]), at the width it's given, and rows made as items
     /// fill them, each as tall as its tallest item, of items that take their place and size from the grid (see
-    /// [`uniform_container`] and [`uniform_item`]). `None` for any other grid, or when taffy would size a track
+    /// [`uniform_container`] and [`uniform_item`]). `None` for any other grid, or when sprig-flow would size a track
     /// some other way than this does: an item too wide for its fr share, or one of another height under a
-    /// min-content than a max-content height. The numbers come out as taffy's do, worked out in the same order.
+    /// min-content than a max-content height. The numbers come out as sprig-flow's do, worked out in the same order.
     fn uniform_grid(&mut self, n: NodeId, inputs: LayoutInput) -> Option<LayoutOutput> {
         if self.boxes.plain_grid
             || (inputs.known_dimensions.height.is_some() && inputs.run_mode == RunMode::ComputeSize)
-            || (inputs.run_mode == RunMode::ComputeSize && inputs.axis == taffy::RequestedAxis::Horizontal)
+            || (inputs.run_mode == RunMode::ComputeSize && inputs.axis == sprig_flow::RequestedAxis::Horizontal)
         {
             return None;
         }
@@ -1177,7 +1179,7 @@ where
         tracks: &mut Vec<f32>,
         edges: &mut Vec<[f32; 2]>,
     ) -> Option<LayoutOutput> {
-        use taffy::{Line, Point, Rect, RequestedAxis, ResolveOrZero, SizingMode};
+        use sprig_flow::{Line, Point, Rect, RequestedAxis, ResolveOrZero, SizingMode};
         let width = inputs.known_dimensions.width?;
         let style = self.boxes.style_at(n);
         let (columns, count) = uniform_columns(style)?;
@@ -1311,7 +1313,7 @@ where
             return Some(LayoutOutput::from_outer_size(size));
         }
         // A height it's given (as a flex item's final size is) leaves the rows as they are only when it's the one
-        // they make; with room over, taffy stretches them.
+        // they make; with room over, sprig-flow stretches them.
         if inputs.known_dimensions.height.is_some_and(|h| h != size.height) {
             return None;
         }
@@ -1365,7 +1367,7 @@ where
                     vertical_margins_are_collapsible: Line::FALSE,
                 };
                 let output = self.compute_child_layout(k, input);
-                // What's positioned inside goes up through the grid, which taffy's own layout passes on.
+                // What's positioned inside goes up through the grid, which sprig-flow's own layout passes on.
                 if !output.oof_candidates.is_empty() {
                     return None;
                 }
@@ -1389,8 +1391,8 @@ where
             self.boxes.uniform_grids += 1;
         }
         let mut output = LayoutOutput::from_outer_size(size);
-        output.baselines = taffy::Baselines::from_first(baseline);
-        output.oof_positioning_area = Some(taffy::OofPositioningArea {
+        output.baselines = sprig_flow::Baselines::from_first(baseline);
+        output.oof_positioning_area = Some(sprig_flow::OofPositioningArea {
             size: Size {
                 width: size.width - border.horizontal_axis_sum(),
                 height: size.height - border.vertical_axis_sum(),
@@ -1442,7 +1444,7 @@ where
         self.boxes.style_at(n)
     }
 
-    fn resolve_calc_value(&self, val: taffy::CalcHandle, basis: f32) -> f32 {
+    fn resolve_calc_value(&self, val: sprig_flow::CalcHandle, basis: f32) -> f32 {
         self.boxes.resolve_calc(val, basis)
     }
 
@@ -1596,8 +1598,8 @@ mod tests {
     fn sized(width: f32, height: f32) -> Style {
         Style {
             size: Size {
-                width: taffy::Dimension::length(width),
-                height: taffy::Dimension::length(height),
+                width: sprig_flow::Dimension::length(width),
+                height: sprig_flow::Dimension::length(height),
             },
             ..Style::default()
         }

@@ -50,7 +50,7 @@ gets drawn, which changes every frame while anything moves. Nothing crosses back
 | Piece | Source | How |
 |---|---|---|
 | Node tree, events, invalidation | slate-rs (ideas) | Re-implemented as a generational arena with dirty bits; slate-rs's `Reply` deferred effects and snapshot-then-route event handling carry over. Its `Rc<RefCell>` tree and compile-time `ui!` macro don't. |
-| Layout | [taffy](https://github.com/DioxusLabs/taffy) | CSS block, flexbox and grid, already fast, tested against browsers, with its own layout cache. Writing our own would be months for a worse result. |
+| Layout | [taffy](https://github.com/DioxusLabs/taffy) 0.16 (code) | Copied whole into `sprig-flow` (MIT, its notice kept): CSS block, flexbox and grid, tested against browsers, with its own layout cache. Sprig's own from there, cut to what Sprig lays out with, its lengths plain integers rather than tagged pointers, so it can be changed to pool its scratch and fit how Sprig caches. |
 | Shaping and glyphs | Glyphux | HarfRust shaping, bidi and line breaking through `glyphux-gpu`; MSDF glyphs from its atlas on the GPU. Sprig adds what UI text needs on top: caret, selection, ellipsis, a shaping cache, atlas pinning, and a small-size path for crisp body text. |
 | Analytic antialiasing | rtvr (shapers) | The trapezoid-CDF coverage math, the Jacobian clamp and the rounded-rect, border and dash evaluators move into a UI-specific paint layer with compact instances, y-down coordinates, retained per-node instance ranges and a clip stack that intersects. rtvr itself is too heavy (256-byte instances, full re-record each frame) to use as-is. |
 | CPU reference renderer | rtvr, Speedline (method) | A CPU rasterizer that paints the display list exactly; GPU output is image-compared against it, and agents get deterministic PNGs from it. |
@@ -114,7 +114,7 @@ Values: every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `cap`, `ic`, 
 `var(--name, fallback)` and custom properties for theme tokens.
 
 Math functions fold at parse to a plain length when they have one unit, and otherwise to an interned program. Units
-that aren't percentages resolve when the style is converted for layout. One with a percentage goes to taffy as a
+that aren't percentages resolve when the style is converted for layout. One with a percentage goes to sprig-flow as a
 handle: a linear one (pixels plus a fraction of the basis, which is most) carries both numbers in the handle, so
 resolving it is a multiply-add; any other names an entry in a per-element list that layout keeps beside the tree.
 Viewport units are pixels in layout's styles, so a resize converts again the styles of the elements that have
@@ -130,8 +130,8 @@ Not in v0: `filter`, `backdrop-filter`, `mask`, 3D transforms, `float`, `display
   last frame or doesn't redraw at all.
 - **Computed style is a compact struct**, not a property map. Selector matching runs only on style-dirty nodes, with
   rules bucketed by their rightmost id, class and tag.
-- **Layout is incremental.** The taffy tree lives between frames: an element whose style changes its geometry gets
-  its new taffy style, and only what it reaches is measured again. Text is shaped once and kept, keyed by its text,
+- **Layout is incremental.** The sprig-flow tree lives between frames: an element whose style changes its geometry gets
+  its new sprig-flow style, and only what it reaches is measured again. Text is shaped once and kept, keyed by its text,
   runs and line height but not its width: it's reused at any width it fits in unbroken, aligned any way.
 - **A block that only stretches resizes without layout.** When everything in a block stretches across it (auto
   width, fixed margins and padding, text that no longer wraps) or is a leaf as wide as its content with room to
@@ -139,16 +139,16 @@ Not in v0: `filter`, `backdrop-filter`, `mask`, 3D transforms, `float`, `display
   laid out from that: the boxes in it stay where they are and widen or narrow with it. A resize of a page of cards
   then lays out the grid, not every card.
 - **A box of only text is one layout node.** A block holding just inline content, and a flex row whose one item
-  would be its text (a button's label, a centered caption), are laid out as their text: taffy measures it inside
+  would be its text (a button's label, a centered caption), are laid out as their text: sprig-flow measures it inside
   the box, and the text is placed where block or flex layout would put it. Labels are most of a UI's boxes.
-- **A grid of like columns skips taffy's grid layout.** Most grids are a run of equal columns (`repeat(4, 1fr)`,
+- **A grid of like columns skips sprig-flow's grid layout.** Most grids are a run of equal columns (`repeat(4, 1fr)`,
   `repeat(6, 40px)`) filled row by row with items that take their place and size from it. Sprig lays those out
-  itself: a column share, one height per row, each item at its cell. It works the numbers out in taffy's order and
-  hands any other shape to taffy (spans, margins, set row sizes, centering, an item too wide for its share, rows
+  itself: a column share, one height per row, each item at its cell. It works the numbers out in sprig-flow's order and
+  hands any other shape to sprig-flow (spans, margins, set row sizes, centering, an item too wide for its share, rows
   that a min- and a max-content height would size apart). A test lays grids out both ways and expects the same
   boxes to the bit.
 - **Intrinsic sizes ask for no more than they need.** A width asked for alone (a grid's fr columns, a flex row's
-  minimums) is a text's widest word, not a paragraph wrapped there for a height nobody reads; taffy's cache keys
+  minimums) is a text's widest word, not a paragraph wrapped there for a height nobody reads; sprig-flow's cache keys
   don't tell such questions from whole ones, so they're answered outside it. Block layout reads no available
   height, so a block's questions that differ only there share one cache entry.
 - **Memory is reused, not reallocated.** Shaping entries, leaf contents, layout results, glyph runs and computed
@@ -387,7 +387,7 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 
 | | Scope |
 |---|---|
-| **M0** | Headless pipeline: markup and CSS parsing with diagnostics, cascade, taffy layout, display list (fills, gradients, borders, box shadows, clips, opacity layers), CPU reference renderer, text through Glyphux; `sprig render`, `check`, `dump`, `spec`. |
+| **M0** | Headless pipeline: markup and CSS parsing with diagnostics, cascade, sprig-flow layout, display list (fills, gradients, borders, box shadows, clips, opacity layers), CPU reference renderer, text through Glyphux; `sprig render`, `check`, `dump`, `spec`. |
 | **M1** | The GPU scene in wgpu: resident instance records with transform, clip and track indices, per-node uploads, analytic AA and Glyphux MSDF text, image-compared against the CPU reference. Incremental style, layout and paint from the dirty bits. A winit host with live reload. The benchmark workspace with the idle, restyle, resize and cold-start scenes. |
 | **M2** | Input: hit testing, hover/active/focus, keyboard navigation, events; the script protocol and a first language. |
 | **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; text entry (caret, selection, IME). |
@@ -414,7 +414,7 @@ from a browser today:
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their
   backgrounds and borders line by line, but their padding, borders and margins don't move the text. `display:
   inline` on anything else makes it block-level.
-- **Absolute positioning is relative to the parent box**, not the nearest positioned ancestor (taffy's model).
+- **Absolute positioning is relative to the parent box**, not the nearest positioned ancestor (the layout's model).
 - **No `<body>`, no body margin.** A fragment without `<html>` and `<body>` is laid out as written, so the UA's
   `body { margin: 8px }` doesn't apply to it.
 - **Glyphs are rasterized on the CPU**, by the reference renderer's rasterizer, with no hinting or gamma

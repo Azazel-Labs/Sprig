@@ -1,6 +1,6 @@
 [package]
 name = "sprig-layout"
-description = "Sprig's layout: computed styles and text into CSS block, flex and grid boxes with taffy"
+description = "Sprig's layout: computed styles and text into CSS block, flex and grid boxes with sprig-flow"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ repository.workspace = true
 sprig-dom.workspace = true
 sprig-style.workspace = true
 sprig-text.workspace = true
-taffy.workspace = true
+sprig-flow.workspace = true
 
 [lints]
 workspace = true

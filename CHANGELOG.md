@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.50 — Sprig's own box layout
+
+- Sprig lays out with its own crate, `sprig-flow`: a copy of taffy 0.16 (MIT, its notice kept in the crate) cut to the block, flexbox, grid and `calc()` paths Sprig uses. Its lengths are plain 64-bit values rather than tagged pointers, so it has no `unsafe` code, and taffy is no longer a dependency. Layout is unchanged; owning it is what lets its scratch come from pools next.
+
 ## 0.15.49 — Conic gradients
 
 - `conic-gradient()` and `repeating-conic-gradient()`, with `from <angle>`, `at <position>` and stops at angles or percentages, in backgrounds (tiled like any layer) and `mask-image`, where they were warnings. The shader takes an angle per pixel, so a cooldown sweep or a pie of any size is one item. New `GradientKind::Conic` and `Paint::Conic`.

@@ -12,8 +12,8 @@ The page above is [`examples/dashboard.html`](examples/dashboard.html), rendered
 cargo run --release -p sprig-cli -- render examples/dashboard.html --size 1000xauto --scale 2
 ```
 
-Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (through
-[taffy](https://github.com/DioxusLabs/taffy)), shaped text (through Glyphux), a display list, a CPU reference
+Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (in
+`sprig-flow`, grown from [taffy](https://github.com/DioxusLabs/taffy)), shaped text (through Glyphux), a display list, a CPU reference
 renderer, and a GPU renderer on wgpu that draws the same pixels, checked against the reference in CI.
 `sprig view` opens a page in a window, reloads it as you edit, and shows `:hover` and `:active` as you point and
 click, and scrolls scroll containers with the wheel. A live document updates incrementally: a change restyles
@@ -191,7 +191,8 @@ layer, is drawn into a texture that Sprig composites with antialiased corners. S
 | `sprig-dom` | The node arena, the markup parser, diagnostics |
 | `sprig-style` | CSS tokens, values, selectors, sheets and the cascade |
 | `sprig-text` | Fonts, shaping and paragraph layout through Glyphux |
-| `sprig-layout` | Boxes and text through taffy |
+| `sprig-flow` | Box layout: CSS block, flexbox and grid, grown from taffy (MIT) |
+| `sprig-layout` | Styles and text into boxes, laid out by `sprig-flow` |
 | `sprig-paint` | The display list and the CPU reference renderer |
 | `sprig-wgpu` | The GPU renderer, on wgpu (native and WebGPU) |
 | `sprig-ui` | `Document` and `Frame`: the whole pipeline |
