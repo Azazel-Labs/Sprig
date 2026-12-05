@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.22 — Changed text patched a run at a time
+
+- Text that changes is patched a run at a time: a glyph run with other glyphs than before goes straight into its
+  slots, with one bounds check for the run, when its room holds every glyph and its clip holds them all. Text
+  under a transform, or cut off by a clip, is still placed glyph by glyph.
+
 ## 0.15.21 — Glyph runs placed at once
 
 - A glyph run built afresh is placed in its pass all at once when its clip holds every glyph, instead of one

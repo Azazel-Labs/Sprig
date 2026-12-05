@@ -2200,16 +2200,35 @@ impl Build {
         }
     }
 
-    /// Places the bare glyphs a run put on the end of the records from `start`, whose union is `bounds`, as
+    /// Places the bare glyphs a run wrote to records `start..end`, whose union is `bounds`, as
     /// [`Build::push_glyph`] would each: all at once when the clip holds them all with no transform, or else one by
-    /// one, leaving out those outside the clip.
-    fn place_run(&mut self, start: usize, bounds: Bounds, color: u32) {
-        let end = self.hot.len();
+    /// one, leaving out those outside the clip. Built afresh, they're the last records; patched, they're the
+    /// command's own slots from where its patch is at, written over without comparing (its glyphs changed).
+    fn place_run(&mut self, start: usize, end: usize, bounds: Bounds, color: u32) {
         if start == end {
             return;
         }
         let c = self.clip_bounds();
-        if self.xform == 0 && bounds[0] >= c[0] && bounds[1] >= c[1] && bounds[2] <= c[2] && bounds[3] <= c[3] {
+        let whole = self.xform == 0 && bounds[0] >= c[0] && bounds[1] >= c[1] && bounds[2] <= c[2] && bounds[3] <= c[3];
+        if let Some(p) = &mut self.patch {
+            let inside =
+                |[x0, y0, x1, y1]: [f32; 4]| bounds[0] >= x0 && bounds[1] >= y0 && bounds[2] <= x1 && bounds[3] <= y1;
+            if whole && p.within.is_none_or(inside) {
+                self.colors[start..end].fill(color);
+                p.at = end;
+                return;
+            }
+            // One by one, each written where the patch is at, which is never past where it was read.
+            for k in start..end {
+                let hot = self.hot[k];
+                let [x, y, w, h] = hot.rect;
+                if let Some(visible) = self.visible(hot.transform, [x, y, x + w, y + h]) {
+                    self.place(hot, None, color, visible);
+                }
+            }
+            return;
+        }
+        if whole {
             // Each is visible whole, so together they draw `bounds`.
             self.colors.resize(end, color);
             let pass = self.grow_drawn(bounds);
@@ -2414,8 +2433,15 @@ impl Build {
                 let color = pack(*color);
                 let start = self.hot.len();
                 // Built afresh, the run's records go straight on the end, and are placed in a pass all at once
-                // when the clip holds every one (most text); patched, each goes in its slot.
-                let bulk = self.patch.is_none();
+                // when the clip holds every one (most text). Patched with other glyphs than before (text that
+                // changed), they go straight into the command's slots, when it has room for every glyph, and are
+                // placed the same way. Otherwise each goes in its slot, compared with what was there.
+                let direct = match &self.patch {
+                    None => Some(start),
+                    Some(p) if p.changed && glyphs.len() <= p.end - p.at => Some(p.at),
+                    Some(_) => None,
+                };
+                let mut at = direct.unwrap_or(0);
                 let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
                 for g in glyphs {
                     let (ox, oy, sub) = snap_glyph(g.x, g.y);
@@ -2429,14 +2455,20 @@ impl Build {
                     };
                     let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
                     let (w, h) = (slot.w as f32, slot.h as f32);
-                    if bulk {
-                        self.hot.push(Hot {
+                    if direct.is_some() {
+                        let hot = Hot {
                             rect: [x, y, w, h],
                             kind: BARE_GLYPH,
                             clip: self.clip,
                             transform: self.xform,
                             more: slot.u | slot.v << 16,
-                        });
+                        };
+                        if self.patch.is_some() {
+                            self.hot[at] = hot;
+                        } else {
+                            self.hot.push(hot);
+                        }
+                        at += 1;
                         bounds = [
                             bounds[0].min(x),
                             bounds[1].min(y),
@@ -2447,8 +2479,8 @@ impl Build {
                         self.push_glyph([x, y, w, h], slot.u, slot.v, color);
                     }
                 }
-                if bulk {
-                    self.place_run(start, bounds, color);
+                if let Some(from) = direct {
+                    self.place_run(from, at, bounds, color);
                 }
                 // Room to grow: text that changes (a counter, a clock) is patched in place while it fits. Text
                 // that has changed before gets as much again, and a few glyphs at least.

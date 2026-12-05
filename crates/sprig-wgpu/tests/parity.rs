@@ -195,8 +195,10 @@ fn patched_frames_match_the_cpu_reference() {
         .icon:hover { color: #c22 }
         .tilt { margin: 8px; padding: 6px; background: #cdf; border-radius: 4px; transform: rotate(3deg) }
         .tilt:hover { transform: rotate(-8deg) scale(1.2); background: #fdc }
+        .clip { width: 60px; height: 20px; margin: 4px; overflow: hidden; white-space: nowrap; background: #ffd }
     </style></head><body>
         <div class="tilt" id="t">Tilted <b>text</b></div>
+        <div class="clip" id="c">Cut off</div>
         <svg class="icon" id="i" viewBox="0 0 24 24"><path id="ip" d="M4 4L20 12L4 20Z" fill="currentColor"/>
             <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/>
             <defs><radialGradient id="ig"><stop offset="0.2" stop-color="#fc0"/>
@@ -223,8 +225,10 @@ fn patched_frames_match_the_cpu_reference() {
     let text = doc.tree().children(doc.element_by_id("p").unwrap()).next().unwrap();
     let (icon, icon_path) = (doc.element_by_id("i").unwrap(), doc.element_by_id("ip").unwrap());
     let tilt = doc.element_by_id("t").unwrap();
+    let tilted = doc.tree().children(tilt).next().unwrap();
+    let cut = doc.tree().children(doc.element_by_id("c").unwrap()).next().unwrap();
     type Step = (&'static str, Box<dyn Fn(&mut Document)>);
-    let steps: [Step; 15] = [
+    let steps: [Step; 18] = [
         // A transform that changes moves everything in it by rewriting one record.
         ("tilt-hover", Box::new(move |d| d.set_hovered(None, Some(tilt)))),
         ("tilt-leave", Box::new(move |d| d.set_hovered(Some(tilt), None))),
@@ -250,6 +254,11 @@ fn patched_frames_match_the_cpu_reference() {
         // Fewer glyphs: the room they leave is blanked, and only as far as it was filled is written.
         ("shorter", Box::new(move |d| _ = d.set_text(text, "Hi"))),
         ("longer-again", Box::new(move |d| _ = d.set_text(text, "Hover me!"))),
+        // Other text under a transform, and text (no more glyphs than its run has room for) that its box's clip
+        // cuts off, whose glyphs past it are left out.
+        ("tilted-text", Box::new(move |d| _ = d.set_text(tilted, "Turned "))),
+        ("cut-text", Box::new(move |d| _ = d.set_text(cut, "WWWWWWW"))),
+        ("cut-shorter", Box::new(move |d| _ = d.set_text(cut, "Cut"))),
     ];
     for (name, change) in steps {
         change(&mut doc);
