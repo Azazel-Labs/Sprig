@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.6 — Fewer allocations at a first frame
+
+- Glyphux 0.5.3: each font keeps the glyph of every ASCII character, so choosing a font for a paragraph no longer
+  searches the character map for every character.
+- The page's tag and attribute names are borrowed from its source instead of copied, unless they're written in
+  capitals. What text leaves answered layout is kept in one list shared by every leaf, not a list each. A first
+  frame of the bench's dashboard makes about a quarter fewer allocations.
+- A restyle finds the svg each changed element is drawn in by walking down the tree once, not up from each
+  element, and paint finds each element's texts from where the last left off.
+- The Profile workflow shows who called into libc (copies, mostly).
+
 ## 0.12.5 — Text that moves nothing keeps the layout
 
 - When a text changes, its leaf answers again everything layout asked it since it was last measured. If the
