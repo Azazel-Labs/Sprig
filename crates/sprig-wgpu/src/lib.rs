@@ -1809,7 +1809,7 @@ impl Build {
         }
     }
 
-        fn clip_bounds(&self) -> Bounds {
+    fn clip_bounds(&self) -> Bounds {
         self.clips[self.clip as usize].bounds
     }
 

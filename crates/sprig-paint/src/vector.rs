@@ -344,12 +344,13 @@ impl PathBuilder {
     }
 }
 
-/// The content hash of a path's segments.
+/// The content hash of a path's segments, a word at a time (a path is hashed whenever one is built, as
+/// animations do every frame).
 fn key(segs: &[Seg]) -> u64 {
-    let mut h = Fnv::new();
-    let point = |h: &mut Fnv, p: &Point| {
-        h.f32(p[0]);
-        h.f32(p[1]);
+    let mut h = Words::new();
+    let point = |h: &mut Words, p: &Point| {
+        h.u32(p[0].to_bits());
+        h.u32(p[1].to_bits());
     };
     for s in segs {
         match s {
@@ -375,7 +376,31 @@ fn key(segs: &[Seg]) -> u64 {
             Seg::Close => h.u32(4),
         }
     }
-    h.0
+    h.finish()
+}
+
+/// A 64-bit hash of 32-bit words: each multiplied in and its high bits folded down, and the whole mixed at the
+/// end (MurmurHash3's finalizer).
+struct Words(u64);
+
+impl Words {
+    fn new() -> Words {
+        Words(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn u32(&mut self, v: u32) {
+        let h = (self.0 ^ u64::from(v)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = h ^ (h >> 32);
+    }
+
+    fn finish(self) -> u64 {
+        let mut h = self.0;
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        h ^ (h >> 33)
+    }
 }
 
 /// Reads SVG path data (`d`). Like SVG, it draws up to the first error, and reports whether there was one.
@@ -1350,5 +1375,33 @@ mod tests {
         out.clear();
         dash(&square, &Dash::new(&[100.0, 1.0], 0.0).unwrap(), &mut out);
         assert_eq!(out.iter().collect::<Vec<_>>(), [(ring, true)]);
+    }
+
+    /// Paths hash apart however little they differ: a point nudged by one bit, a segment of another kind, or
+    /// the same points in another order.
+    #[test]
+    fn path_keys_tell_paths_apart() {
+        let mut keys = std::collections::HashSet::new();
+        let mut n = 0;
+        for i in 0..64u32 {
+            for j in 0..64u32 {
+                let (x, y) = (f32::from_bits(0x4120_0000 + i), f32::from_bits(0x4120_0000 + j));
+                let mut a = PathBuilder::new();
+                a.move_to([x, y]);
+                a.line_to([y, x]);
+                let mut b = PathBuilder::new();
+                b.move_to([x, y]);
+                b.quad_to([y, x], [y, x]);
+                let mut c = PathBuilder::new();
+                c.move_to([y, x]);
+                c.line_to([x, y]);
+                c.close();
+                for p in [a, b, c] {
+                    keys.insert(p.finish().key());
+                    n += 1;
+                }
+            }
+        }
+        assert_eq!(keys.len(), n);
     }
 }

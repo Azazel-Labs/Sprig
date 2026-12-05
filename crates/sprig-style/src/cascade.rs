@@ -586,7 +586,11 @@ impl<'a> Cascader<'a> {
             return (true, false);
         }
         let s = &mut self.scratch;
-        if let Some(d) = s.diffed.iter().find(|d| Arc::ptr_eq(&d.old, old) && Arc::ptr_eq(&d.new, new)) {
+        if let Some(d) = s
+            .diffed
+            .iter()
+            .find(|d| Arc::ptr_eq(&d.old, old) && Arc::ptr_eq(&d.new, new))
+        {
             return (d.same, d.layout);
         }
         let same = **old == **new;
@@ -1408,7 +1412,9 @@ mod tests {
             );
             let mut want = Vec::new();
             for (&n, old) in nodes.iter().zip(&before) {
-                let (Some(old), Some(new)) = (old, d.styles.get(n)) else { continue };
+                let (Some(old), Some(new)) = (old, d.styles.get(n)) else {
+                    continue;
+                };
                 if old != new {
                     want.push(StyleChange {
                         node: n,
