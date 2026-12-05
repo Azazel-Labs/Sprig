@@ -624,6 +624,9 @@ pub struct Renderer {
     records: Vec<CmdRecord>,
     /// The per-pass uniforms last uploaded, kept for their room.
     cpu_globals: Vec<u8>,
+    /// By command, whether it's been patched since the display list last changed length: text that changed
+    /// once (a counter, a clock) likely changes again, so the next full build gives its glyph runs more room.
+    changing: Vec<bool>,
     /// How many gradient stops the last full upload had: patches append, so they're bounded by it.
     prepared_stops: usize,
     /// Bytes written to GPU buffers by the last prepare or patch.
@@ -792,6 +795,7 @@ impl Renderer {
             xf_info: Vec::new(),
             records: Vec::new(),
             cpu_globals: Vec::new(),
+            changing: Vec::new(),
             prepared_stops: 0,
             uploaded: 0,
             patch_writes: Vec::new(),
@@ -808,6 +812,9 @@ impl Renderer {
     }
 
     fn build(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, list: &DisplayList, engine: &mut TextEngine) {
+        if self.records.len() != list.cmds.len() {
+            self.changing.clear();
+        }
         // The last list's records are replaced: their room is this one's.
         let spare = Spare {
             instances: std::mem::take(&mut self.cpu_instances),
@@ -819,19 +826,19 @@ impl Renderer {
             hosts: std::mem::take(&mut self.hosts),
             records: std::mem::take(&mut self.records),
         };
-        let mut built = Build::run(list, &mut self.atlas, queue, engine, spare);
+        let mut built = Build::run(list, &mut self.atlas, queue, engine, &self.changing, spare);
         let mut grown = false;
         if built.full {
             // The atlas filled up: start it again with only this list's masks, in a bigger one when they don't fit
             // even then. What doesn't fit in the biggest the device allows is left out.
             self.atlas.clear();
-            built = Build::run(list, &mut self.atlas, queue, engine, built.spare());
+            built = Build::run(list, &mut self.atlas, queue, engine, &self.changing, built.spare());
         }
         // One more than half full grows too, so the masks of the next frames of an animation fit beside these and
         // a patch doesn't have to start over.
         while (built.full || self.atlas.used() > self.atlas.size / 2) && self.atlas.grow(device) {
             grown = true;
-            built = Build::run(list, &mut self.atlas, queue, engine, built.spare());
+            built = Build::run(list, &mut self.atlas, queue, engine, &self.changing, built.spare());
         }
         let Build {
             instances,
@@ -961,6 +968,7 @@ impl Renderer {
             full: false,
             records: Vec::new(),
             patch: Some(Patch::default()),
+            roomy: false,
         };
         let mut writes = std::mem::take(&mut self.patch_writes);
         writes.clear();
@@ -1133,6 +1141,10 @@ impl Renderer {
                 within: (rec.pass > 0).then(|| self.passes[rec.pass as usize].bounds.map(|v| v as f32)),
                 fits: true,
             });
+            if self.changing.len() < list.cmds.len() {
+                self.changing.resize(list.cmds.len(), false);
+            }
+            self.changing[i] = true;
             b.cmd(cmd, &mut self.atlas, queue, engine);
             let patch = b.patch.expect("patching");
             // Fewer instances than it has room for is fine (the rest draw nothing); more isn't.
@@ -1648,6 +1660,8 @@ struct Build {
     records: Vec<CmdRecord>,
     /// When patching: where the command's instances go, and nothing else is recorded.
     patch: Option<Patch>,
+    /// Whether the command being built has changed before (see `Renderer::changing`).
+    roomy: bool,
 }
 
 /// A build's vectors, emptied, for the next build to fill without growing them again.
@@ -1675,12 +1689,13 @@ struct Patch {
 
 impl Build {
     /// What a display list draws; `full` says some glyphs were left out because the atlas filled up.
-    /// `spare` lends its vectors' room.
+    /// `changing` tells the commands that have changed before, and `spare` lends its vectors' room.
     fn run(
         list: &DisplayList,
         atlas: &mut Atlas,
         queue: &wgpu::Queue,
         engine: &mut TextEngine,
+        changing: &[bool],
         spare: Spare,
     ) -> Build {
         let page = [0, 0, list.size.0.ceil() as i32, list.size.1.ceil() as i32];
@@ -1741,8 +1756,10 @@ impl Build {
             full: false,
             records,
             patch: None,
+            roomy: false,
         };
-        for cmd in &list.cmds {
+        for (i, cmd) in list.cmds.iter().enumerate() {
+            b.roomy = changing.get(i).copied().unwrap_or(false);
             let first = b.instances.len() as u32;
             let (clip, xform) = (b.clip, b.xform);
             let pass = b.open.last().expect("the root pass is open").0 as u32;
@@ -2069,9 +2086,10 @@ impl Build {
                         [x, y, x + w, y + h],
                     );
                 }
-                // Room to grow: text that changes (a counter, a clock) is patched in place while it fits.
+                // Room to grow: text that changes (a counter, a clock) is patched in place while it fits. Text
+                // that has changed before gets as much again, and a few glyphs at least.
                 let drawn = (self.instances.len() - start) as u32;
-                self.push_spare(drawn.div_ceil(4));
+                self.push_spare(if self.roomy { drawn.max(4) } else { drawn.div_ceil(4) });
             }
             Cmd::Path {
                 path,

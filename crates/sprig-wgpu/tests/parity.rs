@@ -275,6 +275,49 @@ fn patched_frames_match_the_cpu_reference() {
     }
 }
 
+/// Text that outgrows its room is uploaded again, with more room for it the next time, so it then grows in
+/// place, and still matches.
+#[test]
+fn changing_text_gets_room_to_grow() {
+    let Some(mut gpu) = gpu() else { return };
+    let html = r#"<html><head><style>body { margin: 0; font-size: 14px; background: white }</style></head>
+        <body><p>Static label</p><p id="n">12</p></body></html>"#;
+    let mut doc = Document::from_html("room.html", html);
+    let viewport = Viewport {
+        width: 200.0,
+        height: 100.0,
+        auto_height: false,
+    };
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let mut list = doc.current().unwrap().display_list.clone();
+    gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    let text = doc.tree().children(doc.element_by_id("n").unwrap()).next().unwrap();
+    // Two glyphs have room for three: seven don't fit, and then twelve do.
+    for (value, patched) in [("1234567", false), ("123456789012", true), ("98", true)] {
+        doc.set_text(text, value);
+        let Damage::Paint(ranges) = doc.update(viewport) else {
+            panic!("{value}: expected a paint-only update")
+        };
+        let frame = doc.current().unwrap();
+        for r in &ranges {
+            for i in r.clone() {
+                list.cmds[i] = frame.display_list.cmds[i].clone();
+            }
+        }
+        assert_eq!(
+            gpu.renderer
+                .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),
+            patched,
+            "{value}: patched"
+        );
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, 1.0);
+        check(&format!("room-{value}"), &cpu, &gpu_image, 1.0);
+    }
+}
+
 #[test]
 fn every_item_kind_matches_the_cpu_reference() {
     let Some(mut gpu) = gpu() else { return };
