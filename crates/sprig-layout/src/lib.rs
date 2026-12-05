@@ -971,32 +971,62 @@ fn measure_box(
     kind: Kind,
     style: &taffy::Style,
 ) -> taffy::LayoutOutput {
-    if let Kind::Text(leaf) = kind {
+    let measure = |known, avail| match kind {
+        Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail),
+        _ => taffy::Size::ZERO,
+    };
+    if let Kind::Text(_) = kind {
         debug_assert!(*style == taffy::Style::DEFAULT, "a text leaf's style is the default");
-        return text_leaf_layout(inputs, |known, avail| leaves[leaf].measure(engine, known, avail));
+        return plain_leaf_layout(inputs, false, measure);
     }
-    taffy::compute_leaf_layout(
-        inputs,
-        style,
-        |_, _| 0.0,
-        |known, avail| match kind {
-            Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail),
-            _ => taffy::Size::ZERO,
-        },
-    )
+    // A text box as plain as a text leaf (a number in a table, a label) is laid out as one, without resolving
+    // what it doesn't have.
+    match plain_style(style) {
+        Some(collapsible) => plain_leaf_layout(inputs, collapsible, measure),
+        None => taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, measure),
+    }
 }
 
-/// [`taffy::compute_leaf_layout`] for a box with the default style, as a text leaf's is: no padding, border or
-/// size of its own, so it's as big as it's known to be, or else as it measures, and (displayed as flex) never
-/// collapsed through.
-fn text_leaf_layout(
+/// Whether a box's style has nothing [`taffy::compute_leaf_layout`] resolves: no padding, border, size, min or
+/// max size or aspect ratio, and visible overflow, so it lays out as [`plain_leaf_layout`] has it. Then returns
+/// whether it may be collapsed through: when it's a block in flow that doesn't contain its layout or paint.
+fn plain_style(style: &taffy::Style) -> Option<bool> {
+    use taffy::CoreStyle;
+    let zero = taffy::LengthPercentage::length(0.0);
+    let auto = taffy::Dimension::auto();
+    let none = |r: &taffy::Rect<taffy::LengthPercentage>| [r.left, r.right, r.top, r.bottom] == [zero; 4];
+    let auto_size = |s: &taffy::Size<taffy::Dimension>| [s.width, s.height] == [auto; 2];
+    let auto = taffy::LengthPercentageAuto::auto();
+    let auto_limit = |s: &taffy::Size<taffy::LengthPercentageAuto>| [s.width, s.height] == [auto; 2];
+    let plain = none(&style.padding)
+        && none(&style.border)
+        && auto_size(&style.size)
+        && auto_limit(&style.min_size)
+        && auto_limit(&style.max_size)
+        && style.aspect_ratio.is_none()
+        && style.overflow.x == taffy::Overflow::Visible
+        && style.overflow.y == taffy::Overflow::Visible;
+    plain.then(|| {
+        style.is_block()
+            && !style.position().is_out_of_flow()
+            && !style.contain().establishes_independent_formatting_context()
+    })
+}
+
+/// [`taffy::compute_leaf_layout`] for a box with a plain style (see [`plain_style`]), as a text leaf's is: no
+/// padding, border or size of its own, so it's as big as it's known to be, or else as it measures. A
+/// `collapsible` one (a block) with no height is collapsed through; a text leaf, displayed as flex, never is.
+fn plain_leaf_layout(
     inputs: taffy::LayoutInput,
+    collapsible: bool,
     measure: impl FnOnce(taffy::Size<Option<f32>>, taffy::Size<AvailableSpace>) -> taffy::Size<f32>,
 ) -> taffy::LayoutOutput {
     let known = inputs.known_dimensions;
     let compute = inputs.run_mode == taffy::RunMode::ComputeSize;
+    let kept_open = !collapsible || known.height.is_some_and(|h| h > 0.0);
+    let mut measured_height = None;
     let (width, height) = match (known.width, known.height) {
-        (Some(w), Some(h)) if compute => (w, h),
+        (Some(w), Some(h)) if compute && kept_open => (w, h),
         _ => {
             let avail = taffy::Size {
                 width: known
@@ -1007,17 +1037,20 @@ fn text_leaf_layout(
                     .map_or(inputs.available_space.height, AvailableSpace::Definite),
             };
             let m = measure(if compute { known } else { taffy::Size::NONE }, avail);
+            measured_height = Some(m.height);
             (
                 known.width.unwrap_or(m.width + 0.0),
                 known.height.unwrap_or(m.height + 0.0).max(0.0),
             )
         }
     };
+    let size = taffy::Size {
+        width: width.max(0.0),
+        height: height.max(0.0),
+    };
     taffy::LayoutOutput {
-        size: taffy::Size {
-            width: width.max(0.0),
-            height: height.max(0.0),
-        },
+        size,
+        margins_can_collapse_through: !kept_open && size.height == 0.0 && measured_height == Some(0.0),
         ..taffy::LayoutOutput::DEFAULT
     }
 }
@@ -2703,10 +2736,11 @@ mod tests {
         }
     }
 
-    /// A text leaf's layout, worked out directly, is taffy's for its style, whatever it's asked.
+    /// A text leaf's layout, and a plain box's, worked out directly, is taffy's for its style, whatever it's
+    /// asked.
     #[test]
-    fn text_leaves_lay_out_as_taffy_has_them() {
-        use taffy::{AvailableSpace as A, RunMode, Size};
+    fn plain_leaves_lay_out_as_taffy_has_them() {
+        use taffy::{AvailableSpace as A, Size};
         let spaces = [
             A::Definite(0.0),
             A::Definite(57.5),
@@ -2715,7 +2749,7 @@ mod tests {
             A::MaxContent,
         ];
         let knowns = [None, Some(0.0), Some(40.0), Some(-2.0)];
-        let measure = |known: Size<Option<f32>>, avail: Size<A>| {
+        let text = |known: Size<Option<f32>>, avail: Size<A>| {
             let fit = |a: A| match a {
                 A::Definite(w) => w.min(80.0),
                 A::MinContent => 30.0,
@@ -2728,7 +2762,88 @@ mod tests {
                     .unwrap_or(if fit(avail.width) < 40.0 { 38.0 } else { 19.0 }),
             }
         };
-        let style: taffy::Style = taffy::Style::DEFAULT;
+        // An empty box measures nothing.
+        let empty = |known: Size<Option<f32>>, _: Size<A>| Size {
+            width: known.width.unwrap_or(0.0),
+            height: known.height.unwrap_or(0.0),
+        };
+        let block = taffy::Style {
+            display: taffy::Display::Block,
+            ..taffy::Style::DEFAULT
+        };
+        let plain = [
+            (taffy::Style::DEFAULT, false),
+            (block.clone(), true),
+            (
+                taffy::Style {
+                    display: taffy::Display::Grid,
+                    ..taffy::Style::DEFAULT
+                },
+                false,
+            ),
+            (
+                taffy::Style {
+                    position: taffy::Position::Absolute,
+                    ..block.clone()
+                },
+                false,
+            ),
+            (
+                taffy::Style {
+                    contain: taffy::Contain::PAINT,
+                    ..block.clone()
+                },
+                false,
+            ),
+        ];
+        for (style, collapsible) in &plain {
+            assert_eq!(plain_style(style), Some(*collapsible), "{style:?}");
+        }
+        // What isn't plain is laid out by taffy.
+        let lp = taffy::LengthPercentage::length(2.0);
+        let not_plain = [
+            taffy::Style {
+                padding: taffy::Rect {
+                    left: lp,
+                    right: lp,
+                    top: lp,
+                    bottom: lp,
+                },
+                ..block.clone()
+            },
+            taffy::Style {
+                min_size: Size {
+                    width: taffy::LengthPercentageAuto::auto(),
+                    height: taffy::LengthPercentageAuto::length(10.0),
+                },
+                ..block.clone()
+            },
+            taffy::Style {
+                overflow: taffy::Point {
+                    x: taffy::Overflow::Visible,
+                    y: taffy::Overflow::Hidden,
+                },
+                ..block.clone()
+            },
+        ];
+        for style in &not_plain {
+            assert_eq!(plain_style(style), None, "{style:?}");
+        }
+        for (style, collapsible) in &plain {
+            for measure in [&text as &dyn Fn(Size<Option<f32>>, Size<A>) -> Size<f32>, &empty] {
+                each_leaf_input(&spaces, &knowns, |input| {
+                    let want = taffy::compute_leaf_layout(input, style, |_, _| 0.0, measure);
+                    let got = plain_leaf_layout(input, *collapsible, measure);
+                    assert_eq!(got, want, "{style:?} {input:?}");
+                });
+            }
+        }
+    }
+
+    /// Calls `f` with leaf layout inputs of every run and sizing mode, known size and available space from
+    /// those given.
+    fn each_leaf_input(spaces: &[AvailableSpace], knowns: &[Option<f32>], mut f: impl FnMut(taffy::LayoutInput)) {
+        use taffy::{RunMode, Size};
         for run_mode in [RunMode::ComputeSize, RunMode::PerformLayout] {
             for sizing_mode in [taffy::SizingMode::InherentSize, taffy::SizingMode::ContentSize] {
                 for (w, h) in knowns.iter().flat_map(|&w| knowns.iter().map(move |&h| (w, h))) {
@@ -2744,8 +2859,7 @@ mod tests {
                             },
                             ..taffy::LayoutInput::HIDDEN
                         };
-                        let want = taffy::compute_leaf_layout(input, &style, |_, _| 0.0, measure);
-                        assert_eq!(text_leaf_layout(input, measure), want, "{input:?}");
+                        f(input);
                     }
                 }
             }
