@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.1 — Rows that lay out alone
+
+- An absolutely positioned box whose width and height are set, or fixed by its insets, is laid out on its own
+  when something inside it changes: the boxes holding it keep their layout. A virtual list's rows get the
+  template's height set on them, so binding a row lays out that row, not the page, and scrolling the Long list
+  scene allocates about 14 times a frame instead of 47.
+- A virtual list's rows now sit in the block that gives the list its height, which is their containing block, so
+  they're as wide as the list's content box wherever the list is on the page.
+- Text layout keeps the paragraphs it lets go of to lay out into again, and layout keeps its text buffers between
+  updates.
+
 ## 0.14.0 — Virtual lists, and inline styles that don't allocate
 
 - `VirtualList` shows a list of any length in a scroll container with a screenful of rows: copies of the

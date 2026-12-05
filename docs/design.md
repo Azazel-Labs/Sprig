@@ -387,7 +387,9 @@ from a browser today:
   rewrites just their instances (each glyph run has a quarter more instances than it drew, so text can grow a
   little in place). A box gaining a shadow or a layer, a clip that moved, or what's inside a layer moving past
   the layer's texture rebuilds the list and uploads all of it. Shaping changed text still goes through layout,
-  even when its box can't change size. Reloading a file restyles and lays out the whole page.
+  even when its box can't change size. An absolutely positioned box whose width and height are each set, or
+  fixed by both insets, is a relayout boundary: a change inside it lays it out alone, with what it was last laid
+  out with, and the boxes holding it keep what they measured, unless it comes out a different size after all. Reloading a file restyles and lays out the whole page.
 - **Hover and active work in `sprig view`**, from M2's hit testing, which came early: the pointer sets `:hover` on
   the element under it and its ancestors, and the left button `:active`. Focus and keyboard input are still M2.
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their
@@ -423,10 +425,10 @@ from a browser today:
   Content that shrinks scrolls back with it at the next layout. There are no scrollbars, `overflow: auto` always
   scrolls, and a clip, layer or canvas inside a scroll container makes scrolling it upload everything again.
 - **Long lists are virtual lists.** `VirtualList` keeps as many copies of a scroll container's one element child,
-  the row template, as fit in view, plus one, each placed by a `transform` in its `style` attribute over an empty
-  block as tall as the whole list. A row that scrolls out of one end moves to the other and is bound to the item
+  the row template, as fit in view, plus one, each placed by a `transform` in its `style` attribute inside a
+  block as tall as the whole list, which is their containing block. A row that scrolls out of one end moves to the other and is bound to the item
   that came into view, so a scroll that crosses one row restyles one row and sets its text, however long the
   list. Making the rows, and adding more when the view grows taller, adds nodes, which runs the whole pipeline
   once; nothing else in Sprig adds or removes nodes yet. Rows are all the template's height (variable heights
-  aren't supported), and a row whose text changes width still lays the page out again, without relayout
-  boundaries yet. Offsets are `f32`, so rows past about 16 million pixels down land to the nearest pixel or two.
+  aren't supported), and each row has that height set on it, so it's a relayout boundary: binding a row lays
+  out that row alone. Offsets are `f32`, so rows past about 16 million pixels down land to the nearest pixel or two.

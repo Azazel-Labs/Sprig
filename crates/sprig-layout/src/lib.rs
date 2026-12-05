@@ -525,6 +525,8 @@ struct Built {
     /// Elements whose taffy styles have had lengths in viewport units, which are pixels there, for a resize to
     /// work out again.
     viewport_boxes: Vec<NodeId>,
+    /// The buffers an update gathers leaves' new text in, kept for the next.
+    inline: InlineBuilder,
     /// How many leaves took new content without moving anything.
     #[cfg(test)]
     kept: usize,
@@ -718,6 +720,7 @@ impl Built {
             replay,
             moved: true,
             viewport_boxes,
+            inline: InlineBuilder::default(),
             #[cfg(test)]
             kept: 0,
         };
@@ -836,9 +839,9 @@ impl Built {
             viewport,
             br: atoms.get("br"),
             replaced: Replaced::new(atoms),
+            scratch: std::mem::take(&mut self.inline),
             built: self,
             kids: Vec::new(),
-            scratch: InlineBuilder::default(),
         };
         for &l in &dirty {
             let leaf = &b.built.leaves[l as usize];
@@ -853,6 +856,7 @@ impl Built {
                 leaf.place = b.styles.get(owner).and_then(flex_place);
             }
         }
+        b.built.inline = std::mem::take(&mut b.scratch);
         // A leaf whose new content answers what it was asked as the old did moves nothing; the rest are measured
         // again, with the boxes holding them. Either way, what it's asked is kept from now on.
         for &l in &dirty {
@@ -2628,6 +2632,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn boxes_of_a_fixed_size_lay_out_alone() {
+        // Rows placed absolutely, of a set height or fixed by their insets, whose text changes width: each change
+        // lays out its row alone, and every frame is the frame laid out from scratch. A row of automatic height,
+        // and one whose text wraps past its height, are laid out with the rest.
+        let html = r#"<div class="list">
+            <div class="row" id="r0"><span id="a">0</span><span>right</span></div>
+            <div class="row" id="r1" style="top: 24px"><span id="b">0</span><div class="pin"><b id="c">0</b></div></div>
+            <div class="inset"><span id="d">0</span></div>
+            <div class="auto"><span id="e">0</span></div>
+        </div>"#;
+        let css = ".list { position: relative; height: 200px; margin: 3px }
+            .row { position: absolute; top: 0; left: 0; right: 0; height: 24px; display: flex;
+                   justify-content: space-between; padding: 2px; box-sizing: border-box }
+            .pin { position: absolute; right: 4px; top: 2px }
+            .inset { position: absolute; top: 60px; bottom: 100px; left: 10px; right: 50%; display: flex }
+            .auto { position: absolute; top: 120px; left: 0; width: 80px }";
+        let vp = fixed(300.0, 240.0);
+        let (mut tree, atoms, styles) = styled(html, css, vp);
+        let text = |tree: &Tree, id: &str| {
+            let a = atoms.get(id).unwrap();
+            let el = tree
+                .descendants(tree.root())
+                .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                .unwrap();
+            tree.children(el).next().unwrap()
+        };
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        let mut texts = Vec::new();
+        let alone = |live: &Layouter| live.built.as_ref().unwrap().boxes.alone;
+        for i in 0..16u32 {
+            for id in ["a", "b", "c", "d", "e"] {
+                let t = text(&tree, id);
+                let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                    panic!("text")
+                };
+                *s = if i % 5 == 4 {
+                    format!("{i} and words enough to wrap in a narrow box")
+                } else {
+                    "1".repeat(i as usize % 7 + 1)
+                };
+                let before = alone(&live);
+                texts.clear();
+                if let Some(new) = live.update(&tree, &atoms, &styles, &mut engine, vp, &[t], &mut last, &mut texts) {
+                    live.recycle(std::mem::replace(&mut last, new));
+                }
+                assert_same_layout(
+                    &last,
+                    &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
+                    &format!("{id} at {i}"),
+                );
+                if id == "e" {
+                    assert_eq!(alone(&live), before, "a box of automatic height lays out with the rest");
+                }
+            }
+        }
+        assert!(alone(&live) >= 40, "rows laid out alone: {}", alone(&live));
     }
 
     #[test]

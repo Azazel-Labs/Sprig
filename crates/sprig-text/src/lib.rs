@@ -195,6 +195,9 @@ pub struct TextEngine {
     ids: Vec<FontId>,
     spans: Vec<Span>,
     laid: Paragraphs,
+    /// Paragraphs let go of, to lay out into again once nothing else holds them (see
+    /// [`TextEngine::spare_paragraph`]).
+    paragraphs: Vec<Arc<Paragraph>>,
     /// A paragraph to lay out into when only its size is kept, and text to set it from.
     scratch: Paragraph,
     words: String,
@@ -257,6 +260,14 @@ const WRAPPED_KEPT: usize = 2;
 /// How many dropped entries the cache keeps to fill again.
 const SPARE_KEPT: usize = 4096;
 
+/// How many paragraphs let go of are kept to lay out into again.
+const PARAGRAPHS_KEPT: usize = 64;
+
+/// Whether nothing but the one holding it holds a paragraph, so it may be laid out into again.
+fn unshared(p: &Arc<Paragraph>) -> bool {
+    Arc::strong_count(p) == 1 && Arc::weak_count(p) == 0
+}
+
 /// How far past a line's width the box may be and still hold it: rounding in the line breaker's sums.
 fn fit_slack(width: f32) -> f32 {
     1e-3 + width * 1e-6
@@ -310,6 +321,7 @@ impl TextEngine {
             ids: Vec::new(),
             spans: Vec::new(),
             laid: Paragraphs::default(),
+            paragraphs: Vec::new(),
             scratch: Paragraph::default(),
             words: String::new(),
         };
@@ -515,8 +527,12 @@ impl TextEngine {
             // The oldest layout makes way, its buffers filled again when nothing else holds it.
             let entry = self.entry(key);
             let mut p = match (entry.wrapped.len() >= WRAPPED_KEPT).then(|| entry.wrapped.remove(0).1) {
-                Some(p) if Arc::strong_count(&p) == 1 && Arc::weak_count(&p) == 0 => p,
-                _ => Arc::default(),
+                Some(p) if unshared(&p) => p,
+                Some(p) => {
+                    self.keep_paragraph(p);
+                    self.spare_paragraph()
+                }
+                None => self.spare_paragraph(),
             };
             self.layout_uncached_into(text, runs, &start, Arc::get_mut(&mut p).expect("not shared"));
             self.entry(key).wrapped.push((bits, p));
@@ -596,6 +612,21 @@ impl TextEngine {
         }
     }
 
+    /// A paragraph to lay out into: one let go of that nothing holds any more, or a new one.
+    fn spare_paragraph(&mut self) -> Arc<Paragraph> {
+        match self.paragraphs.iter().rposition(unshared) {
+            Some(i) => self.paragraphs.swap_remove(i),
+            None => Arc::default(),
+        }
+    }
+
+    /// Keeps a paragraph let go of, for [`TextEngine::spare_paragraph`].
+    fn keep_paragraph(&mut self, p: Arc<Paragraph>) {
+        if self.paragraphs.len() < PARAGRAPHS_KEPT {
+            self.paragraphs.push(p);
+        }
+    }
+
     /// The cache entry [`TextEngine::shaped_entry`] made or found.
     fn entry(&mut self, key: u64) -> &mut Shaped {
         self.shaped.get_mut(&key).expect("shaped")
@@ -632,7 +663,13 @@ impl TextEngine {
             }
             None => Shaped::default(),
         };
-        let mut p = s.unwrapped.take().unwrap_or_default();
+        let mut p = match s.unwrapped.take() {
+            Some(p) => p,
+            None => self.spare_paragraph(),
+        };
+        for (_, w) in s.wrapped.drain(..) {
+            self.keep_paragraph(w);
+        }
         let rtl = self.layout_uncached_into(text, runs, &params, Arc::get_mut(&mut p).expect("not shared"));
         s.text.clear();
         s.text.push_str(text);

@@ -47,9 +47,11 @@ impl std::error::Error for VirtualListError {}
 /// came into view, so a scroll that crosses a row rewrites one row, however long the list is.
 ///
 /// Every row is as tall as the template's border box: give rows their spacing with padding, not margins. The
-/// template's own inline style is kept; the list adds `position`, the insets, `transform` and, for a row with
-/// no item, `visibility` to it. The container gets one more child, an empty block as tall as the whole list,
-/// which gives it its scroll range.
+/// template's own inline style is kept; the list adds `position`, the insets, `box-sizing`, `height`,
+/// `transform` and, for a row with no item, `visibility` to it. The rows move into one more child of the
+/// container, a block as wide as it and as tall as the whole list, which gives it its scroll range and is the
+/// rows' containing block. A row of a set height is laid out on its own when what it shows changes, however
+/// much else the page holds.
 ///
 /// Call [`VirtualList::sync`] before each [`Document::update`]: it binds the rows that show a new item, through
 /// a callback that fills them in (most often with [`Document::set_text`] on [`Row::texts`]).
@@ -93,6 +95,8 @@ impl VirtualList {
         let template_style = doc.attr(template, "style").unwrap_or("").trim().to_owned();
         let texts = texts_of(doc, template);
         let spacer = doc.append_element(scroller, "div");
+        doc.tree.detach(template);
+        doc.tree.append(spacer, template);
         let mut list = VirtualList {
             scroller,
             spacer,
@@ -215,9 +219,7 @@ impl VirtualList {
         let want = ((view / self.row_height).ceil() as usize + 1).min(self.count).max(1);
         let template = self.rows[0].node;
         while self.rows.len() < want {
-            let node = doc.append_clone(self.scroller, template);
-            // The spacer stays last, out of the rows' way.
-            doc.tree.insert_before(self.spacer, node);
+            let node = doc.append_clone(self.spacer, template);
             let texts = texts_of(doc, node);
             self.rows.push(Row { node, texts });
             self.shows.push(Some(usize::MAX));
@@ -234,10 +236,10 @@ impl VirtualList {
                 self.style.push(';');
             }
         }
-        let y = item.unwrap_or(0) as f32 * self.row_height;
+        let (h, y) = (self.row_height, item.unwrap_or(0) as f32 * self.row_height);
         let _ = write!(
             self.style,
-            "position:absolute;top:0;left:0;right:0;transform:translateY({y}px)"
+            "position:absolute;top:0;left:0;right:0;box-sizing:border-box;height:{h}px;transform:translateY({y}px)"
         );
         if item.is_none() {
             self.style.push_str(";visibility:hidden");
@@ -246,11 +248,14 @@ impl VirtualList {
         self.shows[r] = item;
     }
 
-    /// Makes the spacer as tall as every row together.
+    /// Makes the spacer, which holds the rows, as tall as every row together.
     fn size_spacer(&mut self, doc: &mut Document) {
         self.style.clear();
         let h = self.count as f32 * self.row_height;
-        let _ = write!(self.style, "display:block;width:0;height:{h}px;pointer-events:none");
+        let _ = write!(
+            self.style,
+            "display:block;position:relative;width:100%;height:{h}px;flex-shrink:0"
+        );
         doc.set_attr(self.spacer, "style", Some(&self.style));
     }
 }
@@ -278,7 +283,7 @@ mod tests {
 
     const HTML: &str = r#"<html><head><style>
         body { margin: 0; font-size: 12px }
-        #list { height: 100px; overflow-y: scroll; background: #eee }
+        #list { height: 100px; overflow-y: scroll; background: #eee; margin: 10px 30px 0 20px; padding: 0 5px }
         .row { display: flex; justify-content: space-between; padding: 4px 8px; border-bottom: 1px solid #ccc }
         .row.odd { background: #fafafa }
     </style></head><body><div id="list">
@@ -324,6 +329,11 @@ mod tests {
         assert_eq!(step(&mut doc, &mut list), Damage::Full);
         assert_eq!(text(&doc, list.row_of(0).unwrap().texts[0]), "Item 0");
         assert_eq!(doc.scroll_range(scroller).unwrap().1, 1_000_000.0 * h - 100.0);
+        // Rows are in the list, as wide as what it holds.
+        let layout = &doc.current().unwrap().layout;
+        let content = layout.box_of(scroller).unwrap().content_box();
+        let row = layout.box_of(list.row_of(0).unwrap().node).unwrap().rect;
+        assert_eq!((row.x, row.y, row.w, row.h), (content.x, content.y, content.w, h));
 
         // A scroll within a row moves nothing but the content.
         doc.scroll_by(scroller, (0.0, h / 2.0));
@@ -344,7 +354,7 @@ mod tests {
         // A jump binds every row.
         assert!(list.scroll_to_item(&mut doc, 500_000));
         step(&mut doc, &mut list);
-        let top = doc.hit_test(20.0, 2.0).unwrap();
+        let top = doc.hit_test(40.0, 12.0).unwrap();
         assert_eq!(list.item_at(&doc, top), Some(500_000));
         assert_eq!(text(&doc, list.row_of(500_001).unwrap().texts[0]), "Item 500001");
 

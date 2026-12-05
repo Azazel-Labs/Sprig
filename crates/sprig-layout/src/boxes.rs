@@ -35,6 +35,21 @@ struct Node {
     watched: bool,
     /// The widths it was given since what it measured was last dropped.
     widths: Widths,
+    /// What it was last laid out with, for laying a box of a fixed size out again on its own (see
+    /// [`fixed_size`]).
+    input: Option<LayoutInput>,
+}
+
+/// Whether a box is as big and where it is whatever it holds: an absolutely positioned box whose width and
+/// height are each set, or fixed by both insets. The boxes holding it don't lay out what it holds, so a change
+/// inside it lays out it alone (see [`Boxes::mark_dirty`]).
+fn fixed_size(style: &Style) -> bool {
+    let auto = taffy::LengthPercentageAuto::auto();
+    let set = |size: taffy::Dimension, a, b| size != taffy::Dimension::auto() || (a != auto && b != auto);
+    style.position == taffy::Position::Absolute
+        && style.display != taffy::Display::None
+        && set(style.size.width, style.inset.left, style.inset.right)
+        && set(style.size.height, style.inset.top, style.inset.bottom)
 }
 
 /// The widths a box was laid out at.
@@ -84,6 +99,11 @@ pub(crate) struct Boxes {
     /// By DOM node index: the math functions in the element's style that taffy resolves through
     /// [`Boxes::resolve_calc`] by handle (see [`kept`]), and what their relative units are of.
     calcs: Vec<Calcs>,
+    /// Boxes of a fixed size that something inside changed in, to lay out again on their own.
+    relayout: Vec<NodeId>,
+    /// How many of those were laid out on their own, and kept their size.
+    #[cfg(test)]
+    pub(crate) alone: usize,
 }
 
 /// An element's math functions, as [`Boxes::set_calcs`] takes them.
@@ -101,6 +121,9 @@ impl Default for Boxes {
             asked: Vec::new(),
             free: NONE,
             calcs: Vec::new(),
+            relayout: Vec::new(),
+            #[cfg(test)]
+            alone: 0,
         }
     }
 }
@@ -136,6 +159,7 @@ impl Boxes {
         );
         self.kids.clear();
         self.asked.clear();
+        self.relayout.clear();
         self.free = NONE;
         for c in &mut self.calcs {
             c.list.clear();
@@ -193,6 +217,7 @@ impl Boxes {
                 n.full = false;
                 n.watched = false;
                 n.widths = Widths::None;
+                n.input = None;
                 n
             }
             None => Node {
@@ -211,6 +236,7 @@ impl Boxes {
                 full: false,
                 watched: false,
                 widths: Widths::None,
+                input: None,
             },
         };
         self.nodes.push(node);
@@ -376,10 +402,12 @@ impl Boxes {
         &self.nodes[index(n)].layout
     }
 
-    /// Drops what was measured of `n` and the boxes holding it.
+    /// Drops what was measured of `n` and the boxes holding it, up to the first that has a fixed size (see
+    /// [`fixed_size`]), which [`Boxes::compute`] lays out again on its own.
     pub(crate) fn mark_dirty(&mut self, n: NodeId) {
-        // Boxes already emptied have had their ancestors emptied too, but for a leaf that took new answers (see
-        // [`Boxes::answered`]): its own box may be empty when the boxes holding it aren't.
+        // Boxes already emptied have had their ancestors emptied too, up to the first of a fixed size, which is
+        // to be laid out again; but for a leaf that took new answers (see [`Boxes::answered`]): its own box may
+        // be empty when the boxes holding it aren't.
         let mut next = Some(n);
         let mut first = true;
         while let Some(n) = next {
@@ -389,7 +417,24 @@ impl Boxes {
             if matches!(node.cache.clear(), taffy::ClearState::AlreadyEmpty) && !first {
                 break;
             }
+            // `n` itself changed, maybe in how it's placed: only a box it's in can be laid out on its own.
+            if !first && node.input.is_some() && fixed_size(&node.style) {
+                self.relayout.push(n);
+                break;
+            }
             first = false;
+            next = node.parent;
+        }
+    }
+
+    /// Drops what was measured of every box holding `n`.
+    fn mark_holders_dirty(&mut self, n: NodeId) {
+        let mut next = self.nodes[index(n)].parent;
+        while let Some(n) = next {
+            self.forget_asked(index(n));
+            let node = &mut self.nodes[index(n)];
+            node.widths = Widths::None;
+            node.cache.clear();
             next = node.parent;
         }
     }
@@ -401,6 +446,34 @@ impl Boxes {
     {
         let mut view = View { boxes: self, measure };
         taffy::compute_root_layout(&mut view, root, avail);
+        // Lay the boxes of a fixed size that changed inside out again on their own, as they were last laid out,
+        // unless that was just done. One that comes out a different size after all (its style changed too) has
+        // the boxes holding it laid out again.
+        let mut relayout = std::mem::take(&mut view.boxes.relayout);
+        let mut again = false;
+        for &n in &relayout {
+            let node = view.node(n);
+            let Some(input) = node.input else { continue };
+            if node.cache.get(&input).is_some() {
+                continue;
+            }
+            let size = node.layout.size;
+            let out = view.child_layout(n, input, None);
+            if out.size != size || !out.oof_candidates.is_empty() {
+                view.boxes.mark_holders_dirty(n);
+                again = true;
+            } else {
+                #[cfg(test)]
+                {
+                    view.boxes.alone += 1;
+                }
+            }
+        }
+        relayout.clear();
+        view.boxes.relayout = relayout;
+        if again {
+            taffy::compute_root_layout(&mut view, root, avail);
+        }
     }
 }
 
@@ -426,6 +499,9 @@ where
     ) -> LayoutOutput {
         if inputs.run_mode == RunMode::PerformHiddenLayout {
             return taffy::compute_hidden_layout(self, n);
+        }
+        if inputs.run_mode == RunMode::PerformLayout {
+            self.boxes.nodes[index(n)].input = Some(inputs);
         }
         taffy::compute_cached_layout(self, n, inputs, |tree, n, inputs| {
             tree.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
