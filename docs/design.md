@@ -104,7 +104,7 @@ nodes.
 | Flex | `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content` |
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
 | Paint | `background` / `background-image` (any number of layers) / `background-color`, `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
-| Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style: solid`), `text-shadow` |
+| Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style`: `solid`, `double`, `dotted`, `dashed`, `wavy`), `text-shadow` |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
 
@@ -429,7 +429,11 @@ from a browser today:
 - **`text-transform` maps each character on its own**, as Unicode's case mappings have it, with no language
   rules (Turkish dotted i, Dutch ij) and upper case where `capitalize` would use title case. A word for
   `capitalize` starts after whitespace, and its first letter is the first one before any letter or digit.
-- **Decoration lines are solid, and placed by the text's first decorated run:** its font's underline position
+- **Decoration styles are drawn from the solid line's place and thickness:** `double` is two such lines a
+  thickness apart, centered where the solid one is; `dotted` is square dots one thickness wide and `dashed` is
+  dashes three thicknesses long, each a repeating gradient started on a whole pixel; `wavy` is a stroked path
+  one thickness wide, half waves two thicknesses long and high.
+- **Decoration lines are placed by the text's first decorated run:** its font's underline position
   and thickness, at its size, for every run of the text (a browser uses the font of the element that declared
   the line). A line-through sits a third of the ascent above the baseline, since the font's strikeout position
   isn't read, and each line snaps to whole pixels. Svg text doesn't draw decoration lines; declaring one on an

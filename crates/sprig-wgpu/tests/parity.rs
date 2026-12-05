@@ -160,7 +160,13 @@ body { margin: 0; padding: 16px; background: #f4f1ea; font-family: inter; displa
 .big { font-size: 34px; font-weight: 800; letter-spacing: 0; }
 .serif { font-style: italic; font-weight: 300; }
 .tiny { font-size: 9px; }
+.decos { font-size: 16px; line-height: 1.4; }
+.decos b { text-decoration: underline double #e63946; font-weight: 400; }
+.decos i { text-decoration: underline dotted #264653; font-style: normal; }
+.decos s { text-decoration: line-through dashed #2a9d8f; }
+.decos u { text-decoration: underline wavy #6a4c93; }
 </style></head><body>
+<div class="tile decos"><b>double</b> <i>dotted</i><br><s>dashed</s> <u>wavy</u></div>
 <div class="tile round">Rounded <b>bold</b> corners</div>
 <div class="tile linear"></div>
 <div class="tile radial"></div>

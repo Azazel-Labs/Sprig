@@ -23,7 +23,9 @@ use std::sync::Arc;
 use sprig_dom::{Atom, Atoms, Tree};
 use sprig_layout::{BoxLayout, InlineSpan, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
-use sprig_style::computed::{BorderStyle, ComputedStyle, Overflow, TextOverflow, Visibility};
+use sprig_style::computed::{
+    BorderStyle, ComputedStyle, Decoration, DecorationStyle, Overflow, TextOverflow, Visibility,
+};
 use sprig_style::values::{Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn};
 use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextAlign, TextEngine};
 
@@ -2192,16 +2194,16 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Draws decoration lines (underline, overline, line-through, each in its color if drawn) through the glyphs
-    /// `glyphs` of text `t`, placed by the metrics of font `by` at its size, on each line they're on: from the
-    /// first glyph's start to the last's end, without the spaces that end a line. Each is snapped to whole
-    /// pixels, so a thin line is crisp.
+    /// Draws decoration lines (underline, overline, line-through, each in its color and style if drawn) through
+    /// the glyphs `glyphs` of text `t`, placed by the metrics of font `by` at its size, on each line they're on:
+    /// from the first glyph's start to the last's end, without the spaces that end a line. Each is snapped to
+    /// whole pixels, so a thin line is crisp.
     fn decoration(
         &mut self,
         t: &TextLayout,
         glyphs: Range<usize>,
         by: (FontId, f32),
-        lines: [Option<Color>; 3],
+        lines: [Option<Decoration>; 3],
         cuts: &[Cut],
     ) {
         let p = &t.paragraph;
@@ -2228,13 +2230,66 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let shift = t.shift(line);
-            for (color, center) in lines.iter().zip(centers) {
-                let Some(color) = *color else { continue };
+            for (d, center) in lines.iter().zip(centers) {
+                let Some(d) = *d else { continue };
                 let top = (t.rect.y + line.baseline - center - 0.5 * h).round();
-                let rect = Rect::new(t.rect.x + x0 + shift, top, x1 - x0, h);
-                self.cmds.push(Cmd::Fill {
-                    shape: RRect::new(rect, [0.0; 4]),
-                    paint: Paint::Solid(color),
+                self.decoration_line(d, Rect::new(t.rect.x + x0 + shift, top, x1 - x0, h));
+            }
+        }
+    }
+
+    /// Draws one decoration line where a solid one fills `rect`, as thick as it is tall.
+    fn decoration_line(&mut self, d: Decoration, rect: Rect) {
+        let h = rect.h;
+        let fill = |rect: Rect, paint| Cmd::Fill {
+            shape: RRect::new(rect, [0.0; 4]),
+            paint,
+        };
+        match d.style {
+            DecorationStyle::Solid => self.cmds.push(fill(rect, Paint::Solid(d.color))),
+            DecorationStyle::Double => {
+                // Centered on where the solid line is.
+                for dy in [-h, h] {
+                    self.cmds
+                        .push(fill(Rect { y: rect.y + dy, ..rect }, Paint::Solid(d.color)));
+                }
+            }
+            DecorationStyle::Dotted | DecorationStyle::Dashed => {
+                // A repeating gradient, on and off, from a whole pixel so each dot or dash is crisp.
+                let on = if d.style == DecorationStyle::Dotted { h } else { 3.0 * h };
+                let x = rect.x.round();
+                let clear = d.color.with_alpha(0.0);
+                let stops = [(0.0, d.color), (0.5, d.color), (0.5, clear), (1.0, clear)];
+                self.cmds.push(fill(
+                    rect,
+                    Paint::Linear {
+                        start: [x, rect.y],
+                        end: [x + 2.0 * on, rect.y],
+                        stops: stops.map(|(offset, color)| Stop { offset, color }).into(),
+                        repeat: true,
+                    },
+                ));
+            }
+            DecorationStyle::Wavy => {
+                // Half waves up and down, a stroke as thick as the line, about its middle.
+                let (half, rise) = (2.0 * h.max(1.0), 2.0 * h.max(1.0));
+                let mut b = vector::PathBuilder::new();
+                b.move_to([0.0, 0.0]);
+                let (mut x, mut up) = (0.0, true);
+                while x < rect.w {
+                    let step = half.min(rect.w - x);
+                    let y = if up { -rise } else { rise } * step / half;
+                    b.quad_to([x + 0.5 * step, y], [x + step, 0.0]);
+                    (x, up) = (x + step, !up);
+                }
+                self.cmds.push(Cmd::Path {
+                    path: Arc::new(b.finish()),
+                    transform: [1.0, 0.0, 0.0, 1.0, rect.x, rect.y + 0.5 * h],
+                    style: vector::PathStyle::Stroke(vector::Stroke {
+                        width: h,
+                        ..Default::default()
+                    }),
+                    brush: Brush::Solid(d.color),
                 });
             }
         }

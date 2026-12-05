@@ -1518,6 +1518,99 @@ mod tests {
         assert!(matches!(toggle(&mut doc, "dark", false), Damage::Paint(_)));
     }
 
+    /// Decoration styles: a double line is two lines centered where the solid one is, dots and dashes are a
+    /// repeating gradient along it, a wavy line is a stroked path; and switching between them draws as a fresh
+    /// frame does.
+    #[test]
+    fn decoration_styles_draw() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 20px; color: #000; background: #fff }
+            p { margin: 0 0 20px }
+            #t { text-decoration: underline #f00 }
+            #t.double { text-decoration-style: double }
+            #t.dotted { text-decoration-style: dotted }
+            #t.dashed { text-decoration-style: dashed }
+            #t.wavy { text-decoration-style: wavy }
+        </style></head><body><p id="t">Decorated words</p></body></html>"#;
+        let mut doc = Document::from_html("styles.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        use sprig_paint::Paint;
+        use sprig_style::values::Color;
+        let red = Color::from_hex(0xff0000);
+        let solid = |doc: &Document| -> Vec<Rect> {
+            doc.current()
+                .unwrap()
+                .display_list
+                .cmds
+                .iter()
+                .filter_map(|c| match c {
+                    Cmd::Fill {
+                        shape,
+                        paint: Paint::Solid(c),
+                    } if *c == red => Some(shape.rect),
+                    _ => None,
+                })
+                .collect()
+        };
+        let [line] = solid(&doc)[..] else {
+            panic!("{:?}", solid(&doc))
+        };
+        let t = doc.element_by_id("t").unwrap();
+        let class = |doc: &mut Document, c: &str, on| step(doc, |d| assert!(d.set_class(t, c, on)));
+
+        class(&mut doc, "double", true);
+        let lines = solid(&doc);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!((lines[0].y, lines[1].y), (line.y - line.h, line.y + line.h));
+        assert!(lines.iter().all(|r| r.x == line.x && r.w == line.w && r.h == line.h));
+        class(&mut doc, "double", false);
+
+        for (style, on) in [("dotted", line.h), ("dashed", 3.0 * line.h)] {
+            class(&mut doc, style, true);
+            assert!(solid(&doc).is_empty());
+            let cmds = &doc.current().unwrap().display_list.cmds;
+            let Some((rect, start, end)) = cmds.iter().find_map(|c| match c {
+                Cmd::Fill {
+                    shape,
+                    paint:
+                        Paint::Linear {
+                            start,
+                            end,
+                            repeat: true,
+                            ..
+                        },
+                } => Some((shape.rect, *start, *end)),
+                _ => None,
+            }) else {
+                panic!("{style}: {cmds:?}")
+            };
+            assert_eq!(rect, line, "{style}");
+            assert_eq!((start[0], end[0] - start[0]), (line.x.round(), 2.0 * on), "{style}");
+            let frame = doc.frame(viewport());
+            let image = doc.render(&frame, 1.0);
+            let y = line.y as u32;
+            // From the second period on, clear of the line's first, partly covered pixel.
+            let x = (start[0] + 2.0 * on) as u32;
+            let px = |dx: f32| image.pixel(x + dx as u32, y);
+            assert_eq!(px(0.0), [255, 0, 0, 255], "{style} on");
+            assert_eq!(px(on), [255, 255, 255, 255], "{style} off");
+            assert_eq!(px(2.0 * on), [255, 0, 0, 255], "{style} on again");
+            class(&mut doc, style, false);
+        }
+
+        class(&mut doc, "wavy", true);
+        assert!(solid(&doc).is_empty());
+        let cmds = &doc.current().unwrap().display_list.cmds;
+        assert!(
+            cmds.iter().any(|c| matches!(c, Cmd::Path { transform, .. }
+                if transform[4] == line.x && transform[5] == line.y + 0.5 * line.h)),
+            "{cmds:?}"
+        );
+        class(&mut doc, "wavy", false);
+        assert_eq!(solid(&doc), [line]);
+    }
+
     /// Decoration lines reach the text of an element and its in-flow descendants, in the color of the element
     /// that declared them, are drawn under (or, for line-through, over) the glyphs, and repaint as a fresh frame
     /// draws them when they come, go or change color, and when the text changes.

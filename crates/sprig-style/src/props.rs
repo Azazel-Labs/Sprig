@@ -231,14 +231,22 @@ pub const PROPERTIES: &[PropSpec] = &[
     inh("text-shadow", "text", "none | [<color>? <x> <y> <blur>?]#"),
     p("text-overflow", "text", "clip | ellipsis"),
     inh("text-transform", "text", "none | uppercase | lowercase | capitalize"),
-    p("text-decoration", "text", "<text-decoration-line> || solid || <color>"),
+    p(
+        "text-decoration",
+        "text",
+        "<text-decoration-line> || <text-decoration-style> || <color>",
+    ),
     p(
         "text-decoration-line",
         "text",
         "none | [underline || overline || line-through]",
     ),
     p("text-decoration-color", "text", "<color>"),
-    p("text-decoration-style", "text", "solid"),
+    p(
+        "text-decoration-style",
+        "text",
+        "solid | double | dotted | dashed | wavy",
+    ),
     // Interaction.
     inh("visibility", "interaction", "visible | hidden"),
     inh(
@@ -424,6 +432,7 @@ pub enum Decl {
     TextTransform(TextTransform),
     TextDecorationLine(DecorationLines),
     TextDecorationColor(ColorValue),
+    TextDecorationStyle(DecorationStyle),
     Visibility(Visibility),
     Cursor(Arc<str>),
     PointerEvents(PointerEvents),
@@ -1224,13 +1233,16 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             );
         }
         "text-decoration" => {
-            let (mut lines, mut color) = (None, None);
+            let (mut lines, mut color, mut style) = (None, None, None);
             while !i.at_end() {
                 if let Some(l) = decoration_lines_opt(i)? {
                     if lines.replace(l).is_some() {
                         return Err(None);
                     }
-                } else if decoration_style_opt(i)? {
+                } else if let Some(s) = decoration_style_opt(i) {
+                    if style.replace(s).is_some() {
+                        return Err(None);
+                    }
                 } else if let Some(c) = i.color() {
                     if color.replace(c).is_some() {
                         return Err(None);
@@ -1244,15 +1256,11 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 out,
                 Decl::TextDecorationColor(color.unwrap_or(ColorValue::CurrentColor)),
             );
+            push(out, Decl::TextDecorationStyle(style.unwrap_or_default()));
         }
         "text-decoration-line" => push(out, Decl::TextDecorationLine(decoration_lines_opt(i)?.ok_or(None)?)),
         "text-decoration-color" => push(out, Decl::TextDecorationColor(i.color().ok_or(None)?)),
-        // Solid is the one style, and it's the initial one: nothing to set.
-        "text-decoration-style" => {
-            if !decoration_style_opt(i)? {
-                return Err(None);
-            }
-        }
+        "text-decoration-style" => push(out, Decl::TextDecorationStyle(decoration_style_opt(i).ok_or(None)?)),
         "text-overflow" => {
             if matches!(i.peek(), Some(Tok::Str(_))) {
                 return Err(Some(DeclError::UnsupportedValue {
@@ -1676,20 +1684,20 @@ fn decoration_lines_opt(i: &mut Input<'_, '_>) -> Result<Option<DecorationLines>
 }
 
 /// Consumes `solid` if it's next; true if it did. Every other decoration style is reported.
-fn decoration_style_opt(i: &mut Input<'_, '_>) -> Result<bool, Option<DeclError>> {
+fn decoration_style_opt(i: &mut Input<'_, '_>) -> Option<DecorationStyle> {
     let Some(Tok::Ident(s)) = i.peek() else {
-        return Ok(false);
+        return None;
     };
-    match lowercase(s).as_str() {
-        "solid" => {
-            i.next();
-            Ok(true)
-        }
-        "double" | "dotted" | "dashed" | "wavy" => Err(Some(DeclError::UnsupportedValue {
-            reason: "Sprig draws solid decoration lines only",
-        })),
-        _ => Ok(false),
-    }
+    let style = match lowercase(s).as_str() {
+        "solid" => DecorationStyle::Solid,
+        "double" => DecorationStyle::Double,
+        "dotted" => DecorationStyle::Dotted,
+        "dashed" => DecorationStyle::Dashed,
+        "wavy" => DecorationStyle::Wavy,
+        _ => return None,
+    };
+    i.next();
+    Some(style)
 }
 
 /// Whether a declaration resolves before the others: font size (other lengths' `em` depends on it) and custom
@@ -1834,6 +1842,7 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::TextTransform(v) => s.text_transform = *v,
         Decl::TextDecorationLine(v) => s.text_decoration_line = *v,
         Decl::TextDecorationColor(v) => s.text_decoration_color = *v,
+        Decl::TextDecorationStyle(v) => s.text_decoration_style = *v,
         Decl::Visibility(v) => s.visibility = *v,
         Decl::Cursor(v) => s.cursor = v.clone(),
         Decl::PointerEvents(v) => s.pointer_events = *v,
@@ -2163,14 +2172,16 @@ mod tests {
             parse_str("text-decoration", "underline").unwrap(),
             [
                 Decl::TextDecorationLine(lines(true, false, false)),
-                Decl::TextDecorationColor(ColorValue::CurrentColor)
+                Decl::TextDecorationColor(ColorValue::CurrentColor),
+                Decl::TextDecorationStyle(DecorationStyle::Solid)
             ]
         );
         assert_eq!(
-            parse_str("text-decoration", "red solid overline UNDERLINE").unwrap(),
+            parse_str("text-decoration", "red wavy overline UNDERLINE").unwrap(),
             [
                 Decl::TextDecorationLine(lines(true, true, false)),
-                Decl::TextDecorationColor(red)
+                Decl::TextDecorationColor(red),
+                Decl::TextDecorationStyle(DecorationStyle::Wavy)
             ]
         );
         assert_eq!(
@@ -2185,9 +2196,21 @@ mod tests {
             parse_str("text-decoration-color", "red").unwrap(),
             [Decl::TextDecorationColor(red)]
         );
-        assert_eq!(parse_str("text-decoration-style", "solid").unwrap(), []);
+        for (v, style) in [
+            ("solid", DecorationStyle::Solid),
+            ("double", DecorationStyle::Double),
+            ("Dotted", DecorationStyle::Dotted),
+            ("dashed", DecorationStyle::Dashed),
+            ("wavy", DecorationStyle::Wavy),
+        ] {
+            assert_eq!(
+                parse_str("text-decoration-style", v).unwrap(),
+                [Decl::TextDecorationStyle(style)]
+            );
+        }
         for (name, value) in [
             ("text-decoration", "underline underline"),
+            ("text-decoration", "underline dashed wavy"),
             ("text-decoration", "underline red blue"),
             ("text-decoration", "none underline"),
             ("text-decoration-line", "red"),
@@ -2198,16 +2221,10 @@ mod tests {
                 "{name}: {value}"
             );
         }
-        for (name, value) in [
-            ("text-decoration", "underline wavy"),
-            ("text-decoration-style", "dotted"),
-            ("text-decoration-line", "blink"),
-        ] {
-            assert!(
-                matches!(parse_str(name, value), Err(DeclError::UnsupportedValue { .. })),
-                "{name}: {value}"
-            );
-        }
+        assert!(matches!(
+            parse_str("text-decoration-line", "blink"),
+            Err(DeclError::UnsupportedValue { .. })
+        ));
     }
 
     #[test]

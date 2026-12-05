@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.46 — Decoration styles
+
+- `text-decoration-style` and the `text-decoration` shorthand take `double`, `dotted`, `dashed` and `wavy`, where they were warnings. Double lines sit a thickness either side of the solid one, dots and dashes are a repeating gradient started on a whole pixel, and a wavy line is a stroked path. `Decorations` lines are now `Decoration { color, style }`.
+
 ## 0.15.45 — set_class in place
 
 - `Document::set_class` spells the `class` attribute again in place, rather than through a list and a joined

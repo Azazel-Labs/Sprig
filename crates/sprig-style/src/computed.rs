@@ -133,13 +133,34 @@ pub struct DecorationLines {
     pub line_through: bool,
 }
 
+/// `text-decoration-style`: how a decoration line is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DecorationStyle {
+    #[default]
+    Solid,
+    /// Two lines, each as thick as a solid one, a line's thickness apart.
+    Double,
+    /// Square dots as wide as the line is thick, a dot apart.
+    Dotted,
+    /// Dashes three times as long as the line is thick, as far apart.
+    Dashed,
+    Wavy,
+}
+
+/// One decoration line: the color and style of the element that declared it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decoration {
+    pub color: Color,
+    pub style: DecorationStyle,
+}
+
 /// The decoration lines drawn through an element's text: its own and those its ancestors propagate to it, each
-/// in the color of the element that declared it (the innermost, when two declare the same line).
+/// in the color and style of the element that declared it (the innermost, when two declare the same line).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Decorations {
-    pub underline: Option<Color>,
-    pub overline: Option<Color>,
-    pub line_through: Option<Color>,
+    pub underline: Option<Decoration>,
+    pub overline: Option<Decoration>,
+    pub line_through: Option<Decoration>,
 }
 
 impl Decorations {
@@ -462,6 +483,8 @@ pub struct ComputedStyle {
     pub text_decoration_line: DecorationLines,
     /// The element's own `text-decoration-color` (not inherited).
     pub text_decoration_color: ColorValue,
+    /// The element's own `text-decoration-style` (not inherited).
+    pub text_decoration_style: DecorationStyle,
     /// The lines drawn through the element's text, set by [`ComputedStyle::finish_decorations`].
     pub decorations: Decorations,
     // Interaction.
@@ -554,6 +577,7 @@ impl ComputedStyle {
             text_shadow: Arc::from([]),
             text_decoration_line: DecorationLines::default(),
             text_decoration_color: ColorValue::CurrentColor,
+            text_decoration_style: DecorationStyle::Solid,
             decorations: Decorations::default(),
             visibility: Visibility::Visible,
             cursor: Arc::from("auto"),
@@ -595,6 +619,7 @@ impl ComputedStyle {
         }
         let lines = self.text_decoration_line;
         let color = self.text_decoration_color.resolve(self.color);
+        let style = self.text_decoration_style;
         let d = &mut self.decorations;
         for (on, slot) in [
             (lines.underline, &mut d.underline),
@@ -602,7 +627,7 @@ impl ComputedStyle {
             (lines.line_through, &mut d.line_through),
         ] {
             if on {
-                *slot = Some(color);
+                *slot = Some(Decoration { color, style });
             }
         }
     }
