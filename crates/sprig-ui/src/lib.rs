@@ -1275,7 +1275,7 @@ fn clip(s: &str, max: usize) -> String {
 
 /// The outermost `svg` that `node` is or is in, whose box draws it.
 fn svg_root(tree: &Tree, atoms: &Atoms, node: NodeId) -> Option<NodeId> {
-    let svg = atoms.get("svg")?;
+    let svg = atoms.svg()?;
     outermost_svg(tree, svg, node)
 }
 

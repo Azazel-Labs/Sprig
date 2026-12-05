@@ -1187,7 +1187,7 @@ impl Renderer {
             let blank = Instance::default();
             let mut changed = patch.changed;
             for inst in &mut b.instances[patch.at..end] {
-                changed |= bytemuck::bytes_of(inst) != bytemuck::bytes_of(&blank);
+                changed |= !words(inst).iter().all(|&w| w == 0);
                 *inst = blank;
             }
             // What draws the same is left as it is on the GPU; what's only another color has its colors written.
@@ -1741,11 +1741,24 @@ struct Patch {
     recolored: bool,
 }
 
+/// An instance as words, to compare without copying it or calling out to `memcmp` (a patch compares one per glyph).
+fn words(i: &Instance) -> &[u32; INSTANCE_WORDS] {
+    bytemuck::cast_ref(i)
+}
+
+const INSTANCE_WORDS: usize = size_of::<Instance>() / 4;
+const COLOR_WORD: usize = std::mem::offset_of!(Instance, color) / 4;
+
 /// Whether two instances are the same in all but their color.
 fn same_but_color(a: &Instance, b: &Instance) -> bool {
-    let (mut a, mut b) = (*a, *b);
-    (a.color, b.color) = (0, 0);
-    bytemuck::bytes_of(&a) == bytemuck::bytes_of(&b)
+    let (a, b) = (words(a), words(b));
+    let mut diff = 0;
+    for k in 0..INSTANCE_WORDS {
+        if k != COLOR_WORD {
+            diff |= a[k] ^ b[k];
+        }
+    }
+    diff == 0
 }
 
 /// How many unchanged colors a patch writes rather than start another copy.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.9 — Glyph patches compare words
+
+- A patch compares each glyph's new instance with its old one word by word, inline, rather than copying both and
+  calling out to compare their bytes; changed text was spending a tenth of its frame there.
+- Whether a changed text is in a drawing no longer looks `svg` up by name each time.
+
 ## 0.15.8 — Wrapped labels shaped the short way
 
 - Glyphux 0.5.9: one-span ASCII text that wraps is broken into lines and shaped from what was already measured,

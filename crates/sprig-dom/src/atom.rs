@@ -11,6 +11,8 @@ pub struct Atom(u32);
 pub struct Atoms {
     map: FastMap<Box<str>, Atom>,
     names: Vec<Box<str>>,
+    /// `svg`'s atom once interned, asked for with every text that changes (is it in a drawing?).
+    svg: Option<Atom>,
 }
 
 impl Atoms {
@@ -21,7 +23,15 @@ impl Atoms {
         let a = Atom(self.names.len() as u32);
         self.names.push(s.into());
         self.map.insert(s.into(), a);
+        if s == "svg" {
+            self.svg = Some(a);
+        }
         a
+    }
+
+    /// [`Atoms::get`] of `svg`, without looking it up.
+    pub fn svg(&self) -> Option<Atom> {
+        self.svg
     }
 
     /// The atom for `s` if it was ever interned: a selector naming a class no element has can't match.
