@@ -39,7 +39,7 @@ pub use sprig_text::{FaceInfo, TextEngine};
 use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
 use sprig_paint::lottie::Animation;
 use sprig_paint::{Media, PaintIndex};
-use sprig_style::computed::{PointerEvents, Visibility};
+use sprig_style::computed::{Overflow, PointerEvents, Visibility};
 use sprig_style::{CascadeInput, Feature, Origin, RestyleRoot, RuleIndex, StyleSheet, USER_AGENT_CSS, parse_sheet};
 
 /// A style sheet's name and the diagnostics parsing it produced.
@@ -72,7 +72,12 @@ pub struct Document {
     texts_changed: Vec<NodeId>,
     /// Svg and lottie elements whose drawing changed with an attribute, an animation or the clock.
     svgs_changed: Vec<NodeId>,
-    /// Loaded animations, and the clock.
+    /// Scroll containers scrolled since the last update.
+    scrolled: Vec<NodeId>,
+    /// How far each scroll container asked about can scroll in the live frame's layout (see
+    /// [`Document::scroll_range`]), until it's laid out again.
+    scroll_ranges: Vec<(NodeId, (f32, f32))>,
+    /// Loaded animations, the clock, and the scroll offsets.
     media: Media,
     /// The `lottie` elements, found once: nodes are neither added nor removed after parsing (anything that does
     /// must find them again).
@@ -92,6 +97,7 @@ struct UpdateWork {
     roots: Vec<RestyleRoot>,
     texts_changed: Vec<NodeId>,
     svgs_changed: Vec<NodeId>,
+    scrolled: Vec<NodeId>,
     moved: Vec<NodeId>,
     nodes: Vec<NodeId>,
     texts: Vec<usize>,
@@ -106,9 +112,36 @@ impl UpdateWork {
         self.roots.clear();
         self.texts_changed.clear();
         self.svgs_changed.clear();
+        self.scrolled.clear();
         self.moved.clear();
         self.nodes.clear();
         self.texts.clear();
+    }
+}
+
+/// Grows `right` and `bottom` to take in the boxes and text of `items` and what they hold, but not what a box
+/// inside clips: a scroll container's scrollable overflow.
+fn content_extent(frame: &Frame, items: &[Item], right: &mut f32, bottom: &mut f32) {
+    for &item in items {
+        match item {
+            Item::Box(i) => {
+                let b = &frame.layout.boxes[i];
+                *right = right.max(b.rect.right());
+                *bottom = bottom.max(b.rect.bottom());
+                let clips = frame
+                    .styles
+                    .get(b.node)
+                    .is_some_and(|s| s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
+                if !clips {
+                    content_extent(frame, frame.layout.children(b), right, bottom);
+                }
+            }
+            Item::Text(t) => {
+                let t = &frame.layout.texts[t];
+                *right = right.max(t.rect.x + t.rect.w.max(t.paragraph.content_width));
+                *bottom = bottom.max(t.rect.bottom());
+            }
+        }
     }
 }
 
@@ -198,6 +231,8 @@ impl Document {
             restyle: Vec::new(),
             texts_changed: Vec::new(),
             svgs_changed: Vec::new(),
+            scrolled: Vec::new(),
+            scroll_ranges: Vec::new(),
             work: UpdateWork::default(),
             media: Media::default(),
             lotties,
@@ -416,6 +451,7 @@ impl Document {
         std::mem::swap(&mut self.restyle, &mut work.roots);
         std::mem::swap(&mut self.texts_changed, &mut work.texts_changed);
         std::mem::swap(&mut self.svgs_changed, &mut work.svgs_changed);
+        std::mem::swap(&mut self.scrolled, &mut work.scrolled);
         let damage = self.update_with(viewport, &mut work);
         work.clear();
         self.work = work;
@@ -428,6 +464,7 @@ impl Document {
             roots,
             texts_changed,
             svgs_changed,
+            scrolled,
             moved,
             nodes,
             texts,
@@ -483,6 +520,7 @@ impl Document {
         nodes.append(svgs_changed);
         let mut patchable = true;
         if relayout {
+            self.scroll_ranges.clear();
             frame.viewport = viewport;
             // Texts that move nothing are laid out again in place; anything else makes a new layout, compared
             // with the old for what moved.
@@ -501,8 +539,25 @@ impl Document {
                 self.layouter.recycle(old);
             }
         } else if !restyled {
-            return Damage::None;
+            if scrolled.is_empty() {
+                return Damage::None;
+            }
+            // Scrolling alone rewrites each scroll container's transform.
+            if let Some(ranges) = sprig_paint::scroll(
+                &mut frame.display_list,
+                paint_index,
+                &frame.layout,
+                &self.media,
+                scrolled,
+            ) {
+                return if ranges.is_empty() {
+                    Damage::None
+                } else {
+                    Damage::Paint(ranges)
+                };
+            }
         }
+        nodes.extend_from_slice(scrolled);
         if patchable {
             nodes.sort_unstable();
             nodes.dedup();
@@ -697,7 +752,7 @@ impl Document {
     /// transformed element is hit where it's drawn.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId> {
         let (frame, _) = self.current.as_ref()?;
-        fn search(frame: &Frame, items: &[Item], x: f32, y: f32) -> Option<NodeId> {
+        fn search(frame: &Frame, media: &Media, items: &[Item], x: f32, y: f32) -> Option<NodeId> {
             let viewport = (frame.viewport.width, frame.viewport.height);
             for &item in items.iter().rev() {
                 let Item::Box(i) = item else { continue };
@@ -715,8 +770,15 @@ impl Document {
                     };
                     [x, y] = sprig_paint::vector::apply(&inv, [x, y]);
                 }
-                if let Some(n) = search(frame, frame.layout.children(b), x, y) {
-                    return Some(n);
+                // What its overflow clips is hit only inside its padding box, and a scroll container's content
+                // where it's scrolled to.
+                let clips =
+                    style.is_some_and(|s| s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
+                if !clips || b.padding_box().contains(x, y) {
+                    let (sx, sy) = media.scroll_offset(b.node);
+                    if let Some(n) = search(frame, media, frame.layout.children(b), x + sx, y + sy) {
+                        return Some(n);
+                    }
                 }
                 let Some(style) = style else {
                     continue;
@@ -730,7 +792,92 @@ impl Document {
             }
             None
         }
-        search(frame, frame.layout.root(), x, y)
+        search(frame, &self.media, frame.layout.root(), x, y)
+    }
+
+    /// How far scroll container `node` is scrolled, `(x, y)`: how far its content is moved left and up.
+    pub fn scroll_offset(&self, node: NodeId) -> (f32, f32) {
+        self.media.scroll_offset(node)
+    }
+
+    /// How far scroll container `node` can scroll in the live frame, `(x, y)`: how far its content reaches past
+    /// its padding box, with its end padding, on each axis that scrolls. `None` when it isn't a scroll container
+    /// (`overflow: scroll` or `auto`) in the live frame.
+    pub fn scroll_range(&self, node: NodeId) -> Option<(f32, f32)> {
+        let (frame, _) = self.current.as_ref()?;
+        let style = frame.styles.get(node)?;
+        if !sprig_paint::scrolls(style) {
+            return None;
+        }
+        let b = frame.layout.box_of(node)?;
+        let pad = b.padding_box();
+        let (mut right, mut bottom) = (pad.x, pad.y);
+        content_extent(frame, frame.layout.children(b), &mut right, &mut bottom);
+        let axis = |o: Overflow, end: f32, edge: f32| {
+            if o == Overflow::Scroll {
+                (end - edge).max(0.0)
+            } else {
+                0.0
+            }
+        };
+        Some((
+            axis(style.overflow_x, right + b.padding[1], pad.right()),
+            axis(style.overflow_y, bottom + b.padding[2], pad.bottom()),
+        ))
+    }
+
+    /// [`Document::scroll_range`], kept until the next layout.
+    fn kept_scroll_range(&mut self, node: NodeId) -> Option<(f32, f32)> {
+        if let Some(&(_, r)) = self.scroll_ranges.iter().find(|(n, _)| *n == node) {
+            return Some(r);
+        }
+        let r = self.scroll_range(node)?;
+        self.scroll_ranges.push((node, r));
+        Some(r)
+    }
+
+    /// Scrolls scroll container `node` to `offset`, kept within its range in the live frame. Returns whether
+    /// it moved. The next update moves its content by rewriting one transform.
+    pub fn scroll_to(&mut self, node: NodeId, offset: (f32, f32)) -> bool {
+        let Some((w, h)) = self.kept_scroll_range(node) else {
+            return false;
+        };
+        let to = (offset.0.clamp(0.0, w), offset.1.clamp(0.0, h));
+        if to == self.media.scroll_offset(node) {
+            return false;
+        }
+        if to == (0.0, 0.0) {
+            self.media.scroll.remove(&node);
+        } else {
+            self.media.scroll.insert(node, to);
+        }
+        if !self.scrolled.contains(&node) {
+            self.scrolled.push(node);
+        }
+        true
+    }
+
+    /// Scrolls scroll container `node` by `delta`, as [`Document::scroll_to`] does.
+    pub fn scroll_by(&mut self, node: NodeId, delta: (f32, f32)) -> bool {
+        let (x, y) = self.media.scroll_offset(node);
+        self.scroll_to(node, (x + delta.0, y + delta.1))
+    }
+
+    /// The innermost scroll container at a point of the live frame that can scroll some way by `delta`: what a
+    /// wheel there scrolls. `None` when none can, and the page scrolls instead.
+    pub fn scroller_at(&mut self, x: f32, y: f32, delta: (f32, f32)) -> Option<NodeId> {
+        let mut at = self.hit_test(x, y);
+        while let Some(n) = at {
+            if let Some((w, h)) = self.kept_scroll_range(n) {
+                let (sx, sy) = self.media.scroll_offset(n);
+                let moves = |d: f32, s: f32, range: f32| (d < 0.0 && s > 0.0) || (d > 0.0 && s < range);
+                if moves(delta.0, sx, w) || moves(delta.1, sy, h) {
+                    return Some(n);
+                }
+            }
+            at = self.tree.node(n).parent();
+        }
+        None
     }
 
     /// Records that `node` must be restyled at the next update, with its whole subtree when selectors test any
@@ -766,6 +913,10 @@ impl Document {
             },
             &mut diagnostics,
         );
+        if live {
+            self.scrolled.clear();
+            self.scroll_ranges.clear();
+        }
         let mut aside = Layouter::default();
         let layouter = if live { &mut self.layouter } else { &mut aside };
         let layout = layouter.layout(&self.tree, &self.atoms, &styles, &mut self.engine, viewport, None);
@@ -1194,6 +1345,67 @@ mod tests {
             ..viewport()
         });
         assert_eq!(doc.current().unwrap().viewport.width, 500.0);
+    }
+
+    #[test]
+    fn scrolling_rewrites_one_transform() {
+        let mut rows = String::new();
+        for i in 0..50 {
+            rows.push_str(&format!(r#"<div class="row" id="r{i}">Row {i}</div>"#));
+        }
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; font-size: 14px }}
+            .list {{ height: 100px; overflow-y: scroll; padding: 4px; border: 2px solid #ccc }}
+            .row {{ height: 20px; border-bottom: 1px solid #ddd; background: white }}
+            .row:hover {{ background: #eef }}
+            .tall {{ height: 40px }}
+        </style></head><body><div class="list" id="list">{rows}</div><p id="after">After</p></body></html>"#
+        );
+        let mut doc = Document::from_html("scroll.html", &html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        let list = doc.element_by_id("list").unwrap();
+        // 50 rows of 21 pixels between the padding, in a padding box 108 pixels tall.
+        assert_eq!(doc.scroll_range(list), Some((0.0, 4.0 + 50.0 * 21.0 + 4.0 - 108.0)));
+        assert_eq!(doc.scroll_range(doc.element_by_id("after").unwrap()), None);
+        // Scrolling, however far, rewrites the one transform its rows are drawn through.
+        for dy in [30.0, 400.0, -100.0] {
+            let d = step(&mut doc, |d| assert!(d.scroll_by(list, (0.0, dy))));
+            assert!(
+                matches!(d, Damage::Paint(ref r) if r.len() == 1 && r[0].len() == 1),
+                "{dy}: {d:?}"
+            );
+        }
+        assert_eq!(doc.scroll_offset(list), (0.0, 330.0));
+        // It stops at either end, and sideways it doesn't scroll at all.
+        assert!(doc.scroll_by(list, (0.0, 10_000.0)));
+        assert!(!doc.scroll_by(list, (0.0, 10.0)));
+        assert!(!doc.scroll_by(list, (25.0, 0.0)));
+        step(&mut doc, |_| {});
+        assert_eq!(doc.scroll_offset(list), (0.0, 950.0));
+        // What's hit is the row scrolled under the point, never one scrolled out of the box.
+        let box_top = 2.0 + 4.0;
+        let row = |doc: &Document, i: usize| doc.element_by_id(&format!("r{i}"));
+        assert_eq!(doc.hit_test(50.0, box_top + 1.0), row(&doc, 45));
+        assert_eq!(doc.hit_test(50.0, 130.0), doc.element_by_id("after"));
+        // The wheel scrolls the list while it can, and passes on what it can't.
+        assert_eq!(doc.scroller_at(50.0, 50.0, (0.0, 10.0)), None);
+        assert_eq!(doc.scroller_at(50.0, 50.0, (0.0, -10.0)), Some(list));
+        assert_eq!(doc.scroller_at(50.0, 150.0, (0.0, -10.0)), None);
+        // Scrolled with other changes, the rows repaint with it in place.
+        let r45 = row(&doc, 45).unwrap();
+        let d = step(&mut doc, |d| {
+            d.set_hovered(None, Some(r45));
+            d.scroll_by(list, (0.0, -21.0));
+        });
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        // A row that grows keeps the list where it was scrolled.
+        let r3 = row(&doc, 3).unwrap();
+        step(&mut doc, |d| _ = d.set_class(r3, "tall", true));
+        assert_eq!(doc.scroll_offset(list), (0.0, 929.0));
+        assert!(doc.scroll_by(list, (0.0, 10_000.0)));
+        step(&mut doc, |_| {});
+        assert_eq!(doc.scroll_offset(list), (0.0, 970.0));
     }
 
     #[test]

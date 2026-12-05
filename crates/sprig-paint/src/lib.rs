@@ -507,13 +507,34 @@ impl Cmd {
 /// The shear of synthetic italics.
 const ITALIC_SKEW: f32 = 0.2;
 
-/// What a page draws that isn't in its markup: loaded Lottie animations by their `src`, and the time they're
-/// drawn at.
+/// What a page draws that isn't in its markup: loaded Lottie animations by their `src`, the time they're
+/// drawn at, and how far its scroll containers are scrolled.
 #[derive(Clone, Debug, Default)]
 pub struct Media {
     pub animations: HashMap<String, Arc<lottie::Animation>>,
     /// Seconds since the animations started.
     pub time: f64,
+    /// Each scrolled scroll container's offset, `(x, y)`: how far its content is moved left and up. Those
+    /// missing aren't scrolled.
+    pub scroll: FastMap<NodeId, (f32, f32)>,
+}
+
+impl Media {
+    /// How far a scroll container is scrolled.
+    pub fn scroll_offset(&self, node: NodeId) -> (f32, f32) {
+        self.scroll.get(&node).copied().unwrap_or_default()
+    }
+}
+
+/// Whether a box is a scroll container: its content moves inside its padding box, through a transform of its
+/// own (see [`scroll`]).
+pub fn scrolls(style: &ComputedStyle) -> bool {
+    style.overflow_x == Overflow::Scroll || style.overflow_y == Overflow::Scroll
+}
+
+/// The transform a scroll container draws its content through, scrolled by `offset`.
+fn scroll_transform((x, y): (f32, f32)) -> Cmd {
+    Cmd::PushTransform([1.0, 0.0, 0.0, 1.0, -x, -y])
 }
 
 /// No media.
@@ -648,6 +669,8 @@ struct BoxCmds {
     decor: Range<usize>,
     /// Its `PushClip`, when its overflow clips.
     clip: Option<usize>,
+    /// The `PushTransform` its content is scrolled through, when it's a scroll container.
+    scroll: Option<usize>,
     /// An svg's or a lottie's drawing, inside its clip.
     content: Range<usize>,
 }
@@ -826,6 +849,35 @@ pub fn patch(
     result
 }
 
+/// Moves the content of the scroll containers `nodes` to their offsets in `media`, rewriting each one's scroll
+/// transform and nothing else. Returns the commands that changed, in order, or `None` if one isn't a scroll
+/// container in the list (then [`patch`] them instead).
+pub fn scroll(
+    list: &mut DisplayList,
+    index: &PaintIndex,
+    layout: &LayoutResult,
+    media: &Media,
+    nodes: &[NodeId],
+) -> Option<Vec<Range<usize>>> {
+    // Every one is checked first, so nothing changes when one can't be scrolled in place.
+    for &node in nodes {
+        let i = index.boxes.get(layout.box_index(node)?)?.scroll?;
+        matches!(list.cmds.get(i), Some(Cmd::PushTransform(_))).then_some(())?;
+    }
+    let mut changed: Vec<Range<usize>> = Vec::with_capacity(nodes.len());
+    for &node in nodes {
+        let i = index.boxes[layout.box_index(node)?].scroll?;
+        let cmd = scroll_transform(media.scroll_offset(node));
+        if list.cmds[i] != cmd {
+            list.cmds[i] = cmd;
+            changed.push(i..i + 1);
+        }
+    }
+    changed.sort_unstable_by_key(|r| r.start);
+    changed.dedup();
+    Some(changed)
+}
+
 /// [`patch`]'s work, with its builder.
 fn patch_with(
     b: &mut Builder<'_>,
@@ -900,6 +952,14 @@ fn patch_with(
             && list.cmds.get(c) != Some(&Cmd::PushClip(b.clip_shape(&layout.boxes[i], style)))
         {
             return None;
+        }
+        match bc.scroll {
+            Some(at) if scrolls(style) => {
+                edits.push((at..at + 1, b.cmds.len()));
+                b.cmds.push(scroll_transform(b.media.scroll_offset(node)));
+            }
+            None if !scrolls(style) => {}
+            _ => return None,
         }
         // A mask whose region or drawing changed shape is a rebuild; what it draws can change in place.
         let at = b.cmds.len();
@@ -1111,6 +1171,7 @@ impl Builder<'_> {
                 mask,
                 decor: start..end,
                 clip: None,
+                scroll: None,
                 content: 0..0,
             };
         }
@@ -1127,9 +1188,21 @@ impl Builder<'_> {
         if let Some(index) = &mut self.index {
             index.boxes[i].content = content..self.cmds.len();
         }
+        // A scroll container's children move through a transform of their own, even unscrolled, so scrolling
+        // rewrites it alone.
+        let scrolled = scrolls(style);
+        if scrolled {
+            if let Some(index) = &mut self.index {
+                index.boxes[i].scroll = Some(self.cmds.len());
+            }
+            self.cmds.push(scroll_transform(self.media.scroll_offset(b.node)));
+        }
         let layout = self.layout;
         for &child in layout.children(b) {
             self.item(child);
+        }
+        if scrolled {
+            self.cmds.push(Cmd::PopTransform);
         }
         if clip {
             self.cmds.push(Cmd::PopClip);

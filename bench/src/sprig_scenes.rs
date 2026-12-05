@@ -8,8 +8,8 @@ use sprig_ui::{Damage, Document, NodeId, Viewport};
 use sprig_wgpu::{Renderer, wgpu};
 
 use crate::scenes::{
-    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT, Scene, WIDTH,
-    buttons_html, dashboard_html, live_number, numbers_html, spinner_time, spinners_html,
+    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, LIST_HEIGHT, NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT, Scene, WIDTH,
+    buttons_html, dashboard_html, live_number, numbers_html, rows_html, scroll_offset, spinner_time, spinners_html,
 };
 use crate::{Frames, Stats, measure_with};
 
@@ -205,6 +205,21 @@ impl Sprig {
                     |i| {
                         doc.set_time(spinner_time(i));
                         let damage = doc.update(viewport(WIDTH, SPINNERS_HEIGHT));
+                        upload(gpu, &mut doc, damage)
+                    },
+                    &mut submit,
+                )
+            }
+            Scene::Scrolling => {
+                let mut doc = Document::from_html("rows.html", &rows_html());
+                let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
+                upload(gpu, &mut doc, damage);
+                let list = elements(&doc, "div")[0];
+                measure_with(
+                    frames,
+                    |i| {
+                        doc.scroll_to(list, (0.0, scroll_offset(i)));
+                        let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
                         upload(gpu, &mut doc, damage)
                     },
                     &mut submit,

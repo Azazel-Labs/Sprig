@@ -2,14 +2,14 @@
 //! data generated (what its renderer would upload).
 
 use dear_imgui_rs::render::{DrawIdx, DrawVert};
-use dear_imgui_rs::{BackendFlags, Condition, Context, Ui, WindowFlags};
+use dear_imgui_rs::{BackendFlags, Condition, Context, ListClipper, Ui, WindowFlags};
 
 use dear_imgui_rs::{DrawFlags, DrawSegmentCount};
 
 use crate::scenes::{
-    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, NARROW,
-    NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH, button_label, label, live_number,
-    spinner, spinner_center, spinner_time, value,
+    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, LIST_HEIGHT,
+    NARROW, NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, ROWS, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH, button_label,
+    label, live_number, row_label, scroll_offset, spinner, spinner_center, spinner_time, value,
 };
 use crate::{Frames, Stats, measure};
 
@@ -153,6 +153,26 @@ pub fn run(scene: Scene, frames: Frames) -> Stats {
                         list.path_stroke(color, ARC_WIDTH, DrawFlags::NONE);
                         list.add_circle([x, y], dot, color).filled(true).build();
                     }
+                })
+            })
+        }
+        Scene::Scrolling => {
+            // The list clipper submits only the rows in view, as an ImGui list this long would.
+            let size = [WIDTH, LIST_HEIGHT];
+            let mut ctx = context(size);
+            let labels: Vec<String> = (0..ROWS).map(row_label).collect();
+            let values: Vec<String> = (0..ROWS).map(value).collect();
+            measure(frames, |i| {
+                frame(&mut ctx, size, |ui| {
+                    ui.child_window("list").size([0.0, LIST_HEIGHT]).build(ui, || {
+                        ui.set_scroll_y(scroll_offset(i));
+                        for k in ListClipper::new(ROWS).begin(ui).iter() {
+                            ui.text(&labels[k]);
+                            ui.same_line_with_pos(WIDTH - 120.0);
+                            ui.text(&values[k]);
+                            ui.separator();
+                        }
+                    });
                 })
             })
         }

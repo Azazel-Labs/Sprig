@@ -16,9 +16,9 @@ Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (thro
 [taffy](https://github.com/DioxusLabs/taffy)), shaped text (through Glyphux), a display list, a CPU reference
 renderer, and a GPU renderer on wgpu that draws the same pixels, checked against the reference in CI.
 `sprig view` opens a page in a window, reloads it as you edit, and shows `:hover` and `:active` as you point and
-click. A live document updates incrementally: a change restyles only what it reaches, layout keeps its tree and
-its shaped text between frames, and paint rewrites only the GPU instances of what changed or moved. Focus and
-keyboard input, scroll containers, transitions and scripting come next; see [`docs/design.md`](docs/design.md)
+click, and scrolls scroll containers with the wheel. A live document updates incrementally: a change restyles
+only what it reaches, layout keeps its tree and its shaped text between frames, and paint rewrites only the GPU
+instances of what changed or moved. Focus and keyboard input, transitions and scripting come next; see [`docs/design.md`](docs/design.md)
 for the plan and for what differs from a browser today. Rust 1.93 or later.
 
 ## The `sprig` command
@@ -62,7 +62,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   and `:hover`, `:active`, `:focus`, `:disabled`, `:enabled`, `:first-child`, `:last-child`, `:only-child`, `:root`.
 - **Layout:** `display: block | flex | grid | none`, sizes and limits, `box-sizing`, margins, padding, gaps, every
   flex and alignment property, grid templates with `repeat()`, `minmax()` and `fr`, line placement and spans,
-  `position: relative | absolute`, `overflow`.
+  `position: relative | absolute`, `overflow`. A scroll container (`overflow: scroll` or `auto`) scrolls by
+  rewriting one GPU transform, however much it holds, and hit testing follows it.
 - **Paint:** colors (hex, `rgb()`, `hsl()`, named), `linear-gradient()` and `radial-gradient()`, borders per side
   (solid, dashed), radii per corner, outer and inset `box-shadow`, `opacity`, `visibility`.
 - **Transforms:** `transform` with `translate`, `scale`, `rotate`, `skew` (and their X and Y forms) and `matrix()`,
@@ -124,6 +125,9 @@ let card = doc.element_by_id("card").unwrap();
 doc.set_class(card, "selected", true);
 let damage = doc.update(viewport); // Damage::None, Damage::Paint(command ranges) or Damage::Full
 let frame = doc.current().unwrap(); // the live frame
+
+if let Some(n) = doc.scroller_at(x, y, (0.0, wheel_dy)) { doc.scroll_by(n, (0.0, wheel_dy)); } // or scroll_to
+let damage = doc.update(viewport); // Damage::Paint: the scroll container's one transform
 ```
 
 On the GPU, with your own wgpu device and a non-sRGB target:

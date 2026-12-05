@@ -5,9 +5,9 @@ use egui::epaint::Primitive;
 use egui::{Color32, Context, Event, Pos2, RawInput, Rect, Shape, Stroke, Ui, Visuals, pos2, vec2};
 
 use crate::scenes::{
-    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, NARROW,
-    NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH, button_label, label, live_number,
-    spinner, spinner_center, spinner_time, value,
+    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, LIST_HEIGHT,
+    NARROW, NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, ROWS, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH, button_label,
+    label, live_number, row_label, scroll_offset, spinner, spinner_center, spinner_time, value,
 };
 
 /// Segments in a whole circle of the spinner's arc.
@@ -148,6 +148,30 @@ pub fn run(scene: Scene, frames: Frames) -> Stats {
                         painter.add(Shape::line(points, Stroke::new(ARC_WIDTH, color)));
                         painter.add(Shape::circle_filled(pos2(x, y), dot, color));
                     }
+                })
+            })
+        }
+        Scene::Scrolling => {
+            // `show_rows` runs only the rows in view, as an egui list this long would.
+            let size = (WIDTH, LIST_HEIGHT);
+            let ctx = Context::default();
+            let labels: Vec<String> = (0..ROWS).map(row_label).collect();
+            let values: Vec<String> = (0..ROWS).map(value).collect();
+            measure(frames, |i| {
+                frame(&ctx, size, Vec::new(), |ui| {
+                    let row = ui.text_style_height(&egui::TextStyle::Body);
+                    egui::ScrollArea::vertical()
+                        .max_height(LIST_HEIGHT)
+                        .vertical_scroll_offset(scroll_offset(i))
+                        .show_rows(ui, row, ROWS, |ui, rows| {
+                            for k in rows {
+                                ui.horizontal(|ui| {
+                                    ui.label(labels[k].as_str());
+                                    ui.add_space(WIDTH - 240.0);
+                                    ui.label(values[k].as_str());
+                                });
+                            }
+                        });
                 })
             })
         }

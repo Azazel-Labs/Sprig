@@ -675,3 +675,59 @@ fn lottie_masks_match_the_cpu_reference() {
         check(&format!("masks-tick{i}"), &cpu, &gpu_image, scale);
     }
 }
+
+/// A scroll container scrolled by GPU patches, which rewrite the transform its content is drawn through,
+/// draws what drawing the whole list again would.
+#[test]
+fn scrolled_frames_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut rows = String::new();
+    for i in 0..40 {
+        rows.push_str(&format!(
+            r#"<div class="row"><span>Row {i}</span><span class="badge">{}</span></div>"#,
+            i * 37 % 100
+        ));
+    }
+    let html = format!(
+        r#"<html><head><style>
+        body {{ margin: 0; font-size: 13px; background: white }}
+        .list {{ margin: 10px; height: 150px; overflow-y: auto; padding: 6px; border: 2px solid #88a;
+                 border-radius: 10px; background: #f8f8ff }}
+        .row {{ display: flex; justify-content: space-between; padding: 3px; border-bottom: 1px solid #ccd }}
+        .badge {{ background: #dde; border-radius: 6px; padding: 0 6px; color: #225 }}
+    </style></head><body><div class="list" id="list">{rows}</div><p>Below the list</p></body></html>"#
+    );
+    let mut doc = Document::from_html("scroll.html", &html);
+    let viewport = Viewport {
+        width: 240.0,
+        height: 240.0,
+        auto_height: false,
+    };
+    let scale = 1.5;
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let mut list = doc.current().unwrap().display_list.scaled(scale);
+    gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    let scroller = doc.element_by_id("list").unwrap();
+    for (i, dy) in [37.5, 200.0, -90.25, 10_000.0].into_iter().enumerate() {
+        assert!(doc.scroll_by(scroller, (0.0, dy)));
+        let Damage::Paint(ranges) = doc.update(viewport) else {
+            panic!("scroll {i}: expected a paint-only update")
+        };
+        let frame = doc.current().unwrap();
+        for r in &ranges {
+            for k in r.clone() {
+                list.cmds[k] = frame.display_list.cmds[k].scaled(scale);
+            }
+        }
+        assert!(
+            gpu.renderer
+                .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),
+            "scroll {i}: patched"
+        );
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, scale);
+        check(&format!("scroll-{i}"), &cpu, &gpu_image, scale);
+    }
+}

@@ -415,4 +415,10 @@ from a browser today:
 - **Lottie leaves out** mask expansion and feathering, track matte modes past alpha and luma, effects, image and text layers, expressions, 3D (drawn flat), round corners, merge paths, repeaters, offset,
   pucker, twist and zig-zag, and rounded star points; each is reported once per file. Every animation plays from
   the document's clock at 0, without per-element play, pause or speed yet.
-- **`sprig view` scrolls the whole page** with the mouse wheel; scroll containers come in M3.
+- **Scroll containers came early from M3,** without culling yet. An `overflow: scroll` or `auto` box draws its
+  content through a transform of its own, so scrolling rewrites that one transform on the GPU and uploads nothing
+  else; `sprig view` scrolls the innermost one under the pointer with the wheel, and the page when none can move.
+  Everything in it stays resident and is drawn every frame, scrolled out of view or not (culling it is M3's).
+  There are no scrollbars, `overflow: auto` always scrolls, and a scroll offset isn't clamped again when the
+  content shrinks until it's next scrolled. A clip, layer or canvas inside a scroll container makes scrolling it
+  upload everything again.

@@ -394,10 +394,23 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let Some(g) = &self.gfx else { return };
-                let dy = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y * LINE,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / g.window.scale_factor() as f32,
+                let scale = g.window.scale_factor() as f32;
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * LINE, y * LINE),
+                    MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale, p.y as f32 / scale),
                 };
+                // The innermost scroll container under the pointer that can move takes the wheel, or else the
+                // page does.
+                let scroller = self
+                    .cursor
+                    .and_then(|(x, y)| self.doc.scroller_at(x / scale, y / scale + self.scroll, (-dx, -dy)));
+                if let Some(n) = scroller {
+                    if self.doc.scroll_by(n, (-dx, -dy)) {
+                        g.window.request_redraw();
+                        self.hover();
+                    }
+                    return;
+                }
                 let before = self.scroll;
                 self.scroll -= dy;
                 self.clamp_scroll();

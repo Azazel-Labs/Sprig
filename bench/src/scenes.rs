@@ -21,6 +21,8 @@ pub enum Scene {
     /// A grid of animated spinners (a turning arc that grows and shrinks, and a pulsing dot), a frame of time
     /// apart.
     Spinners,
+    /// A list of 10,000 rows in a scrolling box, scrolled further every frame.
+    Scrolling,
 }
 
 pub const SCENES: &[Scene] = &[
@@ -31,6 +33,7 @@ pub const SCENES: &[Scene] = &[
     Scene::Resize,
     Scene::ColdStart,
     Scene::Spinners,
+    Scene::Scrolling,
 ];
 
 impl Scene {
@@ -43,6 +46,7 @@ impl Scene {
             Scene::Resize => "resize",
             Scene::ColdStart => "cold-start",
             Scene::Spinners => "spinners",
+            Scene::Scrolling => "scrolling",
         }
     }
 
@@ -55,6 +59,7 @@ impl Scene {
             Scene::Resize => "Resize",
             Scene::ColdStart => "Cold start",
             Scene::Spinners => "Spinners",
+            Scene::Scrolling => "Scrolling",
         }
     }
 
@@ -113,6 +118,19 @@ pub const BUTTONS_HEIGHT: f32 = 1000.0;
 pub const NUMBERS: usize = 1000;
 pub const NUMBER_COLUMNS: usize = 20;
 pub const NUMBERS_HEIGHT: f32 = 1400.0;
+
+/// The scrolling list: ROWS rows in a box LIST_HEIGHT pixels tall, in a window as tall.
+pub const ROWS: usize = 10_000;
+pub const LIST_HEIGHT: f32 = 600.0;
+
+/// How far the list is scrolled at frame `i`: 37 pixels a frame, starting over every 40,000.
+pub fn scroll_offset(i: usize) -> f32 {
+    ((i + 1) * 37 % 40_000) as f32
+}
+
+pub fn row_label(i: usize) -> String {
+    format!("Row {i}")
+}
 
 /// The spinner grid: each spinner is SPINNER pixels square.
 pub const SPINNERS: usize = 100;
@@ -241,6 +259,26 @@ pub fn buttons_html() -> String {
     );
     for i in 0..BUTTONS {
         let _ = write!(html, "<button>{}</button>", button_label(i));
+    }
+    html.push_str("</div></body></html>");
+    html
+}
+
+/// The scrolling list in Sprig.
+pub fn rows_html() -> String {
+    let mut html = format!(
+        r#"<html><head><style>{THEME}
+        .list {{ height: {LIST_HEIGHT}px; overflow-y: scroll }}
+        .row {{ display: flex; justify-content: space-between; padding: 2px 8px; border-bottom: 1px solid var(--line) }}
+        </style></head><body><div class="list">"#
+    );
+    for i in 0..ROWS {
+        let _ = write!(
+            html,
+            r#"<div class="row"><span>{}</span><span>{}</span></div>"#,
+            row_label(i),
+            value(i)
+        );
     }
     html.push_str("</div></body></html>");
     html
