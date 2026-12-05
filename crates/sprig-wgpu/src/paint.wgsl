@@ -8,6 +8,8 @@ const FILL: u32 = 0u;
 const LINEAR: u32 = 1u;
 const RADIAL: u32 = 2u;
 const BORDER: u32 = 3u;
+// A border's flag: its sides are all the instance's color, not their own in aux1.
+const ONE_COLOR: u32 = 16u;
 const SHADOW: u32 = 4u;
 const INSET: u32 = 5u;
 const GLYPH: u32 = 6u;
@@ -389,7 +391,8 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
                     cov = 0.0;
                 }
             }
-            src = premul(v.aux1[side]);
+            // Sides all of one color have it in `color`, so a recolor writes only that.
+            src = premul(select(v.aux1[side], v.head.x, (v.tail.w & ONE_COLOR) != 0u));
         }
         case SHADOW: {
             let outside = 1.0 - coverage_x(v.aux0, bitcast<vec4<f32>>(v.aux1), x, p);

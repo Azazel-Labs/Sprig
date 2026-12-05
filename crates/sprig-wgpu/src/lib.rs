@@ -46,6 +46,9 @@ const GLYPH: u32 = 6;
 const LAYER: u32 = 7;
 const HOST: u32 = 8;
 const MASKED: u32 = 9;
+/// A border's flag, after its four dashed sides': every side is the instance's color (`ONE_COLOR` in
+/// `paint.wgsl`), so recoloring it writes only that.
+const ONE_COLOR: u32 = 16;
 /// Side of the glyph atlas texture to start with; a page that doesn't fit doubles it, up to the device's limit.
 const ATLAS_SIZE: u32 = 2048;
 /// Stride of the per-pass uniforms (the minimum uniform offset alignment WebGPU guarantees).
@@ -1229,10 +1232,11 @@ impl Renderer {
             self.patch_colors = recolors;
             return false;
         }
-        merge_ranges(&mut writes);
-        // Instances written whole have their colors written too.
+        merge_ranges(&mut writes, 0);
+        // Instances written whole have their colors written too. Colors are small: writing a few unchanged ones
+        // between two runs of changed ones costs less than another copy.
         recolors.extend_from_slice(&writes);
-        merge_ranges(&mut recolors);
+        merge_ranges(&mut recolors, COLOR_GAP);
         let size = size_of::<Instance>() as u64;
         self.uploaded = clips_written as u64;
         for r in writes.iter().cloned() {
@@ -1744,13 +1748,16 @@ fn same_but_color(a: &Instance, b: &Instance) -> bool {
     bytemuck::bytes_of(&a) == bytemuck::bytes_of(&b)
 }
 
-/// Sorts ranges and merges those that overlap or touch, in place.
-fn merge_ranges(ranges: &mut Vec<Range<u32>>) {
+/// How many unchanged colors a patch writes rather than start another copy.
+const COLOR_GAP: u32 = 64;
+
+/// Sorts ranges and merges those that overlap or are at most `gap` apart, in place.
+fn merge_ranges(ranges: &mut Vec<Range<u32>>, gap: u32) {
     ranges.sort_unstable_by_key(|r| r.start);
     let mut n = 0;
     for k in 0..ranges.len() {
         let w = ranges[k].clone();
-        if n > 0 && ranges[n - 1].end >= w.start {
+        if n > 0 && ranges[n - 1].end + gap >= w.start {
             ranges[n - 1].end = ranges[n - 1].end.max(w.end);
         } else {
             ranges[n] = w;
@@ -2073,17 +2080,23 @@ impl Build {
                 dashed,
             } => {
                 let r = outer.rect;
-                let flags = dashed
+                let mut flags = dashed
                     .iter()
                     .enumerate()
                     .fold(0, |f, (i, &d)| if d { f | (1 << i) } else { f });
+                let (mut color, mut aux1) = (0, colors.map(pack));
+                if aux1.iter().all(|&c| c == aux1[0]) {
+                    (color, aux1) = (aux1[0], [0; 4]);
+                    flags |= ONE_COLOR;
+                }
                 self.push(
                     Instance {
                         kind: BORDER,
                         rect: rect4(outer),
                         radii: outer.radii,
                         aux0: *widths,
-                        aux1: colors.map(pack),
+                        aux1,
+                        color,
                         flags,
                         ..Instance::default()
                     },

@@ -275,14 +275,15 @@ fn patched_frames_match_the_cpu_reference() {
     }
 }
 
-/// A box that only changes color has only its color uploaded, four bytes, and still matches; changing it back
-/// is the same, and setting the same color uploads nothing.
+/// A box that only changes color has only its colors uploaded, four bytes for its background and four for its
+/// border, whose sides are one color, and still matches; changing it back is the same, and setting the same
+/// colors uploads nothing.
 #[test]
 fn recolors_upload_only_colors() {
     let Some(mut gpu) = gpu() else { return };
     let html = r#"<html><head><style>body { margin: 0; background: white }
-        div { width: 50px; height: 30px; margin: 4px; background: #36c } .on { background: #c63 }
-        .same { background: #36c }</style></head>
+        div { width: 50px; height: 30px; margin: 4px; background: #36c; border: 3px solid #123 }
+        .on { background: #c63; border-color: #c00 } .same { background: #36c }</style></head>
         <body><div id="d"></div></body></html>"#;
     let mut doc = Document::from_html("recolor.html", html);
     let viewport = Viewport {
@@ -295,8 +296,8 @@ fn recolors_upload_only_colors() {
     gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
     let d = doc.element_by_id("d").unwrap();
     for (name, class, on, uploaded) in [
-        ("on", "on", true, 4),
-        ("off", "on", false, 4),
+        ("on", "on", true, 8),
+        ("off", "on", false, 8),
         ("same", "same", true, 0),
     ] {
         doc.set_class(d, class, on);

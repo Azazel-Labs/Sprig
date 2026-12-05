@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.5 — Borders recolor in their color
+
+- A border whose sides are all one color keeps it in the instance's color, so a theme that changes border colors
+  uploads four bytes for it, as for a background, rather than the whole instance; colors a few instances apart
+  are written in one copy.
+
 ## 0.15.4 — Recolors upload colors alone
 
 - The GPU renderer reads each instance's color from a buffer of colors alone. A patch that only recolors (a
