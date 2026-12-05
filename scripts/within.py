@@ -47,8 +47,9 @@ def main():
         for f in set(stack):
             total[f] += 1
         for name, callees in under.items():
-            # The outermost frame matching, and what it called next (itself when the sample is in it).
-            at = max((i for i, f in enumerate(stack) if name in f), default=None)
+            # The innermost frame matching (a recursive function's own work, not its call to itself), and what it
+            # called next (itself when the sample is in it).
+            at = min((i for i, f in enumerate(stack) if name in f), default=None)
             if at is not None:
                 callees["(self)" if at == 0 else stack[at - 1]] += 1
     if samples == 0:
