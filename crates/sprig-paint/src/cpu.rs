@@ -76,7 +76,7 @@ pub fn render_with(
     for cmd in &list.cmds {
         match cmd {
             Cmd::Host { node, shape } => r.host(*node, shape, host),
-            _ => r.cmd(cmd, engine),
+            _ => r.cmd(cmd, &list.glyphs, engine),
         }
     }
     while r.layers.len() > 1 {
@@ -270,7 +270,8 @@ impl Raster {
         *self.xfs.last().expect("page transform")
     }
 
-    fn cmd(&mut self, cmd: &Cmd, engine: &mut TextEngine) {
+    /// Draws `cmd`, of a list whose glyphs are `glyphs`.
+    fn cmd(&mut self, cmd: &Cmd, glyphs: &[GlyphPos], engine: &mut TextEngine) {
         if self.xf().scale <= 0.0 && !matches!(cmd, Cmd::PopTransform | Cmd::PushTransform(_)) {
             // A transform that flattens everything: nothing inside shows (clips and layers still pair up).
             match cmd {
@@ -312,8 +313,16 @@ impl Raster {
                 skew,
                 blur,
                 origin,
-                glyphs,
-            } => self.glyph_run(engine, *font, *size, *color, [*skew, *blur], *origin, glyphs),
+                glyphs: run,
+            } => self.glyph_run(
+                engine,
+                *font,
+                *size,
+                *color,
+                [*skew, *blur],
+                *origin,
+                &glyphs[run.range()],
+            ),
             Cmd::Path {
                 path,
                 transform,

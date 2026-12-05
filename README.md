@@ -163,7 +163,8 @@ On the GPU, with your own wgpu device and a non-sRGB target:
 ```rust
 let mut renderer = sprig_wgpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
 renderer.prepare(&device, &queue, &frame.display_list.scaled(2.0), doc.engine_mut()); // when the page changed
-renderer.patch(&device, &queue, &list, &ranges, engine); // after Damage::Paint: only those commands' instances
+list.patch_scaled(&frame.display_list, &ranges, 2.0); // after Damage::Paint: only those commands, scaled
+renderer.patch(&device, &queue, &list, &ranges, engine); // then only their instances
 renderer.set_view((width, height), (0.0, scroll_y)); // a resize or scroll: one small write
 renderer.render(&mut encoder, &target_view); // every frame you present; it records the uploads first
 ```

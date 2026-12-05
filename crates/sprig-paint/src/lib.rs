@@ -277,11 +277,35 @@ impl Tile {
 }
 
 /// A positioned glyph of a [`Cmd::Glyphs`] run: its origin on the baseline, in pixels from the run's origin.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GlyphPos {
     pub glyph: u32,
     pub x: f32,
     pub y: f32,
+}
+
+/// Where a [`Cmd::Glyphs`] run's glyphs are in its list's [`DisplayList::glyphs`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct GlyphRun {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl GlyphRun {
+    /// The run's glyphs' indices in [`DisplayList::glyphs`].
+    pub fn range(self) -> Range<usize> {
+        self.start as usize..self.end as usize
+    }
+
+    /// How many glyphs it has.
+    pub fn len(self) -> usize {
+        (self.end - self.start) as usize
+    }
+
+    /// Whether it has none.
+    pub fn is_empty(self) -> bool {
+        self.start == self.end
+    }
 }
 
 /// A clip to vector shapes, for [`Cmd::PushClipPath`]: its parts' coverage, combined in order.
@@ -388,7 +412,8 @@ pub enum Cmd {
         /// Where its glyphs are placed from, in page pixels, snapped to the nearest pixel when drawn (see
         /// [`cpu::snap_glyph_at`]): the same run anywhere draws the same pixels, moved.
         origin: [f32; 2],
-        glyphs: Vec<GlyphPos>,
+        /// Its glyphs, in the list's [`DisplayList::glyphs`]: all of a list's glyphs are in one buffer.
+        glyphs: GlyphRun,
     },
     PushClip(RRect),
     /// Clips what comes until the matching [`Cmd::PopClip`] to vector shapes, inside the clips around it.
@@ -430,29 +455,86 @@ pub enum Cmd {
     },
 }
 
-/// A page's drawing commands, in order.
-#[derive(Clone, Debug, PartialEq)]
+/// A page's drawing commands, in order. Two lists are equal when they draw the same: their glyph runs' glyphs
+/// are compared, not where they are in [`DisplayList::glyphs`].
+#[derive(Clone, Debug)]
 pub struct DisplayList {
     pub size: (f32, f32),
     /// The canvas color under everything: the root's background, or the body's, or white.
     pub canvas: Color,
     pub cmds: Vec<Cmd>,
+    /// The glyphs of every [`Cmd::Glyphs`] run, each run's in a [`GlyphRun`] of them; after a [`patch`], some
+    /// may be in none.
+    pub glyphs: Vec<GlyphPos>,
+}
+
+impl PartialEq for DisplayList {
+    fn eq(&self, other: &Self) -> bool {
+        let same_cmd = |(a, b): (&Cmd, &Cmd)| match (a, b) {
+            (Cmd::Glyphs { glyphs: x, .. }, Cmd::Glyphs { glyphs: y, .. }) => {
+                let mut a = a.clone();
+                if let Cmd::Glyphs { glyphs, .. } = &mut a {
+                    *glyphs = *y;
+                }
+                a == *b && self.run(*x) == other.run(*y)
+            }
+            _ => a == b,
+        };
+        self.size == other.size
+            && self.canvas == other.canvas
+            && self.cmds.len() == other.cmds.len()
+            && self.cmds.iter().zip(&other.cmds).all(same_cmd)
+    }
 }
 
 impl DisplayList {
+    /// The glyphs of a [`Cmd::Glyphs`] run of this list.
+    pub fn run(&self, run: GlyphRun) -> &[GlyphPos] {
+        &self.glyphs[run.range()]
+    }
+
     /// The same page at `s` device pixels per CSS pixel.
     pub fn scaled(&self, s: f32) -> DisplayList {
         DisplayList {
             size: (self.size.0 * s, self.size.1 * s),
             canvas: self.canvas,
             cmds: self.cmds.iter().map(|c| c.scaled(s)).collect(),
+            glyphs: self.glyphs.iter().map(|&g| scaled_glyph(g, s)).collect(),
         }
+    }
+
+    /// Makes this list, [`scaled`](Self::scaled) from `from` by `s` before `from` was patched, `from` scaled
+    /// again, given the commands the patch changed (as [`patch`] returns them): only those are copied.
+    pub fn patch_scaled(&mut self, from: &DisplayList, changed: &[Range<usize>], s: f32) {
+        // A patch only adds glyphs, after the ones runs it didn't change keep.
+        self.glyphs.resize(from.glyphs.len(), GlyphPos::default());
+        for i in changed.iter().flat_map(|r| r.clone()) {
+            let cmd = &from.cmds[i];
+            if let Cmd::Glyphs { glyphs, .. } = cmd {
+                for k in glyphs.range() {
+                    self.glyphs[k] = scaled_glyph(from.glyphs[k], s);
+                }
+            }
+            self.cmds[i] = cmd.scaled(s);
+        }
+        self.canvas = from.canvas;
+        self.size = (from.size.0 * s, from.size.1 * s);
+    }
+}
+
+/// Glyph `g` at `s` device pixels per CSS pixel.
+fn scaled_glyph(g: GlyphPos, s: f32) -> GlyphPos {
+    GlyphPos {
+        glyph: g.glyph,
+        x: g.x * s,
+        y: g.y * s,
     }
 }
 
 impl Cmd {
-    /// The same command at `s` device pixels per CSS pixel.
-    pub fn scaled(&self, s: f32) -> Cmd {
+    /// The same command at `s` device pixels per CSS pixel, but for a glyph run's glyphs, which are its list's
+    /// (see [`DisplayList::scaled`]).
+    fn scaled(&self, s: f32) -> Cmd {
         let r = |r: Rect| Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
         let rr = |q: RRect| RRect::new(r(q.rect), q.radii.map(|v| v * s));
         let p = |v: [f32; 2]| [v[0] * s, v[1] * s];
@@ -562,14 +644,7 @@ impl Cmd {
                 skew: *skew,
                 blur: blur * s,
                 origin: origin.map(|v| v * s),
-                glyphs: glyphs
-                    .iter()
-                    .map(|g| GlyphPos {
-                        glyph: g.glyph,
-                        x: g.x * s,
-                        y: g.y * s,
-                    })
-                    .collect(),
+                glyphs: *glyphs,
             },
             Cmd::PushClip(q) => Cmd::PushClip(rr(*q)),
             Cmd::PushClipPath(c) => Cmd::PushClipPath(ClipPath {
@@ -686,10 +761,9 @@ struct Builder<'a> {
     cmds: Vec<Cmd>,
     /// Where each box's and text's commands went, when building a whole list.
     index: Option<PaintIndex>,
-    /// Emptied glyph runs to fill again.
-    pool: Vec<Vec<GlyphPos>>,
-    /// When patching, where glyph runs go instead of runs of their own, to be copied into the list's runs.
-    runs: Option<PatchRuns>,
+    /// Where its glyph runs' glyphs go: the list's when building a whole list; when patching, a buffer of the
+    /// patch's, copied into the list's in place where a run's glyphs changed and still fit.
+    glyphs: Vec<GlyphPos>,
     /// When building a whole list, the list it replaces, whose text commands are moved rather than made again
     /// when their text only moved.
     prev: Option<Prev>,
@@ -703,28 +777,15 @@ struct Builder<'a> {
     read_outside: std::cell::Cell<bool>,
 }
 
-/// The glyph runs a patch draws, all in one buffer: each [`Cmd::Glyphs`] it makes has an empty run, and an entry
-/// here (its index in the builder's commands, and where its glyphs are in `glyphs`), so a run whose glyphs didn't
-/// change, or did and still fit, is written into the list's run in place with nothing allocated.
-#[derive(Clone, Debug, Default)]
-struct PatchRuns {
-    glyphs: Vec<GlyphPos>,
-    runs: Vec<[u32; 3]>,
-}
+/// Glyphs a patch may leave in no run before the list is built again instead, at least; or as many as are in
+/// runs, when that's more.
+const DEAD_GLYPHS: usize = 1 << 14;
 
-/// How many emptied glyph runs a [`PaintIndex`] keeps.
-const SPARE_RUNS: usize = 8192;
-
-/// Empties the glyph runs of `cmds` into `pool`, and keeps their paths that nothing else holds in `paths`.
-fn recycle_glyphs(pool: &mut Vec<Vec<GlyphPos>>, paths: &mut lottie::Scratch, cmds: impl Iterator<Item = Cmd>) {
+/// Keeps the paths of `cmds` that nothing else holds in `paths`.
+fn recycle_paths(paths: &mut lottie::Scratch, cmds: impl Iterator<Item = Cmd>) {
     for c in cmds {
-        match c {
-            Cmd::Glyphs { mut glyphs, .. } if pool.len() < SPARE_RUNS => {
-                glyphs.clear();
-                pool.push(glyphs);
-            }
-            Cmd::Path { path, .. } => paths.recycle(path),
-            _ => {}
+        if let Cmd::Path { path, .. } = c {
+            paths.recycle(path);
         }
     }
 }
@@ -752,12 +813,14 @@ pub struct PaintIndex {
     /// The last build's list and index while building the next, and their emptied buffers between builds.
     prev: Prev,
     propagated: Option<NodeId>,
-    /// Glyph runs that were replaced, emptied, to fill again.
-    glyphs: Vec<Vec<GlyphPos>>,
+    /// The list's glyphs that patches left in no run, which the next build drops.
+    dead: usize,
+    /// How many glyph runs the last build moved from the list before it rather than draw again.
+    moved: usize,
     /// The commands a patch builds, kept for the next.
     scratch: Vec<Cmd>,
-    /// The glyph runs a patch draws, kept for the next.
-    runs: PatchRuns,
+    /// The glyphs a patch draws, kept for the next.
+    patch_glyphs: Vec<GlyphPos>,
     /// Svg elements' parsed attributes, and the build that last used them.
     svg: FastMap<NodeId, svg::Parsed>,
     svg_gen: u32,
@@ -887,6 +950,7 @@ impl TextKey {
 #[derive(Clone, Debug, Default)]
 struct Prev {
     cmds: Vec<Cmd>,
+    glyphs: Vec<GlyphPos>,
     texts: Vec<Range<usize>>,
     run_ranges: Vec<Range<u32>>,
     text_runs: Vec<TextRun>,
@@ -946,6 +1010,7 @@ pub fn build_indexed(
         size: (0.0, 0.0),
         canvas: Color::WHITE,
         cmds: Vec::new(),
+        glyphs: Vec::new(),
     };
     let mut index = PaintIndex::default();
     rebuild(
@@ -969,7 +1034,6 @@ pub fn rebuild(
     media: &Media,
 ) {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
-    let pool = std::mem::take(&mut index.glyphs);
     let lottie = std::mem::take(&mut index.lottie);
     let mut index_now = std::mem::take(index);
     // The old list and where its texts are become the previous build's, and their emptied buffers this one's.
@@ -978,6 +1042,12 @@ pub fn rebuild(
     cmds.clear();
     // About a command per box (its background or border) and one per text: room made once, not grown into.
     cmds.reserve(layout.boxes.len() + layout.texts.len());
+    let mut glyphs = std::mem::replace(&mut prev.glyphs, std::mem::take(&mut list.glyphs));
+    glyphs.clear();
+    // About as many glyphs as the last build drew.
+    glyphs.reserve(prev.glyphs.len().saturating_sub(index_now.dead));
+    index_now.dead = 0;
+    index_now.moved = 0;
     std::mem::swap(&mut prev.texts, &mut index_now.texts);
     std::mem::swap(&mut prev.run_ranges, &mut index_now.run_ranges);
     std::mem::swap(&mut prev.text_runs, &mut index_now.text_runs);
@@ -1005,7 +1075,7 @@ pub fn rebuild(
         canvas_tag: atoms.get("canvas"),
         svg_tag: atoms.get("svg"),
         media,
-        runs: None,
+        glyphs,
         prev: Some(prev),
         text_runs,
         cuts: Vec::new(),
@@ -1018,7 +1088,6 @@ pub fn rebuild(
         propagated,
         cmds,
         index: Some(index_now),
-        pool,
         lottie,
         svg_text,
         readers,
@@ -1030,7 +1099,8 @@ pub fn rebuild(
     *index = b.index.take().unwrap_or_default();
     // What wasn't moved from the old list is emptied to fill again, and its buffers kept for the next build.
     let mut prev = b.prev.take().unwrap_or_default();
-    recycle_glyphs(&mut b.pool, &mut b.lottie, prev.cmds.drain(..));
+    recycle_paths(&mut b.lottie, prev.cmds.drain(..));
+    prev.glyphs.clear();
     prev.texts.clear();
     prev.run_ranges.clear();
     prev.text_runs.clear();
@@ -1039,7 +1109,6 @@ pub fn rebuild(
     index.work.text_runs = std::mem::take(&mut b.text_runs);
     index.node_texts.sort_unstable();
     index.node_texts.dedup();
-    index.glyphs = b.pool;
     index.lottie = b.lottie;
     index.svg_text = b.svg_text;
     index.readers = b.readers;
@@ -1049,6 +1118,7 @@ pub fn rebuild(
         size: layout.size,
         canvas,
         cmds: b.cmds,
+        glyphs: b.glyphs,
     };
 }
 
@@ -1078,6 +1148,7 @@ pub fn patch(
     if propagated != index.propagated
         || index.boxes.len() != layout.boxes.len()
         || index.texts.len() != layout.texts.len()
+        || index.dead > DEAD_GLYPHS.max(list.glyphs.len().saturating_sub(index.dead))
     {
         return None;
     }
@@ -1087,7 +1158,7 @@ pub fn patch(
         canvas_tag: atoms.get("canvas"),
         svg_tag: atoms.get("svg"),
         media,
-        runs: Some(std::mem::take(&mut index.runs)),
+        glyphs: std::mem::take(&mut index.patch_glyphs),
         prev: None,
         text_runs: std::mem::take(&mut index.work.text_runs),
         cuts: Vec::new(),
@@ -1100,7 +1171,6 @@ pub fn patch(
         propagated,
         cmds: std::mem::take(&mut index.scratch),
         index: None,
-        pool: std::mem::take(&mut index.glyphs),
         lottie: std::mem::take(&mut index.lottie),
         svg_text: std::mem::take(&mut index.svg_text),
         readers: std::mem::take(&mut index.readers),
@@ -1111,13 +1181,9 @@ pub fn patch(
     index.work = work;
     index.work.text_runs = std::mem::take(&mut b.text_runs);
     // Whatever happened, the builder's memory goes back for the next patch.
-    recycle_glyphs(&mut b.pool, &mut b.lottie, b.cmds.drain(..));
-    (index.glyphs, index.scratch, index.svg, index.lottie) = (b.pool, b.cmds, b.svg, b.lottie);
-    if let Some(mut runs) = b.runs {
-        runs.glyphs.clear();
-        runs.runs.clear();
-        index.runs = runs;
-    }
+    recycle_paths(&mut b.lottie, b.cmds.drain(..));
+    b.glyphs.clear();
+    (index.patch_glyphs, index.scratch, index.svg, index.lottie) = (b.glyphs, b.cmds, b.svg, b.lottie);
     index.readers = b.readers;
     index.svg_text = b.svg_text;
     result
@@ -1326,27 +1392,19 @@ fn patch_with(
     }
     list.canvas = canvas;
     list.size = layout.size;
-    let runs = b.runs.take().unwrap_or_default();
-    let mut next_run = 0;
     for (range, from) in edits.drain(..) {
         for (k, at) in range.enumerate() {
-            if let Some(&[i, start, end]) = runs.runs.get(next_run)
-                && i as usize == from + k
+            if let Cmd::Glyphs {
+                font,
+                size,
+                color,
+                skew,
+                blur,
+                origin,
+                glyphs: run,
+            } = b.cmds[from + k]
             {
-                next_run += 1;
-                let new = &runs.glyphs[start as usize..end as usize];
-                let Cmd::Glyphs {
-                    font,
-                    size,
-                    color,
-                    skew,
-                    blur,
-                    origin,
-                    ..
-                } = b.cmds[from + k]
-                else {
-                    unreachable!("a patch run is a glyph run")
-                };
+                let new = &b.glyphs[run.range()];
                 match &mut list.cmds[at] {
                     Cmd::Glyphs {
                         font: f,
@@ -1358,16 +1416,18 @@ fn patch_with(
                         glyphs,
                     } => {
                         let now = (font, size, color, skew, blur, origin);
-                        if (*f, *s, *c, *sk, *bl, *o) != now || glyphs[..] != *new {
+                        if (*f, *s, *c, *sk, *bl, *o) != now || list.glyphs[glyphs.range()] != *new {
                             (*f, *s, *c, *sk, *bl, *o) = now;
-                            glyphs.clear();
-                            glyphs.extend_from_slice(new);
+                            if glyphs.len() == new.len() {
+                                list.glyphs[glyphs.range()].copy_from_slice(new);
+                            } else {
+                                index.dead += glyphs.len();
+                                *glyphs = append_run(&mut list.glyphs, new);
+                            }
                             changed.push(at..at + 1);
                         }
                     }
                     old => {
-                        let mut glyphs = b.pool.pop().unwrap_or_default();
-                        glyphs.extend_from_slice(new);
                         let cmd = Cmd::Glyphs {
                             font,
                             size,
@@ -1375,7 +1435,7 @@ fn patch_with(
                             skew,
                             blur,
                             origin,
-                            glyphs,
+                            glyphs: append_run(&mut list.glyphs, new),
                         };
                         // The replaced command goes back to be emptied with the rest.
                         b.cmds[from + k] = std::mem::replace(old, cmd);
@@ -1386,13 +1446,15 @@ fn patch_with(
             }
             let cmd = &mut b.cmds[from + k];
             if list.cmds[at] != *cmd {
+                if let Cmd::Glyphs { glyphs, .. } = &list.cmds[at] {
+                    index.dead += glyphs.len();
+                }
                 // The replaced command goes back to be emptied with the rest.
                 std::mem::swap(&mut list.cmds[at], cmd);
                 changed.push(at..at + 1);
             }
         }
     }
-    b.runs = Some(runs);
     for &(at, color) in recolors.iter() {
         if let Cmd::Glyphs { color: c, .. } = &mut list.cmds[at]
             && *c != color
@@ -1402,6 +1464,16 @@ fn patch_with(
         }
     }
     Some(merge_changes(changed, marks, list.cmds.len(), std::mem::take(spare)))
+}
+
+/// Adds `glyphs` to the end of `to`, as a run.
+fn append_run(to: &mut Vec<GlyphPos>, glyphs: &[GlyphPos]) -> GlyphRun {
+    let start = to.len() as u32;
+    to.extend_from_slice(glyphs);
+    GlyphRun {
+        start,
+        end: to.len() as u32,
+    }
 }
 
 /// Recolors a text whose commands are `cmds` from what it drew from, `runs`, when its color is all that changed:
@@ -2435,19 +2507,10 @@ impl<'a> Builder<'a> {
             })
             && drawn == range.len();
         if !same {
-            // Its old runs aren't wanted: emptied now, they're there for what's made instead.
-            for c in prev.cmds.get_mut(range).into_iter().flatten() {
-                if let Cmd::Glyphs { glyphs, .. } = c
-                    && self.pool.len() < SPARE_RUNS
-                {
-                    let mut glyphs = std::mem::take(glyphs);
-                    glyphs.clear();
-                    self.pool.push(glyphs);
-                }
-            }
             return false;
         }
         self.text_runs.extend(spans.map(|s| TextRun::Span(s.node)));
+        let first = self.cmds.len();
         let mut at = range.start;
         for r in &prev.text_runs[runs.start as usize..runs.end as usize] {
             let &TextRun::Glyphs { drawn, style, .. } = r else {
@@ -2465,14 +2528,22 @@ impl<'a> Builder<'a> {
             let mut cmd = std::mem::replace(&mut prev.cmds[at], Cmd::PopClip);
             at += 1;
             if let Cmd::Glyphs {
-                color, skew, origin, ..
+                color,
+                skew,
+                origin,
+                glyphs,
+                ..
             } = &mut cmd
             {
                 *color = s.color;
                 *skew = if run.synthetic_italic { ITALIC_SKEW } else { 0.0 };
                 *origin = [t.rect.x, t.rect.y];
+                *glyphs = append_run(&mut self.glyphs, &prev.glyphs[glyphs.range()]);
             }
             self.cmds.push(cmd);
+        }
+        if let Some(index) = &mut self.index {
+            index.moved += self.cmds.len() - first;
         }
         true
     }
@@ -2539,8 +2610,7 @@ impl<'a> Builder<'a> {
         true
     }
 
-    /// Pushes a glyph run: when patching, its glyphs go in the patch's buffer (see [`PatchRuns`]); otherwise in a
-    /// run of its own, from the pool.
+    /// Pushes a glyph run, its glyphs at the end of the builder's.
     pub(crate) fn push_glyphs(
         &mut self,
         font: FontId,
@@ -2550,23 +2620,15 @@ impl<'a> Builder<'a> {
         origin: [f32; 2],
         positions: impl Iterator<Item = GlyphPos>,
     ) {
-        let glyphs = match &mut self.runs {
-            Some(runs) => {
-                let start = runs.glyphs.len() as u32;
-                runs.glyphs.extend(positions);
-                runs.runs
-                    .push([self.cmds.len() as u32, start, runs.glyphs.len() as u32]);
-                Vec::new()
-            }
-            None => {
-                let mut glyphs = self.pool.pop().unwrap_or_default();
-                // A run with glyphs cut for an ellipsis can't say how many it keeps, only how many at most:
-                // room for that many at once, not growing a few at a time.
-                let (fewest, most) = positions.size_hint();
-                glyphs.reserve(most.unwrap_or(fewest));
-                glyphs.extend(positions);
-                glyphs
-            }
+        let start = self.glyphs.len() as u32;
+        // A run with glyphs cut for an ellipsis can't say how many it keeps, only how many at most: room for that
+        // many at once, not growing a few at a time.
+        let (fewest, most) = positions.size_hint();
+        self.glyphs.reserve(most.unwrap_or(fewest));
+        self.glyphs.extend(positions);
+        let glyphs = GlyphRun {
+            start,
+            end: self.glyphs.len() as u32,
         };
         self.cmds.push(Cmd::Glyphs {
             font,
@@ -2977,6 +3039,7 @@ mod tests {
         );
         let mut engine = TextEngine::new();
         let mut list_index: Option<(DisplayList, PaintIndex)> = None;
+        let mut moved = Vec::new();
         let base = ".grid { display: grid; grid-template-columns: repeat(3, 1fr) } .c { text-align: center } \
                     .i { font-style: italic }";
         let steps = [
@@ -3031,16 +3094,6 @@ mod tests {
                     ))
                 }
                 Some((list, index)) => {
-                    let runs = |list: &DisplayList| -> Vec<*const GlyphPos> {
-                        list.cmds
-                            .iter()
-                            .filter_map(|c| match c {
-                                Cmd::Glyphs { glyphs, .. } => Some(glyphs.as_ptr()),
-                                _ => None,
-                            })
-                            .collect()
-                    };
-                    let before = runs(list);
                     rebuild(
                         list,
                         index,
@@ -3053,12 +3106,14 @@ mod tests {
                         &NO_MEDIA,
                     );
                     assert_eq!(list.cmds, fresh.cmds, "rebuilt at {w} with {css:?}");
-                    // The same text drawn again moved its runs rather than make new ones.
-                    let moved = runs(list).iter().filter(|r| before.contains(r)).count();
-                    assert!(moved >= 9, "{moved} runs moved at {w} with {css:?}");
+                    assert_eq!(list.glyphs, fresh.glyphs, "rebuilt at {w} with {css:?}");
+                    moved.push(index.moved);
                 }
             }
         }
+        // The same text drawn again moves its runs rather than make new ones: all of it but what's restyled or
+        // aligned in another width.
+        assert_eq!(moved, [19, 19, 10, 1, 10, 19], "runs moved by each rebuild");
     }
 
     /// Many changes, marked, merge as few do, sorted.
@@ -3160,6 +3215,17 @@ mod tests {
             list.cmds
                 .iter()
                 .any(|c| matches!(c, Cmd::Glyphs { glyphs, .. } if glyphs.len() == 5))
+        );
+        assert_eq!(
+            list.cmds
+                .iter()
+                .map(|c| match c {
+                    Cmd::Glyphs { glyphs, .. } => glyphs.len(),
+                    _ => 0,
+                })
+                .sum::<usize>(),
+            list.glyphs.len(),
+            "every glyph in a run"
         );
         let dark = (0..30)
             .flat_map(|y| (0..80).map(move |x| (x, y)))

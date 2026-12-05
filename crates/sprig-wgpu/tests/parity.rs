@@ -286,14 +286,7 @@ fn patched_frames_match_the_cpu_reference() {
             panic!("{name}: expected a paint-only update")
         };
         let frame = doc.current().unwrap();
-        for r in &ranges {
-            for i in r.clone() {
-                list.cmds[i] = frame.display_list.cmds[i].scaled(scale);
-            }
-        }
-        list.canvas = frame.display_list.canvas;
-        let (w, h) = frame.display_list.size;
-        list.size = (w * scale, h * scale);
+        list.patch_scaled(&frame.display_list, &ranges, scale);
         assert!(
             gpu.renderer
                 .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),
@@ -340,11 +333,7 @@ fn recolors_upload_only_colors() {
             Damage::Full => panic!("{name}: expected a paint-only update"),
         };
         let frame = doc.current().unwrap();
-        for r in &ranges {
-            for i in r.clone() {
-                list.cmds[i] = frame.display_list.cmds[i].clone();
-            }
-        }
+        list.patch_scaled(&frame.display_list, &ranges, 1.0);
         assert!(
             gpu.renderer
                 .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),
@@ -383,11 +372,7 @@ fn changing_text_gets_room_to_grow() {
             panic!("{value}: expected a paint-only update")
         };
         let frame = doc.current().unwrap();
-        for r in &ranges {
-            for i in r.clone() {
-                list.cmds[i] = frame.display_list.cmds[i].clone();
-            }
-        }
+        list.patch_scaled(&frame.display_list, &ranges, 1.0);
         assert_eq!(
             gpu.renderer
                 .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),
@@ -663,13 +648,7 @@ fn host_canvases_match_the_cpu_reference() {
         panic!("expected a paint-only update")
     };
     let frame = doc.current().unwrap();
-    for r in &ranges {
-        for i in r.clone() {
-            list.cmds[i] = frame.display_list.cmds[i].scaled(scale);
-        }
-    }
-    let (w, h) = frame.display_list.size;
-    list.size = (w * scale, h * scale);
+    list.patch_scaled(&frame.display_list, &ranges, scale);
     assert!(
         gpu.renderer
             .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut())
@@ -742,11 +721,7 @@ fn lottie_masks_match_the_cpu_reference() {
             panic!("tick {i}: expected a paint-only update")
         };
         let frame = doc.current().unwrap();
-        for r in &ranges {
-            for k in r.clone() {
-                list.cmds[k] = frame.display_list.cmds[k].scaled(scale);
-            }
-        }
+        list.patch_scaled(&frame.display_list, &ranges, scale);
         assert!(
             gpu.renderer
                 .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),
@@ -798,11 +773,7 @@ fn scrolled_frames_match_the_cpu_reference() {
             panic!("scroll {i}: expected a paint-only update")
         };
         let frame = doc.current().unwrap();
-        for r in &ranges {
-            for k in r.clone() {
-                list.cmds[k] = frame.display_list.cmds[k].scaled(scale);
-            }
-        }
+        list.patch_scaled(&frame.display_list, &ranges, scale);
         assert!(
             gpu.renderer
                 .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),

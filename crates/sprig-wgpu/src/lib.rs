@@ -28,7 +28,7 @@ use sprig_paint::cpu::{
     GlyphMask, Image, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph_at, snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
-use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, NodeId, Paint, RRect, Spread, Stop, Tile};
+use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Spread, Stop, Tile};
 use sprig_style::values::Color;
 use sprig_text::{FontId, TextEngine};
 
@@ -270,7 +270,7 @@ const NOT_WHOLE: u32 = u32::MAX;
 
 /// What a glyph run's instances are made from, besides its color and where it is: its font, size, skew and
 /// glyphs, placed from its origin (see [`snap_glyph_at`]).
-fn glyph_key(font: FontId, size: f32, [skew, blur]: [f32; 2], glyphs: &[sprig_paint::GlyphPos]) -> u64 {
+fn glyph_key(font: FontId, size: f32, [skew, blur]: [f32; 2], glyphs: &[GlyphPos]) -> u64 {
     let mut h = FastHasher::default();
     font.hash(&mut h);
     h.write_u32(size.to_bits());
@@ -1327,7 +1327,7 @@ impl Renderer {
                 glyphs,
             } = cmd
             {
-                key = glyph_key(*font, *size, [*skew, *blur], glyphs);
+                key = glyph_key(*font, *size, [*skew, *blur], list.run(*glyphs));
                 at = origin.map(f32::round);
                 if key == rec.key && at == rec.at && closes.is_none() {
                     let color = pack(*color);
@@ -1361,7 +1361,7 @@ impl Renderer {
                 self.changing.resize(list.cmds.len(), false);
             }
             self.changing[i] = true;
-            b.cmd(cmd, &mut self.atlas, queue, engine);
+            b.cmd(cmd, &list.glyphs, &mut self.atlas, queue, engine);
             let patch = b.patch.expect("patching");
             // Fewer instances than it has room for is fine (the rest draw nothing); more isn't.
             if b.full || !patch.fits {
@@ -2090,7 +2090,7 @@ impl Build {
             let first = b.hot.len() as u32;
             let (clip, xform) = (b.clip, b.xform);
             let pass = b.open.last().expect("the root pass is open").0 as u32;
-            b.cmd(cmd, atlas, queue, engine);
+            b.cmd(cmd, &list.glyphs, atlas, queue, engine);
             // A `PopLayer`'s composite belongs to its `PushLayer` (see `pop_layer`).
             let (first, count) = match cmd {
                 Cmd::PopLayer | Cmd::PushLayer { .. } => (first, 0),
@@ -2451,7 +2451,15 @@ impl Build {
         (start, stops.len() as u32)
     }
 
-    fn cmd(&mut self, cmd: &Cmd, atlas: &mut Atlas, queue: &wgpu::Queue, engine: &mut TextEngine) {
+    /// Draws `cmd`, of a list whose glyphs are `all_glyphs`.
+    fn cmd(
+        &mut self,
+        cmd: &Cmd,
+        all_glyphs: &[GlyphPos],
+        atlas: &mut Atlas,
+        queue: &wgpu::Queue,
+        engine: &mut TextEngine,
+    ) {
         match cmd {
             Cmd::Fill { shape, paint } => {
                 let r = shape.rect;
@@ -2585,8 +2593,9 @@ impl Build {
                 skew,
                 blur,
                 origin,
-                glyphs,
+                glyphs: run,
             } => {
+                let glyphs = &all_glyphs[run.range()];
                 let color = pack(*color);
                 let start = self.hot.len();
                 if self.patch.is_none() {

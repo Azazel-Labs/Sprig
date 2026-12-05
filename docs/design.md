@@ -151,8 +151,11 @@ Not in v0: `filter`, `backdrop-filter`, `mask`, 3D transforms, `float`, `display
   minimums) is a text's widest word, not a paragraph wrapped there for a height nobody reads; sprig-flow's cache keys
   don't tell such questions from whole ones, so they're answered outside it. Block layout reads no available
   height, so a block's questions that differ only there share one cache entry.
-- **Memory is reused, not reallocated.** Shaping entries, leaf contents, layout results, glyph runs and computed
-  styles that a pass replaces are kept and filled again by the next, once nothing else holds them.
+- **Memory is reused, not reallocated.** Shaping entries, leaf contents, layout results and computed styles that a
+  pass replaces are kept and filled again by the next, once nothing else holds them. Layout's working lists come
+  from per-thread pools. A display list's glyphs are all in one buffer, each glyph run a range of it: a patch
+  rewrites a run in place when it has as many glyphs as before and adds it at the end otherwise, and the list is
+  built again (without the glyphs no run holds) once those are more than its runs hold, and more than 16k.
 - **Paint is retained on the GPU.** Each node owns a range of instance records in the GPU scene; repainting a node
   uploads its range and nothing else. Batching may reorder items that don't overlap, so boxes and text don't
   alternate draw calls.

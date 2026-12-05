@@ -254,14 +254,7 @@ impl App {
         match (damage, &mut self.list) {
             (Damage::None, Some((_, s))) if *s == scale => return,
             (Damage::Paint(ranges), Some((list, s))) if *s == scale => {
-                for r in &ranges {
-                    for i in r.clone() {
-                        list.cmds[i] = frame.display_list.cmds[i].scaled(scale);
-                    }
-                }
-                list.canvas = frame.display_list.canvas;
-                let (w, h) = frame.display_list.size;
-                list.size = (w * scale, h * scale);
+                list.patch_scaled(&frame.display_list, &ranges, scale);
                 g.renderer
                     .patch(&g.device, &g.queue, list, &ranges, self.doc.engine_mut());
                 self.doc.give_back(ranges);

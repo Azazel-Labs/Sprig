@@ -2182,15 +2182,16 @@ mod tests {
         let (black, red) = (Color::from_hex(0x000000), Color::from_hex(0xff0000));
         // Each glyph run in `color`: its glyphs' x on the page.
         let runs = |doc: &Document, color: Color| -> Vec<Vec<f32>> {
-            let cmds = &doc.current().unwrap().display_list.cmds;
-            cmds.iter()
+            let list = &doc.current().unwrap().display_list;
+            list.cmds
+                .iter()
                 .filter_map(|c| match c {
                     Cmd::Glyphs {
                         color: c,
                         origin,
                         glyphs,
                         ..
-                    } if *c == color => Some(glyphs.iter().map(|g| origin[0] + g.x).collect()),
+                    } if *c == color => Some(list.run(*glyphs).iter().map(|g| origin[0] + g.x).collect()),
                     _ => None,
                 })
                 .collect()
@@ -2406,11 +2407,14 @@ mod tests {
         spaced(&t[3], &t[2], 2.0);
         // The svg's spaced text is the plain one moved 100 and spaced 2 more per character.
         let svg_x = |doc: &Document| -> Vec<Vec<f32>> {
-            let cmds = &doc.current().unwrap().display_list.cmds;
-            let runs: Vec<Vec<f32>> = cmds
+            let list = &doc.current().unwrap().display_list;
+            let runs: Vec<Vec<f32>> = list
+                .cmds
                 .iter()
                 .filter_map(|c| match c {
-                    Cmd::Glyphs { glyphs, origin, .. } => Some(glyphs.iter().map(|g| origin[0] + g.x).collect()),
+                    Cmd::Glyphs { glyphs, origin, .. } => {
+                        Some(list.run(*glyphs).iter().map(|g| origin[0] + g.x).collect())
+                    }
                     _ => None,
                 })
                 .collect();
@@ -2477,14 +2481,12 @@ mod tests {
         step(&mut doc, |d| _ = d.set_text(wor, "WOR"));
         assert_eq!(texts(&doc)[0], "hello world and more");
         // The svg's two texts draw the same glyphs: "abc" in upper case is "ABC".
-        let glyphs: Vec<Vec<u32>> = doc
-            .current()
-            .unwrap()
-            .display_list
+        let list = &doc.current().unwrap().display_list;
+        let glyphs: Vec<Vec<u32>> = list
             .cmds
             .iter()
             .filter_map(|c| match c {
-                Cmd::Glyphs { glyphs, .. } => Some(glyphs.iter().map(|g| g.glyph).collect()),
+                Cmd::Glyphs { glyphs, .. } => Some(list.run(*glyphs).iter().map(|g| g.glyph).collect()),
                 _ => None,
             })
             .collect();
@@ -3333,6 +3335,31 @@ mod tests {
         step(&mut doc, |d| _ = d.set_attr(b, "dominant-baseline", Some("central")));
         step(&mut doc, |d| _ = d.set_text(word, "   "));
         step(&mut doc, |d| _ = d.set_attr(s, "style", Some("display: none")));
+    }
+
+    /// A patch that redraws a run with more or fewer glyphs puts them after the list's others, leaving the old
+    /// ones in no run: when enough are, the list is built again, without them.
+    #[test]
+    fn patches_leave_few_glyphs_in_no_run() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 10px } p { white-space: nowrap; margin: 0 }
+        </style></head><body><p id="t">x</p><p>Still</p></body></html>"#;
+        let mut doc = Document::from_html("dead.html", html);
+        doc.update(viewport());
+        let t = doc.tree().children(doc.element_by_id("t").unwrap()).next().unwrap();
+        let (mut patched, mut built) = (0, 0);
+        let mut most = 0;
+        for i in 0..80 {
+            let text = "y".repeat(300 + i % 2);
+            match step(&mut doc, |d| _ = d.set_text(t, &text)) {
+                Damage::Paint(_) => patched += 1,
+                Damage::Full => built += 1,
+                Damage::None => panic!("{i}: unchanged"),
+            }
+            most = most.max(doc.current().unwrap().display_list.glyphs.len());
+        }
+        assert!(patched > 60 && built >= 1, "{patched} patched, {built} built");
+        assert!(most < 20_000, "{most} glyphs at most");
     }
 
     #[test]

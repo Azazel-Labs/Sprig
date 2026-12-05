@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.53 — one glyph buffer
+
+- A display list's glyphs are in one buffer, `DisplayList::glyphs`, and a `Cmd::Glyphs` run holds where its are (a `GlyphRun`, read with `DisplayList::run`), rather than a vector of its own: building the benchmark dashboard makes 4,500 fewer allocations (17k to 12.5k), and a renderer reads every glyph from one place. A patch rewrites a run in place when it keeps its glyph count and adds it at the end otherwise; the list is built again once more glyphs are in no run than in runs (and more than 16k). `DisplayList::patch_scaled` copies a patch's commands into a scaled list, in place of scaling each command, and `Cmd::scaled` is no longer public. Two lists are equal when they draw the same glyphs, wherever those are in their buffers.
+
 ## 0.15.52 — pooled layout scratch
 
 - Flex and block layout take their item and line vectors from per-thread pools and give them back, so laying a tree out again allocates nothing once the pools hold a vector for each level of nesting: steady frames of Resize and Spinners allocate nothing at all, and Long list's layout nothing.
