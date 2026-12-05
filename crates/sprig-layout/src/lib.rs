@@ -766,7 +766,7 @@ impl Built {
             boxes, leaves, replay, ..
         } = self;
         let node = leaves[l].node;
-        let Some(asked) = boxes.asked(node).filter(|a| !a.is_empty()) else {
+        let Some(asked) = boxes.asked(node) else {
             return false;
         };
         let (kind, style) = (boxes.kind(node), boxes.style(node));

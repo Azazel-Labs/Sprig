@@ -4,6 +4,8 @@
 //! Where HTML would repair a mistake into a different tree, Sprig reports it at the place it happened and keeps
 //! going with the most likely reading, so one typo yields one diagnostic.
 
+use std::borrow::Cow;
+
 use crate::atom::Atoms;
 use crate::diag::{Diagnostic, SourceId, Span, suggest};
 use crate::tree::{Attr, Element, NodeId, NodeKind, Tree};
@@ -374,9 +376,9 @@ pub fn parse(source: SourceId, text: &str, atoms: &mut Atoms) -> Markup {
     }
 }
 
-struct Open {
+struct Open<'a> {
     node: NodeId,
-    name: String,
+    name: Cow<'a, str>,
     span: Span,
 }
 
@@ -387,13 +389,13 @@ struct Parser<'a> {
     pos: usize,
     atoms: &'a mut Atoms,
     tree: Tree,
-    stack: Vec<Open>,
+    stack: Vec<Open<'a>>,
     out_styles: Vec<StyleBlock>,
     out_links: Vec<StyleLink>,
     diags: Vec<Diagnostic>,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     fn parent(&self) -> NodeId {
         self.stack.last().map_or(self.tree.root(), |o| o.node)
     }
@@ -541,10 +543,11 @@ impl Parser<'_> {
         }
     }
 
-    fn lowercase_name(&mut self, start: usize, end: usize, what: &str) -> String {
-        let raw = &self.text[start..end];
+    fn lowercase_name(&mut self, start: usize, end: usize, what: &str) -> Cow<'a, str> {
+        let text = self.text;
+        let raw = &text[start..end];
         if SVG_CASE.contains(&raw) {
-            return raw.to_ascii_lowercase();
+            return Cow::Owned(raw.to_ascii_lowercase());
         }
         if raw.bytes().any(|b| b.is_ascii_uppercase()) {
             let lower = raw.to_ascii_lowercase();
@@ -554,9 +557,9 @@ impl Parser<'_> {
                 format!("{what} `{raw}` isn't lowercase"),
             )
             .help = Some(format!("write `{lower}`"));
-            lower
+            Cow::Owned(lower)
         } else {
-            raw.to_string()
+            Cow::Borrowed(raw)
         }
     }
 
@@ -633,7 +636,7 @@ impl Parser<'_> {
         let parent = self.parent();
         self.tree.append(parent, node);
 
-        if VOID.contains(&name.as_str()) || self_closing {
+        if VOID.contains(&&*name) || self_closing {
             return;
         }
         if name == "style" || name == "script" {
@@ -756,7 +759,7 @@ impl Parser<'_> {
                 .help = Some("the first one counts".into());
             return true;
         }
-        match name.as_str() {
+        match &*name {
             "id" => element.id = Some(self.atoms.intern(value.trim())),
             "class" => element.classes = value.split_ascii_whitespace().map(|c| self.atoms.intern(c)).collect(),
             _ => {}
@@ -785,7 +788,7 @@ impl Parser<'_> {
             );
         }
         let span = Span::new(start, self.pos);
-        if VOID.contains(&name.as_str()) {
+        if VOID.contains(&&*name) {
             self.warn("void-end-tag", span, format!("`<{name}>` has no end tag"))
                 .help = Some(format!("remove `</{name}>`"));
             return;

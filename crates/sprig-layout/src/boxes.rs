@@ -23,8 +23,10 @@ struct Node {
     hoisted: Vec<NodeId>,
     detailed: DetailedLayoutInfo,
     /// What a leaf was asked since it was last marked dirty, and what it answered: everything laid out since
-    /// was laid out from these answers. Kept for up to [`ASKED`] different questions; past that, `full` is set.
-    asked: Vec<(LayoutInput, LayoutOutput)>,
+    /// was laid out from these answers. The first of its [`Asked`] records in [`Boxes::asked`] ([`NONE`] for
+    /// none), `asked_len` of them; kept for up to [`ASKED`] different questions, past which `full` is set.
+    asked: u32,
+    asked_len: u8,
     full: bool,
     /// The widths it was given since what it measured was last dropped.
     widths: Widths,
@@ -52,15 +54,40 @@ impl Widths {
 }
 
 /// How many different questions a leaf's answers are kept for.
-const ASKED: usize = 8;
+const ASKED: u8 = 8;
+
+/// No record.
+const NONE: u32 = u32::MAX;
+
+/// One question a leaf was asked and its answer, and the next of the leaf's records (or of the free ones).
+struct Asked {
+    input: LayoutInput,
+    output: LayoutOutput,
+    next: u32,
+}
 
 /// The tree of boxes for taffy, by index.
-#[derive(Default)]
 pub(crate) struct Boxes {
     nodes: Vec<Node>,
     kids: Vec<NodeId>,
     /// Nodes cleared away whose hoisted lists are kept to fill again.
     spare: Vec<Node>,
+    /// Every leaf's [`Asked`] records, in one list so that recording them doesn't allocate once it has grown;
+    /// those a leaf let go of are linked from `free`.
+    asked: Vec<Asked>,
+    free: u32,
+}
+
+impl Default for Boxes {
+    fn default() -> Boxes {
+        Boxes {
+            nodes: Vec::new(),
+            kids: Vec::new(),
+            spare: Vec::new(),
+            asked: Vec::new(),
+            free: NONE,
+        }
+    }
 }
 
 fn index(n: NodeId) -> usize {
@@ -71,10 +98,14 @@ impl Boxes {
     /// Forgets every node, keeping the memory.
     pub(crate) fn clear(&mut self) {
         // Keep the nodes whose lists have memory; the rest drop their styles now.
-        self.spare.extend(self.nodes.drain(..).filter(|n| {
-            n.hoisted.capacity() > 0 || n.asked.capacity() > 0 || matches!(n.detailed, DetailedLayoutInfo::Grid(_))
-        }));
+        self.spare.extend(
+            self.nodes
+                .drain(..)
+                .filter(|n| n.hoisted.capacity() > 0 || matches!(n.detailed, DetailedLayoutInfo::Grid(_))),
+        );
         self.kids.clear();
+        self.asked.clear();
+        self.free = NONE;
     }
 
     /// A new node without children.
@@ -89,7 +120,7 @@ impl Boxes {
                 n.cache.clear();
                 n.layout = Layout::new();
                 n.hoisted.clear();
-                n.asked.clear();
+                (n.asked, n.asked_len) = (NONE, 0);
                 n.full = false;
                 n.widths = Widths::None;
                 n
@@ -105,7 +136,8 @@ impl Boxes {
                 layout: Layout::new(),
                 hoisted: Vec::new(),
                 detailed: DetailedLayoutInfo::None,
-                asked: Vec::new(),
+                asked: NONE,
+                asked_len: 0,
                 full: false,
                 widths: Widths::None,
             },
@@ -182,22 +214,86 @@ impl Boxes {
         }
     }
 
-    /// What leaf `n` was asked since it was last marked dirty, with its answers; `None` when that's more than
-    /// it keeps.
-    pub(crate) fn asked(&self, n: NodeId) -> Option<&[(LayoutInput, LayoutOutput)]> {
+    /// What leaf `n` was asked since it was last marked dirty, with its answers; `None` when it was asked
+    /// nothing, or more than it keeps.
+    pub(crate) fn asked(&self, n: NodeId) -> Option<impl Iterator<Item = (&LayoutInput, &LayoutOutput)>> {
         let node = &self.nodes[index(n)];
-        (!node.full).then_some(&node.asked[..])
+        (!node.full && node.asked != NONE).then(|| self.records(node.asked).map(|r| (&r.input, &r.output)))
     }
 
-    /// Takes leaf `n`'s new answers to what it was asked, in order, where they leave every box laid out from
-    /// the old ones as it is: the boxes holding it keep what they measured, and it measures afresh when next
-    /// asked.
+    /// The records from `first` on.
+    fn records(&self, first: u32) -> impl Iterator<Item = &Asked> {
+        std::iter::successors((first != NONE).then(|| &self.asked[first as usize]), |r| {
+            (r.next != NONE).then(|| &self.asked[r.next as usize])
+        })
+    }
+
+    /// Takes leaf `n`'s new answers to what it was asked, in the order [`Boxes::asked`] gave, where they leave
+    /// every box laid out from the old ones as it is: the boxes holding it keep what they measured, and it
+    /// measures afresh when next asked.
     pub(crate) fn answered(&mut self, n: NodeId, answers: &mut Vec<LayoutOutput>) {
         let node = &mut self.nodes[index(n)];
-        for (asked, answer) in node.asked.iter_mut().zip(answers.drain(..)) {
-            asked.1 = answer;
+        let mut at = node.asked;
+        for answer in answers.drain(..) {
+            let r = &mut self.asked[at as usize];
+            r.output = answer;
+            at = r.next;
         }
         node.cache.clear();
+    }
+
+    /// Lets go of leaf node `i`'s records.
+    fn forget_asked(&mut self, i: usize) {
+        let node = &mut self.nodes[i];
+        let (first, mut last) = (node.asked, node.asked);
+        (node.asked, node.asked_len, node.full) = (NONE, 0, false);
+        if first == NONE {
+            return;
+        }
+        while self.asked[last as usize].next != NONE {
+            last = self.asked[last as usize].next;
+        }
+        self.asked[last as usize].next = self.free;
+        self.free = first;
+    }
+
+    /// Records that leaf node `i` answered `input` with `output`.
+    fn record(&mut self, i: usize, input: LayoutInput, output: &LayoutOutput) {
+        let node = &self.nodes[i];
+        if node.full {
+            return;
+        }
+        let mut at = node.asked;
+        while at != NONE {
+            let r = &mut self.asked[at as usize];
+            if r.input == input {
+                r.output.clone_from(output);
+                return;
+            }
+            at = r.next;
+        }
+        if node.asked_len == ASKED {
+            self.forget_asked(i);
+            self.nodes[i].full = true;
+            return;
+        }
+        let record = Asked {
+            input,
+            output: output.clone(),
+            next: node.asked,
+        };
+        let at = if self.free == NONE {
+            self.asked.push(record);
+            self.asked.len() as u32 - 1
+        } else {
+            let at = self.free;
+            self.free = self.asked[at as usize].next;
+            self.asked[at as usize] = record;
+            at
+        };
+        let node = &mut self.nodes[i];
+        node.asked = at;
+        node.asked_len += 1;
     }
 
     pub(crate) fn layout(&self, n: NodeId) -> &Layout {
@@ -211,9 +307,8 @@ impl Boxes {
         let mut next = Some(n);
         let mut first = true;
         while let Some(n) = next {
+            self.forget_asked(index(n));
             let node = &mut self.nodes[index(n)];
-            node.asked.clear();
-            node.full = false;
             node.widths = Widths::None;
             if matches!(node.cache.clear(), taffy::ClearState::AlreadyEmpty) && !first {
                 break;
@@ -268,14 +363,7 @@ where
                 (_, false) => {
                     let node = &tree.boxes.nodes[index(n)];
                     let output = (tree.measure)(inputs, node.kind, &node.style);
-                    let node = &mut tree.boxes.nodes[index(n)];
-                    if let Some(asked) = node.asked.iter_mut().find(|a| a.0 == inputs) {
-                        asked.1.clone_from(&output);
-                    } else if node.asked.len() < ASKED {
-                        node.asked.push((inputs, output.clone()));
-                    } else {
-                        node.full = true;
-                    }
+                    tree.boxes.record(index(n), inputs, &output);
                     output
                 }
             };
