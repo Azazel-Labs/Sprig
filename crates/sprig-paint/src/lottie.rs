@@ -225,7 +225,23 @@ struct Work {
     values: Vec<f32>,
     offsets: Vec<f32>,
     paths: Vec<Arc<Path>>,
+    /// Shapes flattened for trimming in earlier trims, the oldest replaced first: a trim animates over shapes
+    /// that mostly don't change, and copies of an animation draw the same ones.
+    flats: Vec<Flat>,
+    next_flat: usize,
 }
+
+/// A shape flattened for trimming: its path's key, the scale it was flattened for, the runs and their length.
+#[derive(Clone, Debug, Default)]
+struct Flat {
+    key: u64,
+    scale: f32,
+    lines: Polylines,
+    length: f32,
+}
+
+/// How many flattened shapes a [`Work`] keeps.
+const FLATS: usize = 32;
 
 /// How many spare paths a [`Scratch`] keeps.
 const SPARE_PATHS: usize = 4096;
@@ -1632,18 +1648,39 @@ fn trim(geoms: &mut [Geom], world: &Transform, (s, e, o): (f32, f32, f32), toget
         runs,
         lengths,
         paths,
+        flats,
+        next_flat,
         ..
     } = w;
-    // Each shape flattened finely enough for how large it's drawn.
+    // Each shape flattened finely enough for how large it's drawn, or as it was before.
     lines.clear();
     runs.clear();
     lengths.clear();
     for g in geoms.iter() {
-        let s = vector::max_scale(&vector::concat(world, &g.xform)).max(1e-3);
+        let s = flat_scale(vector::max_scale(&vector::concat(world, &g.xform)));
+        let key = g.path.key();
+        let k = match flats.iter().position(|f| f.key == key && f.scale == s) {
+            Some(k) => k,
+            None => {
+                let k = if flats.len() < FLATS {
+                    flats.push(Flat::default());
+                    flats.len() - 1
+                } else {
+                    let k = *next_flat;
+                    *next_flat = (k + 1) % FLATS;
+                    k
+                };
+                let f = &mut flats[k];
+                f.lines.clear();
+                vector::flatten(&g.path, &[s, 0.0, 0.0, s, 0.0, 0.0], &IDENTITY, &mut f.lines);
+                (f.key, f.scale, f.length) = (key, s, polylines_length(&f.lines, 0..f.lines.len()));
+                k
+            }
+        };
         let from = lines.len();
-        vector::flatten(&g.path, &[s, 0.0, 0.0, s, 0.0, 0.0], &IDENTITY, lines);
+        lines.append(&flats[k].lines);
         runs.push(from..lines.len());
-        lengths.push(polylines_length(lines, from..lines.len()));
+        lengths.push(flats[k].length);
     }
     let total: f32 = lengths.iter().sum();
     let mut before = 0.0;
@@ -1670,6 +1707,13 @@ fn trim(geoms: &mut [Geom], world: &Transform, (s, e, o): (f32, f32, f32), toget
         let old = std::mem::replace(&mut g.path, cut_path);
         recycle(paths, old);
     }
+}
+
+/// The scale a shape drawn `scale` times larger is flattened for trimming at: rounded up to one of 32 steps
+/// per doubling, so that a shape turning or scaling a little is flattened alike (and still finely enough).
+fn flat_scale(scale: f32) -> f32 {
+    const LOW: u32 = (1 << 18) - 1;
+    f32::from_bits((scale.max(1e-3).to_bits() + LOW) & !LOW)
 }
 
 /// The length of runs `range` of `lines`.
@@ -1941,6 +1985,38 @@ mod tests {
         let last = *lines.get(lines.len() - 1).0.last().unwrap();
         assert!(last[0].abs() < 0.01 && (last[1] - 5.0).abs() < 0.01, "{last:?}");
         assert!(paths(&a, 19.0).len() == 1);
+    }
+
+    /// Trims of shapes flattened before, by this animation or another, cut the same paths as fresh ones: a
+    /// spinning, trimmed arc drawn twice over with one scratch, frame by frame, against each frame drawn alone.
+    #[test]
+    fn trims_of_shapes_flattened_before_are_fresh() {
+        let a = anim(
+            r#"{"ty":4,"ind":1,"ip":0,"op":10,"st":0,
+                "ks":{"p":{"a":0,"k":[50,50]},"r":{"a":1,"k":[{"t":0,"s":[0]},{"t":10,"s":[360]}]}},
+                "shapes":[{"ty":"el","p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[40,40]}},
+                          {"ty":"rc","p":{"a":0,"k":[0,0]},"s":{"a":1,"k":[{"t":0,"s":[10,10]},{"t":10,"s":[30,20]}]},
+                           "r":{"a":0,"k":2}},
+                          {"ty":"st","c":{"a":0,"k":[0,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":3}},
+                          {"ty":"tm","s":{"a":1,"k":[{"t":0,"s":[0]},{"t":10,"s":[60]}]},"e":{"a":0,"k":75},
+                           "o":{"a":0,"k":0},"m":1}]}"#,
+        );
+        let mut scratch = Scratch::default();
+        let mut trimmed = 0;
+        for pass in 0..2 {
+            for i in 0..40 {
+                let f = i as f32 / 4.0;
+                let s = 1.0 + pass as f32 * 3.0;
+                let to_page = [s, 0.0, 0.0, s, 10.0 * pass as f32, 0.0];
+                let mut again = Vec::new();
+                a.draw_with(f, &to_page, &mut again, &mut scratch);
+                let mut fresh = Vec::new();
+                a.draw_with(f, &to_page, &mut fresh, &mut Scratch::default());
+                assert_eq!(again, fresh, "pass {pass}, frame {f}");
+                trimmed += fresh.iter().filter(|c| matches!(c, Cmd::Path { .. })).count();
+            }
+        }
+        assert!(trimmed >= 80, "{trimmed}");
     }
 
     #[test]

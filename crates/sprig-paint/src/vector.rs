@@ -922,6 +922,15 @@ impl Polylines {
         (0..self.runs.len()).map(|i| self.get(i))
     }
 
+    /// Appends `other`'s runs (when neither has one open).
+    pub fn append(&mut self, other: &Polylines) {
+        let base = self.points.len();
+        self.points.extend_from_slice(&other.points);
+        self.runs
+            .extend(other.runs.iter().map(|&(end, closed)| (base + end, closed)));
+        self.start = self.points.len();
+    }
+
     /// Every run's points, one after another.
     pub fn points(&self) -> &[Point] {
         &self.points[..self.start]
