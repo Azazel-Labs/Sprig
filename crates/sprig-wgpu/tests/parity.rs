@@ -795,3 +795,83 @@ fn scrolled_frames_match_the_cpu_reference() {
         check(&format!("scroll-{i}"), &cpu, &gpu_image, scale);
     }
 }
+
+#[test]
+fn resized_frames_match_a_fresh_build() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut cards = String::new();
+    for i in 0..12 {
+        cards.push_str(&format!(
+            r#"<div class="card" id="card{i}">Card {i}<br><i>{}</i></div>"#,
+            i * 37 % 100
+        ));
+    }
+    // Cards in fractional columns move by whole pixels and by fractions as the page resizes, the text in
+    // the clip moves out of it, and the turned text stays put but draws through a transform.
+    let html = format!(
+        r#"<html><head><style>
+        body {{ margin: 0; font-size: 13px; background: white }}
+        .grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; margin: 4px }}
+        .card {{ background: #eef; padding: 2px }}
+        .clip {{ width: 120px; height: 20px; overflow: hidden; white-space: nowrap; background: #ffd }}
+        .clip div {{ margin-left: 25vw }}
+        .turn {{ transform: rotate(10deg); margin: 6px }}
+    </style></head><body><div class="grid">{cards}</div>
+    <div class="clip"><div>Moving text</div></div><p class="turn">Turned</p></body></html>"#
+    );
+    let mut doc = Document::from_html("resize.html", &html);
+    let card = doc.tree().children(doc.element_by_id("card1").unwrap()).next().unwrap();
+    let scale = 1.5;
+    let mut width = 200.0;
+    // Widths, and text that changes in between (patched, so the next full build places its run afresh).
+    let steps: [(f32, Option<&str>); 9] = [
+        (200.0, None),
+        (204.0, None),
+        (240.0, None),
+        (240.0, Some("Changed")),
+        (200.5, None),
+        (200.0, None),
+        (200.0, Some("Card 1")),
+        (201.0, None),
+        (203.3, None),
+    ];
+    for (i, (w, text)) in steps.into_iter().enumerate() {
+        let viewport = Viewport {
+            width: w,
+            height: 240.0,
+            auto_height: false,
+        };
+        let (list, frame) = match text {
+            Some(text) => {
+                assert_eq!(w, width);
+                _ = doc.set_text(card, text);
+                let Damage::Paint(ranges) = doc.update(viewport) else {
+                    panic!("step {i}: expected a paint-only update")
+                };
+                let list = doc.current().unwrap().display_list.scaled(scale);
+                assert!(
+                    gpu.renderer
+                        .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),
+                    "step {i}: patched"
+                );
+                (list, doc.current().unwrap().clone())
+            }
+            None => {
+                width = w;
+                doc.update(viewport);
+                let frame = doc.current().unwrap().clone();
+                let list = frame.display_list.scaled(scale);
+                gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+                (list, frame)
+            }
+        };
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let moved = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let mut fresh = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        fresh.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+        let built = fresh.capture(&gpu.device, &gpu.queue, size);
+        assert!(moved.pixels == built.pixels, "step {i}: same as a fresh build");
+        let cpu = doc.render(&frame, scale);
+        check(&format!("resize-{i}"), &cpu, &moved, scale);
+    }
+}

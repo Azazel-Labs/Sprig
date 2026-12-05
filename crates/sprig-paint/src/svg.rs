@@ -1207,7 +1207,8 @@ impl Builder<'_> {
                             x: k * g.x + t[4],
                             y: k * g.y + t[5],
                         });
-                        self.push_glyphs(first.font, first.size * k, c, skew, positions);
+                        // From the page's origin, so drawn text that moves slowly (an animation) moves smoothly.
+                        self.push_glyphs(first.font, first.size * k, c, skew, [0.0, 0.0], positions);
                         continue;
                     }
                     None => continue,

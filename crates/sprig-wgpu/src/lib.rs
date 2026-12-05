@@ -25,7 +25,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use sprig_paint::cpu::{
-    GlyphMask, Image, Xf, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph, snap_path,
+    GlyphMask, Image, Xf, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph_at, snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{Brush, ClipPath, Cmd, DisplayList, NodeId, Paint, RRect, Spread, Stop};
@@ -235,11 +235,20 @@ struct CmdRecord {
     pass: u32,
     /// The transform it was drawn through. (A `PushTransform`'s own record is in `first`.)
     xform: u32,
-    /// A glyph run's [`glyph_key`]: one with the same key draws the same instances, but for their color.
+    /// A glyph run's [`glyph_key`] and the pixel its origin snaps to: one with the same key draws the same
+    /// instances, but for their color, moved by as many pixels as its origin moved.
     key: u64,
+    at: [f32; 2],
+    /// A glyph run's instances from `first` when it placed them all at once, built afresh with no transform, or
+    /// [`NOT_WHOLE`]: a full build moves those of a run that only moved.
+    whole: u32,
 }
 
-/// What a glyph run's instances are made from, besides its color: its font, size, skew and glyphs.
+/// [`CmdRecord::whole`] for any command but a glyph run placed whole.
+const NOT_WHOLE: u32 = u32::MAX;
+
+/// What a glyph run's instances are made from, besides its color and where it is: its font, size, skew and
+/// glyphs, placed from its origin (see [`snap_glyph_at`]).
 fn glyph_key(font: FontId, size: f32, skew: f32, glyphs: &[sprig_paint::GlyphPos]) -> u64 {
     let mut h = FastHasher::default();
     font.hash(&mut h);
@@ -410,6 +419,8 @@ struct Atlas {
     shelf_y: u32,
     shelf_h: u32,
     next_x: u32,
+    /// How many times it's been emptied: a slot found in one epoch is good until the next.
+    epoch: u32,
 }
 
 impl Atlas {
@@ -443,6 +454,7 @@ impl Atlas {
             shelf_y: 0,
             shelf_h: 0,
             next_x: 0,
+            epoch: 0,
         }
     }
 
@@ -452,9 +464,11 @@ impl Atlas {
         if size > device.limits().max_texture_dimension_2d {
             return false;
         }
-        let Atlas { slots, paths, .. } = std::mem::replace(self, Atlas::sized(device, size));
+        let Atlas {
+            slots, paths, epoch, ..
+        } = std::mem::replace(self, Atlas::sized(device, size));
         // The maps keep their memory.
-        (self.slots, self.paths) = (slots, paths);
+        (self.slots, self.paths, self.epoch) = (slots, paths, epoch);
         self.clear();
         true
     }
@@ -465,6 +479,7 @@ impl Atlas {
     }
 
     fn clear(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.slots.clear();
         self.recent.fill(None);
         self.paths.clear();
@@ -736,6 +751,11 @@ pub struct Renderer {
     cpu_xforms: Vec<XformRecord>,
     xf_info: Vec<XfInfo>,
     records: Vec<CmdRecord>,
+    /// The atlas epoch `cpu_hot`'s glyphs were found in, if every one was.
+    hot_epoch: Option<u32>,
+    /// The instances and records before those, kept for their room.
+    back_hot: Vec<Hot>,
+    back_records: Vec<CmdRecord>,
     /// The per-pass uniforms last uploaded, kept for their room.
     cpu_globals: Vec<u8>,
     /// By command, whether it's been patched since the display list last changed length: text that changed
@@ -922,6 +942,9 @@ impl Renderer {
             cpu_xforms: Vec::new(),
             xf_info: Vec::new(),
             records: Vec::new(),
+            hot_epoch: None,
+            back_hot: Vec::new(),
+            back_records: Vec::new(),
             cpu_globals: Vec::new(),
             changing: Vec::new(),
             prepared_stops: 0,
@@ -945,9 +968,15 @@ impl Renderer {
         if self.records.len() != list.cmds.len() {
             self.changing.clear();
         }
-        // The last list's records are replaced: their room is this one's.
+        // The records before the last list's are replaced: their room is this one's. The last list's are what
+        // glyph runs that only moved are moved from.
         let spare = Spare {
-            hot: std::mem::take(&mut self.cpu_hot),
+            prev: Prev {
+                hot: std::mem::take(&mut self.cpu_hot),
+                records: std::mem::take(&mut self.records),
+                epoch: self.hot_epoch.take(),
+            },
+            hot: std::mem::take(&mut self.back_hot),
             colors: std::mem::take(&mut self.cpu_colors),
             colds: std::mem::take(&mut self.cpu_colds),
             clips: std::mem::take(&mut self.cpu_clips),
@@ -956,7 +985,7 @@ impl Renderer {
             xf_info: std::mem::take(&mut self.xf_info),
             passes: std::mem::take(&mut self.passes),
             hosts: std::mem::take(&mut self.hosts),
-            records: std::mem::take(&mut self.records),
+            records: std::mem::take(&mut self.back_records),
         };
         let mut built = Build::run(list, &mut self.atlas, queue, engine, &self.changing, spare);
         let mut grown = false;
@@ -983,8 +1012,12 @@ impl Renderer {
             mut passes,
             records,
             hosts,
+            prev,
+            full,
             ..
         } = built;
+        (self.back_hot, self.back_records) = (prev.hot, prev.records);
+        self.hot_epoch = (!full).then_some(self.atlas.epoch);
 
         // Layer textures, sized to what each layer covers.
         for t in &mut self.pool {
@@ -1114,6 +1147,10 @@ impl Renderer {
             records: Vec::new(),
             patch: Some(Patch::default()),
             roomy: false,
+            prev: Prev::default(),
+            index: 0,
+            run_key: 0,
+            run_whole: NOT_WHOLE,
         };
         let mut writes = std::mem::take(&mut self.patch_writes);
         writes.clear();
@@ -1256,16 +1293,19 @@ impl Renderer {
             // A glyph run that only changed color (a theme, a hover) keeps its instances and takes the new color.
             // Inside a mask clip that changed, it's culled against the clip's new bounds again.
             let mut key = 0;
+            let mut at = [0.0; 2];
             if let Cmd::Glyphs {
                 font,
                 size,
                 color,
                 skew,
+                origin,
                 glyphs,
             } = cmd
             {
                 key = glyph_key(*font, *size, *skew, glyphs);
-                if key == rec.key && closes.is_none() {
+                at = origin.map(f32::round);
+                if key == rec.key && at == rec.at && closes.is_none() {
                     let color = pack(*color);
                     let range = rec.first as usize..(rec.first + rec.count) as usize;
                     let mut recolored = false;
@@ -1290,7 +1330,7 @@ impl Renderer {
                 within: (rec.pass > 0).then(|| self.passes[rec.pass as usize].bounds.map(|v| v as f32)),
                 fits: true,
                 // A glyph run with other glyphs draws other instances: they're written without comparing each.
-                changed: matches!(cmd, Cmd::Glyphs { .. }) && key != rec.key,
+                changed: matches!(cmd, Cmd::Glyphs { .. }) && (key != rec.key || at != rec.at),
                 recolored: false,
             });
             if self.changing.len() < list.cmds.len() {
@@ -1322,7 +1362,8 @@ impl Renderer {
             } else if rec.count > 0 && patch.recolored {
                 recolors.push(rec.first..rec.first + rec.count);
             }
-            self.records[i].key = key;
+            let r = &mut self.records[i];
+            (r.key, r.at, r.whole) = (key, at, NOT_WHOLE);
         }
         self.cpu_hot = b.hot;
         self.cpu_colors = b.colors;
@@ -1855,11 +1896,28 @@ struct Build {
     patch: Option<Patch>,
     /// Whether the command being built has changed before (see `Renderer::changing`).
     roomy: bool,
+    /// What was uploaded before, for glyph runs that only moved.
+    prev: Prev,
+    /// The command being built, and when it's a glyph run built afresh, its key and whether it was placed whole
+    /// (see [`CmdRecord`]).
+    index: usize,
+    run_key: u64,
+    run_whole: u32,
 }
 
-/// A build's vectors, emptied, for the next build to fill without growing them again.
+/// The instances and records last uploaded, and the atlas epoch their glyphs are from, if all are: a full build
+/// moves a glyph run's instances from there when the run only moved by whole pixels.
+#[derive(Default)]
+struct Prev {
+    hot: Vec<Hot>,
+    records: Vec<CmdRecord>,
+    epoch: Option<u32>,
+}
+
+/// A build's vectors, emptied, for the next build to fill without growing them again, and what it can reuse.
 #[derive(Default)]
 struct Spare {
+    prev: Prev,
     hot: Vec<Hot>,
     colors: Vec<u32>,
     colds: Vec<Cold>,
@@ -1926,6 +1984,7 @@ impl Build {
     ) -> Build {
         let page = [0, 0, list.size.0.ceil() as i32, list.size.1.ceil() as i32];
         let Spare {
+            prev,
             mut hot,
             mut colors,
             mut colds,
@@ -1992,9 +2051,18 @@ impl Build {
             records,
             patch: None,
             roomy: false,
+            prev,
+            index: 0,
+            run_key: 0,
+            run_whole: NOT_WHOLE,
         };
+        if b.prev.epoch != Some(atlas.epoch) {
+            b.prev.records.clear();
+        }
         for (i, cmd) in list.cmds.iter().enumerate() {
             b.roomy = changing.get(i).copied().unwrap_or(false);
+            b.index = i;
+            b.run_whole = NOT_WHOLE;
             let first = b.hot.len() as u32;
             let (clip, xform) = (b.clip, b.xform);
             let pass = b.open.last().expect("the root pass is open").0 as u32;
@@ -2005,15 +2073,9 @@ impl Build {
                 Cmd::PushTransform(_) => (b.xform, 0),
                 _ => (first, b.hot.len() as u32 - first),
             };
-            let key = match cmd {
-                Cmd::Glyphs {
-                    font,
-                    size,
-                    skew,
-                    glyphs,
-                    ..
-                } => glyph_key(*font, *size, *skew, glyphs),
-                _ => 0,
+            let (key, at) = match cmd {
+                Cmd::Glyphs { origin, .. } => (b.run_key, origin.map(f32::round)),
+                _ => (0, [0.0; 2]),
             };
             b.records.push(CmdRecord {
                 first,
@@ -2022,6 +2084,8 @@ impl Build {
                 pass,
                 xform,
                 key,
+                at,
+                whole: b.run_whole,
             });
         }
         while b.open.len() > 1 {
@@ -2033,6 +2097,7 @@ impl Build {
     /// This build's vectors, for the next.
     fn spare(self) -> Spare {
         Spare {
+            prev: self.prev,
             hot: self.hot,
             colors: self.colors,
             colds: self.colds,
@@ -2204,9 +2269,10 @@ impl Build {
     /// [`Build::push_glyph`] would each: all at once when the clip holds them all with no transform, or else one by
     /// one, leaving out those outside the clip. Built afresh, they're the last records; patched, they're the
     /// command's own slots from where its patch is at, written over without comparing (its glyphs changed).
-    fn place_run(&mut self, start: usize, end: usize, bounds: Bounds, color: u32) {
+    /// Returns whether they were placed all at once.
+    fn place_run(&mut self, start: usize, end: usize, bounds: Bounds, color: u32) -> bool {
         if start == end {
-            return;
+            return true;
         }
         let c = self.clip_bounds();
         let whole = self.xform == 0 && bounds[0] >= c[0] && bounds[1] >= c[1] && bounds[2] <= c[2] && bounds[3] <= c[3];
@@ -2216,7 +2282,7 @@ impl Build {
             if whole && p.within.is_none_or(inside) {
                 self.colors[start..end].fill(color);
                 p.at = end;
-                return;
+                return true;
             }
             // One by one, each written where the patch is at, which is never past where it was read.
             for k in start..end {
@@ -2226,7 +2292,7 @@ impl Build {
                     self.place(hot, None, color, visible);
                 }
             }
-            return;
+            return false;
         }
         if whole {
             // Each is visible whole, so together they draw `bounds`.
@@ -2238,7 +2304,7 @@ impl Build {
                 Some(PassItem::Instances(r)) if r.end == from => r.end = to,
                 _ => items.push(PassItem::Instances(from..to)),
             }
-            return;
+            return true;
         }
         // Kept in place, in order, without those `push` would leave out.
         let mut kept = start;
@@ -2264,6 +2330,7 @@ impl Build {
             kept += 1;
         }
         self.hot.truncate(kept);
+        false
     }
 
     /// Grows what the innermost open pass drew by `visible`, and returns the pass.
@@ -2293,6 +2360,43 @@ impl Build {
             i = self.clips[i].parent as usize;
         }
         false
+    }
+
+    /// Built afresh, the glyph run being built (its key in `run_key`, its origin `origin`) from the instances the
+    /// last upload drew it with, moved, when it drew the same run from the same fraction of a pixel (text that
+    /// moved by whole pixels, as a resize moves it), all placed at once with no transform, and this one has no
+    /// transform either. Returns whether it did. The same glyphs snap to the same pixels, moved, so it's what
+    /// looking up each glyph again would draw.
+    fn moved_run(&mut self, origin: [f32; 2], color: u32) -> bool {
+        let Some(&rec) = self.prev.records.get(self.index) else {
+            return false;
+        };
+        if rec.whole == NOT_WHOLE || rec.xform != 0 || self.xform != 0 || rec.key != self.run_key {
+            return false;
+        }
+        let at = origin.map(f32::round);
+        let (dx, dy) = (at[0] - rec.at[0], at[1] - rec.at[1]);
+        let start = self.hot.len();
+        let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let from = rec.first as usize;
+        for k in from..from + rec.whole as usize {
+            let mut hot = self.prev.hot[k];
+            let [x, y, w, h] = &mut hot.rect;
+            (*x, *y) = (*x + dx, *y + dy);
+            bounds = [
+                bounds[0].min(*x),
+                bounds[1].min(*y),
+                bounds[2].max(*x + *w),
+                bounds[3].max(*y + *h),
+            ];
+            hot.clip = self.clip;
+            self.hot.push(hot);
+        }
+        let end = self.hot.len();
+        if self.place_run(start, end, bounds, color) {
+            self.run_whole = rec.whole;
+        }
+        true
     }
 
     /// Reserves `n` empty instances (a zero-sized rectangle draws nothing) after the last one, for the command
@@ -2428,10 +2532,19 @@ impl Build {
                 size,
                 color,
                 skew,
+                origin,
                 glyphs,
             } => {
                 let color = pack(*color);
                 let start = self.hot.len();
+                if self.patch.is_none() {
+                    self.run_key = glyph_key(*font, *size, *skew, glyphs);
+                    if self.moved_run(*origin, color) {
+                        let drawn = (self.hot.len() - start) as u32;
+                        self.push_spare(if self.roomy { drawn.max(4) } else { drawn.div_ceil(4) });
+                        return;
+                    }
+                }
                 // Built afresh, the run's records go straight on the end, and are placed in a pass all at once
                 // when the clip holds every one (most text). Patched with other glyphs than before (text that
                 // changed), they go straight into the command's slots, when it has room for every glyph, and are
@@ -2444,7 +2557,7 @@ impl Build {
                 let mut at = direct.unwrap_or(0);
                 let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
                 for g in glyphs {
-                    let (ox, oy, sub) = snap_glyph(g.x, g.y);
+                    let (ox, oy, sub) = snap_glyph_at(*origin, g.x, g.y);
                     let slot = match atlas.glyph(queue, engine, *font, g.glyph, *size, *skew, sub) {
                         Ok(Some(s)) => s,
                         Ok(None) => continue,
@@ -2480,7 +2593,10 @@ impl Build {
                     }
                 }
                 if let Some(from) = direct {
-                    self.place_run(from, at, bounds, color);
+                    let whole = self.place_run(from, at, bounds, color);
+                    if self.patch.is_none() && whole && self.xform == 0 {
+                        self.run_whole = (at - from) as u32;
+                    }
                 }
                 // Room to grow: text that changes (a counter, a clock) is patched in place while it fits. Text
                 // that has changed before gets as much again, and a few glyphs at least.

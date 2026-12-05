@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.23 — Text moved by whole pixels
+
+- A paragraph's text starts on a whole device pixel: its glyphs keep their quarter-pixel spacing from there,
+  so text that moves by a fraction of a pixel no longer shimmers. A full build (a resize) moves the instances of
+  each glyph run that only moved, all placed in one go, without looking up its glyphs in the atlas again. SVG and
+  Lottie text is still placed to a quarter pixel, so it animates smoothly.
+
 ## 0.15.22 — Changed text patched a run at a time
 
 - Text that changes is patched a run at a time: a glyph run with other glyphs than before goes straight into its

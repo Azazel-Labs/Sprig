@@ -158,6 +158,14 @@ pub fn snap_glyph(x: f32, y: f32) -> (f32, f32, u8) {
     (ox, y.round(), sub)
 }
 
+/// [`snap_glyph`] for a glyph at (`x`, `y`) from a run's `origin`: the origin snaps to the nearest pixel, and the
+/// glyph from there. Glyphs keep their spacing to a quarter pixel, and the same run anywhere draws the same
+/// pixels, moved, so text that moves (a resize, an animation) doesn't shimmer.
+pub fn snap_glyph_at(origin: [f32; 2], x: f32, y: f32) -> (f32, f32, u8) {
+    let (sx, sy, sub) = snap_glyph(x, y);
+    (sx + origin[0].round(), sy + origin[1].round(), sub)
+}
+
 /// A transform as the rasterizers apply it: from local coordinates to device pixels and back, and how much it
 /// scales distances (the square root of its determinant's size; 0 when it flattens everything).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -302,8 +310,9 @@ impl Raster {
                 size,
                 color,
                 skew,
+                origin,
                 glyphs,
-            } => self.glyph_run(engine, *font, *size, *color, *skew, glyphs),
+            } => self.glyph_run(engine, *font, *size, *color, *skew, *origin, glyphs),
             Cmd::Path {
                 path,
                 transform,
@@ -621,6 +630,7 @@ impl Raster {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn glyph_run(
         &mut self,
         engine: &mut TextEngine,
@@ -628,11 +638,12 @@ impl Raster {
         size: f32,
         color: Color,
         skew: f32,
+        origin: [f32; 2],
         glyphs: &[GlyphPos],
     ) {
         let c = premul(color);
         for g in glyphs {
-            let (ox, oy, sub) = snap_glyph(g.x, g.y);
+            let (ox, oy, sub) = snap_glyph_at(origin, g.x, g.y);
             let key = (font, g.glyph, size.to_bits(), sub, skew.to_bits());
             // Out of the cache while drawing, so blending can borrow the raster.
             let mask = match self.glyphs.remove(&key) {

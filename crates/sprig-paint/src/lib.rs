@@ -220,7 +220,7 @@ pub enum Paint {
     },
 }
 
-/// A positioned glyph of a [`Cmd::Glyphs`] run: its origin on the baseline, in page pixels.
+/// A positioned glyph of a [`Cmd::Glyphs`] run: its origin on the baseline, in pixels from the run's origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlyphPos {
     pub glyph: u32,
@@ -327,6 +327,9 @@ pub enum Cmd {
         color: Color,
         /// Horizontal shear for synthetic italics: x offset per pixel above the baseline.
         skew: f32,
+        /// Where its glyphs are placed from, in page pixels, snapped to the nearest pixel when drawn (see
+        /// [`cpu::snap_glyph_at`]): the same run anywhere draws the same pixels, moved.
+        origin: [f32; 2],
         glyphs: Vec<GlyphPos>,
     },
     PushClip(RRect),
@@ -450,12 +453,14 @@ impl Cmd {
                 size,
                 color,
                 skew,
+                origin,
                 glyphs,
             } => Cmd::Glyphs {
                 font: *font,
                 size: size * s,
                 color: *color,
                 skew: *skew,
+                origin: origin.map(|v| v * s),
                 glyphs: glyphs
                     .iter()
                     .map(|g| GlyphPos {
@@ -1098,6 +1103,7 @@ fn patch_with(
                     size,
                     color,
                     skew,
+                    origin,
                     ..
                 } = b.cmds[from + k]
                 else {
@@ -1109,10 +1115,11 @@ fn patch_with(
                         size: s,
                         color: c,
                         skew: sk,
+                        origin: o,
                         glyphs,
                     } => {
-                        if (*f, *s, *c, *sk) != (font, size, color, skew) || glyphs[..] != *new {
-                            (*f, *s, *c, *sk) = (font, size, color, skew);
+                        if (*f, *s, *c, *sk, *o) != (font, size, color, skew, origin) || glyphs[..] != *new {
+                            (*f, *s, *c, *sk, *o) = (font, size, color, skew, origin);
                             glyphs.clear();
                             glyphs.extend_from_slice(new);
                             changed.push(at..at + 1);
@@ -1126,6 +1133,7 @@ fn patch_with(
                             size,
                             color,
                             skew,
+                            origin,
                             glyphs,
                         };
                         // The replaced command goes back to be emptied with the rest.
@@ -1675,8 +1683,8 @@ impl<'a> Builder<'a> {
                     }
                     GlyphPos {
                         glyph: g.glyph,
-                        x: ox + (g.x + shift),
-                        y: oy + g.y,
+                        x: g.x + shift,
+                        y: g.y,
                     }
                 });
                 let skew = if run.is_some_and(|r| r.synthetic_italic) {
@@ -1684,7 +1692,7 @@ impl<'a> Builder<'a> {
                 } else {
                     0.0
                 };
-                self.push_glyphs(first.font, first.size, style.color, skew, positions);
+                self.push_glyphs(first.font, first.size, style.color, skew, [ox, oy], positions);
             }
         }
     }
@@ -1755,6 +1763,7 @@ impl<'a> Builder<'a> {
         size: f32,
         color: Color,
         skew: f32,
+        origin: [f32; 2],
         positions: impl Iterator<Item = GlyphPos>,
     ) {
         let glyphs = match &mut self.runs {
@@ -1776,6 +1785,7 @@ impl<'a> Builder<'a> {
             size,
             color,
             skew,
+            origin,
             glyphs,
         });
     }
