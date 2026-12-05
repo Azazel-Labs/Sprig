@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.2 — Restyles that don't read the element
+
+- An element's matched rules are kept with whether it has declarations of its own (a `style` attribute, or an svg
+  element's presentation attributes). An element restyled only for its parent's sake that has none is styled
+  without reading the element at all.
+- The Profile workflow's callers list every function that matches, each with its callers.
+
 ## 0.13.1 — Recolors that don't read the layout
 
 - The paint index keeps what each text drew from: its glyph runs' styles, whether each was drawn, and its inline

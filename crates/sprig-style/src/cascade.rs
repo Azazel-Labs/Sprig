@@ -132,7 +132,7 @@ struct Scratch {
     /// Each element's matched rules as of its last match, by node slot: the element, and the set's index in
     /// `matched_sets`. An element restyled only because its parent's style changed matches as it did, and
     /// reuses them.
-    matched_of: Vec<Option<(NodeId, u32)>>,
+    matched_of: Vec<Option<Matched>>,
     /// The different sets of matched rules elements have had, each once, and the index of each.
     matched_sets: Vec<Box<[(u32, u32)]>>,
     matched_ids: FastMap<Box<[(u32, u32)]>, u32>,
@@ -179,6 +179,17 @@ struct Shared {
     viewport_dependent: bool,
     /// When it was last made or shared (see `Scratch::shared_clock`).
     used: u64,
+}
+
+/// What an element matched as of its last match (see `Scratch::matched_of`).
+#[derive(Clone, Copy, Debug)]
+struct Matched {
+    node: NodeId,
+    /// Its set's index in `Scratch::matched_sets`.
+    set: u32,
+    /// Whether it has declarations of its own: a `style` attribute, or an svg element's presentation attributes.
+    /// Either changing restyles it as changed itself, so it's matched again.
+    own: bool,
 }
 
 /// How many different sets of matched rules a document's styles keep (see `Scratch::matched_of`).
@@ -643,23 +654,32 @@ impl<'a> Cascader<'a> {
     ) -> Styled {
         let s = &mut self.scratch;
         let reuse = match s.matched_of.get(node.index()) {
-            Some(&Some((n, set))) if !rematch && n == node => Some(set),
+            Some(&Some(m)) if !rematch && m.node == node => Some(m),
             _ => None,
         };
-        match reuse {
-            Some(set) => {
+        let own = match reuse {
+            Some(m) => {
                 s.matched.clear();
-                s.matched.extend_from_slice(&s.matched_sets[set as usize]);
+                s.matched.extend_from_slice(&s.matched_sets[m.set as usize]);
+                m.own
             }
             None => self.match_rules(node),
-        }
-        self.styled(node, parent, styles, diags)
+        };
+        self.styled(node, parent, own, styles, diags)
     }
 
-    /// Matches an element's rules into `matched`, in cascade order, and keeps them for the next restyle.
-    fn match_rules(&mut self, node: NodeId) {
+    /// Whether an element has declarations of its own (see [`Matched::own`]).
+    fn own_declarations(&self, element: &sprig_dom::Element) -> bool {
+        let s = &self.scratch;
+        (!s.svg_tags.is_empty() && s.svg_tags.contains(&element.tag)) || element.attr(self.style_attr).is_some()
+    }
+
+    /// Matches an element's rules into `matched`, in cascade order, and keeps them for the next restyle. Returns
+    /// whether it has declarations of its own.
+    fn match_rules(&mut self, node: NodeId) -> bool {
         let (tree, sheets, index) = (self.tree, self.sheets, self.index);
         let element = tree.element(node).expect("an element");
+        let own = self.own_declarations(element);
         let s = &mut self.scratch;
         s.candidates.clear();
         if let Some(id) = element.id
@@ -710,24 +730,27 @@ impl<'a> Cascader<'a> {
         if s.matched_of.len() <= node.index() {
             s.matched_of.resize(tree.capacity().max(node.index() + 1), None);
         }
-        s.matched_of[node.index()] = set.map(|set| (node, set));
+        s.matched_of[node.index()] = set.map(|set| Matched { node, set, own });
+        own
     }
 
-    /// The style of one element, given its parent's and its matched rules, in `matched`.
+    /// The style of one element, given its parent's, its matched rules (in `matched`) and whether it has
+    /// declarations of its own (`own`): only then is the element itself read.
     fn styled(
         &mut self,
         node: NodeId,
         parent: &Arc<ComputedStyle>,
+        own: bool,
         styles: &mut Styles,
         diags: &mut Vec<Diagnostic>,
     ) -> Styled {
         let parent_style = &**parent;
         let (tree, sheets) = (self.tree, self.sheets);
-        let element = tree.element(node).expect("an element");
+        let element = if own { tree.element(node) } else { None };
         let s = &mut self.scratch;
         // What else the style comes from: inline declarations, and an svg element's presentation attributes.
-        let svg = !s.svg_tags.is_empty() && s.svg_tags.contains(&element.tag);
-        let slot = if svg || s.no_share || element.attr(self.style_attr).is_some() {
+        let svg = element.is_some_and(|e| !s.svg_tags.is_empty() && s.svg_tags.contains(&e.tag));
+        let slot = if own || s.no_share {
             None
         } else {
             let mut h = FastHasher::default();
@@ -777,7 +800,7 @@ impl<'a> Cascader<'a> {
             viewport_dependent: false,
         };
         let source = self.source;
-        let inline_decls = match element.attr(self.style_attr) {
+        let inline_decls = match element.and_then(|e| e.attr(self.style_attr)) {
             Some(a) => {
                 let mut found = Vec::new();
                 let decls = parse_inline(&a.value, source, a.value_span.start, &mut found);
@@ -810,7 +833,7 @@ impl<'a> Cascader<'a> {
         };
         let mut style = ComputedStyle::inherit(parent_style);
         // An svg element's presentation attributes come before every author rule, as if they were the first.
-        if svg {
+        if let Some(element) = element.filter(|_| svg) {
             for a in &element.attrs {
                 if let Some(&(_, name)) = presentation.iter().find(|(n, _)| *n == a.name)
                     && let Ok(decls) = props::parse_presentation(name, &tokenize(&a.value))
@@ -1221,7 +1244,8 @@ mod tests {
     /// too, in the same restyle, is matched again.
     #[test]
     fn restyles_reuse_matched_rules_only_where_nothing_else_changed() {
-        let html = r#"<div id="a"><p id="b">x<span id="c">y</span></p><p id="d">z</p></div>"#;
+        // The last paragraph has declarations of its own, which it keeps when its matched rules are reused.
+        let html = r#"<div id="a"><p id="b">x<span id="c">y</span></p><p id="d" style="border: 2px solid var(--c, green)">z</p></div>"#;
         let css = ".warm { color: orange; --c: red } span { border: 1px solid var(--c, blue) } .big { font-size: 2em }
                    p { padding: 1em }";
         let mut d = doc(html, css);
