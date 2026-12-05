@@ -2991,6 +2991,29 @@ mod tests {
         }
     }
 
+    /// A page of cards keeps a few styles for its boxes, not one each, and lays out as it did.
+    #[test]
+    fn cards_share_their_box_styles() {
+        let mut cards = String::new();
+        for i in 0..100 {
+            cards += &format!(r#"<div class="card"><p class="label">L{i}</p><p class="value">{i}</p></div>"#);
+        }
+        let html = format!(r#"<div class="grid">{cards}</div>"#);
+        let css = ".grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px }
+            .card { padding: 8px; border: 1px solid } .label { margin: 0 } .value { margin: 2px 0 6px }";
+        let vp = fixed(400.0, 300.0);
+        let (tree, atoms, styles) = styled(&html, css, vp);
+        let mut live = Layouter::default();
+        let last = live.layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp, None);
+        let distinct = live.built.as_ref().unwrap().boxes.distinct_styles();
+        assert!(distinct < 16, "{distinct} styles");
+        assert_same_layout(
+            &last,
+            &layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp),
+            "cards",
+        );
+    }
+
     /// A number that changes again within its envelope (on one line, as tall, and within its column) takes it
     /// without its records being asked again; one outside it is measured again, and moves the boxes it must.
     #[test]

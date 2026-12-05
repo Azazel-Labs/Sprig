@@ -1,7 +1,8 @@
 //! The box tree taffy lays out: flat arrays that a rebuild clears and fills again, with every node's children in
 //! one shared list, so building and laying out allocate only while the arrays grow. What taffy reads most, styles,
 //! caches and layouts, each have an array of their own, so going through a box's children reads them close
-//! together rather than a whole node apart.
+//! together rather than a whole node apart. Styles are kept once each however many boxes have them (a page of
+//! cards has a few, not one per box), so the ones taffy reads stay in cache.
 
 use taffy::{
     AvailableSpace, BlockContext, Cache, CacheTree, DetailedGridInfo, DetailedLayoutInfo, Layout, LayoutBlockContainer,
@@ -13,8 +14,8 @@ use sprig_style::values::{Calc, LengthCtx};
 
 use crate::Kind;
 
-/// A box's bookkeeping; its style, cache and layout are at its index in [`Boxes::styles`], [`Boxes::caches`] and
-/// [`Boxes::layouts`].
+/// A box's bookkeeping; its style (in [`Boxes::styles`], by [`Boxes::style_of`]), cache and layout are at its
+/// index in [`Boxes::style_of`], [`Boxes::caches`] and [`Boxes::layouts`].
 struct Node {
     kind: Kind,
     parent: Option<NodeId>,
@@ -103,7 +104,15 @@ struct Asked {
 /// The tree of boxes for taffy, by index.
 pub(crate) struct Boxes {
     nodes: Vec<Node>,
+    /// Each style boxes have, once, with how many boxes have it; those no box has any more are in `free_styles`,
+    /// to fill again.
     styles: Vec<Style>,
+    style_refs: Vec<u32>,
+    free_styles: Vec<u32>,
+    /// The styles last given, most recent first ([`NONE`] for none): a new box's style is looked for among them.
+    recent_styles: [u32; RECENT_STYLES],
+    /// By box: its style in `styles`.
+    style_of: Vec<u32>,
     caches: Vec<Cache>,
     layouts: Vec<Layout>,
     kids: Vec<NodeId>,
@@ -139,6 +148,10 @@ impl Default for Boxes {
         Boxes {
             nodes: Vec::new(),
             styles: Vec::new(),
+            style_refs: Vec::new(),
+            free_styles: Vec::new(),
+            recent_styles: [NONE; RECENT_STYLES],
+            style_of: Vec::new(),
             caches: Vec::new(),
             layouts: Vec::new(),
             kids: Vec::new(),
@@ -176,6 +189,10 @@ fn index(n: NodeId) -> usize {
     usize::from(n)
 }
 
+/// How many styles a new box's is compared with before it's kept as another: a page's boxes mostly repeat a
+/// few in turn (a card, its label, its value, its button).
+const RECENT_STYLES: usize = 8;
+
 impl Boxes {
     /// Forgets every node, keeping the memory.
     pub(crate) fn clear(&mut self) {
@@ -186,6 +203,10 @@ impl Boxes {
                 .filter(|n| n.hoisted.capacity() > 0 || matches!(n.detailed, DetailedLayoutInfo::Grid(_))),
         );
         self.styles.clear();
+        self.style_refs.clear();
+        self.free_styles.clear();
+        self.recent_styles = [NONE; RECENT_STYLES];
+        self.style_of.clear();
         self.caches.clear();
         self.layouts.clear();
         self.kids.clear();
@@ -268,7 +289,8 @@ impl Boxes {
             },
         };
         self.nodes.push(node);
-        self.styles.push(style);
+        let s = self.intern(style);
+        self.style_of.push(s);
         self.caches.push(Cache::new());
         self.layouts.push(Layout::new());
         id
@@ -313,8 +335,59 @@ impl Boxes {
     }
 
     pub(crate) fn set_style(&mut self, n: NodeId, style: Style) {
-        self.styles[index(n)] = style;
+        // Kept before the old is let go of, so that the same style stays where it is.
+        let s = self.intern(style);
+        let old = std::mem::replace(&mut self.style_of[index(n)], s);
+        self.release(old);
         self.mark_dirty(n);
+    }
+
+    /// Where `style` is kept, for one more box: where it already is if it's among the recent styles, or in a
+    /// new place.
+    fn intern(&mut self, style: Style) -> u32 {
+        for k in 0..RECENT_STYLES {
+            let s = self.recent_styles[k];
+            if s != NONE && self.style_refs[s as usize] > 0 && self.styles[s as usize] == style {
+                self.recent_styles[..=k].rotate_right(1);
+                self.style_refs[s as usize] += 1;
+                return s;
+            }
+        }
+        let s = match self.free_styles.pop() {
+            Some(s) => {
+                self.styles[s as usize] = style;
+                s
+            }
+            None => {
+                self.styles.push(style);
+                self.style_refs.push(0);
+                (self.styles.len() - 1) as u32
+            }
+        };
+        self.style_refs[s as usize] = 1;
+        self.recent_styles.rotate_right(1);
+        self.recent_styles[0] = s;
+        s
+    }
+
+    /// Lets go of one box's hold on style `s`.
+    fn release(&mut self, s: u32) {
+        let refs = &mut self.style_refs[s as usize];
+        *refs -= 1;
+        if *refs == 0 {
+            self.free_styles.push(s);
+        }
+    }
+
+    /// Box `n`'s style.
+    fn style_at(&self, n: NodeId) -> &Style {
+        &self.styles[self.style_of[index(n)] as usize]
+    }
+
+    /// How many different styles the boxes have between them.
+    #[cfg(test)]
+    pub(crate) fn distinct_styles(&self) -> usize {
+        self.styles.len() - self.free_styles.len()
     }
 
     pub(crate) fn kind(&self, n: NodeId) -> Kind {
@@ -322,7 +395,7 @@ impl Boxes {
     }
 
     pub(crate) fn style(&self, n: NodeId) -> &Style {
-        &self.styles[index(n)]
+        self.style_at(n)
     }
 
     pub(crate) fn parent(&self, n: NodeId) -> Option<NodeId> {
@@ -468,7 +541,7 @@ impl Boxes {
                 break;
             }
             // `n` itself changed, maybe in how it's placed: only a box it's in can be laid out on its own.
-            if !first && node.input.is_some() && fixed_size(&self.styles[index(n)]) {
+            if !first && node.input.is_some() && fixed_size(&self.styles[self.style_of[index(n)] as usize]) {
                 self.relayout.push(n);
                 break;
             }
@@ -575,7 +648,7 @@ where
         }
         taffy::compute_cached_layout(self, n, inputs, |tree, n, inputs| {
             tree.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
-            let mut output = match (tree.boxes.styles[index(n)].display, tree.node(n).len > 0) {
+            let mut output = match (tree.boxes.style_at(n).display, tree.node(n).len > 0) {
                 (taffy::Display::None, _) => taffy::compute_hidden_layout(tree, n),
                 (taffy::Display::Block, true) => taffy::compute_block_layout(tree, n, inputs, block_ctx),
                 (taffy::Display::FlowRoot, true) => taffy::compute_block_layout(tree, n, inputs, None),
@@ -583,7 +656,7 @@ where
                 (taffy::Display::Grid, true) => taffy::compute_grid_layout(tree, n, inputs),
                 (_, false) => {
                     let kind = tree.boxes.nodes[index(n)].kind;
-                    let output = (tree.measure)(inputs, kind, &tree.boxes.styles[index(n)]);
+                    let output = (tree.measure)(inputs, kind, tree.boxes.style_at(n));
                     tree.boxes.record(index(n), inputs, &output);
                     output
                 }
@@ -631,7 +704,7 @@ where
     type CustomIdent = String;
 
     fn get_core_container_style(&self, n: NodeId) -> &Style {
-        &self.boxes.styles[index(n)]
+        self.boxes.style_at(n)
     }
 
     fn resolve_calc_value(&self, val: taffy::CalcHandle, basis: f32) -> f32 {
@@ -662,7 +735,7 @@ where
         Self: 'a;
 
     fn get_oof_item_style(&self, n: NodeId) -> &Style {
-        &self.boxes.styles[index(n)]
+        self.boxes.style_at(n)
     }
 
     fn clear_hoisted_children(&mut self, n: NodeId) {
@@ -710,11 +783,11 @@ where
         Self: 'a;
 
     fn get_block_container_style(&self, n: NodeId) -> &Style {
-        &self.boxes.styles[index(n)]
+        self.boxes.style_at(n)
     }
 
     fn get_block_child_style(&self, n: NodeId) -> &Style {
-        &self.boxes.styles[index(n)]
+        self.boxes.style_at(n)
     }
 
     fn compute_block_child_layout(
@@ -741,11 +814,11 @@ where
         Self: 'a;
 
     fn get_flexbox_container_style(&self, n: NodeId) -> &Style {
-        &self.boxes.styles[index(n)]
+        self.boxes.style_at(n)
     }
 
     fn get_flexbox_child_style(&self, n: NodeId) -> &Style {
-        &self.boxes.styles[index(n)]
+        self.boxes.style_at(n)
     }
 }
 
@@ -763,11 +836,11 @@ where
         Self: 'a;
 
     fn get_grid_container_style(&self, n: NodeId) -> &Style {
-        &self.boxes.styles[index(n)]
+        self.boxes.style_at(n)
     }
 
     fn get_grid_child_style(&self, n: NodeId) -> &Style {
-        &self.boxes.styles[index(n)]
+        self.boxes.style_at(n)
     }
 
     fn set_detailed_grid_info(&mut self, n: NodeId, info: DetailedGridInfo) {
@@ -776,5 +849,47 @@ where
             DetailedLayoutInfo::Grid(b) => **b = info,
             d => *d = DetailedLayoutInfo::Grid(Box::new(info)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sized(width: f32, height: f32) -> Style {
+        Style {
+            size: Size {
+                width: taffy::Dimension::length(width),
+                height: taffy::Dimension::length(height),
+            },
+            ..Style::default()
+        }
+    }
+
+    /// Boxes with the same style share it; a style no box has any more is let go of, and its place filled again.
+    #[test]
+    fn styles_are_kept_once_and_let_go_of() {
+        let mut b = Boxes::default();
+        let (a, wide, tall) = (Style::default(), sized(10.0, 1.0), sized(1.0, 20.0));
+        let n: Vec<NodeId> = (0..6)
+            .map(|i| b.leaf(if i % 2 == 0 { a.clone() } else { wide.clone() }, Kind::Document))
+            .collect();
+        assert_eq!(b.distinct_styles(), 2);
+        assert_eq!((b.style(n[0]), b.style(n[1])), (&a, &wide));
+        b.set_style(n[0], tall.clone());
+        assert_eq!(b.distinct_styles(), 3);
+        assert_eq!((b.style(n[0]), b.style(n[2])), (&tall, &a));
+        b.set_style(n[0], a.clone());
+        assert_eq!(b.distinct_styles(), 2);
+        let places = b.styles.len();
+        b.set_style(n[1], tall.clone());
+        assert_eq!(b.styles.len(), places);
+        assert_eq!((b.style(n[1]), b.style(n[3]), b.style(n[0])), (&tall, &wide, &a));
+        // Setting a box's own style again keeps it where it is.
+        let at = b.style_of[index(n[3])];
+        b.set_style(n[3], wide.clone());
+        assert_eq!(b.style_of[index(n[3])], at);
+        b.clear();
+        assert_eq!(b.distinct_styles(), 0);
     }
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.17 — Shared box styles
+
+- Layout boxes with the same style share one copy of it. A style is 552 bytes, and a page of 1500 cards has about
+  ten thousand boxes but only a few styles, so taffy now reads them from cache instead of walking megabytes of
+  copies. Styles are refcounted: one no box has any more is let go of and its place reused.
+
 ## 0.15.16 — Glyph runs patched without comparing
 
 - A glyph run patched with other glyphs writes its instances without comparing each with the one it replaces,
