@@ -285,6 +285,16 @@ const SPARE_KEPT: usize = 4096;
 /// How many paragraphs let go of are kept to lay out into again.
 const PARAGRAPHS_KEPT: usize = 64;
 
+/// Keeps an entry dropped from the cache, to fill again, its wrapped layouts going straight to `paragraphs` for
+/// whatever text wraps next (rather than waiting for the entry to come round).
+fn retire(spare: &mut VecDeque<Shaped>, paragraphs: &mut Vec<Arc<Paragraph>>, mut s: Shaped) {
+    let room = PARAGRAPHS_KEPT.saturating_sub(paragraphs.len()).min(s.wrapped.len());
+    paragraphs.extend(s.wrapped.drain(..room).map(|(_, p)| p));
+    if spare.len() < SPARE_KEPT {
+        spare.push_back(s);
+    }
+}
+
 /// Whether nothing but the one holding it holds a paragraph, so it may be laid out into again.
 fn unshared(p: &Arc<Paragraph>) -> bool {
     Arc::strong_count(p) == 1 && Arc::weak_count(p) == 0
@@ -580,9 +590,8 @@ impl TextEngine {
         let key = shaped_key(text, runs, bits);
         if self.shaped.get(&key).is_some_and(|s| s.is(text, runs, bits))
             && let Some(s) = self.shaped.remove(&key)
-            && self.spare.len() < SPARE_KEPT
         {
-            self.spare.push_back(s);
+            retire(&mut self.spare, &mut self.paragraphs, s);
         }
     }
 
@@ -635,9 +644,8 @@ impl TextEngine {
         let same = |s: &Shaped| s.unwrapped.as_ref().is_some_and(|u| Arc::ptr_eq(u, paragraph));
         if self.shaped.get(&key).is_some_and(same)
             && let Some(s) = self.shaped.remove(&key)
-            && self.spare.len() < SPARE_KEPT
         {
-            self.spare.push_back(s);
+            retire(&mut self.spare, &mut self.paragraphs, s);
         }
     }
 
@@ -708,10 +716,8 @@ impl TextEngine {
         s.min_content = None;
         s.wrapped.clear();
         s.used = true;
-        if let Some(old) = self.shaped.insert(key, s)
-            && self.spare.len() < SPARE_KEPT
-        {
-            self.spare.push_back(old);
+        if let Some(old) = self.shaped.insert(key, s) {
+            retire(&mut self.spare, &mut self.paragraphs, old);
         }
         key
     }
@@ -720,12 +726,12 @@ impl TextEngine {
     /// still held (by a caller that keeps it, see [`TextEngine::unwrapped`]). A host that lays out every
     /// paragraph each pass calls this after one, so the cache holds what's on the page.
     pub fn trim(&mut self) {
-        let spare = &mut self.spare;
+        let (spare, paragraphs) = (&mut self.spare, &mut self.paragraphs);
         self.shaped.retain(|_, s| {
             let used = std::mem::take(&mut s.used);
             let held = s.unwrapped.as_ref().is_some_and(|p| Arc::strong_count(p) > 1);
-            if !used && !held && spare.len() < SPARE_KEPT {
-                spare.push_back(std::mem::take(s));
+            if !used && !held {
+                retire(spare, paragraphs, std::mem::take(s));
             }
             used || held
         });
@@ -1067,6 +1073,38 @@ mod tests {
             1,
             "only the paragraph laid out since the last trim"
         );
+    }
+
+    /// A paragraph forgotten gives its wrapped layouts straight back, for the next text that wraps to lay out
+    /// into once nothing holds them, whichever entry is filled again first.
+    #[test]
+    fn forgotten_wrapped_layouts_are_laid_out_into_again() {
+        let mut e = TextEngine::new();
+        let wrapped = ParagraphParams {
+            width: Some(20.0),
+            wrap: true,
+            align: TextAlign::Start,
+            line_height: None,
+        };
+        // Entries with no wrapped layout, forgotten first, are the first filled again.
+        for text in ["Plain", "Plainer"] {
+            let runs = run(&mut e, text, 13.0);
+            e.measure(text, &runs, &unwrapped());
+        }
+        for text in ["Plain", "Plainer"] {
+            let runs = run(&mut e, text, 13.0);
+            e.forget(text, &runs, None);
+        }
+        let runs = run(&mut e, "Two words", 13.0);
+        let (p, _) = e.layout_unaligned("Two words", &runs, &wrapped);
+        assert!(p.lines.len() > 1);
+        let at = Arc::as_ptr(&p);
+        e.forget("Two words", &runs, None);
+        drop(p);
+        let runs = run(&mut e, "Other words", 13.0);
+        let (q, _) = e.layout_unaligned("Other words", &runs, &wrapped);
+        assert_eq!(Arc::as_ptr(&q), at);
+        assert_eq!(*q, TextEngine::new().layout_uncached("Other words", &runs, &wrapped).0);
     }
 
     #[test]

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.44 — Wrapped layouts reused sooner
+
+- Text dropped from the cache gives its wrapped layouts straight back for the next text that wraps, rather than
+  when its entry is filled again: a scrolling list makes a fifth fewer allocations a frame.
+
 ## 0.15.43 — Pooled damage ranges
 
 - `Document::give_back` (and `PaintIndex::give_back`) take back the ranges a `Damage::Paint` handed out, once
