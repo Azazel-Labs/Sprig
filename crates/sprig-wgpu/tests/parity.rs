@@ -143,7 +143,8 @@ body { margin: 0; padding: 16px; background: #f4f1ea; font-family: inter; displa
 .linear { background: linear-gradient(135deg, #ff7a59, #ffd166 60%, #06d6a0); }
 .radial { background: radial-gradient(circle at 30% 40%, #fff 0%, #8ecae6 40%, #023047 100%); }
 .stripes { background: repeating-linear-gradient(30deg, #264653 4px, #e9c46a 9px, #264653 14px); }
-.rings { background: repeating-radial-gradient(circle at 40% 60%, #fff 0 3px, #e76f51 3px 7px, #fff 11px); }
+.rings { background: repeating-radial-gradient(circle at 40% 60%, #fff 0 3px, #e76f51 3px 7px, #fff 11px),
+         linear-gradient(rgba(0, 0, 80, 0.4), transparent); }
 .border { border: 3px solid #222; border-left-color: #e63946; border-top-width: 7px; border-radius: 14px; }
 .dashed { border: 2px dashed #555; border-radius: 0; }
 .mixed { border-width: 4px 1px 6px 10px; border-style: solid dashed solid dashed;

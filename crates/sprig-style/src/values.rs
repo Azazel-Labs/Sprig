@@ -485,6 +485,11 @@ impl<'t, 'a> Input<'t, 'a> {
     }
 
     /// Splits off the tokens up to the next top-level comma (consumed) or the end.
+    /// Whether the input's last token, wherever it's read up to, is a comma: a list can't end in one.
+    pub fn ends_in_comma(&self) -> bool {
+        matches!(self.toks.last(), Some(t) if t.tok == Tok::Comma)
+    }
+
     pub fn until_comma(&mut self) -> Input<'t, 'a> {
         let start = self.pos;
         let mut depth = 0;

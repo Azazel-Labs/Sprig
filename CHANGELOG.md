@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.42 — Background layers
+
+- Background layers: `background` and `background-image` take any number of gradients, split by commas, the
+  first on top, with `background`'s last layer also taking the color. `ComputedStyle::background_image` is now
+  a list. `background-color: none`, which was quietly dropped, is now an invalid value warning, as in CSS.
+
 ## 0.15.41 — Repeating gradients
 
 - `repeating-linear-gradient()` and `repeating-radial-gradient()`, for backgrounds and masks: the stops, from

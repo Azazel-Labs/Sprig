@@ -1829,7 +1829,8 @@ impl<'a> Builder<'a> {
                 paint: Paint::Solid(bg),
             });
         }
-        if let Some(g) = &style.background_image {
+        // The image layers, the last at the bottom.
+        for g in style.background_image.iter().flat_map(|l| l.iter().rev()) {
             self.cmds.push(Cmd::Fill {
                 shape,
                 paint: gradient(g, padding_shape.rect, current, ctx),

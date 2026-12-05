@@ -133,9 +133,13 @@ pub const PROPERTIES: &[PropSpec] = &[
         "auto | start | end | center | baseline | stretch",
     ),
     // Paint.
-    p("background", "paint", "<color> | <gradient> [,? <color>]? | none"),
+    p(
+        "background",
+        "paint",
+        "[<gradient> ,]* [<gradient> <color>? | <color>] | none",
+    ),
     p("background-color", "paint", "<color>"),
-    p("background-image", "paint", "<gradient> | none"),
+    p("background-image", "paint", "<gradient># | none"),
     p("border", "paint", "<length> || <border-style> || <color>"),
     p("outline", "paint", "<length> || <outline-style> || <color>"),
     p("outline-width", "paint", "<length>"),
@@ -394,7 +398,7 @@ pub enum Decl {
     GridRowEnd(GridLine),
     GridAutoFlow(GridAutoFlow),
     BackgroundColor(ColorValue),
-    BackgroundImage(Option<Arc<Gradient>>),
+    BackgroundImage(Option<Arc<[Gradient]>>),
     BorderWidth(usize, Length),
     BorderStyle(usize, BorderStyle),
     BorderColor(usize, ColorValue),
@@ -746,58 +750,59 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 }),
             );
         }
-        "background" | "background-image" | "background-color" => {
+        "background-color" => push(out, Decl::BackgroundColor(i.color().ok_or(None)?)),
+        "background" | "background-image" => {
             if i.eat_ident("none") {
-                if name != "background-color" {
-                    push(out, Decl::BackgroundImage(None));
-                }
+                push(out, Decl::BackgroundImage(None));
                 if name == "background" {
                     push(out, Decl::BackgroundColor(ColorValue::Color(Color::TRANSPARENT)));
                 }
                 return Ok(());
             }
-            if name != "background-color"
-                && let Some(Tok::Function(f)) = i.peek()
-            {
-                let lower = lowercase(f);
-                if lower.ends_with("gradient") {
+            // Layers split by commas, the first on top, each a gradient; `background`'s last can also have a
+            // color, or be one.
+            if i.ends_in_comma() {
+                return Err(None);
+            }
+            let mut layers = Vec::new();
+            let mut color = None;
+            while !i.at_end() {
+                if color.is_some() {
+                    // Only the last layer has a color.
+                    return Err(None);
+                }
+                let mut part = i.until_comma();
+                let empty = part.at_end();
+                if let Some(Tok::Function(f)) = part.peek() {
+                    let lower = lowercase(f);
                     if lower.contains("conic") {
                         return Err(Some(DeclError::UnsupportedValue { reason: CONIC }));
                     }
-                    i.next();
-                    let g = gradient(f, &mut i.args().ok_or(None)?).ok_or(None)?;
-                    push(out, Decl::BackgroundImage(Some(Arc::new(g))));
-                    if name == "background" {
-                        // One image layer, then an optional color: `<gradient>, <color>` or `<gradient> <color>`.
-                        let comma = i.eat(Tok::Comma);
-                        if let Some(Tok::Function(f)) = i.peek()
-                            && lowercase(f).ends_with("gradient")
-                        {
-                            return Err(Some(DeclError::UnsupportedValue {
-                                reason: "Sprig paints one background image layer (plus a color)",
-                            }));
-                        }
-                        let color = if comma || !i.at_end() {
-                            i.color().ok_or(None)?
-                        } else {
-                            ColorValue::Color(Color::TRANSPARENT)
-                        };
-                        push(out, Decl::BackgroundColor(color));
+                    if lower == "url" {
+                        return Err(Some(DeclError::Planned { milestone: "M1" }));
                     }
-                    return Ok(());
+                    if lower.ends_with("gradient") {
+                        part.next();
+                        layers.push(gradient(f, &mut part.args().ok_or(None)?).ok_or(None)?);
+                    }
                 }
-                if lower == "url" {
-                    return Err(Some(DeclError::Planned { milestone: "M1" }));
+                if !part.at_end() || empty {
+                    if name != "background" {
+                        return Err(None);
+                    }
+                    color = Some(part.color().ok_or(None)?);
+                    if !part.at_end() {
+                        return Err(None);
+                    }
                 }
             }
-            if name == "background-image" {
-                return Err(None);
-            }
-            let c = i.color().ok_or(None)?;
+            push(out, Decl::BackgroundImage((!layers.is_empty()).then(|| layers.into())));
             if name == "background" {
-                push(out, Decl::BackgroundImage(None));
+                push(
+                    out,
+                    Decl::BackgroundColor(color.unwrap_or(ColorValue::Color(Color::TRANSPARENT))),
+                );
             }
-            push(out, Decl::BackgroundColor(c));
         }
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
             let mut width = None;
@@ -2431,7 +2436,7 @@ mod tests {
         for name in ["background", "background-image", "mask-image"] {
             let d = parse_str(name, "repeating-linear-gradient(red 0 4px, blue 4px 8px)").unwrap();
             let repeating = match &d[0] {
-                Decl::BackgroundImage(Some(g)) => g.repeating,
+                Decl::BackgroundImage(Some(g)) => g[0].repeating,
                 Decl::Mask(MaskValue::Image(g)) => g.repeating,
                 other => panic!("{name}: {other:?}"),
             };
@@ -2447,19 +2452,48 @@ mod tests {
     }
 
     #[test]
-    fn background_takes_one_image_layer_and_a_color() {
+    fn backgrounds_take_image_layers_and_a_color() {
         let red = Decl::BackgroundColor(ColorValue::Color(Color::from_hex(0xff0000)));
+        let layers = |d: &Decl| match d {
+            Decl::BackgroundImage(Some(l)) => l.iter().map(|g| g.repeating).collect::<Vec<_>>(),
+            Decl::BackgroundImage(None) => vec![],
+            other => panic!("{other:?}"),
+        };
         for v in ["linear-gradient(red, blue), red", "linear-gradient(red, blue) red"] {
             let d = parse_str("background", v).unwrap();
-            assert!(matches!(d[0], Decl::BackgroundImage(Some(_))), "{v}");
+            assert_eq!(layers(&d[0]), [false], "{v}");
             assert_eq!(d[1], red, "{v}");
         }
         let d = parse_str("background", "linear-gradient(red, blue)").unwrap();
         assert_eq!(d[1], Decl::BackgroundColor(ColorValue::Color(Color::TRANSPARENT)));
-        assert!(matches!(
-            parse_str("background", "linear-gradient(red, blue), linear-gradient(red, blue)"),
-            Err(DeclError::UnsupportedValue { .. })
-        ));
+        // Layers keep their order, the first on top.
+        let v = "repeating-linear-gradient(red 0 2px, blue 2px 4px), radial-gradient(red, blue), linear-gradient(red, blue) red";
+        let d = parse_str("background", v).unwrap();
+        assert_eq!(layers(&d[0]), [true, false, false]);
+        assert_eq!(d[1], red);
+        let d = parse_str(
+            "background-image",
+            "linear-gradient(red, blue), repeating-radial-gradient(red, blue 4px)",
+        )
+        .unwrap();
+        assert_eq!((d.len(), layers(&d[0])), (1, vec![false, true]));
+        let d = parse_str("background", "red").unwrap();
+        assert_eq!((layers(&d[0]), &d[1]), (vec![], &red));
+        for (name, v) in [
+            ("background", "red, linear-gradient(red, blue)"),
+            ("background", "linear-gradient(red, blue),"),
+            ("background", "linear-gradient(red, blue), , red"),
+            ("background", "linear-gradient(red, blue) linear-gradient(red, blue)"),
+            ("background-image", "linear-gradient(red, blue), red"),
+            ("background-image", "red"),
+            ("background-color", "none"),
+            ("background-color", "linear-gradient(red, blue)"),
+        ] {
+            assert!(
+                matches!(parse_str(name, v), Err(DeclError::Invalid { .. })),
+                "{name}: {v}"
+            );
+        }
     }
 
     #[test]

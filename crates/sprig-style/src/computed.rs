@@ -426,7 +426,8 @@ pub struct ComputedStyle {
     pub grid_auto_flow: GridAutoFlow,
     // Paint.
     pub background_color: ColorValue,
-    pub background_image: Option<Arc<Gradient>>,
+    /// The background's image layers, the first on top; `None` for none.
+    pub background_image: Option<Arc<[Gradient]>>,
     pub border_width: Sides<Length>,
     pub border_style: Sides<BorderStyle>,
     pub border_color: Sides<ColorValue>,

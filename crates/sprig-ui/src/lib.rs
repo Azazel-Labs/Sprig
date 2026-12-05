@@ -1702,6 +1702,39 @@ mod tests {
         class(&mut doc, s, "thick", false);
     }
 
+    /// Background layers draw the first on top, over the background color, and adding or dropping a layer
+    /// draws as a fresh frame does.
+    #[test]
+    fn background_layers_stack() {
+        let html = r#"<html><head><style>
+            body { margin: 0; background: #fff }
+            #b { width: 100px; height: 20px;
+                 background: linear-gradient(90deg, #f00 25%, transparent 25%),
+                             linear-gradient(90deg, transparent 50%, #00f 50%) #0f0 }
+            #b.two { background-image: linear-gradient(90deg, #f00 25%, transparent 25%) }
+            #b.none { background-image: none }
+        </style></head><body><div id="b"></div></body></html>"#;
+        let mut doc = Document::from_html("layers.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let b = doc.element_by_id("b").unwrap();
+        let row = |doc: &mut Document| {
+            let frame = doc.frame(viewport());
+            let image = doc.render(&frame, 1.0);
+            [10, 40, 90].map(|x| image.pixel(x, 10))
+        };
+        let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+        // Red on top at the left, the color between, the bottom layer's blue at the right.
+        assert_eq!(row(&mut doc), [red, green, blue]);
+        step(&mut doc, |doc| assert!(doc.set_class(b, "two", true)));
+        assert_eq!(row(&mut doc), [red, green, green]);
+        step(&mut doc, |doc| assert!(doc.set_class(b, "none", true)));
+        assert_eq!(row(&mut doc), [green, green, green]);
+        step(&mut doc, |doc| assert!(doc.set_class(b, "two", false)));
+        step(&mut doc, |doc| assert!(doc.set_class(b, "none", false)));
+        assert_eq!(row(&mut doc), [red, green, blue]);
+    }
+
     /// Repeating gradients repeat their stops, from the first to the last, across the whole box, linear and
     /// radial; one finer than half a pixel is its stops' average color; and switching between kinds draws as a
     /// fresh frame does.
