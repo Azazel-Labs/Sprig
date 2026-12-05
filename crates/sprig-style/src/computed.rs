@@ -172,6 +172,13 @@ pub enum WhiteSpace {
     PreWrap,
 }
 
+/// What a line that overflows its clipping container shows at the end: nothing more (`Clip`), or `…`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextOverflow {
+    Clip,
+    Ellipsis,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visibility {
     Visible,
@@ -383,6 +390,8 @@ pub struct ComputedStyle {
     pub box_sizing: BoxSizing,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    /// Not inherited: it's the container's, for the lines in it.
+    pub text_overflow: TextOverflow,
     pub margin: Sides<LengthAuto>,
     pub padding: Sides<Length>,
     pub row_gap: Length,
@@ -484,6 +493,7 @@ impl ComputedStyle {
             box_sizing: BoxSizing::ContentBox,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            text_overflow: TextOverflow::Clip,
             margin: [LengthAuto::Length(zero); 4],
             padding: [zero; 4],
             row_gap: zero,
@@ -642,6 +652,7 @@ pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         || a.aspect_ratio != b.aspect_ratio
         || a.box_sizing != b.box_sizing
         || a.overflow_x != b.overflow_x
+        || a.text_overflow != b.text_overflow
         || a.overflow_y != b.overflow_y
         || a.margin != b.margin
         || a.padding != b.padding

@@ -1702,6 +1702,100 @@ mod tests {
         class(&mut doc, s, "thick", false);
     }
 
+    /// A line that runs past the end of a clipping container asking for an ellipsis keeps what fits with `…`
+    /// after it, shadowed as its text is, with decoration lines stopping where it's cut; text that fits draws
+    /// no ellipsis, and changes to the container or the text draw as a fresh frame does.
+    #[test]
+    fn text_overflow_ends_lines_in_an_ellipsis() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 20px; color: #000 }
+            .box { width: 100px; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+            #c { text-shadow: 1px 1px #f00 }
+            #c.clip { text-overflow: clip }
+            #c.wide { width: 1000px }
+            #c.shown { overflow: visible }
+            #u { text-decoration: underline }
+        </style></head><body>
+            <div id="c" class="box">A long line of <span id="u">surely</span> overflowing text</div>
+            <div id="d" class="box">short</div>
+        </body></html>"#;
+        let mut doc = Document::from_html("ellipsis.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        use sprig_style::values::Color;
+        let (black, red) = (Color::from_hex(0x000000), Color::from_hex(0xff0000));
+        // Each glyph run in `color`: its glyphs' x on the page.
+        let runs = |doc: &Document, color: Color| -> Vec<Vec<f32>> {
+            let cmds = &doc.current().unwrap().display_list.cmds;
+            cmds.iter()
+                .filter_map(|c| match c {
+                    Cmd::Glyphs {
+                        color: c,
+                        origin,
+                        glyphs,
+                        ..
+                    } if *c == color => Some(glyphs.iter().map(|g| origin[0] + g.x).collect()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let c = doc.element_by_id("c").unwrap();
+        let edge = {
+            let b = doc.current().unwrap().layout.box_of(c).unwrap().rect;
+            b.x + b.w - 10.0
+        };
+        let text = runs(&doc, black);
+        // "short" fits: its five glyphs, and no ellipsis.
+        assert_eq!(text.last().unwrap().len(), 5, "{text:?}");
+        let c_runs = &text[..text.len() - 1];
+        let ellipsis = c_runs.last().unwrap();
+        assert_eq!(ellipsis.len(), 1, "the ellipsis is one glyph: {c_runs:?}");
+        let x = ellipsis[0];
+        assert!(x < edge - 5.0 && x > edge - 30.0, "{x} before {edge}");
+        let kept: Vec<f32> = c_runs[..c_runs.len() - 1].iter().flatten().copied().collect();
+        assert!(!kept.is_empty() && kept.iter().all(|&g| g < x), "{kept:?} before {x}");
+        // Its shadow too, cut the same way.
+        let shadows = runs(&doc, red);
+        assert_eq!(shadows.last().unwrap(), &vec![x + 1.0]);
+        assert_eq!(shadows.iter().flatten().count(), kept.len() + 1);
+        // The underlined span is past the cut, so its line isn't drawn.
+        let lines = doc
+            .current()
+            .unwrap()
+            .display_list
+            .cmds
+            .iter()
+            .filter(|c| matches!(c, Cmd::Fill { .. }))
+            .count();
+        assert_eq!(lines, 0, "no underline past the ellipsis");
+
+        let class = |doc: &mut Document, n, name: &str, on| step(doc, |d| assert!(d.set_class(n, name, on)));
+        class(&mut doc, c, "clip", true);
+        let clipped: usize = runs(&doc, black).iter().map(Vec::len).sum();
+        assert!(clipped > kept.len() + 5 + 1, "clipped, it draws every glyph");
+        class(&mut doc, c, "clip", false);
+        for name in ["wide", "shown"] {
+            class(&mut doc, c, name, true);
+            assert_eq!(runs(&doc, black).iter().map(Vec::len).sum::<usize>(), clipped, "{name}");
+            class(&mut doc, c, name, false);
+        }
+        let first = doc.tree().children(c).next().unwrap();
+        step(&mut doc, |d| _ = d.set_text(first, "A "));
+        let u = doc.element_by_id("u").unwrap();
+        assert!(
+            doc.current()
+                .unwrap()
+                .display_list
+                .cmds
+                .iter()
+                .any(|c| matches!(c, Cmd::Fill { .. })),
+            "the underline shows once its span is before the cut"
+        );
+        step(&mut doc, |d| _ = d.set_text(first, "A much longer line of "));
+        step(&mut doc, |d| d.set_hovered(None, Some(u)));
+        step(&mut doc, |d| _ = d.set_text(first, "A "));
+    }
+
     /// Text shadows draw under all of the text, each run's last shadow first, offset and blurred, in pixels as the
     /// declaring element computed them; they stay where the text is transparent, and changes repaint as a fresh
     /// frame draws. Svg text reports them.

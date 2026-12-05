@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.38 — Text overflow
+
+- `text-overflow: ellipsis`: a line that runs past the end of a container with `overflow: hidden` or
+  `scroll` keeps the glyphs that fit and ends in `…`, its shadows and decoration lines cut the same way. Text
+  that fits draws as before, and a container that grows, stops clipping or drops the property draws its text
+  whole again. A string value is a warning saying why.
+
 ## 0.15.37 — Text shadow
 
 - `text-shadow`: any number of shadows, offset and blurred, under the text and drawn even where the text is

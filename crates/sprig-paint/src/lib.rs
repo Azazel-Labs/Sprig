@@ -23,9 +23,9 @@ use std::sync::Arc;
 use sprig_dom::{Atom, Atoms, Tree};
 use sprig_layout::{BoxLayout, InlineSpan, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
-use sprig_style::computed::{BorderStyle, ComputedStyle, Overflow, Visibility};
+use sprig_style::computed::{BorderStyle, ComputedStyle, Overflow, TextOverflow, Visibility};
 use sprig_style::values::{Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn};
-use sprig_text::{FontId, Line, Paragraph, TextAlign, TextEngine};
+use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextAlign, TextEngine};
 
 /// A rectangle with circular corner radii, `[top-left, top-right, bottom-right, bottom-left]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -598,6 +598,8 @@ struct Builder<'a> {
     prev: Option<Prev>,
     /// What the last text drew from, as `PaintIndex::text_runs` keeps it.
     text_runs: Vec<TextRun>,
+    /// Where the last text's lines end in an ellipsis.
+    cuts: Vec<Cut>,
     /// The boxes whose drawing reads an element outside their own svg (a used symbol, a clip path, a gradient).
     readers: Vec<NodeId>,
     /// Set when an svg lookup found its element outside the svg it searched first.
@@ -704,7 +706,42 @@ enum TextRun {
     /// A glyph run, in the style of `node` (the text's run style `style`), and whether it was drawn (then it's
     /// the text's next `Glyphs`).
     Glyphs { node: NodeId, drawn: bool, style: u32 },
+    /// Lines of the text end in an ellipsis, so it's drawn again rather than recolored or moved.
+    Cut,
 }
+
+/// Where a line of text overflowing a container that asks for an ellipsis is cut: its glyphs from `glyph` on
+/// aren't drawn, and the ellipsis is, from `x` on the baseline at `y` (in the paragraph, aligned), shaped in the
+/// font, size and style of the glyph that crossed the edge.
+#[derive(Clone, Debug)]
+struct Cut {
+    line: usize,
+    glyph: usize,
+    x: f32,
+    y: f32,
+    style: u32,
+    ellipsis: Arc<Paragraph>,
+}
+
+impl Cut {
+    /// Whether glyph `g` of line `line` is cut, by any of `cuts`.
+    fn hides(cuts: &[Cut], line: usize, g: usize) -> bool {
+        cuts.iter().any(|c| c.line == line && g >= c.glyph)
+    }
+
+    /// The ellipsis's glyphs, placed in the paragraph.
+    fn glyphs(&self) -> impl Iterator<Item = GlyphPos> + '_ {
+        let base = self.ellipsis.lines.first().map_or(0.0, |l| l.baseline);
+        self.ellipsis.glyphs.iter().map(move |e| GlyphPos {
+            glyph: e.glyph,
+            x: self.x + e.x,
+            y: self.y + e.y - base,
+        })
+    }
+}
+
+/// What ends a cut line.
+const ELLIPSIS: &str = "\u{2026}";
 
 /// What a text's glyph runs are made from, besides its styles and where it is: its paragraph (by
 /// [`Paragraph::id`]) and how its lines are aligned. Text with the same key draws the same glyphs.
@@ -862,6 +899,7 @@ pub fn rebuild(
         runs: None,
         prev: Some(prev),
         text_runs,
+        cuts: Vec::new(),
         svg: svg_cache,
         svg_gen,
         styles,
@@ -943,6 +981,7 @@ pub fn patch(
         runs: Some(std::mem::take(&mut index.runs)),
         prev: None,
         text_runs: std::mem::take(&mut index.work.text_runs),
+        cuts: Vec::new(),
         svg: std::mem::take(&mut index.svg),
         svg_gen: index.svg_gen,
         styles,
@@ -1261,6 +1300,10 @@ fn recolor_runs(styles: &Styles, runs: &[TextRun], cmds: Range<usize>, out: &mut
     let mut at = cmds.start;
     for &run in runs {
         match run {
+            TextRun::Cut => {
+                out.truncate(mark);
+                return false;
+            }
             TextRun::Span(node) => {
                 if styles.get(node).is_some_and(span_decorated) {
                     out.truncate(mark);
@@ -1812,7 +1855,12 @@ impl<'a> Builder<'a> {
         // Glyph runs: consecutive glyphs of one font, size and style, each moved by its line's alignment.
         let mut line = 0;
         let mut shift = p.lines.first().map_or(0.0, |l| t.shift(l));
+        self.cut_lines(t);
         self.text_shadows(t);
+        let cuts = std::mem::take(&mut self.cuts);
+        if !cuts.is_empty() {
+            self.text_runs.push(TextRun::Cut);
+        }
         // The font and size the text's decoration lines are placed by: its first decorated run's, so one line
         // stays one line through bold or smaller words.
         let mut placed_by = None;
@@ -1828,7 +1876,7 @@ impl<'a> Builder<'a> {
                 .map(|s| s.decorations);
             if let Some(d) = decorations {
                 let by = *placed_by.get_or_insert((first.font, first.size));
-                self.decoration(t, i..j, by, [d.underline, d.overline, None]);
+                self.decoration(t, i..j, by, [d.underline, d.overline, None], &cuts);
             }
             if let Some(run) = run {
                 self.text_runs.push(TextRun::Glyphs {
@@ -1838,16 +1886,16 @@ impl<'a> Builder<'a> {
                 });
             }
             if let Some(style) = style {
-                let positions = p.glyphs[i..j].iter().enumerate().map(|(k, g)| {
+                let positions = p.glyphs[i..j].iter().enumerate().filter_map(|(k, g)| {
                     while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
                         line += 1;
                         shift = t.shift(&p.lines[line]);
                     }
-                    GlyphPos {
+                    (!Cut::hides(&cuts, line, i + k)).then_some(GlyphPos {
                         glyph: g.glyph,
                         x: g.x + shift,
                         y: g.y,
-                    }
+                    })
                 });
                 let skew = if run.is_some_and(|r| r.synthetic_italic) {
                     ITALIC_SKEW
@@ -1857,9 +1905,19 @@ impl<'a> Builder<'a> {
                 self.push_glyphs(first.font, first.size, style.color, [skew, 0.0], [ox, oy], positions);
             }
             if let Some((d, by)) = decorations.zip(placed_by) {
-                self.decoration(t, i..j, by, [None, None, d.line_through]);
+                self.decoration(t, i..j, by, [None, None, d.line_through], &cuts);
             }
         }
+        for c in &cuts {
+            if let Some(style) = self.run_style(t, c.style) {
+                let skew = self.skew(t, c.style);
+                let Some(&sprig_text::Glyph { font, size, .. }) = c.ellipsis.glyphs.first() else {
+                    continue;
+                };
+                self.push_glyphs(font, size, style.color, [skew, 0.0], [ox, oy], c.glyphs());
+            }
+        }
+        self.cuts = cuts;
 
         // Inline elements' outlines, over their text, one per line fragment.
         for span in &t.content.spans {
@@ -1902,6 +1960,7 @@ impl<'a> Builder<'a> {
         {
             return;
         }
+        let cuts = std::mem::take(&mut self.cuts);
         let mut line = 0;
         let mut shift = p.lines.first().map_or(0.0, |l| t.shift(l));
         for (i, j) in glyph_runs(p) {
@@ -1922,21 +1981,117 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 (line, shift) = from;
-                let positions = p.glyphs[i..j].iter().enumerate().map(|(k, g)| {
+                let positions = p.glyphs[i..j].iter().enumerate().filter_map(|(k, g)| {
                     while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
                         line += 1;
                         shift = t.shift(&p.lines[line]);
                     }
-                    GlyphPos {
+                    (!Cut::hides(&cuts, line, i + k)).then_some(GlyphPos {
                         glyph: g.glyph,
                         x: g.x + shift,
                         y: g.y,
-                    }
+                    })
                 });
                 let origin = [t.rect.x + px(s.x, &ctx), t.rect.y + px(s.y, &ctx)];
                 let blur = px(s.blur, &ctx).max(0.0) / 2.0;
                 self.push_glyphs(first.font, first.size, color, [skew, blur], origin, positions);
             }
+        }
+        for c in &cuts {
+            let Some(style) = style_of(c.style) else {
+                continue;
+            };
+            let ctx = self.ctx(style);
+            let skew = self.skew(t, c.style);
+            let Some(&sprig_text::Glyph { font, size, .. }) = c.ellipsis.glyphs.first() else {
+                continue;
+            };
+            for s in style.text_shadow.iter().rev() {
+                let color = s.color.resolve(style.color);
+                if !color.is_transparent() {
+                    let origin = [t.rect.x + px(s.x, &ctx), t.rect.y + px(s.y, &ctx)];
+                    let blur = px(s.blur, &ctx).max(0.0) / 2.0;
+                    self.push_glyphs(font, size, color, [skew, blur], origin, c.glyphs());
+                }
+            }
+        }
+        self.cuts = cuts;
+    }
+
+    /// The shear of text `t`'s glyph runs in run style `style`: synthetic italics lean.
+    fn skew(&self, t: &TextLayout, style: u32) -> f32 {
+        if t.content
+            .run_styles
+            .get(style as usize)
+            .is_some_and(|r| r.synthetic_italic)
+        {
+            ITALIC_SKEW
+        } else {
+            0.0
+        }
+    }
+
+    /// Where text `t`'s lines end, in its paragraph, when its container clips it and asks for an ellipsis and
+    /// a line runs past that end: the container's content edge. None otherwise.
+    fn cut_limit(&self, t: &TextLayout) -> Option<f32> {
+        let style = self.styles.get(t.owner)?;
+        if style.text_overflow != TextOverflow::Ellipsis || style.overflow_x == Overflow::Visible {
+            return None;
+        }
+        let b = self.layout.box_of(t.owner)?;
+        let limit = b.rect.right() - b.border[1] - b.padding[1] - t.rect.x;
+        let over = |l: &Line| l.x + t.shift(l) + l.width > limit + 0.01;
+        t.paragraph.lines.iter().any(over).then_some(limit)
+    }
+
+    /// Fills `cuts` with where text `t`'s lines end in an ellipsis: each line past its container's end (see
+    /// [`Builder::cut_limit`]) keeps the glyphs that fit with the ellipsis after them.
+    fn cut_lines(&mut self, t: &TextLayout) {
+        self.cuts.clear();
+        let Some(limit) = self.cut_limit(t) else {
+            return;
+        };
+        let p = &t.paragraph;
+        for (n, line) in p.lines.iter().enumerate() {
+            let shift = t.shift(line);
+            if line.x + shift + line.width <= limit + 0.01 {
+                continue;
+            }
+            let glyphs = &p.glyphs[line.glyphs.clone()];
+            let Some(over) = glyphs
+                .iter()
+                .find(|g| g.x + shift + g.advance > limit)
+                .or(glyphs.last())
+            else {
+                continue;
+            };
+            let run = [sprig_text::TextRun {
+                range: 0..ELLIPSIS.len(),
+                font: over.font,
+                size: over.size,
+                style: over.style,
+            }];
+            let params = ParagraphParams {
+                width: None,
+                wrap: false,
+                align: TextAlign::Start,
+                line_height: None,
+            };
+            let ellipsis = self.engine.layout_shared(ELLIPSIS, &run, &params);
+            let width = ellipsis.lines.first().map_or(0.0, |l| l.width);
+            let keep = glyphs
+                .iter()
+                .position(|g| g.x + shift + g.advance > limit - width)
+                .unwrap_or(glyphs.len());
+            let x = keep.checked_sub(1).map_or(line.x, |k| glyphs[k].x + glyphs[k].advance) + shift;
+            self.cuts.push(Cut {
+                line: n,
+                glyph: line.glyphs.start + keep,
+                x,
+                y: over.y,
+                style: over.style,
+                ellipsis,
+            });
         }
     }
 
@@ -1966,7 +2121,14 @@ impl<'a> Builder<'a> {
     /// `glyphs` of text `t`, placed by the metrics of font `by` at its size, on each line they're on: from the
     /// first glyph's start to the last's end, without the spaces that end a line. Each is snapped to whole
     /// pixels, so a thin line is crisp.
-    fn decoration(&mut self, t: &TextLayout, glyphs: Range<usize>, by: (FontId, f32), lines: [Option<Color>; 3]) {
+    fn decoration(
+        &mut self,
+        t: &TextLayout,
+        glyphs: Range<usize>,
+        by: (FontId, f32),
+        lines: [Option<Color>; 3],
+        cuts: &[Cut],
+    ) {
         let p = &t.paragraph;
         let (font, size) = by;
         let (under_y, thickness) = self.engine.underline(font);
@@ -1975,8 +2137,9 @@ impl<'a> Builder<'a> {
         // Above the baseline: the underline's center from the font; the overline's top at the ascent; the
         // line-through a third of the ascent up, about half the x-height.
         let centers = [under_y * size, ascent * size - 0.5 * h, ascent * size / 3.0];
-        for line in p.lines.iter() {
-            let (a, b) = (line.glyphs.start.max(glyphs.start), line.glyphs.end.min(glyphs.end));
+        for (n, line) in p.lines.iter().enumerate() {
+            let end = cuts.iter().find(|c| c.line == n).map_or(line.glyphs.end, |c| c.glyph);
+            let (a, b) = (line.glyphs.start.max(glyphs.start), end.min(glyphs.end));
             if a >= b {
                 continue;
             }
@@ -2008,6 +2171,7 @@ impl<'a> Builder<'a> {
     /// nothing, otherwise; then its old runs are emptied to fill again.
     fn moved_text(&mut self, i: usize, t: &TextLayout) -> bool {
         let styles = self.styles;
+        let cut = self.cut_limit(t).is_some();
         let Some(prev) = &mut self.prev else {
             return false;
         };
@@ -2034,7 +2198,9 @@ impl<'a> Builder<'a> {
                 .run_styles
                 .iter()
                 .any(|r| styles.get(r.node).is_some_and(adorned))
+            && !cut
             && old.iter().all(|r| match *r {
+                TextRun::Cut => false,
                 TextRun::Span(_) => true,
                 TextRun::Glyphs { drawn: was, style, .. } => {
                     let now = t

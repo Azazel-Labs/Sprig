@@ -213,6 +213,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     inh("text-align", "text", "start | end | left | right | center"),
     inh("white-space", "text", "normal | nowrap | pre | pre-wrap"),
     inh("text-shadow", "text", "none | [<color>? <x> <y> <blur>?]#"),
+    p("text-overflow", "text", "clip | ellipsis"),
     inh("text-transform", "text", "none | uppercase | lowercase | capitalize"),
     p("text-decoration", "text", "<text-decoration-line> || solid || <color>"),
     p(
@@ -257,7 +258,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     ),
     // Planned.
     later("letter-spacing", "text", "normal | <length>", "M1"),
-    later("text-overflow", "text", "clip | ellipsis", "M1"),
     later("z-index", "box", "auto | <integer>", "M3"),
     later(
         "transition",
@@ -404,6 +404,7 @@ pub enum Decl {
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     WhiteSpace(WhiteSpace),
+    TextOverflow(TextOverflow),
     TextTransform(TextTransform),
     TextDecorationLine(DecorationLines),
     TextDecorationColor(ColorValue),
@@ -1232,6 +1233,17 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 return Err(None);
             }
         }
+        "text-overflow" => {
+            if matches!(i.peek(), Some(Tok::Str(_))) {
+                return Err(Some(DeclError::UnsupportedValue {
+                    reason: "Sprig ends an overflowing line with `…` or nothing; use `ellipsis`",
+                }));
+            }
+            push(
+                out,
+                Decl::TextOverflow(kw!("clip" => TextOverflow::Clip, "ellipsis" => TextOverflow::Ellipsis)),
+            );
+        }
         "white-space" => push(
             out,
             Decl::WhiteSpace(kw!("normal" => WhiteSpace::Normal, "nowrap" => WhiteSpace::NoWrap,
@@ -1795,6 +1807,7 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         }
         Decl::TextAlign(v) => s.text_align = *v,
         Decl::WhiteSpace(v) => s.white_space = *v,
+        Decl::TextOverflow(v) => s.text_overflow = *v,
         Decl::TextTransform(v) => s.text_transform = *v,
         Decl::TextDecorationLine(v) => s.text_decoration_line = *v,
         Decl::TextDecorationColor(v) => s.text_decoration_color = *v,
@@ -1881,6 +1894,7 @@ mod tests {
             ("stroke-linejoin", "bevel"),
             ("transform", "rotate(45deg)"),
             ("transform-origin", "left top"),
+            ("text-overflow", "ellipsis"),
         ];
         for p in PROPERTIES.iter().filter(|p| p.status == Status::Supported) {
             let value = samples.iter().find(|(n, _)| *n == p.name).map(|(_, v)| *v);
@@ -1905,6 +1919,26 @@ mod tests {
                 p.name
             );
         }
+    }
+
+    #[test]
+    fn text_overflow_parses() {
+        assert_eq!(
+            parse_str("text-overflow", "ellipsis").unwrap(),
+            [Decl::TextOverflow(TextOverflow::Ellipsis)]
+        );
+        assert_eq!(
+            parse_str("text-overflow", "CLIP").unwrap(),
+            [Decl::TextOverflow(TextOverflow::Clip)]
+        );
+        assert!(matches!(
+            parse_str("text-overflow", "fade"),
+            Err(DeclError::Invalid { .. })
+        ));
+        assert!(matches!(
+            parse_str("text-overflow", "\"--\""),
+            Err(DeclError::UnsupportedValue { .. })
+        ));
     }
 
     #[test]

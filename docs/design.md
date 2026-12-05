@@ -438,6 +438,10 @@ from a browser today:
   in its stacking context, so a later sibling can cover it. Its corners follow the border box's. An inline
   element's outline rings each line fragment, over its text, rather than their union. `auto` is solid in the
   current color, and `invert` is a warning.
+- **`text-overflow: ellipsis` cuts each line at the container's content edge**, keeping the glyphs that fit
+  with `…` after them, in the font, size and style of the glyph that crossed the edge (a browser uses the
+  container's), and only at the end of left-to-right lines. Inline backgrounds and borders still reach past the
+  cut to the clip. A string value is a warning.
 - **Text shadows shadow the glyphs only**, not decoration lines, and a text's shadows all go under all of its
   text in one block of text, run by run, rather than under each element's text. Svg text doesn't draw them;
   declaring one on an svg element is a warning.
