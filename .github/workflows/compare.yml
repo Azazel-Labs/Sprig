@@ -1,0 +1,73 @@
+name: Compare
+
+# Sprig at two commits on one runner, so a change is measured against the same machine instead of against
+# another run's (runners differ by more than most changes). Each round runs both builds, alternating, and the
+# summary has every round's median per scene for each.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The commit to compare the branch's head with
+        required: true
+      scenes:
+        description: Bench scene keys to run, separated by spaces (empty for all)
+        default: ''
+        required: false
+      rounds:
+        description: Times to run each build, alternating
+        default: '3'
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bench
+          key: compare
+      - name: Install lavapipe
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: Build both
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          git worktree add "$RUNNER_TEMP/base" "$BASE"
+          (cd bench && cargo build --release --locked)
+          (cd "$RUNNER_TEMP/base/bench" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/bench/target-base" cargo build --release --locked)
+      - name: Run both, alternating
+        env:
+          SCENES: ${{ inputs.scenes }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          run() {
+            if [ -z "$SCENES" ]; then
+              "$1" --library sprig
+            else
+              for scene in $SCENES; do "$1" --library sprig --scene "$scene"; done
+            fi
+          }
+          {
+            echo "## Sprig at head and at base"
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for round in $(seq 1 "${ROUNDS:-3}"); do
+            run bench/target/release/sprig-bench | grep -E '^\| [A-Z][a-z ]+ \| Sprig \|' | sed "s/^/head $round /" | tee -a "$GITHUB_STEP_SUMMARY"
+            run bench/target-base/release/sprig-bench | grep -E '^\| [A-Z][a-z ]+ \| Sprig \|' | sed "s/^/base $round /" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
