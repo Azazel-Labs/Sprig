@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.13.0 — Scroll containers, and a faster frame everywhere
+
+- Scroll containers: a box with `overflow: scroll` or `auto` scrolls by rewriting one GPU transform, however much
+  it holds, and hit testing follows it. `Document::scroll_by`, `scroll_to`, `scroll_offset`, `scroll_range` and
+  `scroller_at` drive it; `sprig view` scrolls the innermost one under the pointer with the wheel. Content that
+  shrinks scrolls back with it at the next layout. The bench scrolls a 10,000-row list in about a microsecond a
+  frame.
+- Text leaves keep their unwrapped paragraph, ask the engine once per change, and lay out without taffy's general
+  leaf algorithm; a text box with no padding, border, sizes or overflow of its own is laid out the same way. Text
+  that changes lays out into its last paragraphs instead of the shared cache. Min-content width is read off the
+  unwrapped glyphs instead of shaping each word again.
+- Glyphux 0.5.4 to 0.5.7: text that fits on a line skips line breaking, ASCII kerning pairs are learned a text at a
+  time, and ASCII text whose rules only change beside marks or split ligatures skips the shaper.
+- Restyles: an element restyled only for its parent's sake reuses the rules it matched last time. Shared styles are
+  kept in sets of four by hash, and an element remembers how its old style differs from the shared one it takes.
+- Paint: text that's only recolored keeps its glyph runs and changes their color in place. A patch with many
+  changes merges them with a bit per command instead of sorting them. A patched draw command writes its instances
+  in place, a full GPU build fills the last build's vectors, and patched text gets more room to grow.
+- Lottie: copies of an animation at the same frame and size draw it once, trims reuse shapes they flattened before,
+  path keys hash a word at a time, and moving the clock looks only at the lottie elements.
+- Against Dear ImGui on the same runner, live numbers take about 40% less time than at 0.12.6, a restyle about 40%
+  less, spinners about two thirds less and a first frame about a quarter less.
+
 ## 0.12.8 — Every length unit, and calc()
 
 - Lengths take every CSS unit: `vmin`, `vmax`, `lh`, `rlh`, `ex`, `ch`, `cap`, `ic` and their root forms, the
