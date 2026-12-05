@@ -622,6 +622,8 @@ pub struct Renderer {
     cpu_xforms: Vec<XformRecord>,
     xf_info: Vec<XfInfo>,
     records: Vec<CmdRecord>,
+    /// The per-pass uniforms last uploaded, kept for their room.
+    cpu_globals: Vec<u8>,
     /// How many gradient stops the last full upload had: patches append, so they're bounded by it.
     prepared_stops: usize,
     /// Bytes written to GPU buffers by the last prepare or patch.
@@ -789,6 +791,7 @@ impl Renderer {
             cpu_xforms: Vec::new(),
             xf_info: Vec::new(),
             records: Vec::new(),
+            cpu_globals: Vec::new(),
             prepared_stops: 0,
             uploaded: 0,
             patch_writes: Vec::new(),
@@ -805,19 +808,30 @@ impl Renderer {
     }
 
     fn build(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, list: &DisplayList, engine: &mut TextEngine) {
-        let mut built = Build::run(list, &mut self.atlas, queue, engine);
+        // The last list's records are replaced: their room is this one's.
+        let spare = Spare {
+            instances: std::mem::take(&mut self.cpu_instances),
+            clips: std::mem::take(&mut self.cpu_clips),
+            stops: std::mem::take(&mut self.cpu_stops),
+            xforms: std::mem::take(&mut self.cpu_xforms),
+            xf_info: std::mem::take(&mut self.xf_info),
+            passes: std::mem::take(&mut self.passes),
+            hosts: std::mem::take(&mut self.hosts),
+            records: std::mem::take(&mut self.records),
+        };
+        let mut built = Build::run(list, &mut self.atlas, queue, engine, spare);
         let mut grown = false;
         if built.full {
             // The atlas filled up: start it again with only this list's masks, in a bigger one when they don't fit
             // even then. What doesn't fit in the biggest the device allows is left out.
             self.atlas.clear();
-            built = Build::run(list, &mut self.atlas, queue, engine);
+            built = Build::run(list, &mut self.atlas, queue, engine, built.spare());
         }
         // One more than half full grows too, so the masks of the next frames of an animation fit beside these and
         // a patch doesn't have to start over.
         while (built.full || self.atlas.used() > self.atlas.size / 2) && self.atlas.grow(device) {
             grown = true;
-            built = Build::run(list, &mut self.atlas, queue, engine);
+            built = Build::run(list, &mut self.atlas, queue, engine, built.spare());
         }
         let Build {
             instances,
@@ -856,7 +870,9 @@ impl Renderer {
         }
 
         // Per-pass uniforms: the pass's size and origin.
-        let mut globals = vec![0u8; passes.len() * GLOBALS_STRIDE as usize];
+        let mut globals = std::mem::take(&mut self.cpu_globals);
+        globals.clear();
+        globals.resize(passes.len() * GLOBALS_STRIDE as usize, 0);
         for (i, pass) in passes.iter().enumerate() {
             let [x0, y0, x1, y1] = pass.bounds;
             let g = if i == 0 {
@@ -895,6 +911,7 @@ impl Renderer {
         self.cpu_xforms = xforms;
         self.xf_info = xf_info;
         self.records = records;
+        self.cpu_globals = globals;
     }
 
     /// Updates the commands in `ranges` (indices into `list.cmds`) after they changed in place, with the list's
@@ -1633,6 +1650,19 @@ struct Build {
     patch: Option<Patch>,
 }
 
+/// A build's vectors, emptied, for the next build to fill without growing them again.
+#[derive(Default)]
+struct Spare {
+    instances: Vec<Instance>,
+    clips: Vec<ClipRecord>,
+    stops: Vec<StopRecord>,
+    xforms: Vec<XformRecord>,
+    xf_info: Vec<XfInfo>,
+    passes: Vec<Pass>,
+    hosts: Vec<HostSlot>,
+    records: Vec<CmdRecord>,
+}
+
 /// The instances a patched command is drawn into, in place: `at` up to `end`, which it doesn't `fit` when it
 /// draws more, or (in a pass with a texture of its own) outside `within`, that texture's bounds.
 #[derive(Clone, Copy, Default)]
@@ -1645,40 +1675,71 @@ struct Patch {
 
 impl Build {
     /// What a display list draws; `full` says some glyphs were left out because the atlas filled up.
-    fn run(list: &DisplayList, atlas: &mut Atlas, queue: &wgpu::Queue, engine: &mut TextEngine) -> Build {
+    /// `spare` lends its vectors' room.
+    fn run(
+        list: &DisplayList,
+        atlas: &mut Atlas,
+        queue: &wgpu::Queue,
+        engine: &mut TextEngine,
+        spare: Spare,
+    ) -> Build {
         let page = [0, 0, list.size.0.ceil() as i32, list.size.1.ceil() as i32];
+        let Spare {
+            mut instances,
+            mut clips,
+            mut stops,
+            mut xforms,
+            mut xf_info,
+            mut passes,
+            mut hosts,
+            mut records,
+        } = spare;
+        instances.clear();
+        instances.reserve(list.cmds.len());
+        clips.clear();
+        clips.push(ClipRecord {
+            rect: [0.0; 4],
+            radii: [0.0; 4],
+            bounds: EVERYWHERE,
+            parent: 0,
+            xform: 0,
+            _pad: [0; 2],
+        });
+        stops.clear();
+        xforms.clear();
+        xforms.push(XformRecord::of(&Xf::IDENTITY));
+        xf_info.clear();
+        xf_info.push(XfInfo {
+            parent: 0,
+            local: vector::IDENTITY,
+            xf: Xf::IDENTITY,
+            simple: false,
+        });
+        passes.clear();
+        passes.push(Pass {
+            bounds: page,
+            items: Vec::new(),
+            texture: None,
+            composited: true,
+            bind: None,
+        });
+        hosts.clear();
+        records.clear();
+        records.reserve(list.cmds.len());
         let mut b = Build {
-            instances: Vec::with_capacity(list.cmds.len()),
-            clips: vec![ClipRecord {
-                rect: [0.0; 4],
-                radii: [0.0; 4],
-                bounds: EVERYWHERE,
-                parent: 0,
-                xform: 0,
-                _pad: [0; 2],
-            }],
-            stops: Vec::new(),
-            xforms: vec![XformRecord::of(&Xf::IDENTITY)],
-            xf_info: vec![XfInfo {
-                parent: 0,
-                local: vector::IDENTITY,
-                xf: Xf::IDENTITY,
-                simple: false,
-            }],
-            passes: vec![Pass {
-                bounds: page,
-                items: Vec::new(),
-                texture: None,
-                composited: true,
-                bind: None,
-            }],
-            hosts: Vec::new(),
+            instances,
+            clips,
+            stops,
+            xforms,
+            xf_info,
+            passes,
+            hosts,
             open: vec![(0, 1.0, [0.0; 4], 0)],
             masks: Vec::new(),
             clip: 0,
             xform: 0,
             full: false,
-            records: Vec::with_capacity(list.cmds.len()),
+            records,
             patch: None,
         };
         for cmd in &list.cmds {
@@ -1717,7 +1778,21 @@ impl Build {
         b
     }
 
-    fn clip_bounds(&self) -> Bounds {
+    /// This build's vectors, for the next.
+    fn spare(self) -> Spare {
+        Spare {
+            instances: self.instances,
+            clips: self.clips,
+            stops: self.stops,
+            xforms: self.xforms,
+            xf_info: self.xf_info,
+            passes: self.passes,
+            hosts: self.hosts,
+            records: self.records,
+        }
+    }
+
+        fn clip_bounds(&self) -> Bounds {
         self.clips[self.clip as usize].bounds
     }
 
