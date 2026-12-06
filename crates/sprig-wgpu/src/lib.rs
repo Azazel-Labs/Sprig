@@ -25,7 +25,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use sprig_paint::cpu::{
-    GlyphMask, Image, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph_at, snap_path,
+    GlyphMask, Image, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph, snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Spread, Stop, Tile};
@@ -269,7 +269,7 @@ struct CmdRecord {
 const NOT_WHOLE: u32 = u32::MAX;
 
 /// What a glyph run's instances are made from, besides its color and where it is: its font, size, skew and
-/// glyphs, placed from its origin (see [`snap_glyph_at`]).
+/// glyphs, placed from its origin (see [`snap_glyph_at`](sprig_paint::cpu::snap_glyph_at)).
 fn glyph_key(font: FontId, size: f32, [skew, blur]: [f32; 2], glyphs: &[GlyphPos]) -> u64 {
     let mut h = FastHasher::default();
     font.hash(&mut h);
@@ -416,6 +416,16 @@ type GlyphKey = (FontId, u32, u32, u8, u32, u32);
 /// A glyph [`Atlas::recent`] holds, and its slot.
 type Recent = (GlyphKey, Option<AtlasSlot>);
 
+/// A run's font, size, skew and blur: what its glyphs share.
+type FaceKey = (FontId, u32, u32, u32);
+
+/// The glyph ids a face's dense table holds (the Latin letters, digits and punctuation of most fonts), each at
+/// four subpixel offsets.
+const DENSE: usize = 128;
+
+/// A face's slots by glyph id and subpixel offset: `None` until the glyph is looked up.
+type Dense = Box<[Option<Option<AtlasSlot>>; DENSE * 4]>;
+
 /// How many glyphs [`Atlas::recent`] holds.
 const RECENT: usize = 256;
 
@@ -436,6 +446,11 @@ struct Atlas {
     /// The glyphs last looked up, in a slot each by their glyph, subpixel offset and size, ahead of `slots`: a
     /// run of text asks for the same few again and again.
     recent: Box<[Option<Recent>; RECENT]>,
+    /// The faces runs have drawn in since the atlas was last emptied, each with its index in `dense`.
+    faces: FastMap<FaceKey, u32>,
+    /// The faces' slots of their low glyph ids, looked up ahead of `recent` and `slots`. Kept when the atlas
+    /// empties, to be filled again.
+    dense: Vec<Dense>,
     /// Vector paths' masks, by [`vector::mask_key`].
     paths: FastMap<MaskKey, Option<AtlasSlot>>,
     /// The shelf being filled: its top, height, and the next free x.
@@ -473,6 +488,8 @@ impl Atlas {
             size,
             slots: FastMap::default(),
             recent: Box::new([None; RECENT]),
+            faces: FastMap::default(),
+            dense: Vec::new(),
             paths: FastMap::default(),
             shelf_y: 0,
             shelf_h: 0,
@@ -488,10 +505,15 @@ impl Atlas {
             return false;
         }
         let Atlas {
-            slots, paths, epoch, ..
+            slots,
+            paths,
+            epoch,
+            faces,
+            dense,
+            ..
         } = std::mem::replace(self, Atlas::sized(device, size));
         // The maps keep their memory.
-        (self.slots, self.paths, self.epoch) = (slots, paths, epoch);
+        (self.slots, self.paths, self.epoch, self.faces, self.dense) = (slots, paths, epoch, faces, dense);
         self.clear();
         true
     }
@@ -505,6 +527,7 @@ impl Atlas {
         self.epoch = self.epoch.wrapping_add(1);
         self.slots.clear();
         self.recent.fill(None);
+        self.faces.clear();
         self.paths.clear();
         self.shelf_y = 0;
         self.shelf_h = 0;
@@ -529,6 +552,45 @@ impl Atlas {
         self.next_x += pw;
         self.shelf_h = self.shelf_h.max(ph);
         Some(at)
+    }
+
+    /// The index in `dense` of a run's face, emptying a kept table for one new since the atlas was emptied.
+    fn face(&mut self, font: FontId, size: f32, [skew, blur]: [f32; 2]) -> usize {
+        let key = (font, size.to_bits(), skew.to_bits(), blur.to_bits());
+        let next = self.faces.len();
+        let at = *self.faces.entry(key).or_insert(next as u32) as usize;
+        if at == next {
+            match self.dense.get_mut(at) {
+                Some(table) => table.fill(None),
+                None => self.dense.push(Box::new([None; DENSE * 4])),
+            }
+        }
+        at
+    }
+
+    /// [`Atlas::glyph`] for a run's glyph, in the face [`Atlas::face`] gave.
+    #[allow(clippy::too_many_arguments)]
+    fn face_glyph(
+        &mut self,
+        face: usize,
+        queue: &wgpu::Queue,
+        engine: &mut TextEngine,
+        font: FontId,
+        glyph: u32,
+        size: f32,
+        style: [f32; 2],
+        sub: u8,
+    ) -> Result<Option<AtlasSlot>, ()> {
+        let at = glyph as usize * 4 + usize::from(sub & 3);
+        if glyph as usize >= DENSE {
+            return self.glyph(queue, engine, font, glyph, size, style, sub);
+        }
+        if let Some(slot) = self.dense[face][at] {
+            return Ok(slot);
+        }
+        let slot = self.glyph(queue, engine, font, glyph, size, style, sub)?;
+        self.dense[face][at] = Some(slot);
+        Ok(slot)
     }
 
     /// The glyph's slot, rasterizing and uploading it the first time. `Err` when the atlas is full.
@@ -2617,9 +2679,13 @@ impl Build {
                 };
                 let mut at = direct.unwrap_or(0);
                 let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+                let face = atlas.face(*font, *size, [*skew, *blur]);
+                // As `snap_glyph_at`, with the origin rounded once.
+                let (rx, ry) = (origin[0].round(), origin[1].round());
                 for g in glyphs {
-                    let (ox, oy, sub) = snap_glyph_at(*origin, g.x, g.y);
-                    let slot = match atlas.glyph(queue, engine, *font, g.glyph, *size, [*skew, *blur], sub) {
+                    let (sx, sy, sub) = snap_glyph(g.x, g.y);
+                    let (ox, oy) = (sx + rx, sy + ry);
+                    let slot = match atlas.face_glyph(face, queue, engine, *font, g.glyph, *size, [*skew, *blur], sub) {
                         Ok(Some(s)) => s,
                         Ok(None) => continue,
                         Err(()) => {

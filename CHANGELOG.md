@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.64 — Dense glyph slots
+
+- The GPU renderer finds a glyph's atlas slot by its id and subpixel offset in a table for its run's font, size, skew and blur, instead of hashing the whole key for every glyph, and rounds a run's origin once instead of per glyph.
+
 ## 0.15.63 — sprig playground
 
 - `sprig playground` serves a local page with an editor beside Sprig's drawing of it, redrawn as you type (on the GPU when there is one), with the diagnostics under the editor (click one to select its text), a menu of samples to start from, a time box for animations and a switch to the CPU reference renderer. Edits are kept per sample until Reset.
