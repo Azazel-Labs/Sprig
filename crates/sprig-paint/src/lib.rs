@@ -1262,6 +1262,33 @@ fn groups(layout: &LayoutResult, b: &BoxLayout, style: &ComputedStyle) -> bool {
     layout.children(b).len() >= 2 && !style.clips() && !scrolls(style)
 }
 
+/// The origin of the group last asked about, kept for the boxes after it in the same one.
+#[derive(Clone, Copy)]
+struct Origins {
+    group: u32,
+    origin: (f32, f32),
+}
+
+impl Default for Origins {
+    fn default() -> Origins {
+        Origins {
+            group: NO_CMD,
+            origin: (0.0, 0.0),
+        }
+    }
+}
+
+impl Origins {
+    /// [`PaintIndex::origin`] for box `g`, from the last when it's the same box.
+    #[inline]
+    fn of(&mut self, layout: &LayoutResult, g: u32) -> (f32, f32) {
+        if g != self.group {
+            (self.group, self.origin) = (g, PaintIndex::origin(layout, g));
+        }
+        self.origin
+    }
+}
+
 /// Where the coordinates of box `rect`'s group start: its corner, down to whole pixels, so that the group's
 /// translation is by whole pixels and what's in it lands on the pixels it would without one.
 #[inline]
@@ -1616,6 +1643,9 @@ fn patch_with(
     let texts = redraw;
     // Nodes in order (as they usually are) find their texts from where the last left off.
     let (mut from, mut last) = (0, None);
+    // The last group's origin, as most boxes in a row are in the same group (a card's), or are the group the
+    // next ones are in.
+    let mut origins = Origins::default();
     for &node in nodes {
         if last.is_some_and(|l| node < l) {
             from = 0;
@@ -1643,7 +1673,7 @@ fn patch_with(
             continue;
         }
         let ctx = b.ctx(style);
-        b.origin = PaintIndex::origin(layout, bc.space);
+        b.origin = origins.of(layout, bc.space);
         let outer = b.local(&layout.boxes[i]);
         let transform = element_transform(style, outer.rect, &ctx, b.media.translate(node));
         if transform.is_some() != bc.transform().is_some() {
@@ -1696,12 +1726,12 @@ fn patch_with(
             return None;
         }
         if let Some(at) = bc.group() {
-            let o = group_origin(layout.boxes[i].rect);
-            // Restyled where it was (a theme), its transform is as it was.
-            let t = group_transform(o, b.origin);
-            if list.cmds.get(at) != Some(&t) {
+            let o = origins.of(layout, i as u32);
+            // Restyled where it was (a theme), its transform is as it was. (A group's is only ever a move.)
+            let (x, y) = (o.0 - b.origin.0, o.1 - b.origin.1);
+            if !matches!(list.cmds.get(at), Some(Cmd::PushTransform([.., tx, ty])) if *tx == x && *ty == y) {
                 edits.push((at..at + 1, b.cmds.len()));
-                b.cmds.push(t);
+                b.cmds.push(group_transform(o, b.origin));
             }
             b.origin = o;
         }
@@ -1739,7 +1769,7 @@ fn patch_with(
         }
         let style = styles.get(node)?;
         let g = if bc.group == NO_CMD { bc.space } else { i as u32 };
-        b.origin = PaintIndex::origin(layout, g);
+        b.origin = origins.of(layout, g);
         let at = b.cmds.len();
         let inner = b.local(&layout.boxes[i]);
         b.content(&inner, style);
@@ -1767,7 +1797,7 @@ fn patch_with(
             }
         }
         let at = b.cmds.len();
-        b.origin = PaintIndex::origin(layout, index.text_space.get(t as usize).map_or(NO_CMD, |s| s.0));
+        b.origin = origins.of(layout, index.text_space.get(t as usize).map_or(NO_CMD, |s| s.0));
         b.text(t as usize);
         if b.cmds.len() - at != range.len() {
             return None;

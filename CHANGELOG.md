@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.8 — Group origins once
+
+- A restyle works out each group's origin once rather than once per box in it, and checks a group's transform by its move alone.
+
 ## 0.17.7 — Inline transform checks
 
 - Drawing inside a group costs what it did before groups: the checks for whether a transform only moves things, and the bounds through one, are inlined into the GPU build where every instance and glyph uses them, as is the rounding that snaps each glyph.
