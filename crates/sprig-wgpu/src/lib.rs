@@ -192,6 +192,27 @@ struct XformRecord {
 }
 
 impl XformRecord {
+    /// A record that moves by `t` from its parent's, record `parent` (which isn't one of these): `it.w` marks it
+    /// and `it.z` holds `parent`'s bits (`xform` in paint.wgsl). Changing the parent leaves it as it is.
+    fn relative(parent: u32, t: [f32; 2]) -> XformRecord {
+        XformRecord {
+            m: [1.0, 0.0, 0.0, 1.0],
+            t: [t[0], t[1], 1.0, 0.0],
+            im: [1.0, 0.0, 0.0, 1.0],
+            it: [-t[0], -t[1], f32::from_bits(parent), 1.0],
+        }
+    }
+
+    /// The record for transform `k` of `info`.
+    fn at(info: &[XfInfo], k: usize) -> XformRecord {
+        let i = &info[k];
+        if i.relative {
+            XformRecord::relative(i.parent, [i.local[4], i.local[5]])
+        } else {
+            XformRecord::of(&i.xf)
+        }
+    }
+
     fn of(xf: &Xf) -> XformRecord {
         let [a, b, c, d, e, f] = xf.fwd;
         let [ia, ib, ic, id, ie, iff] = xf.inv;
@@ -204,6 +225,22 @@ impl XformRecord {
     }
 }
 
+/// Transform `local` inside `outer`. One that only moves is added to `outer`'s offset, as paint.wgsl `xform`
+/// composes a record [`XformRecord::relative`] to its parent's.
+fn compose(outer: &Xf, local: &vector::Transform) -> Xf {
+    if !vector::is_translation(local) {
+        return Xf::new(vector::concat(&outer.fwd, local));
+    }
+    let [a, b, c, d, e, f] = outer.fwd;
+    let [ia, ib, ic, id, ie, iff] = outer.inv;
+    let (x, y) = (local[4], local[5]);
+    Xf {
+        fwd: [a, b, c, d, a * x + c * y + e, b * x + d * y + f],
+        inv: [ia, ib, ic, id, ie - x, iff - y],
+        scale: outer.scale,
+    }
+}
+
 /// What a transform record came from, to compose it again when a patch changes it or one around it.
 #[derive(Clone, Copy, Debug)]
 struct XfInfo {
@@ -213,6 +250,10 @@ struct XfInfo {
     local: vector::Transform,
     /// It composed with those around it.
     xf: Xf,
+    /// Whether its record only moves from its parent's ([`XformRecord::relative`]): one that only moves with no
+    /// transform inside it (a group's, a row's), so rewriting the transform around it (a scroll container's)
+    /// leaves its record as it is.
+    relative: bool,
     /// Whether a patch can change it by rewriting its record alone: nothing inside it opened a clip, a layer or a
     /// canvas with a texture of its own, whose bounds were worked out through it. (A canvas drawn straight into
     /// its pass is moved along with it.)
@@ -1514,14 +1555,21 @@ impl Renderer {
         }
         let clips_written = clip_writes.len() * size_of::<ClipRecord>();
         self.patch_clips = clip_writes;
+        // The transform records that changed, from the first to the last: those inside a scroll container that
+        // only move from it (its rows) stay as they are when it scrolls.
+        let (mut written_from, mut written_to) = (usize::MAX, 0);
         let xforms_changed = ok && xforms_from < self.xf_info.len();
         if xforms_changed {
             for k in xforms_from..self.xf_info.len() {
                 let info = self.xf_info[k];
-                let outer = self.xf_info[info.parent as usize].xf;
-                let xf = Xf::new(vector::concat(&outer.fwd, &info.local));
-                self.xf_info[k].xf = xf;
-                self.cpu_xforms[k] = XformRecord::of(&xf);
+                self.xf_info[k].xf = compose(&self.xf_info[info.parent as usize].xf, &info.local);
+                // One that turns now has no record to move from.
+                self.xf_info[k].relative &= vector::is_translation(&info.local);
+                let record = XformRecord::at(&self.xf_info, k);
+                if record != self.cpu_xforms[k] {
+                    self.cpu_xforms[k] = record;
+                    (written_from, written_to) = (written_from.min(k), k + 1);
+                }
             }
             // A canvas drawn straight into its pass moves with the transforms around it, as one that moved itself
             // does.
@@ -1597,11 +1645,11 @@ impl Renderer {
         if self.cpu_stops.len() > self.prepared_stops {
             self.uploaded += size_of_val(self.cpu_stops.as_slice()) as u64;
         }
-        if xforms_changed {
-            let data = &self.cpu_xforms[xforms_from..];
+        if written_from < written_to {
+            let data = &self.cpu_xforms[written_from..written_to];
             self.uploads.write(
                 &self.xforms.buffer,
-                (xforms_from * size_of::<XformRecord>()) as u64,
+                (written_from * size_of::<XformRecord>()) as u64,
                 bytemuck::cast_slice(data),
             );
             self.uploaded += size_of_val(data) as u64;
@@ -2173,6 +2221,7 @@ impl Build {
             parent: 0,
             local: vector::IDENTITY,
             xf: Xf::IDENTITY,
+            relative: false,
             simple: false,
         });
         passes.clear();
@@ -2889,19 +2938,26 @@ impl Build {
                 if self.patch.is_some() {
                     return;
                 }
-                let outer = self.xf();
-                let xf = Xf::new(vector::concat(&outer.fwd, t));
+                let xf = compose(&self.xf(), t);
                 self.xforms.push(XformRecord::of(&xf));
                 self.xf_info.push(XfInfo {
                     parent: self.xform,
                     local: *t,
                     xf,
+                    relative: false,
                     simple: true,
                 });
                 self.xform = self.xf_info.len() as u32 - 1;
             }
             Cmd::PopTransform => {
-                self.xform = self.xf_info[self.xform as usize].parent;
+                let k = self.xform as usize;
+                // One that only moves, with no transform inside, moves from its parent.
+                if self.patch.is_none() && k + 1 == self.xf_info.len() && vector::is_translation(&self.xf_info[k].local)
+                {
+                    self.xf_info[k].relative = true;
+                    self.xforms[k] = XformRecord::at(&self.xf_info, k);
+                }
+                self.xform = self.xf_info[k].parent;
             }
             Cmd::PopClip => {
                 self.clip = self.clips[self.clip as usize].parent;

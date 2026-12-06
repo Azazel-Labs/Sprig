@@ -779,6 +779,8 @@ fn scrolled_frames_match_the_cpu_reference() {
                 .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut()),
             "scroll {i}: patched"
         );
+        // Only the scroll container's transform record: each row is a group, whose record moves from it.
+        assert_eq!(gpu.renderer.uploaded(), 64, "scroll {i}: bytes uploaded");
         let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
         let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
         let frame = doc.current().unwrap().clone();

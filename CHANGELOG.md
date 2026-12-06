@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.1 — Rows keep their transforms when scrolled
+
+- Scrolling a list whose rows are groups uploads one transform again: on the GPU, a transform that only moves, with none inside it (a row's, a card's), is kept as an offset from the one around it, so a scroll rewrites only the scroll container's record. A patch now uploads only the transform records that changed, not every one after the first.
+
 ## 0.17.0 — Retained groups
 
 - Retained groups: a box with two or more children that doesn't clip, scroll, transform or mask draws its background, border and contents in its own coordinates, through a translation to the whole pixel at its corner. When it moves (a resize that reflows cards, a row pushed down by the one above), only that translation is rewritten: what's inside keeps its commands, and on the GPU, its instances.

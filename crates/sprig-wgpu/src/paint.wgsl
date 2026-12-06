@@ -50,7 +50,8 @@ struct Clip {
 
 // A transform (cpu.rs `Xf`): x' = m.x x + m.z y + t.x, y' = m.y x + m.w y + t.y; `im` and `it` undo it. t.z is how
 // much it scales distances, t.w is 0 when it only moves things (coverage is then exact) and 1 otherwise. Record 0
-// is the identity.
+// is the identity. A record with it.w set only moves by t.xy from record it.z (its bits), its parent (lib.rs
+// `XformRecord::relative`): `xform` composes it.
 struct Xform {
     m: vec4<f32>,
     t: vec4<f32>,
@@ -108,7 +109,7 @@ fn device_bounds(x: u32, b: vec4<f32>) -> vec4<f32> {
     if x == 0u {
         return b;
     }
-    let f = xforms[x];
+    let f = xform(x);
     if f.t.w == 0.0 {
         return b + vec4(f.t.xy, f.t.xy);
     }
@@ -121,6 +122,18 @@ fn device_bounds(x: u32, b: vec4<f32>) -> vec4<f32> {
     return vec4(lo - 1.0, hi + 1.0);
 }
 
+// Transform record x, composed with its parent's when it only moves from it (lib.rs `compose`).
+fn xform(x: u32) -> Xform {
+    let f = xforms[x];
+    if f.it.w == 0.0 {
+        return f;
+    }
+    let p = xforms[bitcast<u32>(f.it.z)];
+    let d = f.t.xy;
+    let t = vec2(p.m.x * d.x + p.m.z * d.y + p.t.x, p.m.y * d.x + p.m.w * d.y + p.t.y);
+    return Xform(p.m, vec4(t, p.t.zw), p.im, vec4(p.it.xy - d, 0.0, 0.0));
+}
+
 fn to_device(f: Xform, p: vec2<f32>) -> vec2<f32> {
     return vec2(f.m.x * p.x + f.m.z * p.y + f.t.x, f.m.y * p.x + f.m.w * p.y + f.t.y);
 }
@@ -130,7 +143,7 @@ fn local(x: u32, c: vec2<f32>) -> vec2<f32> {
     if x == 0u {
         return c;
     }
-    let f = xforms[x];
+    let f = xform(x);
     if f.t.w == 0.0 {
         return c - f.t.xy;
     }
@@ -208,7 +221,7 @@ fn coverage_x(rect: vec4<f32>, radii: vec4<f32>, x: u32, p: vec2<f32>) -> f32 {
     if x == 0u {
         return coverage(rect, radii, p);
     }
-    let f = xforms[x];
+    let f = xform(x);
     if f.t.w == 0.0 {
         return coverage(rect, radii, p - f.t.xy);
     }
@@ -406,7 +419,7 @@ fn fs(v: Varyings) -> @location(0) vec4<f32> {
     let kind = v.head.y;
     let param = bitcast<f32>(v.tail.x);
     let x = v.head.w;
-    if x != 0u && xforms[x].t.z <= 0.0 {
+    if x != 0u && xform(x).t.z <= 0.0 {
         // A transform that flattens everything.
         return vec4(0.0);
     }
