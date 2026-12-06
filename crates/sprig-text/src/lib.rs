@@ -760,6 +760,15 @@ impl TextEngine {
         params: &ParagraphParams,
         out: &mut Paragraph,
     ) -> bool {
+        // The usual label or number, unwrapped: straight into `out`. With no width, one line lands where any
+        // alignment puts it.
+        if let [run] = runs
+            && params.width.is_none()
+            && run.range == (0..text.len())
+            && self.ascii_line(text, run, params.line_height, out)
+        {
+            return false;
+        }
         // One font list per distinct font: the font, then the built-in as a fallback for characters it lacks.
         let (mut ids, mut spans) = (std::mem::take(&mut self.ids), std::mem::take(&mut self.spans));
         ids.clear();
@@ -852,6 +861,61 @@ impl TextEngine {
         let rtl = laid.lines.iter().any(|l| l.rtl);
         (self.ids, self.spans) = (ids, spans);
         rtl
+    }
+
+    /// Lays `text`, all in `run`, out on one line into `out` through [`paragraph::ascii_line`], as
+    /// [`TextEngine::layout_uncached_into`] would with no width. Returns false, with `out`'s lines as they were,
+    /// when the text takes the general way.
+    fn ascii_line(&mut self, text: &str, run: &TextRun, line_height: Option<f32>, out: &mut Paragraph) -> bool {
+        // The built-in font is made the first time the general way lays out with it.
+        let Some(font) = self.fonts.get(run.font.0 as usize) else {
+            return false;
+        };
+        let line_spacing = match line_height {
+            Some(px) => {
+                let natural = font.metrics().line_height as f32 * run.size;
+                if natural > 0.0 { px / natural } else { 1.0 }
+            }
+            None => 1.0,
+        };
+        out.glyphs.clear();
+        let glyphs = &mut out.glyphs;
+        let (id, size, style) = (run.font, run.size, run.style);
+        let laid = paragraph::ascii_line(
+            &mut self.shaper,
+            text,
+            font,
+            size,
+            run.letter_spacing,
+            line_spacing,
+            |glyph, x, y, advance, cluster| {
+                glyphs.push(Glyph {
+                    font: id,
+                    glyph,
+                    x,
+                    y,
+                    advance,
+                    size,
+                    style,
+                    cluster: cluster as usize,
+                })
+            },
+        );
+        let Some(line) = laid else { return false };
+        out.id = paragraph_id();
+        out.lines.clear();
+        out.lines.push(Line {
+            range: 0..text.len(),
+            glyphs: 0..out.glyphs.len(),
+            x: 0.0,
+            width: line.width,
+            top: 0.0,
+            baseline: line.baseline,
+            height: line.height,
+        });
+        out.content_width = line.width;
+        out.height = line.height;
+        true
     }
 
     /// The narrowest the text can be set without breaking inside a word: its widest word.

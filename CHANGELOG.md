@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.61 — One-pass ASCII lines
+
+- The usual label or number, one run of printable ASCII with no width to wrap in, is shaped and placed in one pass straight into the paragraph (Glyphux 0.6.1's `ascii_line`), skipping the line breaker and the copy from Glyphux's glyphs into Sprig's.
+
 ## 0.15.60 — No svg walk without an svg
 
 - `Document::set_text` no longer climbs every ancestor of the text looking for an `svg` on a page without one (about 4% of a Live numbers frame): the document notes whether it has an svg whenever nodes are added.
