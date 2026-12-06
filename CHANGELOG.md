@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.3 — Glyph room in one step
+
+- The GPU backend makes room for a run of glyphs that may grow in one step, not an instance at a time.
+
 ## 0.16.2 — Texts read out in place
 
 - Reading a page's layout out again (on a resize, or when much of it moved) writes each text's layout over the last one in place. A text with the same content and lines as before keeps what it shares, without dropping and counting it again.

@@ -2526,16 +2526,18 @@ impl Build {
         if self.patch.is_some() {
             return;
         }
+        if n == 0 {
+            return;
+        }
         let pass = self.open.last().expect("the root pass is open").0;
-        for _ in 0..n {
-            let index = self.hot.len() as u32;
-            self.hot.push(Hot::default());
-            self.colors.push(0);
-            let items = &mut self.passes[pass].items;
-            match items.last_mut() {
-                Some(PassItem::Instances(r)) if r.end == index => r.end += 1,
-                _ => items.push(PassItem::Instances(index..index + 1)),
-            }
+        let index = self.hot.len() as u32;
+        let end = index as usize + n as usize;
+        self.hot.resize(end, Hot::default());
+        self.colors.resize(end, 0);
+        let items = &mut self.passes[pass].items;
+        match items.last_mut() {
+            Some(PassItem::Instances(r)) if r.end == index => r.end += n,
+            _ => items.push(PassItem::Instances(index..index + n)),
         }
     }
 
