@@ -1071,6 +1071,15 @@ pub fn track_list(input: &mut Input<'_, '_>) -> Option<Vec<Track>> {
     Some(out)
 }
 
+/// The sizes of implicit tracks (`grid-auto-rows`, `grid-auto-columns`): one or more, used in turn.
+pub fn track_sizes(input: &mut Input<'_, '_>) -> Option<Vec<TrackSize>> {
+    let mut out = Vec::new();
+    while !input.at_end() {
+        out.push(track_size(input)?);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// One grid line: `auto`, `3`, `-1`, `span 2`.
 pub fn grid_line(input: &mut Input<'_, '_>) -> Option<GridLine> {
     if input.eat_ident("auto") {

@@ -2620,6 +2620,8 @@ fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative
         flex_shrink: s.flex_shrink,
         grid_template_columns: l.tracks(&s.grid_template_columns),
         grid_template_rows: l.tracks(&s.grid_template_rows),
+        grid_auto_columns: s.grid_auto_columns.iter().map(|t| l.track_size(*t)).collect(),
+        grid_auto_rows: s.grid_auto_rows.iter().map(|t| l.track_size(*t)).collect(),
         grid_auto_flow: match s.grid_auto_flow {
             GridAutoFlow::Row => sprig_flow::GridAutoFlow::Row,
             GridAutoFlow::Column => sprig_flow::GridAutoFlow::Column,
@@ -3126,6 +3128,12 @@ mod tests {
                 "rows",
                 format!(r#"<div class="grid">{cards}</div>"#),
                 grid("repeat(3, 1fr)", ".grid { grid-template-rows: 40px 60px }"),
+                false,
+            ),
+            (
+                "auto rows",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".grid { grid-auto-rows: 30px minmax(50px, auto) }"),
                 false,
             ),
             (

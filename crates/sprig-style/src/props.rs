@@ -52,6 +52,7 @@ const CONTENT: &str =
 const ITEMS: &str = "start | end | flex-start | flex-end | center | baseline | stretch | normal";
 
 const BORDER_STYLE: &str = "none | solid | dashed | dotted | double | groove | ridge | inset | outset";
+const AUTO_TRACKS: &str = "<track-size>+ where <track-size> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>)";
 const TRACKS: &str = "none | <track>+ where <track> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>) | repeat(<count> | auto-fill | auto-fit, <track>+)";
 const LINE: &str = "auto | <integer> | span <integer>";
 
@@ -116,6 +117,8 @@ pub const PROPERTIES: &[PropSpec] = &[
     // Grid.
     p("grid-template-columns", "grid", TRACKS),
     p("grid-template-rows", "grid", TRACKS),
+    p("grid-auto-columns", "grid", AUTO_TRACKS),
+    p("grid-auto-rows", "grid", AUTO_TRACKS),
     p("grid-column", "grid", "<line> [/ <line>]?"),
     p("grid-row", "grid", "<line> [/ <line>]?"),
     p("grid-column-start", "grid", LINE),
@@ -424,6 +427,8 @@ pub enum Decl {
     JustifySelf(Option<ItemAlign>),
     GridTemplateColumns(Arc<[Track]>),
     GridTemplateRows(Arc<[Track]>),
+    GridAutoColumns(Arc<[TrackSize]>),
+    GridAutoRows(Arc<[TrackSize]>),
     GridColumnStart(GridLine),
     GridColumnEnd(GridLine),
     GridRowStart(GridLine),
@@ -751,6 +756,8 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
         }
         "grid-template-columns" => push(out, Decl::GridTemplateColumns(track_list(i).ok_or(None)?.into())),
         "grid-template-rows" => push(out, Decl::GridTemplateRows(track_list(i).ok_or(None)?.into())),
+        "grid-auto-columns" => push(out, Decl::GridAutoColumns(track_sizes(i).ok_or(None)?.into())),
+        "grid-auto-rows" => push(out, Decl::GridAutoRows(track_sizes(i).ok_or(None)?.into())),
         "grid-column" | "grid-row" => {
             let start = grid_line(i).ok_or(None)?;
             let end = if i.eat(Tok::Delim('/')) {
@@ -1927,6 +1934,8 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::JustifySelf(v) => s.justify_self = *v,
         Decl::GridTemplateColumns(v) => s.grid_template_columns = v.clone(),
         Decl::GridTemplateRows(v) => s.grid_template_rows = v.clone(),
+        Decl::GridAutoColumns(v) => s.grid_auto_columns = v.clone(),
+        Decl::GridAutoRows(v) => s.grid_auto_rows = v.clone(),
         Decl::GridColumnStart(v) => s.grid_column.0 = *v,
         Decl::GridColumnEnd(v) => s.grid_column.1 = *v,
         Decl::GridRowStart(v) => s.grid_row.0 = *v,

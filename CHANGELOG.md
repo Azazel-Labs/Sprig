@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.66 — Implicit grid tracks
+
+- `grid-auto-rows` and `grid-auto-columns` size a grid's implicit tracks (one or more sizes, used in turn). 38 more conformance cases pass (3585, 52.7%).
+
 ## 0.15.65 — Implicit head end
 
 - As in HTML, `<body>` closes a `<head>` left open (its end tag is optional), and a second `<head>` inside the first is left out with a `duplicate-head` warning, instead of the whole body ending up in the head. 26 more conformance cases pass (3547, 52.2%).
