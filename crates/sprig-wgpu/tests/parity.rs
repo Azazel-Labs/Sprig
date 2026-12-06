@@ -754,6 +754,7 @@ fn scrolled_frames_match_the_cpu_reference() {
                  border-radius: 10px; background: #f8f8ff }}
         .row {{ display: flex; justify-content: space-between; padding: 3px; border-bottom: 1px solid #ccd }}
         .badge {{ background: #dde; border-radius: 6px; padding: 0 6px; color: #225 }}
+        .tall {{ padding: 9px 3px }}
     </style></head><body><div class="list" id="list">{rows}</div><p>Below the list</p></body></html>"#
     );
     let mut doc = Document::from_html("scroll.html", &html);
@@ -767,8 +768,15 @@ fn scrolled_frames_match_the_cpu_reference() {
     let mut list = doc.current().unwrap().display_list.scaled(scale);
     gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
     let scroller = doc.element_by_id("list").unwrap();
-    for (i, dy) in [37.5, 200.0, -90.25, 10_000.0].into_iter().enumerate() {
-        assert!(doc.scroll_by(scroller, (0.0, dy)));
+    let row = doc.tree().children(scroller).nth(3).unwrap();
+    // Scrolls, and between them a row that grows: those below it move down, their records (which move from
+    // the scroll container's) are rewritten, and the next scroll moves them with the rest.
+    let steps = [Some(37.5), None, Some(200.0), Some(-90.25), Some(10_000.0)];
+    for (i, dy) in steps.into_iter().enumerate() {
+        match dy {
+            Some(dy) => assert!(doc.scroll_by(scroller, (0.0, dy))),
+            None => assert!(doc.set_class(row, "tall", true)),
+        }
         let Damage::Paint(ranges) = doc.update(viewport) else {
             panic!("scroll {i}: expected a paint-only update")
         };
@@ -780,7 +788,9 @@ fn scrolled_frames_match_the_cpu_reference() {
             "scroll {i}: patched"
         );
         // Only the scroll container's transform record: each row is a group, whose record moves from it.
-        assert_eq!(gpu.renderer.uploaded(), 64, "scroll {i}: bytes uploaded");
+        if dy.is_some() {
+            assert_eq!(gpu.renderer.uploaded(), 64, "scroll {i}: bytes uploaded");
+        }
         let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
         let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
         let frame = doc.current().unwrap().clone();

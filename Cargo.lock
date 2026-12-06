@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-cli"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "png",
  "sprig-host",
@@ -1717,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-conform"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "sprig-dom",
  "sprig-ui",
@@ -1725,25 +1725,25 @@ dependencies = [
 
 [[package]]
 name = "sprig-dom"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "sprig-hash",
 ]
 
 [[package]]
 name = "sprig-flow"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "smallvec",
 ]
 
 [[package]]
 name = "sprig-hash"
-version = "0.17.1"
+version = "0.17.2"
 
 [[package]]
 name = "sprig-host"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "sprig-ui",
  "sprig-wgpu",
@@ -1752,7 +1752,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-layout"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "sprig-dom",
  "sprig-flow",
@@ -1762,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-paint"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1773,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-style"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1781,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-text"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "glyphux-gpu",
  "sprig-hash",
@@ -1789,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-ui"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "sprig-dom",
  "sprig-layout",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-wgpu"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "bytemuck",
  "png",

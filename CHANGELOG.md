@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.2 — Scrolling skips its rows
+
+- Scrolling a list whose rows are groups is cheap again: a patch on the GPU composes again only the transforms that aren't offsets from the one around them (a scroll container's), not one for each row, and works out a row's when something asks for it.
+
 ## 0.17.1 — Rows keep their transforms when scrolled
 
 - Scrolling a list whose rows are groups uploads one transform again: on the GPU, a transform that only moves, with none inside it (a row's, a card's), is kept as an offset from the one around it, so a scroll rewrites only the scroll container's record. A patch now uploads only the transform records that changed, not every one after the first.

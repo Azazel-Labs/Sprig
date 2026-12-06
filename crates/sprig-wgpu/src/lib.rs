@@ -241,6 +241,17 @@ fn compose(outer: &Xf, local: &vector::Transform) -> Xf {
     }
 }
 
+/// Transform `k` of `info` composed with those around it. One that's relative moves from its parent's, which
+/// isn't.
+fn xf_at(info: &[XfInfo], k: usize) -> Xf {
+    let i = &info[k];
+    if i.relative {
+        compose(&info[i.parent as usize].xf, &i.local)
+    } else {
+        i.xf
+    }
+}
+
 /// What a transform record came from, to compose it again when a patch changes it or one around it.
 #[derive(Clone, Copy, Debug)]
 struct XfInfo {
@@ -248,7 +259,8 @@ struct XfInfo {
     parent: u32,
     /// Its own matrix, from the display list.
     local: vector::Transform,
-    /// It composed with those around it.
+    /// It composed with those around it, kept up to date for one that isn't [`XfInfo::relative`] ([`xf_at`]
+    /// composes one that is: a patch that moves the transform around it leaves it as it is).
     xf: Xf,
     /// Whether its record only moves from its parent's ([`XformRecord::relative`]): one that only moves with no
     /// transform inside it (a group's, a row's), so rewriting the transform around it (a scroll container's)
@@ -918,6 +930,9 @@ pub struct Renderer {
     cpu_stops: Vec<StopRecord>,
     cpu_xforms: Vec<XformRecord>,
     xf_info: Vec<XfInfo>,
+    /// The transform records that aren't [`XfInfo::relative`], in order: those a patch composes again (a list of
+    /// rows has one, its scroll container's, where it has a transform for each row).
+    xf_deep: Vec<u32>,
     records: Vec<CmdRecord>,
     /// The atlas epoch `cpu_hot`'s glyphs were found in, if every one was.
     hot_epoch: Option<u32>,
@@ -1109,6 +1124,7 @@ impl Renderer {
             cpu_stops: Vec::new(),
             cpu_xforms: Vec::new(),
             xf_info: Vec::new(),
+            xf_deep: Vec::new(),
             records: Vec::new(),
             hot_epoch: None,
             back_hot: Vec::new(),
@@ -1257,6 +1273,9 @@ impl Renderer {
         self.cpu_clips = clips;
         self.cpu_stops = stops;
         self.cpu_xforms = xforms;
+        self.xf_deep.clear();
+        self.xf_deep
+            .extend((0..xf_info.len() as u32).filter(|&k| !xf_info[k as usize].relative));
         self.xf_info = xf_info;
         self.records = records;
         self.cpu_globals = globals;
@@ -1344,8 +1363,10 @@ impl Renderer {
         }
         // The `PopClip` that closes the mask clip being patched.
         let mut closes = None;
-        // The first transform record a changed transform altered: it and every one after it are composed again.
-        let mut xforms_from = usize::MAX;
+        // The first transform record a changed transform altered, and the first that isn't relative: it and every
+        // one after it that isn't are composed again. One that's relative has its record written here.
+        let (mut xforms_from, mut deep_from) = (usize::MAX, usize::MAX);
+        let (mut written_from, mut written_to) = (usize::MAX, 0);
         let mut ok = true;
         for i in visit.iter().flat_map(|r| r.clone()) {
             let (Some(cmd), Some(&rec)) = (list.cmds.get(i), self.records.get(i)) else {
@@ -1405,12 +1426,20 @@ impl Renderer {
                     continue;
                 }
                 Cmd::PushTransform(t) => {
-                    // Everything inside refers to its record: rewriting that moves it all.
-                    match b.xf_info.get_mut(rec.first as usize) {
-                        Some(info) if info.simple && rec.first > 0 => {
+                    // Everything inside refers to its record: rewriting that moves it all. One that's relative
+                    // stays so only while it only moves.
+                    let k = rec.first as usize;
+                    match b.xf_info.get_mut(k) {
+                        Some(info) if info.simple && k > 0 && (!info.relative || vector::is_translation(t)) => {
                             if info.local != *t {
                                 info.local = *t;
-                                xforms_from = xforms_from.min(rec.first as usize);
+                                xforms_from = xforms_from.min(k);
+                                if info.relative {
+                                    b.xforms[k] = XformRecord::at(&b.xf_info, k);
+                                    (written_from, written_to) = (written_from.min(k), written_to.max(k + 1));
+                                } else {
+                                    deep_from = deep_from.min(k);
+                                }
                             }
                         }
                         _ => {
@@ -1434,7 +1463,7 @@ impl Renderer {
                 Cmd::Host { node, shape } => {
                     // A canvas drawn straight into its pass moves with no upload. One with a texture of its
                     // own, or one coming into or out of view, needs a new texture or pass.
-                    let shape = &host_shape(&b.xf_info[rec.xform as usize].xf, shape);
+                    let shape = &host_shape(&xf_at(&b.xf_info, rec.xform as usize), shape);
                     let page = self.passes[rec.pass as usize].bounds;
                     let bounds = host_bounds(shape, b.clips[rec.clip as usize].bounds, page);
                     let Some(h) = self.hosts.iter_mut().find(|h| h.cmd == i) else {
@@ -1556,19 +1585,17 @@ impl Renderer {
         let clips_written = clip_writes.len() * size_of::<ClipRecord>();
         self.patch_clips = clip_writes;
         // The transform records that changed, from the first to the last: those inside a scroll container that
-        // only move from it (its rows) stay as they are when it scrolls.
-        let (mut written_from, mut written_to) = (usize::MAX, 0);
-        let xforms_changed = ok && xforms_from < self.xf_info.len();
-        if xforms_changed {
-            for k in xforms_from..self.xf_info.len() {
+        // only move from it (its rows) stay as they are when it scrolls, and aren't visited.
+        if ok && xforms_from < self.xf_info.len() {
+            let deep = self.xf_deep.partition_point(|&k| (k as usize) < deep_from);
+            for &k in &self.xf_deep[deep..] {
+                let k = k as usize;
                 let info = self.xf_info[k];
                 self.xf_info[k].xf = compose(&self.xf_info[info.parent as usize].xf, &info.local);
-                // One that turns now has no record to move from.
-                self.xf_info[k].relative &= vector::is_translation(&info.local);
                 let record = XformRecord::at(&self.xf_info, k);
                 if record != self.cpu_xforms[k] {
                     self.cpu_xforms[k] = record;
-                    (written_from, written_to) = (written_from.min(k), k + 1);
+                    (written_from, written_to) = (written_from.min(k), written_to.max(k + 1));
                 }
             }
             // A canvas drawn straight into its pass moves with the transforms around it, as one that moved itself
@@ -1581,7 +1608,7 @@ impl Renderer {
                 if (rec.xform as usize) < xforms_from {
                     continue;
                 }
-                let shape = host_shape(&self.xf_info[rec.xform as usize].xf, shape);
+                let shape = host_shape(&xf_at(&self.xf_info, rec.xform as usize), shape);
                 if shape == h.shape {
                     continue;
                 }
@@ -2349,7 +2376,7 @@ impl Build {
 
     /// The open transform.
     fn xf(&self) -> Xf {
-        self.xf_info[self.xform as usize].xf
+        xf_at(&self.xf_info, self.xform as usize)
     }
 
     /// Marks the open transforms as ones a patch can't change alone: something inside them has bounds that were
@@ -2404,7 +2431,7 @@ impl Build {
         let device = if xform == 0 {
             bounds
         } else {
-            self.xf_info[xform as usize].xf.device_bounds(bounds)
+            xf_at(&self.xf_info, xform as usize).device_bounds(bounds)
         };
         let visible = intersect(device, self.clip_bounds());
         (!is_empty(visible) || xform != 0).then_some(visible)
@@ -2565,7 +2592,7 @@ impl Build {
         let mut i = self.clip as usize;
         while i != 0 {
             let c = &self.clips[i];
-            if c.radii.iter().any(|&r| r > 0.0) || !self.xf_info[c.xform as usize].xf.moves_only() {
+            if c.radii.iter().any(|&r| r > 0.0) || !xf_at(&self.xf_info, c.xform as usize).moves_only() {
                 return true;
             }
             i = self.clips[i].parent as usize;
