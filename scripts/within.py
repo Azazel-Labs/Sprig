@@ -2,9 +2,11 @@
 
 Reads `perf script` output on stdin; the first argument is part of the function's name. Shares are of those
 samples alone, so time outside the function (a bench's setup, say) doesn't dilute them. Any further arguments
-are parts of other functions' names: for each, where its time goes, by the function it called next.
+are parts of other functions' names: for each, where its time goes, by the function it called next. A name
+starting with `^` shows instead where the time in it comes from, by the nearest two Sprig functions it was
+called from (for kernel, allocator and copy functions, whose callers are mostly inlined).
 
-    perf script -i perf.data | python3 scripts/within.py 'run::{closure#3}' 'Builder>::element'
+    perf script -i perf.data | python3 scripts/within.py 'run::{closure#3}' 'Builder>::element' '^page_fault'
 """
 
 import collections
@@ -37,7 +39,8 @@ def main():
     # Self time with frames perf couldn't name given to the first it could.
     named = collections.Counter()
     total = collections.Counter()
-    under = {f: collections.Counter() for f in focus}
+    under = {f: collections.Counter() for f in focus if not f.startswith("^")}
+    sources = {f[1:]: collections.Counter() for f in focus if f.startswith("^")}
     samples = 0
     libs = collections.Counter()
     for stack, lib in frames(sys.stdin):
@@ -56,6 +59,11 @@ def main():
             at = min((i for i, f in enumerate(stack) if name in f), default=None)
             if at is not None:
                 callees["(self)" if at == 0 else stack[at - 1]] += 1
+        for name, callers in sources.items():
+            at = max((i for i, f in enumerate(stack) if name in f), default=None)
+            if at is not None:
+                ours = [f for f in stack[at + 1 :] if "sprig" in f][:2]
+                callers[" <- ".join(ours) or "(no Sprig caller)"] += 1
     if samples == 0:
         print(f"no samples within {within}")
         return
@@ -81,6 +89,11 @@ def main():
         print(f"Under {name}, by what it called:")
         for callee, n in callees.most_common(30):
             print(f"{100 * n / samples:7.2f}%  {callee[:160]}")
+    for name, callers in sources.items():
+        print()
+        print(f"Into {name}, from:")
+        for caller, n in callers.most_common(30):
+            print(f"{100 * n / samples:7.2f}%  {caller[:220]}")
 
 
 main()
