@@ -461,7 +461,7 @@ impl Raster {
     fn host(&mut self, node: NodeId, shape: &RRect, host: &mut dyn FnMut(&HostSlot) -> Option<Image>) {
         let shape = host_shape(&self.xf(), shape);
         let r = shape.rect;
-        let Some(reg) = self.region([r.x, r.y, r.right(), r.bottom()]) else {
+        let Some(reg) = self.device_region([r.x, r.y, r.right(), r.bottom()]) else {
             return;
         };
         let (w, h) = (reg.x1 - reg.x0, reg.y1 - reg.y0);
@@ -520,7 +520,11 @@ impl Raster {
 
     /// The pixels a shape whose local bounds are `r` (x0, y0, x1, y1) may touch, inside the canvas and the clips.
     fn region(&self, r: [f32; 4]) -> Option<Region> {
-        let [mut x0, mut y0, mut x1, mut y1] = self.xf().device_bounds(r);
+        self.device_region(self.xf().device_bounds(r))
+    }
+
+    /// [`Raster::region`] for device pixels `x0, y0, x1, y1`.
+    fn device_region(&self, [mut x0, mut y0, mut x1, mut y1]: [f32; 4]) -> Option<Region> {
         if let Some(c) = self.clips.last() {
             x0 = x0.max(c.bounds[0]);
             y0 = y0.max(c.bounds[1]);

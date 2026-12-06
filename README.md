@@ -152,6 +152,11 @@ if let Some(n) = doc.scroller_at(x, y, (0.0, wheel_dy)) { doc.scroll_by(n, (0.0,
 let damage = doc.update(viewport); // Damage::Paint: the scroll container's one transform
 ```
 
+A box that holds several children (a card, a row) is drawn in its own coordinates, through a translation, so a
+resize that moves cards, or a row that pushes the rows under it down, rewrites one transform per box that moved
+and leaves what's inside. `DisplayList::flattened` gives the list in page coordinates, for reading where things
+are.
+
 A list too long to keep a row for every item is a `VirtualList`. Write one row in a scroll container, as the
 template; the list makes as many rows as fit in view, and one more, and moves a row from one end to the other as
 it scrolls, binding it to the item that came into view. Rows are as tall as the template.

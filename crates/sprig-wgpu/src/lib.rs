@@ -214,7 +214,8 @@ struct XfInfo {
     /// It composed with those around it.
     xf: Xf,
     /// Whether a patch can change it by rewriting its record alone: nothing inside it opened a clip, a layer or a
-    /// canvas, whose bounds were worked out through it.
+    /// canvas with a texture of its own, whose bounds were worked out through it. (A canvas drawn straight into
+    /// its pass is moved along with it.)
     simple: bool,
 }
 
@@ -265,7 +266,7 @@ struct CmdRecord {
     /// instances, but for their color, moved by as many pixels as its origin moved.
     key: u64,
     at: [f32; 2],
-    /// A glyph run's instances from `first` when it placed them all at once, built afresh with no transform, or
+    /// A glyph run's instances from `first` when it placed them all at once, built afresh (through no transform, or one that only moves), or
     /// [`NOT_WHOLE`]: a full build moves those of a run that only moved.
     whole: u32,
 }
@@ -1522,6 +1523,32 @@ impl Renderer {
                 self.xf_info[k].xf = xf;
                 self.cpu_xforms[k] = XformRecord::of(&xf);
             }
+            // A canvas drawn straight into its pass moves with the transforms around it, as one that moved itself
+            // does.
+            for h in &mut self.hosts {
+                let (Some(rec), Some(Cmd::Host { shape, .. })) = (self.records.get(h.cmd), list.cmds.get(h.cmd)) else {
+                    ok = false;
+                    break;
+                };
+                if (rec.xform as usize) < xforms_from {
+                    continue;
+                }
+                let shape = host_shape(&self.xf_info[rec.xform as usize].xf, shape);
+                if shape == h.shape {
+                    continue;
+                }
+                let page = self.passes[rec.pass as usize].bounds;
+                match host_bounds(&shape, self.cpu_clips[rec.clip as usize].bounds, page) {
+                    Some(bounds) if !h.masked && shape.is_rect() => {
+                        h.shape = shape;
+                        h.bounds = bounds;
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
         }
         // Each patched gradient appends its stops; past a bound, a full upload compacts them.
         if !ok || self.cpu_stops.len() > 2 * self.prepared_stops + 256 {
@@ -2402,7 +2429,15 @@ impl Build {
             return true;
         }
         let c = self.clip_bounds();
-        let whole = self.xform == 0 && bounds[0] >= c[0] && bounds[1] >= c[1] && bounds[2] <= c[2] && bounds[3] <= c[3];
+        // Through a transform that only moves, each glyph's device bounds are its own moved, so their union is
+        // `bounds` moved: they're all inside the clip, as without one, when that is.
+        let xf = self.xf();
+        let bounds = if self.xform == 0 || xf.moves_only() {
+            xf.device_bounds(bounds)
+        } else {
+            [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY]
+        };
+        let whole = bounds[0] >= c[0] && bounds[1] >= c[1] && bounds[2] <= c[2] && bounds[3] <= c[3];
         if let Some(p) = &mut self.patch {
             let inside =
                 |[x0, y0, x1, y1]: [f32; 4]| bounds[0] >= x0 && bounds[1] >= y0 && bounds[2] <= x1 && bounds[3] <= y1;
@@ -2498,7 +2533,8 @@ impl Build {
         let Some(&rec) = self.prev.records.get(self.index) else {
             return false;
         };
-        if rec.whole == NOT_WHOLE || rec.xform != 0 || self.xform != 0 || rec.key != self.run_key {
+        // Where a glyph's record is doesn't depend on the transform it's drawn through.
+        if rec.whole == NOT_WHOLE || rec.key != self.run_key {
             return false;
         }
         let at = origin.map(round_px);
@@ -2517,6 +2553,7 @@ impl Build {
                 bounds[3].max(*y + *h),
             ];
             hot.clip = self.clip;
+            hot.transform = self.xform;
             self.hot.push(hot);
         }
         let end = self.hot.len();
@@ -2767,7 +2804,7 @@ impl Build {
                 }
                 if let Some(from) = direct {
                     let whole = self.place_run(from, at, bounds, color);
-                    if self.patch.is_none() && whole && self.xform == 0 {
+                    if self.patch.is_none() && whole {
                         self.run_whole = (at - from) as u32;
                     }
                 }
@@ -2915,13 +2952,18 @@ impl Build {
         if self.patch.is_some() {
             return;
         }
-        self.bounds_through_transforms();
         let shape = &host_shape(&self.xf(), shape);
         let parent = self.open.last().expect("the root pass is open").0;
-        let Some(bounds) = host_bounds(shape, self.clip_bounds(), self.passes[parent].bounds) else {
+        let bounds = host_bounds(shape, self.clip_bounds(), self.passes[parent].bounds);
+        let masked = !shape.is_rect() || self.clip_rounded();
+        // One drawn straight into its pass moves with the transforms around it when a patch changes them (see
+        // `try_patch`); one out of view, or with a texture of its own, is where they are now.
+        if masked || bounds.is_none() {
+            self.bounds_through_transforms();
+        }
+        let Some(bounds) = bounds else {
             return;
         };
-        let masked = !shape.is_rect() || self.clip_rounded();
         let index = self.hosts.len();
         let cmd = self.records.len();
         if !masked {

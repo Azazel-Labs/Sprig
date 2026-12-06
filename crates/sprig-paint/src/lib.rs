@@ -548,6 +548,48 @@ impl DisplayList {
     }
 }
 
+impl DisplayList {
+    /// The same page with every transform that only moves by whole pixels (a group's, a scroll container's)
+    /// folded into what it draws: what's drawn, in the page's coordinates as far as each command can be, and
+    /// inside any other transform, in that one's. For reading where things are, as a renderer would draw them.
+    pub fn flattened(&self) -> DisplayList {
+        let mut cmds = Vec::with_capacity(self.cmds.len());
+        // How far what comes is moved, and for each open transform, whether it was folded and the move outside.
+        let mut by = [0.0f32; 2];
+        let mut open: Vec<(bool, [f32; 2])> = Vec::new();
+        for c in &self.cmds {
+            match c {
+                Cmd::PushTransform(t) if vector::is_translation(t) && t[4].fract() == 0.0 && t[5].fract() == 0.0 => {
+                    open.push((true, by));
+                    by = [by[0] + t[4], by[1] + t[5]];
+                }
+                Cmd::PushTransform(t) => {
+                    open.push((false, by));
+                    cmds.push(Cmd::PushTransform(vector::concat(
+                        &[1.0, 0.0, 0.0, 1.0, by[0], by[1]],
+                        t,
+                    )));
+                    by = [0.0; 2];
+                }
+                Cmd::PopTransform => {
+                    let (folded, outside) = open.pop().unwrap_or((false, [0.0; 2]));
+                    if !folded {
+                        cmds.push(Cmd::PopTransform);
+                    }
+                    by = outside;
+                }
+                c => cmds.push(c.moved(by)),
+            }
+        }
+        DisplayList {
+            size: self.size,
+            canvas: self.canvas,
+            cmds,
+            glyphs: self.glyphs.clone(),
+        }
+    }
+}
+
 /// Glyph `g` at `s` device pixels per CSS pixel.
 fn scaled_glyph(g: GlyphPos, s: f32) -> GlyphPos {
     GlyphPos {
@@ -558,6 +600,57 @@ fn scaled_glyph(g: GlyphPos, s: f32) -> GlyphPos {
 }
 
 impl Cmd {
+    /// The same command moved by `by`, in its own coordinates (see [`DisplayList::flattened`]).
+    fn moved(&self, by: [f32; 2]) -> Cmd {
+        if by == [0.0; 2] {
+            return self.clone();
+        }
+        let r = |r: Rect| Rect::new(r.x + by[0], r.y + by[1], r.w, r.h);
+        let rr = |q: RRect| RRect::new(r(q.rect), q.radii);
+        let p = |v: [f32; 2]| [v[0] + by[0], v[1] + by[1]];
+        let tile = |t: &Option<Tile>| {
+            t.map(|t| Tile {
+                origin: p(t.origin),
+                ..t
+            })
+        };
+        let xf = |t: &vector::Transform| vector::concat(&[1.0, 0.0, 0.0, 1.0, by[0], by[1]], t);
+        let mut c = self.clone();
+        match &mut c {
+            Cmd::Fill { shape, paint } => {
+                *shape = rr(*shape);
+                match paint {
+                    Paint::Solid(_) => {}
+                    Paint::Linear {
+                        start, end, tile: t, ..
+                    } => {
+                        (*start, *end, *t) = (p(*start), p(*end), tile(t));
+                    }
+                    Paint::Radial { center, tile: t, .. } | Paint::Conic { center, tile: t, .. } => {
+                        (*center, *t) = (p(*center), tile(t));
+                    }
+                }
+            }
+            Cmd::Border { outer, .. } => *outer = rr(*outer),
+            Cmd::Shadow { shape, clip_out, .. } => (*shape, *clip_out) = (rr(*shape), rr(*clip_out)),
+            Cmd::InsetShadow { shape, hole, .. } => (*shape, *hole) = (rr(*shape), rr(*hole)),
+            Cmd::Glyphs { origin, .. } => *origin = p(*origin),
+            Cmd::PushClip(q) => *q = rr(*q),
+            Cmd::PushClipPath(c) => c.transform = xf(&c.transform),
+            Cmd::Path { transform, .. } => *transform = xf(transform),
+            Cmd::Host { shape, .. } => *shape = rr(*shape),
+            Cmd::PopClip
+            | Cmd::PushLayer { .. }
+            | Cmd::PopLayer
+            | Cmd::PushMask { .. }
+            | Cmd::MaskContent
+            | Cmd::PopMask
+            | Cmd::PushTransform(_)
+            | Cmd::PopTransform => {}
+        }
+        c
+    }
+
     /// The same command at `s` device pixels per CSS pixel, but for a glyph run's glyphs, which are its list's
     /// (see [`DisplayList::scaled`]).
     fn scaled(&self, s: f32) -> Cmd {
@@ -677,6 +770,10 @@ impl Cmd {
                 parts: c.parts.clone(),
                 transform: c.transform.map(|v| v * s),
             }),
+            // A translation by whole pixels (a group's, say) stays one, so what it moves stays on the pixels.
+            Cmd::PushTransform(t) if vector::is_translation(t) && t[4].fract() == 0.0 && t[5].fract() == 0.0 => {
+                Cmd::PushTransform([1.0, 0.0, 0.0, 1.0, (t[4] * s).round(), (t[5] * s).round()])
+            }
             // Device pixels are page pixels times `s` on both sides, so only the offset scales.
             Cmd::PushTransform(t) => Cmd::PushTransform([t[0], t[1], t[2], t[3], t[4] * s, t[5] * s]),
             Cmd::Path {
@@ -794,6 +891,11 @@ struct Builder<'a> {
     readers: Vec<NodeId>,
     /// Set when an svg lookup found its element outside the svg it searched first.
     read_outside: std::cell::Cell<bool>,
+    /// Where the coordinates being drawn in start, on the page: the origin of the group being drawn (see
+    /// [`group_origin`]), or the page's.
+    origin: (f32, f32),
+    /// The box of the group being drawn, or [`NO_CMD`] outside any.
+    space: u32,
 }
 
 /// Glyphs a patch may leave in no run before the list is built again instead, at least; or as many as are in
@@ -855,9 +957,58 @@ pub struct PaintIndex {
     work: PatchWork,
     /// The boxes whose drawing reads an element outside their own svg.
     readers: Vec<NodeId>,
+    /// Parallel to `texts`: the box of the group each text is drawn in (or [`NO_CMD`]), and whether its
+    /// container may cut it short with an ellipsis (so its width counts, see [`Builder::cut_limit`]).
+    text_space: Vec<(u32, bool)>,
 }
 
 impl PaintIndex {
+    /// Where the coordinates of group `g` (a box, or [`NO_CMD`] for the page) start in `layout`.
+    #[inline]
+    fn origin(layout: &LayoutResult, g: u32) -> (f32, f32) {
+        match layout.boxes.get(g as usize) {
+            Some(b) if g != NO_CMD => group_origin(b.rect),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// Whether box `i` is drawn differently in `new` than it was in `old`, which have the same boxes: whether its
+    /// border or padding changed, or where it is in the coordinates it's drawn in. A box in a group that moved
+    /// with it is drawn the same; a group that moved has its transform rewritten.
+    #[inline]
+    pub fn box_moved(&self, old: &LayoutResult, new: &LayoutResult, i: usize) -> bool {
+        let (a, b) = (&old.boxes[i], &new.boxes[i]);
+        if a.border != b.border || a.padding != b.padding {
+            return true;
+        }
+        let Some(bc) = self.boxes.get(i) else {
+            return a.rect != b.rect;
+        };
+        let local = |r: Rect, o: (f32, f32)| (r.x - o.0, r.y - o.1, r.w, r.h);
+        let (oa, ob) = (Self::origin(old, bc.space), Self::origin(new, bc.space));
+        if bc.group == NO_CMD {
+            return local(a.rect, oa) != local(b.rect, ob);
+        }
+        let (ga, gb) = (group_origin(a.rect), group_origin(b.rect));
+        (ga.0 - oa.0, ga.1 - oa.1) != (gb.0 - ob.0, gb.1 - ob.1) || local(a.rect, ga) != local(b.rect, gb)
+    }
+
+    /// Whether text `t` is drawn differently in `new` than it was in `old`, its content the same: where it is in
+    /// the coordinates it's drawn in, its paragraph, or how it's aligned in a width that changed. Its width
+    /// counts alone only where its container may cut it short.
+    #[inline]
+    pub fn text_moved(&self, old: &LayoutResult, new: &LayoutResult, t: usize) -> bool {
+        let (a, b) = (&old.texts[t], &new.texts[t]);
+        if !Arc::ptr_eq(&a.paragraph, &b.paragraph) || TextKey::of(a) != TextKey::of(b) {
+            return true;
+        }
+        let Some(&(space, cut)) = self.text_space.get(t) else {
+            return a.rect != b.rect;
+        };
+        let (oa, ob) = (Self::origin(old, space), Self::origin(new, space));
+        (a.rect.x - oa.0, a.rect.y - oa.1) != (b.rect.x - ob.0, b.rect.y - ob.1) || (cut && a.rect != b.rect)
+    }
+
     /// The boxes whose drawing reads an element outside their own svg: a `use` of a symbol in another svg, a
     /// `clip-path: url(#id)`, a gradient defined elsewhere. A change in any svg repaints them.
     pub fn readers(&self) -> &[NodeId] {
@@ -1007,6 +1158,12 @@ struct BoxCmds {
     content: Span,
     /// Its outline, after its children and outside its clip.
     outline: Span,
+    /// The `PushTransform` its group opens, when it's one (see [`groups`]): what it draws, and what's under it, is
+    /// in the group's coordinates.
+    group: u32,
+    /// The box of the group it's in, or [`NO_CMD`]: its transform, or what it draws when it's no group, is in
+    /// that one's coordinates.
+    space: u32,
 }
 
 /// A box without one of the commands [`BoxCmds`] keeps the place of.
@@ -1031,6 +1188,8 @@ impl Default for BoxCmds {
             decor: Span::default(),
             content: Span::default(),
             outline: Span::default(),
+            group: NO_CMD,
+            space: NO_CMD,
         }
     }
 }
@@ -1059,6 +1218,31 @@ impl BoxCmds {
     fn mask(&self) -> Option<Range<usize>> {
         (self.mask.start != NO_CMD).then(|| self.mask.range())
     }
+
+    fn group(&self) -> Option<usize> {
+        some_cmd(self.group)
+    }
+}
+
+/// Whether a box, styled `style`, draws what's under it in coordinates of its own, moved to its place by a
+/// translation (see [`group_origin`]): one that holds more than a single item, opening no transform, layer,
+/// clip or mask, and not scrolled. When the box moves, its group's transform is all that changes in what it
+/// holds: a resize that moves every card in a grid rewrites each card's transform and border, not its text.
+fn groups(layout: &LayoutResult, b: &BoxLayout, style: &ComputedStyle) -> bool {
+    layout.children(b).len() >= 2 && !style.clips() && !scrolls(style)
+}
+
+/// Where the coordinates of box `rect`'s group start: its corner, down to whole pixels, so that the group's
+/// translation is by whole pixels and what's in it lands on the pixels it would without one.
+#[inline]
+fn group_origin(rect: Rect) -> (f32, f32) {
+    (rect.x.floor(), rect.y.floor())
+}
+
+/// The transform of a group at `origin` inside coordinates that start at `outer`.
+#[inline]
+fn group_transform(origin: (f32, f32), outer: (f32, f32)) -> Cmd {
+    Cmd::PushTransform([1.0, 0.0, 0.0, 1.0, origin.0 - outer.0, origin.1 - outer.1])
 }
 
 /// A place in the list kept by [`BoxCmds`], `None` at [`NO_CMD`].
@@ -1188,6 +1372,8 @@ pub fn rebuild(
     index_now.boxes.resize(layout.boxes.len(), BoxCmds::default());
     index_now.texts.clear();
     index_now.texts.resize(layout.texts.len(), 0..0);
+    index_now.text_space.clear();
+    index_now.text_space.resize(layout.texts.len(), (NO_CMD, false));
     index_now.node_texts.clear();
     index_now.run_ranges.clear();
     index_now.run_ranges.resize(layout.texts.len(), 0..0);
@@ -1225,6 +1411,8 @@ pub fn rebuild(
         svg_text,
         readers,
         read_outside: std::cell::Cell::new(false),
+        origin: (0.0, 0.0),
+        space: NO_CMD,
     };
     for &item in layout.root() {
         b.item(item);
@@ -1308,6 +1496,8 @@ pub fn patch(
         svg_text: std::mem::take(&mut index.svg_text),
         readers: std::mem::take(&mut index.readers),
         read_outside: std::cell::Cell::new(false),
+        origin: (0.0, 0.0),
+        space: NO_CMD,
     };
     let mut work = std::mem::take(&mut index.work);
     let result = patch_with(&mut b, &mut work, list, index, nodes, redrawn, texts, canvas);
@@ -1412,7 +1602,9 @@ fn patch_with(
             continue;
         }
         let ctx = b.ctx(style);
-        let transform = element_transform(style, layout.boxes[i].rect, &ctx, b.media.translate(node));
+        b.origin = PaintIndex::origin(layout, bc.space);
+        let outer = b.local(&layout.boxes[i]);
+        let transform = element_transform(style, outer.rect, &ctx, b.media.translate(node));
         if transform.is_some() != bc.transform().is_some() {
             return None;
         }
@@ -1425,13 +1617,13 @@ fn patch_with(
             b.cmds.push(Cmd::PushLayer { opacity: style.opacity });
         }
         // Clips aren't patched (on the GPU, everything inside refers to them): one that changed is a rebuild.
-        match (bc.clip_path(), b.box_clip(&layout.boxes[i], style)) {
+        match (bc.clip_path(), b.box_clip(&outer, style)) {
             (None, None) => {}
             (Some(at), Some(c)) if list.cmds.get(at) == Some(&c) => {}
             _ => return None,
         }
         if let Some(c) = bc.clip()
-            && list.cmds.get(c) != Some(&Cmd::PushClip(b.clip_shape(&layout.boxes[i], style)))
+            && list.cmds.get(c) != Some(&Cmd::PushClip(b.clip_shape(&outer, style)))
         {
             return None;
         }
@@ -1445,7 +1637,7 @@ fn patch_with(
         }
         // A mask whose region or drawing changed shape is a rebuild; what it draws can change in place.
         let at = b.cmds.len();
-        let masked = b.box_mask(&layout.boxes[i], style);
+        let masked = b.box_mask(&outer, style);
         match bc.mask() {
             None if !masked => {}
             Some(r) if masked && b.cmds.len() - at == r.len() && list.cmds.get(r.start) == b.cmds.get(at) => {
@@ -1453,20 +1645,32 @@ fn patch_with(
             }
             _ => return None,
         }
+        // A group moves to where it is now, and draws in its own coordinates.
+        let group = transform.is_none() && !layered && bc.clip_path().is_none() && !masked;
+        if (group && groups(layout, &outer, style)) != bc.group().is_some() {
+            return None;
+        }
+        if let Some(at) = bc.group() {
+            let o = group_origin(layout.boxes[i].rect);
+            edits.push((at..at + 1, b.cmds.len()));
+            b.cmds.push(group_transform(o, b.origin));
+            b.origin = o;
+        }
+        let inner = b.local(&layout.boxes[i]);
         let at = b.cmds.len();
-        b.box_decor(&layout.boxes[i], style);
+        b.box_decor(&inner, style);
         if b.cmds.len() - at != bc.decor.len() {
             return None;
         }
         edits.push((bc.decor.range(), at));
         let at = b.cmds.len();
-        b.content(&layout.boxes[i], style);
+        b.content(&inner, style);
         if b.cmds.len() - at != bc.content.len() {
             return None;
         }
         edits.push((bc.content.range(), at));
         let at = b.cmds.len();
-        b.box_outline(&layout.boxes[i], style);
+        b.box_outline(&inner, style);
         if b.cmds.len() - at != bc.outline.len() {
             return None;
         }
@@ -1480,8 +1684,11 @@ fn patch_with(
             continue;
         }
         let style = styles.get(node)?;
+        let g = if bc.group == NO_CMD { bc.space } else { i as u32 };
+        b.origin = PaintIndex::origin(layout, g);
         let at = b.cmds.len();
-        b.content(&layout.boxes[i], style);
+        let inner = b.local(&layout.boxes[i]);
+        b.content(&inner, style);
         if b.cmds.len() - at != bc.content.len() {
             return None;
         }
@@ -1506,6 +1713,7 @@ fn patch_with(
             }
         }
         let at = b.cmds.len();
+        b.origin = PaintIndex::origin(layout, index.text_space.get(t as usize).map_or(NO_CMD, |s| s.0));
         b.text(t as usize);
         if b.cmds.len() - at != range.len() {
             return None;
@@ -1725,10 +1933,11 @@ struct SpanEdges {
     border: [f32; 4],
 }
 
-/// Inline element `span`'s fragment on `line` of text `t`: around its glyphs there, as tall as its font, out to
+/// Inline element `span`'s fragment on `line` of text `t`, which starts at `at`: around its glyphs there, as tall as its font, out to
 /// its border edge and rounded by its radii. None if it has no glyphs on that line.
 fn span_fragment(
     t: &TextLayout,
+    at: (f32, f32),
     line: &Line,
     span: &InlineSpan,
     style: &ComputedStyle,
@@ -1751,8 +1960,8 @@ fn span_fragment(
     }
     let outer = edges.outer;
     let rect = Rect::new(
-        t.rect.x + x0 - outer[3],
-        t.rect.y + line.baseline - edges.ascent * style.font_size - outer[0],
+        at.0 + x0 - outer[3],
+        at.1 + line.baseline - edges.ascent * style.font_size - outer[0],
         x1 - x0 + outer[1] + outer[3],
         (edges.ascent + edges.descent) * style.font_size + outer[0] + outer[2],
     );
@@ -1861,6 +2070,22 @@ impl<'a> Builder<'a> {
         style.length_ctx(self.styles.root, self.viewport)
     }
 
+    /// Box `b` in the coordinates being drawn in.
+    #[inline]
+    fn local(&self, b: &BoxLayout) -> BoxLayout {
+        let (x, y) = self.origin;
+        BoxLayout {
+            rect: Rect::new(b.rect.x - x, b.rect.y - y, b.rect.w, b.rect.h),
+            ..b.clone()
+        }
+    }
+
+    /// Where text `t` starts in the coordinates being drawn in.
+    #[inline]
+    fn text_at(&self, t: &TextLayout) -> (f32, f32) {
+        (t.rect.x - self.origin.0, t.rect.y - self.origin.1)
+    }
+
     fn item(&mut self, item: Item) {
         match item {
             Item::Box(i) => self.boxed(i),
@@ -1870,11 +2095,14 @@ impl<'a> Builder<'a> {
 
     fn boxed(&mut self, i: usize) {
         let layout = self.layout;
-        let b = &layout.boxes[i];
-        let Some(style) = self.styles.get(b.node) else { return };
+        let Some(style) = self.styles.get(layout.boxes[i].node) else {
+            return;
+        };
         if style.opacity <= 0.0 {
             return;
         }
+        let outer = self.local(&layout.boxes[i]);
+        let b = &outer;
         let transform = element_transform(style, b.rect, &self.ctx(style), self.media.translate(b.node));
         let transform_at = self.cmds.len();
         if let Some(t) = transform {
@@ -1892,6 +2120,20 @@ impl<'a> Builder<'a> {
         let mask_at = self.cmds.len();
         let masked = self.box_mask(b, style);
         let mask = masked.then_some(mask_at..self.cmds.len());
+        // A group draws itself and what it holds in its own coordinates.
+        let group = transform.is_none() && !layer && !clipped && !masked && groups(layout, b, style);
+        let (origin, space) = (self.origin, self.space);
+        let group_at = self.cmds.len();
+        let inner;
+        let b = if group {
+            let o = group_origin(layout.boxes[i].rect);
+            self.cmds.push(group_transform(o, origin));
+            (self.origin, self.space) = (o, i as u32);
+            inner = self.local(&layout.boxes[i]);
+            &inner
+        } else {
+            b
+        };
         let start = self.cmds.len();
         self.box_decor(b, style);
         let end = self.cmds.len();
@@ -1907,6 +2149,8 @@ impl<'a> Builder<'a> {
                 decor: Span::new(start..end),
                 content: Span::default(),
                 outline: Span::default(),
+                group: cmd_at(group.then_some(group_at)),
+                space,
             };
         }
         let clip = style.clips();
@@ -1945,6 +2189,10 @@ impl<'a> Builder<'a> {
         self.box_outline(b, style);
         if let Some(index) = &mut self.index {
             index.boxes[i].outline = Span::new(outline..self.cmds.len());
+        }
+        if group {
+            self.cmds.push(Cmd::PopTransform);
+            (self.origin, self.space) = (origin, space);
         }
         if masked {
             self.cmds.push(Cmd::PopMask);
@@ -2182,8 +2430,10 @@ impl<'a> Builder<'a> {
             self.text_cmds(t);
         }
         let end = self.cmds.len();
+        let cut = self.index.is_some() && self.may_cut(t);
         if let Some(index) = &mut self.index {
             index.texts[i] = start..end;
+            index.text_space[i] = (self.space, cut);
             index.keys[i] = TextKey::of(t);
             let from = index.text_runs.len() as u32;
             index.text_runs.append(&mut self.text_runs);
@@ -2199,7 +2449,7 @@ impl<'a> Builder<'a> {
     }
 
     fn text_cmds(&mut self, t: &TextLayout) {
-        let (ox, oy) = (t.rect.x, t.rect.y);
+        let (ox, oy) = self.text_at(t);
         let p = &t.paragraph;
 
         // Inline elements' backgrounds and borders, one fragment per line they touch.
@@ -2217,7 +2467,7 @@ impl<'a> Builder<'a> {
             let ctx = self.ctx(style);
             let edges = self.span_edges(p, span, style, &ctx);
             for line in &p.lines {
-                if let Some(shape) = span_fragment(t, line, span, style, &ctx, &edges) {
+                if let Some(shape) = span_fragment(t, (ox, oy), line, span, style, &ctx, &edges) {
                     self.decorate(span.node, style, &ctx, shape, shape.inset(edges.border), edges.border);
                 }
             }
@@ -2315,7 +2565,7 @@ impl<'a> Builder<'a> {
             let ctx = self.ctx(style);
             let edges = self.span_edges(p, span, style, &ctx);
             for line in &p.lines {
-                if let Some(shape) = span_fragment(t, line, span, style, &ctx, &edges) {
+                if let Some(shape) = span_fragment(t, (ox, oy), line, span, style, &ctx, &edges) {
                     self.outline(style, &ctx, shape);
                 }
             }
@@ -2326,6 +2576,7 @@ impl<'a> Builder<'a> {
     /// top, drawn even where the text's color is transparent.
     fn text_shadows(&mut self, t: &TextLayout) {
         let p = &t.paragraph;
+        let (ox, oy) = self.text_at(t);
         let styles = self.styles;
         let style_of = |s: u32| {
             let run = t.content.run_styles.get(s as usize)?;
@@ -2374,7 +2625,7 @@ impl<'a> Builder<'a> {
                         y: g.y,
                     })
                 });
-                let origin = [t.rect.x + px(s.x, &ctx), t.rect.y + px(s.y, &ctx)];
+                let origin = [ox + px(s.x, &ctx), oy + px(s.y, &ctx)];
                 let blur = px(s.blur, &ctx).max(0.0) / 2.0;
                 self.push_glyphs(first.font, first.size, color, [skew, blur], origin, positions);
             }
@@ -2391,7 +2642,7 @@ impl<'a> Builder<'a> {
             for s in style.text_shadow.iter().rev() {
                 let color = s.color.resolve(style.color);
                 if !color.is_transparent() {
-                    let origin = [t.rect.x + px(s.x, &ctx), t.rect.y + px(s.y, &ctx)];
+                    let origin = [ox + px(s.x, &ctx), oy + px(s.y, &ctx)];
                     let blur = px(s.blur, &ctx).max(0.0) / 2.0;
                     self.push_glyphs(font, size, color, [skew, blur], origin, c.glyphs());
                 }
@@ -2416,14 +2667,20 @@ impl<'a> Builder<'a> {
     /// Where text `t`'s lines end, in its paragraph, when its container clips it and asks for an ellipsis and
     /// a line runs past that end: the container's content edge. None otherwise.
     fn cut_limit(&self, t: &TextLayout) -> Option<f32> {
-        let style = self.styles.get(t.owner)?;
-        if style.text_overflow != TextOverflow::Ellipsis || style.overflow_x == Overflow::Visible {
+        if !self.may_cut(t) {
             return None;
         }
         let b = self.layout.box_of(t.owner)?;
         let limit = b.rect.right() - b.border[1] - b.padding[1] - t.rect.x;
         let over = |l: &Line| l.x + t.shift(l) + l.width > limit + 0.01;
         t.paragraph.lines.iter().any(over).then_some(limit)
+    }
+
+    /// Whether text `t`'s container clips it and asks for an ellipsis, so that its lines may be cut short.
+    fn may_cut(&self, t: &TextLayout) -> bool {
+        self.styles
+            .get(t.owner)
+            .is_some_and(|s| s.text_overflow == TextOverflow::Ellipsis && s.overflow_x != Overflow::Visible)
     }
 
     /// Fills `cuts` with where text `t`'s lines end in an ellipsis: each line past its container's end (see
@@ -2513,6 +2770,7 @@ impl<'a> Builder<'a> {
         cuts: &[Cut],
     ) {
         let p = &t.paragraph;
+        let (ox, oy) = self.text_at(t);
         let (font, size) = by;
         let (under_y, thickness) = self.engine.underline(font);
         let (ascent, _, _) = self.engine.metrics(font);
@@ -2538,8 +2796,8 @@ impl<'a> Builder<'a> {
             let shift = t.shift(line);
             for (d, center) in lines.iter().zip(centers) {
                 let Some(d) = *d else { continue };
-                let top = (t.rect.y + line.baseline - center - 0.5 * h).round();
-                self.decoration_line(d, Rect::new(t.rect.x + x0 + shift, top, x1 - x0, h));
+                let top = (oy + line.baseline - center - 0.5 * h).round();
+                self.decoration_line(d, Rect::new(ox + x0 + shift, top, x1 - x0, h));
             }
         }
     }
@@ -2616,6 +2874,7 @@ impl<'a> Builder<'a> {
         let Some(prev) = &mut self.prev else {
             return false;
         };
+        let local = (t.rect.x - self.origin.0, t.rect.y - self.origin.1);
         let range = prev.texts.get(i).cloned().unwrap_or(0..0);
         let runs = prev.run_ranges.get(i).cloned().unwrap_or(STALE_RUNS);
         let key = TextKey::of(t);
@@ -2685,7 +2944,7 @@ impl<'a> Builder<'a> {
             {
                 *color = s.color;
                 *skew = if run.synthetic_italic { ITALIC_SKEW } else { 0.0 };
-                *origin = [t.rect.x, t.rect.y];
+                *origin = [local.0, local.1];
                 *glyphs = append_run(&mut self.glyphs, &prev.glyphs[glyphs.range()]);
             }
             self.cmds.push(cmd);

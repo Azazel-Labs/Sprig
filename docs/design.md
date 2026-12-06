@@ -411,7 +411,10 @@ from a browser today:
   builds the tree again). Paint then compares the new layout with the old: when the same boxes and texts are
   there and fewer than half of them moved, it repaints just the restyled and moved ones in place, and the GPU
   rewrites just their instances (each glyph run has a quarter more instances than it drew, so text can grow a
-  little in place). A box gaining a shadow or a layer, a clip that moved, or what's inside a layer moving past
+  little in place). A box with two or more children that doesn't clip, scroll, transform or mask is a group: it
+  draws its background, border and contents in its own coordinates, through a translation to the whole pixel at
+  its corner, so a group that moves (cards a resize reflows, rows pushed down) has only that translation
+  rewritten, and what's inside it doesn't count as moved. A box gaining a shadow or a layer, a clip that moved, or what's inside a layer moving past
   the layer's texture rebuilds the list and uploads all of it. Shaping changed text still goes through layout,
   even when its box can't change size. An absolutely positioned box whose width and height are each set, or
   fixed by both insets, is a relayout boundary: a change inside it lays it out alone, with what it was last laid

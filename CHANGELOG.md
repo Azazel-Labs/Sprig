@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.0 — Retained groups
+
+- Retained groups: a box with two or more children that doesn't clip, scroll, transform or mask draws its background, border and contents in its own coordinates, through a translation to the whole pixel at its corner. When it moves (a resize that reflows cards, a row pushed down by the one above), only that translation is rewritten: what's inside keeps its commands, and on the GPU, its instances.
+- Commands inside a group are in the group's coordinates. `DisplayList::flattened` gives the list with those translations folded in, in page coordinates.
+- On the GPU, a glyph run drawn through a transform that only moves is placed all at once when the clip holds it, as one with no transform is, and a full rebuild moves its instances from the last upload.
+- The CPU renderer places a canvas inside a transform once, where it was placed twice.
+- On the GPU, a canvas drawn straight into its pass moves with a transform a patch rewrites, with no rebuild.
+
 ## 0.16.11 — Flex text measured from its paragraph
 
 - A flex row's text (a button's label, say) is measured from the paragraph it already keeps, so laying the page out again (a resize) doesn't look its text up again.

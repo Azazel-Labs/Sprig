@@ -700,7 +700,7 @@ impl Document {
             ) {
                 Some(layout) => {
                     let old = std::mem::replace(&mut frame.layout, layout);
-                    patchable = layout_moves(&old, &frame.layout, nodes, texts);
+                    patchable = layout_moves(&old, &frame.layout, paint_index, nodes, texts);
                     self.layouter.recycle(old);
                     if !self.media.scroll.is_empty() {
                         clamp_scrolls(
@@ -1408,17 +1408,24 @@ fn svg_roots(
 /// did, when the two have the same shape: the same boxes and texts in the same order, styled by the same
 /// elements, so a display list built from `old` can be patched. Returns `false` when the shape changed, or when
 /// so much moved that building the list again is cheaper.
-fn layout_moves(old: &LayoutResult, new: &LayoutResult, nodes: &mut Vec<NodeId>, texts: &mut Vec<usize>) -> bool {
+fn layout_moves(
+    old: &LayoutResult,
+    new: &LayoutResult,
+    paint: &PaintIndex,
+    nodes: &mut Vec<NodeId>,
+    texts: &mut Vec<usize>,
+) -> bool {
     if old.root() != new.root() || old.boxes.len() != new.boxes.len() || old.texts.len() != new.texts.len() {
         return false;
     }
     let budget = (new.boxes.len() + new.texts.len()) / 2;
     let mut moved = 0;
-    for (a, b) in old.boxes.iter().zip(&new.boxes) {
+    for (i, (a, b)) in old.boxes.iter().zip(&new.boxes).enumerate() {
         if a.node != b.node || old.children(a) != new.children(b) {
             return false;
         }
-        if a.rect != b.rect || a.border != b.border || a.padding != b.padding {
+        // Drawn in a group that moved with it, a box that moved is drawn the same.
+        if paint.box_moved(old, new, i) {
             nodes.push(b.node);
             moved += 1;
         }
@@ -1440,11 +1447,7 @@ fn layout_moves(old: &LayoutResult, new: &LayoutResult, nodes: &mut Vec<NodeId>,
                 return false;
             }
         }
-        if !same_content
-            || a.rect != b.rect
-            || !Arc::ptr_eq(&a.paragraph, &b.paragraph)
-            || (a.align, a.align_width) != (b.align, b.align_width)
-        {
+        if !same_content || paint.text_moved(old, new, i) {
             texts.push(i);
             moved += 1;
         }
@@ -1808,6 +1811,7 @@ mod tests {
             doc.current()
                 .unwrap()
                 .display_list
+                .flattened()
                 .cmds
                 .iter()
                 .filter_map(|c| match c {
@@ -1840,7 +1844,7 @@ mod tests {
         assert_eq!(through.len(), 1, "{through:?}");
         assert!(through[0].y < under[0].y - 4.0);
         // Underlines go under the glyphs and line-throughs over them.
-        let cmds = &doc.current().unwrap().display_list.cmds;
+        let cmds = &doc.current().unwrap().display_list.flattened().cmds;
         let at = |rect: Rect| {
             cmds.iter()
                 .position(|c| matches!(c, Cmd::Fill { shape, .. } if shape.rect == rect))
@@ -1912,7 +1916,7 @@ mod tests {
         // Each ring drawn in `color`: where it is in the list, and its shape, widths and dashes.
         let rings = |doc: &Document, color: u32| -> Vec<(usize, RRect, [f32; 4], [sprig_paint::Dash; 4])> {
             let color = Color::from_hex(color);
-            let cmds = &doc.current().unwrap().display_list.cmds;
+            let cmds = &doc.current().unwrap().display_list.flattened().cmds;
             cmds.iter()
                 .enumerate()
                 .filter_map(|(i, c)| match c {
@@ -1951,7 +1955,7 @@ mod tests {
         let (at, outer, ..) = green[0];
         let kr = rect(&doc, k);
         assert_eq!(outer.rect, Rect::new(kr.x - 4.0, kr.y - 4.0, kr.w + 8.0, kr.h + 8.0));
-        let cmds = doc.current().unwrap().display_list.cmds.clone();
+        let cmds = doc.current().unwrap().display_list.flattened().cmds;
         assert!(matches!(cmds[at - 1], Cmd::PopClip), "{:?}", &cmds[at - 2..=at]);
         assert!(
             matches!(cmds[at - 2], Cmd::Fill { .. }),
@@ -2123,6 +2127,7 @@ mod tests {
             let r = frame.layout.box_of(n).unwrap().rect;
             frame
                 .display_list
+                .flattened()
                 .cmds
                 .iter()
                 .filter_map(|c| match c {
@@ -2673,10 +2678,11 @@ mod tests {
         // A class tested from an ancestor recolors the text inside: only its glyph runs.
         let d = step(&mut doc, |d| assert!(d.set_class(a, "dark", true)));
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
-        // A box that grows repaints its background and border, in place; nothing else moved.
+        // A box that grows repaints its background and border, in place; nothing else moved. (Before it, the
+        // first card, then the title's group, opened by a transform.)
         assert_eq!(
             step(&mut doc, |d| _ = d.set_class(c, "wide", true)),
-            Damage::Paint(std::iter::once(4..6).collect())
+            Damage::Paint(std::iter::once(5..7).collect())
         );
         // New text the same shape as the old repaints its glyph runs, and the bold run it pushed along.
         let text = doc.tree().children(t).next().unwrap();
@@ -2862,9 +2868,59 @@ mod tests {
         let row = doc.tree().node(doc.element_by_id("v17").unwrap()).parent().unwrap();
         let d = step(&mut doc, |d| _ = d.set_class(row, "pad", true));
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
-        // One near the top moves most of the page: that's a rebuild.
+        // One near the top moves most of the page, but each row is a group: the rows after it only change the
+        // transform they're drawn through, one command each.
         let row = doc.tree().node(doc.element_by_id("v1").unwrap()).parent().unwrap();
-        assert_eq!(step(&mut doc, |d| _ = d.set_class(row, "pad", true)), Damage::Full);
+        let d = step(&mut doc, |d| _ = d.set_class(row, "pad", true));
+        let Damage::Paint(ranges) = &d else { panic!("{d:?}") };
+        assert_eq!(ranges.len(), 19, "{d:?}");
+        assert!(ranges[1..].iter().all(|r| r.len() == 1), "{d:?}");
+        let cmds = &doc.current().unwrap().display_list.cmds;
+        assert!(
+            ranges[1..]
+                .iter()
+                .all(|r| matches!(cmds[r.start], Cmd::PushTransform(_))),
+            "{d:?}"
+        );
+    }
+
+    /// Cards that reflow as the window resizes are groups: each one that moves has its transform rewritten, and
+    /// what's in it (its text, its button) is left as it was.
+    #[test]
+    fn resized_cards_move_their_groups() {
+        let mut cards = String::new();
+        for i in 0..12 {
+            cards.push_str(&format!(
+                r#"<div class="card"><p>Card {i}</p><p class="n">{i}.5 ms</p><button>Open</button></div>"#
+            ));
+        }
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; font-size: 14px }}
+            .grid {{ display: flex; flex-wrap: wrap; justify-content: center; gap: 8px }}
+            .card {{ width: 150px; padding: 6px; background: #eee; border: 1px solid #ccc; border-radius: 4px }}
+            .card p {{ margin: 0 }}
+        </style></head><body><div class="grid">{cards}</div></body></html>"#
+        );
+        let mut doc = Document::from_html("cards.html", &html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        // Centered, the cards move by whole pixels as the width changes by even ones, so only their transforms
+        // change; the rows they wrap into change at 700.
+        for width in [780.0, 760.0, 700.0, 800.0] {
+            let v = Viewport { width, ..viewport() };
+            let d = doc.update(v);
+            let live = doc.current().unwrap().display_list.clone();
+            assert_eq!(live, doc.frame(v).display_list, "at {width}: {d:?}");
+            let Damage::Paint(ranges) = &d else {
+                panic!("at {width}: {d:?}")
+            };
+            let changed: Vec<&Cmd> = ranges.iter().flat_map(|r| &live.cmds[r.clone()]).collect();
+            assert!(!changed.is_empty(), "at {width}");
+            assert!(
+                changed.iter().all(|c| matches!(c, Cmd::PushTransform(_))),
+                "at {width}: {changed:?}"
+            );
+        }
     }
 
     #[test]
