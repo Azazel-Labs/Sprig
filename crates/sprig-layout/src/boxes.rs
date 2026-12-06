@@ -288,6 +288,8 @@ pub(crate) struct Boxes {
     free_elastics: Vec<u32>,
     /// Boxes still to go through, for [`Boxes::shift_widths`].
     walk: Vec<NodeId>,
+    /// The boxes [`Boxes::kept_answers_all`] went up through for the leaf before, and for this one.
+    kept_paths: [Vec<NodeId>; 2],
     /// By DOM node index: the math functions in the element's style that sprig-flow resolves through
     /// [`Boxes::resolve_calc`] by handle (see [`kept`]), and what their relative units are of.
     calcs: Vec<Calcs>,
@@ -339,6 +341,7 @@ impl Default for Boxes {
             elastics: Vec::new(),
             free_elastics: Vec::new(),
             walk: Vec::new(),
+            kept_paths: [Vec::new(), Vec::new()],
             calcs: Vec::new(),
             relayout: Vec::new(),
             track: false,
@@ -753,6 +756,29 @@ impl Boxes {
     pub(crate) fn kept_answers(&mut self, n: NodeId) {
         self.caches[index(n)].clear();
         self.unstretch_up(n);
+    }
+
+    /// [`Boxes::kept_answers`] for each of `leaves`, going up from each only as far as a box the leaf before went
+    /// through: the boxes above it were gone through then. (Siblings, such as the cells of a table, share all
+    /// but their first few.)
+    pub(crate) fn kept_answers_all(&mut self, leaves: impl IntoIterator<Item = NodeId>) {
+        let [mut before, mut now] = std::mem::take(&mut self.kept_paths);
+        before.clear();
+        for n in leaves {
+            self.caches[index(n)].clear();
+            now.clear();
+            let mut next = Some(n);
+            while let Some(m) = next {
+                now.push(m);
+                if before.contains(&m) {
+                    break;
+                }
+                self.unstretch(index(m));
+                next = self.nodes[index(m)].parent;
+            }
+            std::mem::swap(&mut before, &mut now);
+        }
+        self.kept_paths = [before, now];
     }
 
     /// Forgets how leaf `n` and the boxes holding it stretch: its text changed, and they kept what they

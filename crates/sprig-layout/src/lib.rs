@@ -1097,7 +1097,6 @@ impl Built {
                 None => t.paragraph = Arc::new(std::mem::take(&mut lane.paragraphs[k])),
             }
             t.align = leaf.align;
-            self.boxes.kept_answers(leaf.node);
             self.boxes.watch(leaf.node);
             texts.push(index as usize);
             #[cfg(test)]
@@ -1108,6 +1107,9 @@ impl Built {
                 self.laned += 1;
             }
         }
+        let leaves = &self.leaves;
+        self.boxes
+            .kept_answers_all(lane.at.iter().map(|&(l, _)| leaves[l as usize].node));
         true
     }
 
@@ -4146,6 +4148,12 @@ mod tests {
                 assert_eq!(a.content.runs, b.content.runs, "{what}");
             }
         }
+        // Resized after the lane: the boxes holding what it laid out stretch as they hold now.
+        for w in [300.0, 120.0, 520.0, 60.0, 400.0] {
+            let got = live.layout(&tree, &atoms, &styles, &mut engine, fixed(w, 300.0), Some(&[]));
+            let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), fixed(w, 300.0));
+            assert_same_layout(&got, &fresh, &format!("resized to {w}"));
+        }
         // Laid out whole after the lane, one text changed, with no layout to take the leaves' texts back from:
         // built again, the rest as they were, as a fresh layout is.
         let NodeKind::Text(s) = &mut tree.get_mut(nodes[0]).unwrap().kind else {
@@ -4158,6 +4166,65 @@ mod tests {
         for (a, b) in whole.texts.iter().zip(&fresh.texts) {
             assert_eq!(a.content.text, b.content.text, "laid out whole");
         }
+    }
+
+    /// Cards whose values the lane takes, longer than they were, are then resized as a fresh layout has them,
+    /// wider and narrower, down to widths the old values fit at but the new ones wrap at.
+    #[test]
+    fn lane_texts_resize_as_laid_out_afresh() {
+        let mut html = String::from(r#"<div class="grid">"#);
+        for i in 0..4 {
+            html.push_str(&format!(r#"<div class="card"><p id="v{i}">1 {i}</p></div>"#));
+        }
+        html.push_str("</div>");
+        let css = ".grid { display: flex; flex-direction: column; padding: 4px }
+            .card { border: 1px solid; padding: 4px } p { margin: 0 }";
+        let vp = fixed(400.0, 300.0);
+        let (mut tree, atoms, styles) = styled(&html, css, vp);
+        let nodes: Vec<NodeId> = (0..4)
+            .map(|i| {
+                let a = atoms.get(&format!("v{i}")).unwrap();
+                let el = tree
+                    .descendants(tree.root())
+                    .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                    .unwrap();
+                tree.children(el).next().unwrap()
+            })
+            .collect();
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        let (mut texts, mut moved) = (Vec::new(), Vec::new());
+        for pattern in ["2 {}", "3 {}", "4 {}", "123456 7890{}"] {
+            for (i, &t) in nodes.iter().enumerate() {
+                let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                    panic!("text")
+                };
+                s.set(&pattern.replace("{}", &i.to_string()));
+            }
+            if let Some(new) = live.update(
+                &tree,
+                &atoms,
+                &styles,
+                &mut engine,
+                vp,
+                &nodes,
+                &mut last,
+                &mut moved,
+                &mut texts,
+            ) {
+                live.recycle(std::mem::replace(&mut last, new));
+            }
+            moved.clear();
+            texts.clear();
+        }
+        assert!(live.built.as_ref().unwrap().laned >= 8, "the lane took them");
+        for w in [200.0, 400.0, 70.0, 300.0, 50.0] {
+            let got = live.layout(&tree, &atoms, &styles, &mut engine, fixed(w, 300.0), Some(&[]));
+            let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), fixed(w, 300.0));
+            assert_same_layout(&got, &fresh, &format!("resized to {w}"));
+        }
+        assert!(live.built.as_ref().unwrap().boxes.stretched > 0, "none stretched");
     }
 
     /// Text whose characters alone change, in a leaf of that one text node, takes them without its run being read
