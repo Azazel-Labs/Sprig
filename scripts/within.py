@@ -4,7 +4,8 @@ Reads `perf script` output on stdin; the first argument is part of the function'
 samples alone, so time outside the function (a bench's setup, say) doesn't dilute them. Any further arguments
 are parts of other functions' names: for each, where its time goes, by the function it called next. A name
 starting with `^` shows instead where the time in it comes from, by the nearest two Sprig functions it was
-called from (for kernel, allocator and copy functions, whose callers are mostly inlined).
+called from (for kernel, allocator and copy functions, whose callers are mostly inlined). The first argument
+starting with `=` is the function's whole name instead, so a closure isn't matched by a generic named after it.
 
     perf script -i perf.data | python3 scripts/within.py 'run::{closure#3}' 'Builder>::element' '^page_fault'
 """
@@ -35,6 +36,9 @@ def frames(lines):
 
 def main():
     within, focus = sys.argv[1], sys.argv[2:]
+    exact = within.startswith("=")
+    if exact:
+        within = within[1:]
     own = collections.Counter()
     # Self time with frames perf couldn't name given to the first it could.
     named = collections.Counter()
@@ -44,7 +48,7 @@ def main():
     samples = 0
     libs = collections.Counter()
     for stack, lib in frames(sys.stdin):
-        if not any(within in f for f in stack):
+        if not any(within == f if exact else within in f for f in stack):
             continue
         samples += 1
         own[stack[0]] += 1
