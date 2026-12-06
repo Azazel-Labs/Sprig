@@ -1231,8 +1231,17 @@ pub const MAX_PATH_MASK: usize = 2048;
 /// agree.
 pub fn snap_path(t: &Transform) -> (f32, f32, [u8; 2]) {
     let snap = |v: f32| {
-        let o = v.floor();
-        let sub = ((v - o) * 4.0).round() as u8;
+        // Below 2^23 every float with a fraction converts exactly, so whole pixels and the quarter they round to
+        // come from conversions, not the library calls floor and round are on targets without them; the
+        // quarter rounds half up in f64, where adding the half is exact, as round has it for a positive value.
+        let (o, sub) = if v.abs() < 8_388_608.0 {
+            let t = v as i32 as f32;
+            let o = if t > v { t - 1.0 } else { t };
+            (o, (f64::from((v - o) * 4.0) + 0.5) as u8)
+        } else {
+            let o = v.floor();
+            (o, ((v - o) * 4.0).round() as u8)
+        };
         if sub == 4 { (o + 1.0, 0) } else { (o, sub) }
     };
     let (ox, sx) = snap(t[4]);
@@ -1396,6 +1405,46 @@ pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Paths snap as floor and round would have them, at every quarter, at the edges of each, and far out.
+    #[test]
+    fn paths_snap_as_floor_and_round_would() {
+        let reference = |v: f32| {
+            let o = v.floor();
+            let sub = ((v - o) * 4.0).round() as u8;
+            if sub == 4 { (o + 1.0, 0) } else { (o, sub) }
+        };
+        let mut values = vec![
+            0.0,
+            -0.0,
+            0.125 - 2f32.powi(-27),
+            1e7,
+            -1e7,
+            8_388_607.5,
+            -8_388_607.5,
+            1e9,
+            -1e9,
+        ];
+        for whole in [-70_000i32, -3, -1, 0, 1, 2, 999, 70_000] {
+            for eighth in 0..8 {
+                let v = whole as f32 + eighth as f32 / 8.0;
+                values.extend([v, v.next_up(), v.next_down()]);
+            }
+        }
+        let mut x = 0x9e37_79b9u32;
+        for _ in 0..100_000 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            values.push(f32::from_bits(x));
+        }
+        for v in values.into_iter().filter(|v| v.is_finite()) {
+            let (ox, oy, sub) = snap_path(&[1.0, 0.0, 0.0, 1.0, v, -v]);
+            let (rx, sx) = reference(v);
+            let (ry, sy) = reference(-v);
+            assert_eq!((ox, oy, sub), (rx, ry, [sx, sy]), "{v}");
+        }
+    }
 
     #[test]
     fn glyphs_snap_to_the_nearest_quarter_pixel() {
