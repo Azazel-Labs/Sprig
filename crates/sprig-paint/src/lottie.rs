@@ -120,10 +120,51 @@ impl Animation {
     /// Each frame is drawn through `to_page` without its translation, kept, and moved into place: copies of the
     /// animation drawn at the same frame and size (a list of spinners) draw it once.
     pub fn draw_with(&self, frame: f32, to_page: &Transform, out: &mut Vec<Cmd>, scratch: &mut Scratch) {
+        let k = self.drawn(frame, to_page, scratch);
+        let by = [to_page[4], to_page[5]];
+        out.extend(scratch.drawn[k].cmds.iter().map(|c| moved(c, by)));
+    }
+
+    /// How many commands [`Animation::draw_with`] draws for frame `frame` through `to_page`.
+    pub fn drawn_len(&self, frame: f32, to_page: &Transform, scratch: &mut Scratch) -> usize {
+        let k = self.drawn(frame, to_page, scratch);
+        scratch.drawn[k].cmds.len()
+    }
+
+    /// Draws frame `frame` through `to_page` as [`Animation::draw_with`] would, over `into`, which holds as many
+    /// commands as it draws (see [`Animation::drawn_len`]), none of them glyphs: what's unchanged stays, paths it
+    /// held keep their memory, and `changed` is called with the index of each command that changed. Returns
+    /// false, changing nothing, when `into` holds a different number.
+    pub fn draw_in_place(
+        &self,
+        frame: f32,
+        to_page: &Transform,
+        into: &mut [Cmd],
+        scratch: &mut Scratch,
+        mut changed: impl FnMut(usize),
+    ) -> bool {
+        let k = self.drawn(frame, to_page, scratch);
+        let Scratch { drawn, work, .. } = scratch;
+        let cmds = &drawn[k].cmds;
+        if cmds.len() != into.len() {
+            return false;
+        }
+        let by = [to_page[4], to_page[5]];
+        for (i, (to, c)) in into.iter_mut().zip(cmds).enumerate() {
+            if place(to, c, by, &mut work.paths) {
+                changed(i);
+            }
+        }
+        true
+    }
+
+    /// The index in `scratch` of frame `frame` drawn through `to_page` without its translation, drawn now unless
+    /// it's the one kept for this animation.
+    fn drawn(&self, frame: f32, to_page: &Transform, scratch: &mut Scratch) -> usize {
         let (w, h) = (self.width, self.height);
         let linear = [to_page[0], to_page[1], to_page[2], to_page[3], 0.0, 0.0];
         let key = [frame, w, h, linear[0], linear[1], linear[2], linear[3]].map(f32::to_bits);
-        let k = match scratch.drawn.iter().position(|d| d.id == self.id) {
+        match scratch.drawn.iter().position(|d| d.id == self.id) {
             Some(k) if scratch.drawn[k].key == key => k,
             found => {
                 let k = found.unwrap_or_else(|| {
@@ -162,9 +203,7 @@ impl Animation {
                 scratch.drawn[k] = Drawn { id: self.id, key, cmds };
                 k
             }
-        };
-        let by = [to_page[4], to_page[5]];
-        out.extend(scratch.drawn[k].cmds.iter().map(|c| moved(c, by)));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -317,6 +356,58 @@ fn moved(c: &Cmd, [x, y]: [f32; 2]) -> Cmd {
                 "an animation drew {c:?}, which isn't moved"
             );
             c.clone()
+        }
+    }
+}
+
+/// Makes `to` what [`moved`] makes of `c`, changing only what differs and keeping a path it held in `paths`
+/// when it holds another now; returns whether it changed.
+fn place(to: &mut Cmd, c: &Cmd, [x, y]: [f32; 2], paths: &mut Vec<Arc<Path>>) -> bool {
+    let t = |t: &Transform| [t[0], t[1], t[2], t[3], t[4] + x, t[5] + y];
+    match (to, c) {
+        (
+            Cmd::Path {
+                path,
+                transform,
+                style,
+                brush,
+            },
+            Cmd::Path {
+                path: p,
+                transform: pt,
+                style: ps,
+                brush: pb,
+            },
+        ) => {
+            let pt = t(pt);
+            let mut changed = false;
+            if !Arc::ptr_eq(path, p) && **path != **p {
+                recycle(paths, std::mem::replace(path, Arc::clone(p)));
+                changed = true;
+            }
+            if *transform != pt {
+                *transform = pt;
+                changed = true;
+            }
+            if style != ps {
+                *style = *ps;
+                changed = true;
+            }
+            if brush != pb {
+                *brush = pb.clone();
+                changed = true;
+            }
+            changed
+        }
+        (to, c) => {
+            let c = moved(c, [x, y]);
+            if *to == c {
+                return false;
+            }
+            if let Cmd::Path { path, .. } = std::mem::replace(to, c) {
+                recycle(paths, path);
+            }
+            true
         }
     }
 }

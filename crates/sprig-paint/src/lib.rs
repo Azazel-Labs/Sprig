@@ -1039,6 +1039,8 @@ struct PatchWork {
     /// Glyph runs recolored in place: the command, and its new color.
     recolors: Vec<(usize, Color)>,
     changed: Vec<Range<usize>>,
+    /// Animations to draw over what they drew, once nothing else can fail: the box, and the origin it draws from.
+    lotties: Vec<(usize, (f32, f32))>,
     /// A bit per command, marking those that changed, to merge many changes in order without sorting them.
     marks: Vec<u64>,
     /// The builder's list of what a text drew from, kept between builds.
@@ -1634,9 +1636,11 @@ fn patch_with(
         changed,
         marks,
         spare,
+        lotties,
         ..
     } = work;
     edits.clear();
+    lotties.clear();
     redraw.clear();
     recolors.clear();
     changed.clear();
@@ -1773,6 +1777,11 @@ fn patch_with(
         b.origin = origins.of(layout, g);
         let at = b.cmds.len();
         let inner = b.local(&layout.boxes[i]);
+        // An animation is drawn over what it drew, unchanged commands untouched (a list of spinners).
+        if b.lottie_fits(&inner, style, &list.cmds[bc.content.range()]) {
+            lotties.push((i, b.origin));
+            continue;
+        }
         b.content(&inner, style);
         if b.cmds.len() - at != bc.content.len() {
             return None;
@@ -1885,6 +1894,19 @@ fn patch_with(
                 changed.push(at..at + 1);
             }
         }
+    }
+    for &(i, origin) in lotties.iter() {
+        let b_layout = &layout.boxes[i];
+        let range = index.boxes[i].content.range();
+        let start = range.start;
+        b.origin = origin;
+        let inner = b.local(b_layout);
+        let drawn = styles.get(b_layout.node).is_some_and(|style| {
+            b.lottie_redraw(&inner, style, &mut list.cmds[range], |k| {
+                changed.push(start + k..start + k + 1)
+            })
+        });
+        debug_assert!(drawn, "an animation that fit didn't draw");
     }
     for &(at, color) in recolors.iter() {
         if let Cmd::Glyphs { color: c, .. } = &mut list.cmds[at]
@@ -2412,20 +2434,75 @@ impl<'a> Builder<'a> {
     /// A `lottie` element's animation, at the media's time, fitted into its content box and centered. It plays
     /// once and holds its last frame, or loops with a `loop` attribute.
     fn lottie_content(&mut self, b: &BoxLayout, style: &ComputedStyle) {
-        if style.visibility != Visibility::Visible {
-            return;
-        }
-        let Some(Playing {
-            animation: anim,
-            looping,
-        }) = self.media.playing.get(&b.node)
-        else {
+        let Some((anim, frame, to_page, frame_rect)) = self.lottie_fit(b, style) else {
             return;
         };
-        let looping = *looping;
+        self.cmds.push(Cmd::PushClip(RRect::new(frame_rect, [0.0; 4])));
+        anim.draw_with(frame, &to_page, &mut self.cmds, &mut self.lottie);
+        self.cmds.push(Cmd::PopClip);
+    }
+
+    /// Whether [`Builder::lottie_redraw`] can draw box `b`'s animation over `was`, what it drew in its content
+    /// box: an animation drawn in as many commands as before, none of them glyphs.
+    fn lottie_fits(&mut self, b: &BoxLayout, style: &ComputedStyle, was: &[Cmd]) -> bool {
+        let Some((anim, frame, to_page, _)) = self.lottie_fit(b, style) else {
+            return false;
+        };
+        match was {
+            [Cmd::PushClip(_), inner @ .., Cmd::PopClip] => {
+                !inner.iter().any(|c| matches!(c, Cmd::Glyphs { .. }))
+                    && anim.drawn_len(frame, &to_page, &mut self.lottie) == inner.len()
+            }
+            _ => false,
+        }
+    }
+
+    /// Draws box `b`'s animation over `into`, what it drew in its content box, as [`Builder::lottie_content`]
+    /// draws it, when [`Builder::lottie_fits`] says it can, calling `changed` with the index in `into` of each
+    /// command that changed; returns false, changing nothing, when it can't.
+    fn lottie_redraw(
+        &mut self,
+        b: &BoxLayout,
+        style: &ComputedStyle,
+        into: &mut [Cmd],
+        mut changed: impl FnMut(usize),
+    ) -> bool {
+        let Some((anim, frame, to_page, frame_rect)) = self.lottie_fit(b, style) else {
+            return false;
+        };
+        let n = into.len();
+        if n < 2
+            || !anim.draw_in_place(frame, &to_page, &mut into[1..n - 1], &mut self.lottie, |k| {
+                changed(k + 1)
+            })
+        {
+            return false;
+        }
+        let clip = Cmd::PushClip(RRect::new(frame_rect, [0.0; 4]));
+        if into[0] != clip {
+            into[0] = clip;
+            changed(0);
+        }
+        true
+    }
+
+    /// Where a `lottie` element's animation draws, if it does: the animation, its frame at the media's time, the
+    /// transform fitting it into the content box, centered, and the composition's frame on the page.
+    fn lottie_fit(
+        &self,
+        b: &BoxLayout,
+        style: &ComputedStyle,
+    ) -> Option<(&'a lottie::Animation, f32, vector::Transform, Rect)> {
+        if style.visibility != Visibility::Visible {
+            return None;
+        }
+        let Playing {
+            animation: anim,
+            looping,
+        } = self.media.playing.get(&b.node)?;
         let content = b.rect.inset(b.border).inset(b.padding);
         if content.w <= 0.0 || content.h <= 0.0 {
-            return;
+            return None;
         }
         let s = (content.w / anim.width).min(content.h / anim.height);
         let to_page = [
@@ -2436,7 +2513,7 @@ impl<'a> Builder<'a> {
             content.x + (content.w - anim.width * s) / 2.0,
             content.y + (content.h - anim.height * s) / 2.0,
         ];
-        let frame = anim.frame_at(self.media.time, looping);
+        let frame = anim.frame_at(self.media.time, *looping);
         // The composition's frame clips it, as a web player's does; it also bounds what a mask draws into.
         let frame_rect = Rect {
             x: to_page[4],
@@ -2444,9 +2521,7 @@ impl<'a> Builder<'a> {
             w: anim.width * s,
             h: anim.height * s,
         };
-        self.cmds.push(Cmd::PushClip(RRect::new(frame_rect, [0.0; 4])));
-        anim.draw_with(frame, &to_page, &mut self.cmds, &mut self.lottie);
-        self.cmds.push(Cmd::PopClip);
+        Some((anim, frame, to_page, frame_rect))
     }
 
     /// What a box's overflow clips its contents to: its padding box.

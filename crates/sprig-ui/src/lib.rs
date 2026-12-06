@@ -3362,6 +3362,48 @@ mod tests {
         assert_eq!(image.pixel(89, 100), [0, 0, 255, 255]);
     }
 
+    /// Many copies of an animation, at a few sizes, draw each frame as a fresh frame does, as they play, move,
+    /// resize and hide.
+    #[test]
+    fn many_animations_draw_as_fresh_frames() {
+        let mut copies = String::new();
+        for i in 0..12 {
+            let size = [40, 40, 60, 40][i % 4];
+            copies.push_str(&format!(
+                r#"<lottie id="l{i}" src="slide.json" width="{size}" height="{size}" loop></lottie>"#
+            ));
+        }
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0 }}
+            #row {{ display: flex; flex-wrap: wrap; gap: 3px }}
+            #row.wide {{ padding-left: 7px }}
+            .hidden {{ visibility: hidden }}
+        </style></head><body><div id="row">{copies}</div></body></html>"#
+        );
+        let mut doc = Document::from_html("spinners.html", &html);
+        doc.update(viewport());
+        doc.set_animation("slide.json", SLIDE).unwrap();
+        step(&mut doc, |_| {});
+        let row = doc.element_by_id("row").unwrap();
+        let (l3, l5) = (doc.element_by_id("l3").unwrap(), doc.element_by_id("l5").unwrap());
+        for f in 1..16 {
+            let d = step(&mut doc, |d| {
+                d.set_time(f as f64 * 0.07);
+                match f {
+                    4 | 9 => _ = d.set_class(row, "wide", f == 4),
+                    6 => _ = d.set_attr(l3, "width", Some("50")),
+                    11 | 13 => _ = d.set_class(l5, "hidden", f == 11),
+                    _ => {}
+                }
+            });
+            assert!(matches!(d, Damage::Paint(_) | Damage::Full), "{f}: {d:?}");
+            if [1, 2, 3, 8].contains(&f) {
+                assert!(matches!(d, Damage::Paint(_)), "{f}: {d:?}");
+            }
+        }
+    }
+
     #[test]
     fn svg_paint_is_css() {
         let html = r##"<html><head><style>
