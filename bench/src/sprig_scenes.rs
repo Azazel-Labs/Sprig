@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use sprig_ui::{Damage, Document, NodeId, Viewport, VirtualList};
+use sprig_ui::{Damage, Document, NodeId, User, Viewport, VirtualList};
 use sprig_wgpu::{Renderer, wgpu};
 
 use crate::scenes::{
@@ -149,14 +149,12 @@ impl Sprig {
                     .filter_map(|n| frame.layout.box_of(n))
                     .map(|b| (b.rect.x + b.rect.w / 2.0, b.rect.y + b.rect.h / 2.0))
                     .collect();
-                let mut hovered = None;
                 measure_with(
                     frames,
                     |i| {
                         let (x, y) = centers[i % centers.len()];
                         let target = doc.hit_test(x, y);
-                        doc.set_hovered(hovered, target);
-                        hovered = target;
+                        doc.set_hovered(User::FIRST, target);
                         let damage = doc.update(viewport(WIDTH, BUTTONS_HEIGHT));
                         upload(gpu, &mut doc, damage)
                     },
