@@ -205,7 +205,6 @@ fn respond(request: &Request, state: &State) -> Reply {
             content_type: "text/html; charset=utf-8",
             body: state.page.clone().into_bytes(),
         },
-        ("GET", path) if let Some(reply) = asset(&path[1..]) => reply,
         ("GET", "/favicon.ico") => Reply {
             status: 204,
             content_type: "text/plain",
@@ -239,7 +238,8 @@ fn respond(request: &Request, state: &State) -> Reply {
                 }
             }
         }
-        ("GET" | "POST", _) => Reply::text(404, "not found"),
+        ("GET", path) => asset(&path[1..]).unwrap_or_else(|| Reply::text(404, "not found")),
+        ("POST", _) => Reply::text(404, "not found"),
         _ => Reply::text(405, "only GET and POST"),
     }
 }
@@ -442,6 +442,8 @@ struct Params {
     time: f64,
     /// Draw with the CPU reference renderer even when there's a GPU.
     cpu: bool,
+    /// Find font families among the fonts installed here.
+    system_fonts: bool,
 }
 
 impl Params {
@@ -453,6 +455,7 @@ impl Params {
             scale: 1.0,
             time: 0.0,
             cpu: false,
+            system_fonts: false,
         };
         fn number<T: std::str::FromStr + PartialOrd + Copy + std::fmt::Display>(
             key: &str,
@@ -474,6 +477,7 @@ impl Params {
                 "scale" => p.scale = number(key, value, 0.25, 4.0)?,
                 "time" => p.time = number(key, value, 0.0, 86400.0)?,
                 "cpu" => p.cpu = value == "1" || value == "true",
+                "system" => p.system_fonts = value == "1" || value == "true",
                 _ => return Err(format!("unknown parameter `{key}`")),
             }
         }
@@ -523,6 +527,7 @@ fn render(html: &str, params: &Params, gpu: Option<&mut Gpu>) -> Result<Rendered
     let gpu = gpu.filter(|_| !params.cpu);
     let start = Instant::now();
     let mut doc = Document::from_html(&params.name, html);
+    doc.set_system_fonts(params.system_fonts);
     doc.load_links_with(|href| file(href).map(|css| (href.to_string(), css.to_string())));
     doc.load_animations_with(|src| file(src).map(str::to_string));
     doc.set_time(params.time);
@@ -646,6 +651,7 @@ mod tests {
                 scale: 1.5,
                 time: 0.0,
                 cpu: false,
+                system_fonts: false,
             }
         );
     }

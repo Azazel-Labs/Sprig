@@ -92,6 +92,7 @@ textarea {
   <button id="swap" title="Swap the editor and the drawing">Swap sides</button>
   <label title="Seconds into the page's animations">Time <input id="time" type="number" min="0" step="0.1" value="0"></label>
   <label id="cpu-label" title="Draw with the CPU reference renderer instead of the GPU"><input id="cpu" type="checkbox"> CPU</label>
+  <label id="system-label" title="Find font families among the fonts installed on this machine, as the browser does, instead of drawing with the built-in Inter"><input id="system" type="checkbox"> System fonts</label>
   <label title="Show the same markup as this browser draws it, beside Sprig's drawing"><input id="compare" type="checkbox"> Compare with browser</label>
   <a id="conform-link" href="conform/" hidden title="Which layout tests Sprig passes, box by box against Chrome">Conformance</a>
   <span id="status"></span>
@@ -107,7 +108,7 @@ textarea {
     <div id="view"><div class="empty">Drawing…</div></div>
   </section>
   <section class="pane" id="browser-pane" hidden>
-    <div class="caption">This browser <span>· Sprig's built-in font names stand for Inter here too</span></div>
+    <div class="caption">This browser <span id="browser-note">· Sprig's built-in font names stand for Inter here too</span></div>
     <iframe id="browser" sandbox="allow-same-origin" title="The page as this browser draws it"></iframe>
   </section>
 </main>
@@ -119,7 +120,7 @@ const BACKEND = /*BACKEND*/"server";
 const $ = (id) => document.getElementById(id);
 const code = $("code"), view = $("view"), problems = $("problems"), status = $("status");
 const sample = $("sample"), main = $("main"), time = $("time"), cpu = $("cpu");
-const compare = $("compare"), browser = $("browser"), browserPane = $("browser-pane");
+const compare = $("compare"), browser = $("browser"), browserPane = $("browser-pane"), system = $("system");
 const KEY = "sprig-playground:";
 const original = new Map(SAMPLES);
 const store = {
@@ -130,6 +131,8 @@ const store = {
 
 if (BACKEND === "wasm") {
   $("cpu-label").hidden = true;
+  // The web build has only the built-in font.
+  $("system-label").hidden = true;
   $("conform-link").hidden = false;
 }
 
@@ -159,6 +162,12 @@ $("swap").addEventListener("click", () => {
 if (store.get("swapped")) main.classList.add("swapped");
 time.addEventListener("input", () => schedule(0));
 cpu.addEventListener("change", () => schedule(0));
+system.checked = BACKEND === "server" && !!store.get("system");
+system.addEventListener("change", () => {
+  store.set("system", system.checked ? "1" : "");
+  $("browser-note").hidden = system.checked;
+  schedule(0);
+});
 function setCompare(on) {
   compare.checked = on;
   main.classList.toggle("compare", on);
@@ -210,6 +219,7 @@ async function drawOnServer() {
   const { html, ...params } = request();
   const query = new URLSearchParams(params);
   if (cpu.checked) query.set("cpu", "1");
+  if (system.checked) query.set("system", "1");
   status.classList.add("busy");
   status.classList.remove("failed");
   const started = performance.now();
@@ -312,6 +322,8 @@ const FONT_CSS = ALIASES.flatMap((name) => [
 const GENERIC = /(^|[\s,])(sans-serif|serif|monospace|system-ui|ui-sans-serif|ui-serif|ui-monospace)(?=\s*(,|!|$))/gi;
 
 function browserDocument(html) {
+  // With installed fonts, both draw with them: the markup goes as it is.
+  if (system.checked) return html;
   html = html.replace(/(font-family\s*:)([^;}<]*)/gi, (_, key, value) => key + value.replace(GENERIC, "$1Inter"));
   // First in the head, so the page's own styles come after it; never before the doctype.
   const style = `<style>\n${FONT_CSS}\n</style>`;
@@ -372,6 +384,7 @@ function select(d) {
   code.scrollTop = Math.max(0, (d.line - 3) * lineHeight);
 }
 
+$("browser-note").hidden = system.checked;
 if (store.get("compare")) setCompare(true);
 load(store.get("sample") || SAMPLES[0][0]);
 </script>

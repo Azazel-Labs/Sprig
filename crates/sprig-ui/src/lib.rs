@@ -533,6 +533,16 @@ impl Document {
         self.engine.add_face(family, data, info).is_some()
     }
 
+    /// Whether font families are also looked for among the fonts installed on the machine, as a browser looks for
+    /// them, with the platform's fallback fonts for characters the chosen font lacks. Off by default, so every
+    /// machine draws a page the same way; see [`TextEngine::set_system_fonts`].
+    pub fn set_system_fonts(&mut self, on: bool) {
+        if self.engine.system_fonts() != on {
+            self.current = None;
+            self.engine.set_system_fonts(on);
+        }
+    }
+
     /// Takes back the ranges a [`Damage::Paint`] handed out, once drawn, for the next update to fill rather
     /// than allocate its own: a host that gives them back makes no allocation for them frame to frame.
     pub fn give_back(&mut self, ranges: Vec<Range<usize>>) {
@@ -2947,6 +2957,26 @@ mod tests {
             });
             assert!(matches!(d, Damage::Paint(_)), "{pattern}: {d:?}");
         }
+    }
+
+    /// Turning installed fonts on or off draws as a fresh frame does, whatever fonts the machine has.
+    #[test]
+    fn system_fonts_draw_as_fresh_frames() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 15px }
+            .serif { font-family: serif } .mono { font-family: "Courier New", monospace }
+            .ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif }
+        </style></head><body><p class="serif">Serif text</p><p class="mono">Mono 0123</p>
+        <p class="ui">Interface 中文 ☃</p></body></html>"#;
+        let mut doc = Document::from_html("fonts.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        let off = doc.current().unwrap().display_list.clone();
+        for on in [true, false, true] {
+            assert_eq!(step(&mut doc, |d| d.set_system_fonts(on)), Damage::Full);
+        }
+        doc.set_system_fonts(false);
+        doc.update(viewport());
+        assert_eq!(doc.current().unwrap().display_list, off, "off again draws as before");
     }
 
     #[test]

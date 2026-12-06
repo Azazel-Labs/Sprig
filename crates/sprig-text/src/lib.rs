@@ -2,7 +2,9 @@
 //!
 //! [`TextEngine`] owns the fonts and a shaper. Layout asks it to measure and lay out paragraphs (styled runs of
 //! text); paint asks it for glyph outlines. Inter (variable weight, upright and italic) is built in, so every
-//! machine renders the same page the same way; hosts add their own fonts by family name.
+//! machine renders the same page the same way; hosts add their own fonts by family name. With
+//! [`TextEngine::set_system_fonts`], families are also found among the fonts installed on the machine, as a browser
+//! finds them, and characters no chosen font has are drawn from the platform's fallback fonts.
 //!
 //! Shaping is the expensive part of text, so the engine keeps every paragraph's unwrapped layout: laying it out
 //! again at any width it fits in, aligned any way, reuses it without shaping. Only text that changed, or that
@@ -21,6 +23,8 @@ use glyphux_gpu::glyphux::Segment;
 use glyphux_gpu::paragraph::{self, ParagraphStyle, Paragraphs, Span};
 use glyphux_gpu::text::Align;
 use glyphux_gpu::{Shaper, ShapingFont};
+
+mod system;
 
 /// Inter 4.1, the built-in font: variable weight 100 to 900, optical size pinned at text size, subset to Latin,
 /// Greek, punctuation, currency, arrows, math, box drawing, shapes and symbols. SIL Open Font License
@@ -78,6 +82,8 @@ struct Face {
     data: Arc<Vec<u8>>,
     index: u32,
     info: FaceInfo,
+    /// Found among the installed fonts, so chosen only while they're used.
+    system: bool,
 }
 
 /// The font chosen for a run of text.
@@ -247,6 +253,15 @@ pub struct TextEngine {
     /// Recent [`TextEngine::choose`] calls and what they chose, the newest last: elements styled alike ask with
     /// the same family list.
     chosen: Vec<Chosen>,
+    /// Whether families are looked for among the installed fonts, and which have been, by lowercase name, with
+    /// whether any face was found.
+    system_fonts: bool,
+    looked_up: FastMap<String, bool>,
+    /// The platform's fallback fonts loaded so far, in its order, and how many of its families were tried.
+    fallback_fonts: Vec<FontId>,
+    fallbacks_tried: usize,
+    /// The installed fonts looked in: the machine's unless a test gives others.
+    installed: Option<&'static system::Fonts>,
 }
 
 /// A [`TextEngine::choose`] call and what it chose.
@@ -259,6 +274,86 @@ struct Chosen {
 
 /// How many [`TextEngine::choose`] calls are remembered.
 const CHOSEN_KEPT: usize = 8;
+
+/// The installed families a generic family stands for on this platform, in order, as browsers choose them; `None`
+/// for any other name.
+fn platform_families(family: &str) -> Option<&'static [&'static str]> {
+    let (windows, mac) = (cfg!(windows), cfg!(target_os = "macos"));
+    Some(match family {
+        "sans-serif" | "ui-sans-serif" if windows => &["arial"],
+        "sans-serif" | "ui-sans-serif" if mac => &["helvetica", "arial"],
+        "sans-serif" | "ui-sans-serif" => &["dejavu sans", "liberation sans", "noto sans", "freesans"],
+        "serif" | "ui-serif" if windows => &["times new roman"],
+        "serif" | "ui-serif" if mac => &["times", "times new roman"],
+        "serif" | "ui-serif" => &["dejavu serif", "liberation serif", "noto serif", "freeserif"],
+        "monospace" | "ui-monospace" if windows => &["consolas", "courier new"],
+        "monospace" | "ui-monospace" if mac => &["sf mono", "menlo", "courier"],
+        "monospace" | "ui-monospace" => &["dejavu sans mono", "liberation mono", "noto sans mono", "freemono"],
+        "system-ui" if windows => &["segoe ui"],
+        "system-ui" | "-apple-system" | "blinkmacsystemfont" if mac => &["sf pro", "sf pro text", "helvetica neue"],
+        "system-ui" => &["cantarell", "ubuntu", "noto sans", "dejavu sans"],
+        _ => return None,
+    })
+}
+
+/// The installed families characters are looked for in when no chosen font has them, in order.
+fn fallback_families() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &[
+            "segoe ui",
+            "segoe ui symbol",
+            "segoe ui emoji",
+            "segoe ui historic",
+            "microsoft yahei",
+            "microsoft jhenghei",
+            "yu gothic",
+            "malgun gothic",
+            "nirmala ui",
+            "ebrima",
+            "gadugi",
+            "leelawadee ui",
+            "myanmar text",
+            "javanese text",
+            "mongolian baiti",
+            "microsoft himalaya",
+            "sylfaen",
+            "cambria math",
+            "arial unicode ms",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "helvetica neue",
+            "apple symbols",
+            "pingfang sc",
+            "hiragino sans",
+            "apple sd gothic neo",
+            "kohinoor devanagari",
+            "thonburi",
+            "geeza pro",
+            "arial unicode ms",
+            "apple color emoji",
+        ]
+    } else {
+        &[
+            "dejavu sans",
+            "noto sans",
+            "noto sans cjk sc",
+            "noto sans symbols",
+            "noto sans symbols2",
+            "noto color emoji",
+            "droid sans fallback",
+            "wenquanyi micro hei",
+            "freesans",
+            "unifont",
+        ]
+    }
+}
+
+/// Characters that draw nothing, which no font is expected to have: joiners, direction marks, variation
+/// selectors and the like.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+}
 
 /// How many distinct fonts a paragraph's font lists are kept on the stack for.
 const STACK_FONTS: usize = 8;
@@ -378,6 +473,11 @@ impl TextEngine {
             paragraphs: Vec::new(),
             scratch: Paragraph::default(),
             words: String::new(),
+            system_fonts: false,
+            looked_up: FastMap::default(),
+            fallback_fonts: Vec::new(),
+            fallbacks_tried: 0,
+            installed: None,
         };
         // Every engine shares the built-in fonts' bytes, copied once.
         static BUILTIN: OnceLock<[Arc<Vec<u8>>; 2]> = OnceLock::new();
@@ -391,6 +491,7 @@ impl TextEngine {
                 variable_weight: Some((100, 900)),
                 ..FaceInfo::default()
             },
+            system: false,
         };
         e.faces.push(face(upright, false));
         e.faces.push(face(italic, true));
@@ -410,8 +511,37 @@ impl TextEngine {
             data,
             index: 0,
             info,
+            system: false,
         });
         Some(self.faces.len() - 1)
+    }
+
+    /// Whether families no font was added for are looked for among the fonts installed on the machine, as a
+    /// browser looks for them. Off, the default, every machine draws a page the same way: generic families and
+    /// the usual system font names are the built-in Inter, and other families fall back to it. On:
+    ///
+    /// - a family is the installed font of that name (any case, any of its localized names), its faces matched by
+    ///   weight and style; the first family in a list that's installed is chosen;
+    /// - `sans-serif`, `serif`, `monospace`, `system-ui` (and `-apple-system` on macOS) are the platform's
+    ///   defaults for them, and a list with none installed falls back to Inter;
+    /// - characters neither the chosen font nor Inter has are drawn from the platform's fallback fonts (CJK,
+    ///   symbols and other scripts), loaded the first time a page needs them.
+    ///
+    /// The font directories are read once, the first time a family is looked for, and a family's files when it's
+    /// first used. Fonts added with [`TextEngine::add_face`] come first either way.
+    pub fn set_system_fonts(&mut self, on: bool) {
+        if self.system_fonts == on {
+            return;
+        }
+        self.system_fonts = on;
+        // What was chosen and shaped may change.
+        self.chosen.clear();
+        self.shaped.clear();
+    }
+
+    /// Whether installed fonts are used: see [`TextEngine::set_system_fonts`].
+    pub fn system_fonts(&self) -> bool {
+        self.system_fonts
     }
 
     /// The font for the first family in `families` that's registered (generic names fall back to the built-in),
@@ -442,10 +572,22 @@ impl TextEngine {
     }
 
     fn choose_uncached(&mut self, families: &[Arc<str>], weight: u16, italic: bool) -> FontChoice {
-        let face = families
-            .iter()
-            .find_map(|f| self.best_face(f.trim(), weight, italic))
-            .unwrap_or_else(|| self.best_face("inter", weight, italic).unwrap_or(self.builtin));
+        let face = if self.system_fonts {
+            families
+                .iter()
+                .find_map(|f| {
+                    let f = f.trim();
+                    self.registered_face(f, weight, italic)
+                        .or_else(|| self.system_face(f, weight, italic))
+                })
+                .or_else(|| self.registered_face("inter", weight, italic))
+        } else {
+            families
+                .iter()
+                .find_map(|f| self.best_face(f.trim(), weight, italic))
+                .or_else(|| self.best_face("inter", weight, italic))
+        };
+        let face = face.unwrap_or(self.builtin);
         let synthetic_italic = italic && !self.faces[face].info.italic;
         let w = match self.faces[face].info.variable_weight {
             Some((lo, hi)) => weight.clamp(lo, hi),
@@ -457,26 +599,138 @@ impl TextEngine {
         }
     }
 
-    /// The best face of `family` (any case: names are stored lowercase).
+    /// The best face of `family` (any case: names are stored lowercase), generic names standing for the built-in
+    /// font when no face of theirs was added.
     fn best_face(&self, family: &str, weight: u16, italic: bool) -> Option<usize> {
         let generic = GENERIC.iter().any(|g| g.eq_ignore_ascii_case(family));
-        let family = if generic && !self.faces.iter().any(|f| f.family.eq_ignore_ascii_case(family)) {
+        let family = if generic && self.registered_face(family, weight, italic).is_none() {
             "inter"
         } else {
             family
         };
-        self.faces
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.family.eq_ignore_ascii_case(family))
-            .min_by_key(|(_, f)| {
-                let w = match f.info.variable_weight {
-                    Some((lo, hi)) => weight.clamp(lo, hi),
-                    None => f.info.weight,
-                };
-                (u32::from(f.info.italic != italic) * 10_000) + u32::from(w.abs_diff(weight))
-            })
-            .map(|(i, _)| i)
+        self.registered_face(family, weight, italic)
+    }
+
+    /// The best face of `family` the engine has, by style and then weight: added or built in, or, when it has
+    /// none of those and installed fonts are used, installed. As a page's own fonts hide a browser's installed
+    /// ones of the same name, a family the host added faces to is those faces alone.
+    fn registered_face(&self, family: &str, weight: u16, italic: bool) -> Option<usize> {
+        let best = |system: bool| {
+            self.faces
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.system == system && f.family.eq_ignore_ascii_case(family))
+                .min_by_key(|(_, f)| {
+                    let w = match f.info.variable_weight {
+                        Some((lo, hi)) => weight.clamp(lo, hi),
+                        None => f.info.weight,
+                    };
+                    (u32::from(f.info.italic != italic) * 10_000) + u32::from(w.abs_diff(weight))
+                })
+                .map(|(i, _)| i)
+        };
+        best(false).or_else(|| if self.system_fonts { best(true) } else { None })
+    }
+
+    /// The best installed face of `family`, or of the platform's fonts for it when it's a generic family.
+    fn system_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<usize> {
+        let family = family.to_lowercase();
+        let names = match platform_families(&family) {
+            Some(names) => names,
+            None => &[family.as_str()][..],
+        };
+        names.iter().find_map(|name| {
+            self.load_system(name)
+                .then(|| self.registered_face(name, weight, italic))?
+        })
+    }
+
+    /// Adds the installed faces of `family` (lowercase), once; whether it has any.
+    fn load_system(&mut self, family: &str) -> bool {
+        if let Some(&found) = self.looked_up.get(family) {
+            return found;
+        }
+        let mut files: Vec<(&std::path::Path, Arc<Vec<u8>>)> = Vec::new();
+        let mut found = false;
+        let installed = self.installed.unwrap_or_else(system::Fonts::installed);
+        for face in installed.faces(family) {
+            let data = match files.iter().find(|(p, _)| *p == face.path) {
+                Some((_, data)) => data.clone(),
+                None => {
+                    let Ok(bytes) = std::fs::read(&face.path) else { continue };
+                    let data = Arc::new(bytes);
+                    files.push((&face.path, data.clone()));
+                    data
+                }
+            };
+            if ShapingFont::new(u32::MAX, data.clone(), face.index).is_none() {
+                continue;
+            }
+            self.faces.push(Face {
+                family: family.to_string(),
+                data,
+                index: face.index,
+                info: face.info,
+                system: true,
+            });
+            found = true;
+        }
+        self.looked_up.insert(family.to_string(), found);
+        found
+    }
+
+    /// The fallback fonts, in the platform's order, that have characters of `text` no font in `ids` nor the
+    /// built-in has; loads more of them as needed. Empty when every character is covered.
+    fn fallbacks_for(&mut self, text: &str, ids: &[FontId]) -> Vec<FontId> {
+        let builtin = self.instance(self.builtin, 400);
+        let mut missing: Vec<char> = Vec::new();
+        for c in text.chars() {
+            if c.is_control() || c.is_whitespace() || invisible(c) || missing.contains(&c) {
+                continue;
+            }
+            if !ids
+                .iter()
+                .chain([&builtin])
+                .any(|f| self.fonts[f.0 as usize].has_glyph(c))
+            {
+                missing.push(c);
+            }
+        }
+        let mut extra = Vec::new();
+        let mut i = 0;
+        while !missing.is_empty() {
+            let font = match self.fallback_fonts.get(i) {
+                Some(&f) => f,
+                None => match self.next_fallback() {
+                    Some(f) => f,
+                    None => break,
+                },
+            };
+            i += 1;
+            let f = &self.fonts[font.0 as usize];
+            let before = missing.len();
+            missing.retain(|&c| !f.has_glyph(c));
+            if missing.len() < before {
+                extra.push(font);
+            }
+        }
+        extra
+    }
+
+    /// Loads the next of the platform's fallback fonts that's installed.
+    fn next_fallback(&mut self) -> Option<FontId> {
+        let families = fallback_families();
+        while let Some(name) = families.get(self.fallbacks_tried) {
+            self.fallbacks_tried += 1;
+            if self.load_system(name)
+                && let Some(face) = self.registered_face(name, 400, false)
+            {
+                let font = self.instance(face, 400);
+                self.fallback_fonts.push(font);
+                return Some(font);
+            }
+        }
+        None
     }
 
     fn instance(&mut self, face: usize, weight: u16) -> FontId {
@@ -863,11 +1117,44 @@ impl TextEngine {
             let lists: Vec<&[&ShapingFont]> = pairs.iter().enumerate().map(|(k, p)| &p[..list(k, p)]).collect();
             paragraph::layout_into(&mut self.shaper, text, &spans, &lists, &style, has, &mut self.laid);
         }
+        // Characters no font in the lists has come out as glyph 0: with installed fonts, laid out again with the
+        // platform's fallback fonts that have them after the built-in.
+        let extra = if self.system_fonts && self.laid.glyphs.iter().any(|g| g.glyph == 0) {
+            self.fallbacks_for(text, &ids)
+        } else {
+            Vec::new()
+        };
+        if !extra.is_empty() {
+            let fonts = &self.fonts;
+            let lists: Vec<Vec<&ShapingFont>> = ids
+                .iter()
+                .map(|&f| {
+                    let mut list = vec![&fonts[f.0 as usize]];
+                    if f != fallback {
+                        list.push(&fonts[fallback.0 as usize]);
+                    }
+                    list.extend(extra.iter().map(|e| &fonts[e.0 as usize]));
+                    list
+                })
+                .collect();
+            let lists: Vec<&[&ShapingFont]> = lists.iter().map(Vec::as_slice).collect();
+            paragraph::layout_into(&mut self.shaper, text, &spans, &lists, &style, has, &mut self.laid);
+        }
+        // A glyph's font by its span's list and its place in it: the run's font, the built-in unless that's the
+        // run's font, then the fallbacks.
+        let pick = |k: usize, i: usize| {
+            let builtin_at = usize::from(ids[k] != fallback);
+            match i {
+                0 => ids[k],
+                i if i <= builtin_at => fallback,
+                i => extra[i - 1 - builtin_at],
+            }
+        };
         let laid = &self.laid;
         out.id = paragraph_id();
         out.glyphs.clear();
         out.glyphs.extend(laid.glyphs.iter().map(|g| Glyph {
-            font: if g.font == 0 { ids[g.fonts] } else { fallback },
+            font: pick(g.fonts, g.font),
             glyph: g.glyph,
             x: g.x,
             y: g.y,
@@ -1252,6 +1539,92 @@ mod tests {
         let fake = e.choose(&[Arc::from("upright")], 400, true);
         assert!(fake.synthetic_italic);
         assert_ne!(fake.font, regular.font);
+    }
+
+    /// An engine that looks for installed fonts among the built-in fonts' files, copied to a directory, and the
+    /// name their files give their family.
+    fn with_inter_installed() -> (TextEngine, String) {
+        static FONTS: OnceLock<(system::Fonts, String)> = OnceLock::new();
+        let (fonts, name) = FONTS.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("sprig-installed-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("Inter.ttf"), INTER).unwrap();
+            std::fs::write(dir.join("Inter-Italic.ttf"), INTER_ITALIC).unwrap();
+            // Left for the engines to read the files from when they're used.
+            let fonts = system::Fonts::scan(std::slice::from_ref(&dir));
+            let name = system::describe(&mut &INTER[..])[0].1[0].clone();
+            (fonts, name)
+        });
+        let mut e = TextEngine::new();
+        e.installed = Some(fonts);
+        (e, name.clone())
+    }
+
+    #[test]
+    fn finds_installed_families_only_when_asked() {
+        let (mut e, name) = with_inter_installed();
+        assert_ne!(
+            name, "inter",
+            "the file's family must differ from the built-in's for this test"
+        );
+        let builtin = e.choose(&[Arc::from("inter")], 400, false);
+        let families = [Arc::from(name.to_uppercase().as_str()), Arc::from("serif")];
+        // Off, the family isn't found and `serif` stands for the built-in.
+        assert_eq!(e.choose(&families, 400, false), builtin);
+        e.set_system_fonts(true);
+        let upright = e.choose(&families, 400, false);
+        let italic = e.choose(&families, 400, true);
+        assert_ne!(upright.font, builtin.font, "the installed face, not the built-in");
+        assert!(!italic.synthetic_italic, "the installed italic face");
+        assert_ne!(italic.font, upright.font);
+        // Text in it lays out with its glyphs.
+        let text = "Installed";
+        let runs = [TextRun {
+            range: 0..text.len(),
+            font: upright.font,
+            size: 16.0,
+            style: 0,
+            letter_spacing: 0.0,
+        }];
+        let p = e.layout(text, &runs, &unwrapped());
+        assert!(p.glyphs.iter().all(|g| g.font == upright.font && g.glyph != 0));
+        // A list with nothing installed falls back to the built-in, and a family added by the host comes first.
+        assert_eq!(e.choose(&[Arc::from("no such font")], 400, false), builtin);
+        e.add_face(&name, INTER.to_vec(), FaceInfo::default()).unwrap();
+        let added = e.choose(&families, 400, false);
+        assert_ne!(added.font, upright.font);
+        // Off again, installed faces aren't chosen.
+        e.set_system_fonts(false);
+        assert_eq!(e.choose(&families, 400, false), added);
+        assert!(
+            e.choose(&families, 400, true).synthetic_italic,
+            "the installed italic isn't chosen"
+        );
+    }
+
+    /// On the machine's own fonts: characters the built-in lacks come from an installed fallback font, when one
+    /// has them (CI's Windows and Linux runners have CJK fonts; a machine without any skips the check).
+    #[test]
+    fn draws_what_the_built_in_lacks_from_installed_fonts() {
+        let mut e = TextEngine::new();
+        let text = "Sprig \u{4e2d}\u{6587} \u{2603}";
+        let runs = run(&mut e, text, 16.0);
+        let off = e.layout(text, &runs, &unwrapped());
+        assert!(off.glyphs.iter().any(|g| g.glyph == 0), "the built-in lacks CJK");
+        e.set_system_fonts(true);
+        let runs = run(&mut e, text, 16.0);
+        let on = e.layout(text, &runs, &unwrapped());
+        let latin = on.glyphs[0];
+        assert_ne!(latin.glyph, 0);
+        let han = on.glyphs.iter().find(|g| g.cluster == 6).unwrap();
+        if han.glyph == 0 {
+            eprintln!("no installed fallback font has U+4E2D; not checked");
+            return;
+        }
+        assert_ne!(han.font, runs[0].font);
+        assert_ne!(han.font, e.instance(e.builtin, 400));
+        // The fallback's glyph outlines like any other.
+        assert!(!e.outline(han.font, han.glyph).is_empty());
     }
 
     #[test]

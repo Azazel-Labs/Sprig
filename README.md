@@ -50,6 +50,7 @@ long layout and drawing took. The server reads no files and only answers to this
 Tick **Compare with browser** to see the same markup as your browser draws it in a third pane, scrolled along
 with Sprig's. Font names Sprig draws with its built-in Inter (`sans-serif`, `system-ui`, `Segoe UI`, `Arial` and
 the like) stand for Inter there too, so the two differ by what each engine does, not by which fonts you have.
+Tick **System fonts** to have both draw with the fonts installed on your machine instead.
 
 `sprig playground --export DIR` writes the same page as a static site that draws in the browser instead: put
 `sprig-web.wasm` beside its `index.html`, built with
@@ -132,6 +133,11 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   blurred glyph cached like any other. `text-overflow: ellipsis` ends a line that runs out of a clipping
   container in `…`.
   Inter (variable weight, upright and italic) is built in, so a page renders the same on every machine.
+  Turn on system fonts (`Document::set_system_fonts`, `--system-fonts` in the CLI) and Sprig finds families
+  among the installed fonts as a browser does: by family name and weight, with italic faces and variable
+  weight axes, `serif`, `monospace` and `system-ui` standing for the platform's own, and characters the chosen
+  font lacks (CJK, Hangul, Devanagari, symbols) drawn from the platform's fallback fonts. Fonts the host adds
+  come before installed ones of the same name.
 - **Values:** every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `lh`, `rlh`, `vw`, `vh`, `vmin`, `vmax` and
   their small, large, dynamic and container forms, `cm`, `mm`, `in`, `pt`, `pc`, `Q`), `calc()`, `min()`, `max()`
   and `clamp()` of them, percentages included, and custom properties with `var(--name, fallback)`.

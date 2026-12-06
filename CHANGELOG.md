@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.0 — System fonts
+
+- System fonts: `Document::set_system_fonts(true)` (or `--system-fonts` for `render`, `view`, `check` and `dump`, `Options::system_fonts` in sprig-host) finds font families among the fonts installed on the machine, as a browser does. Faces are matched by family name, weight and style, with italic faces and variable weight axes; `serif`, `monospace` and `system-ui` stand for the platform's own families; and characters the chosen font lacks (CJK, Hangul, Devanagari, symbols) are drawn from the platform's fallback fonts. Fonts the host adds come before installed fonts of the same name. It's off by default, so every machine draws a page the same way with the built-in Inter.
+- The installed fonts are found by one scan of the platform's font directories per process, which reads only each file's name, OS/2 and fvar tables; a font's file is loaded when a page first names it.
+- The local playground has a **System fonts** box, and with it ticked the browser pane draws the markup with the same installed fonts.
+- The playground's asset route builds on Rust 1.93 again.
+
 ## 0.19.0 — Playground on the web
 
 - The playground is on the web at https://azazel-labs.github.io/Sprig/: the samples to edit, drawn as you type by Sprig built as WebAssembly, in a worker in the page. The Pages workflow builds and publishes it on every push to main, with the conformance report at `conform/`.

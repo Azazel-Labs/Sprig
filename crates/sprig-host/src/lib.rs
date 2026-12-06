@@ -30,17 +30,23 @@ const LINE: f32 = 40.0;
 pub struct Options {
     /// The window's initial inner size, in CSS pixels.
     pub size: (f32, f32),
+    /// Look for font families among the installed fonts (see [`Document::set_system_fonts`]).
+    pub system_fonts: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { size: (1000.0, 750.0) }
+        Options {
+            size: (1000.0, 750.0),
+            system_fonts: false,
+        }
     }
 }
 
 /// Opens `page` in a window and runs until it's closed.
 pub fn run(page: &Path, options: Options) -> Result<(), String> {
-    let doc = Document::open(page).map_err(|e| format!("can't read {}: {e}", page.display()))?;
+    let mut doc = Document::open(page).map_err(|e| format!("can't read {}: {e}", page.display()))?;
+    doc.set_system_fonts(options.system_fonts);
     report(&doc, page, "opened");
     let mut app = App {
         page: page.to_path_buf(),
@@ -206,7 +212,8 @@ impl App {
             return;
         }
         match Document::open(&self.page) {
-            Ok(doc) => {
+            Ok(mut doc) => {
+                doc.set_system_fonts(self.options.system_fonts);
                 let errors = report(&doc, &self.page, "reloaded");
                 // Watch what the new version links to, so fixing an error is noticed too.
                 self.watched = watch_list(&self.page, &doc);
