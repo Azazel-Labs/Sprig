@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.69 — display: flow-root
+
+- `display: flow-root`: a block that starts a formatting context of its own, so its children's margins don't collapse through it. 8 more conformance cases pass (3641, 53.5%); most of the rest also float.
+
 ## 0.15.68 — Stretch sizes
 
 - `width: stretch` and `height: stretch` fill the space a box is in, less its margins. 48 more conformance cases pass (3633, 53.4%).

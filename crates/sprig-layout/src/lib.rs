@@ -1890,7 +1890,7 @@ impl Builder<'_> {
             return None;
         }
         let first_leaf = self.built.leaves.len() as u32;
-        let inline_runs = matches!(style.display, Display::Block | Display::Inline);
+        let inline_runs = matches!(style.display, Display::Block | Display::FlowRoot | Display::Inline);
         let place = flex_place(style).filter(|_| !self.built.plain_flex);
         let base = self.kids.len();
         let mut run: Option<(NodeId, NodeId)> = None;
@@ -2021,7 +2021,7 @@ impl Builder<'_> {
                 let inline_runs = self
                     .styles
                     .get(owner)
-                    .is_some_and(|s| matches!(s.display, Display::Block | Display::Inline));
+                    .is_some_and(|s| matches!(s.display, Display::Block | Display::FlowRoot | Display::Inline));
                 inline_runs && self.styles.get(node).is_some_and(|s| s.display == Display::Inline)
             }
             NodeKind::Document => false,
@@ -2558,6 +2558,7 @@ fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative
         display: match s.display {
             Display::None => sprig_flow::Display::None,
             Display::Block | Display::Inline => sprig_flow::Display::Block,
+            Display::FlowRoot => sprig_flow::Display::FlowRoot,
             Display::Flex => sprig_flow::Display::Flex,
             Display::Grid => sprig_flow::Display::Grid,
         },

@@ -11,6 +11,8 @@ use crate::values::{
 pub enum Display {
     None,
     Block,
+    /// A block that starts a formatting context of its own: its children's margins don't collapse through it.
+    FlowRoot,
     Flex,
     Grid,
     /// Text run: contributes its text and text styles to the paragraph it's in.

@@ -59,7 +59,7 @@ const LINE: &str = "auto | <integer> | span <integer>";
 /// Every property Sprig knows, supported or planned.
 pub const PROPERTIES: &[PropSpec] = &[
     // Box.
-    p("display", "box", "none | block | flex | grid | inline"),
+    p("display", "box", "none | block | flow-root | flex | grid | inline"),
     p("position", "box", "static | relative | absolute"),
     p("inset", "box", "<length-auto>{1,4}"),
     p("top", "box", LEN_AUTO),
@@ -585,6 +585,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             let d = match i.ident().map(lowercase).as_deref() {
                 Some("none") => Display::None,
                 Some("block") => Display::Block,
+                Some("flow-root") => Display::FlowRoot,
                 Some("flex") => Display::Flex,
                 Some("grid") => Display::Grid,
                 Some("inline") => Display::Inline,
@@ -593,9 +594,9 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                         reason: "inline boxes aren't supported; put the element in a flex row (display: flex on the parent) or give it width: fit-content",
                     }));
                 }
-                Some("contents" | "table" | "table-row" | "table-cell" | "list-item" | "flow-root") => {
+                Some("contents" | "table" | "table-row" | "table-cell" | "list-item") => {
                     return Err(Some(DeclError::UnsupportedValue {
-                        reason: "Sprig supports display: none | block | flex | grid | inline",
+                        reason: "Sprig supports display: none | block | flow-root | flex | grid | inline",
                     }));
                 }
                 _ => return Err(None),
