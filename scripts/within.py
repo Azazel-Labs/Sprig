@@ -6,6 +6,8 @@ are parts of other functions' names: for each, where its time goes, by the funct
 starting with `^` shows instead where the time in it comes from, by the nearest two Sprig functions it was
 called from (for kernel, allocator and copy functions, whose callers are mostly inlined). The first argument
 starting with `=` is the function's whole name instead, so a closure isn't matched by a generic named after it.
+A further argument starting with `!` leaves out the samples passing through a function whose whole name it is
+(a bench's untimed work, inlined into the function that times it).
 
     perf script -i perf.data | python3 scripts/within.py 'run::{closure#3}' 'Builder>::element' '^page_fault'
 """
@@ -36,6 +38,8 @@ def frames(lines):
 
 def main():
     within, focus = sys.argv[1], sys.argv[2:]
+    skip = {f[1:] for f in focus if f.startswith("!")}
+    focus = [f for f in focus if not f.startswith("!")]
     exact = within.startswith("=")
     if exact:
         within = within[1:]
@@ -49,6 +53,8 @@ def main():
     libs = collections.Counter()
     for stack, lib in frames(sys.stdin):
         if not any(within == f if exact else within in f for f in stack):
+            continue
+        if skip and any(f in skip for f in stack):
             continue
         samples += 1
         own[stack[0]] += 1
