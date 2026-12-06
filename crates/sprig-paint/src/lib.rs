@@ -1261,7 +1261,18 @@ fn groups(layout: &LayoutResult, b: &BoxLayout, style: &ComputedStyle) -> bool {
 /// translation is by whole pixels and what's in it lands on the pixels it would without one.
 #[inline]
 fn group_origin(rect: Rect) -> (f32, f32) {
-    (rect.x.floor(), rect.y.floor())
+    (floor_px(rect.x), floor_px(rect.y))
+}
+
+/// `x` rounded down, inline: on baseline x86-64, `f32::floor` is a call into libc. One of 2^23 or more is whole
+/// already.
+#[inline]
+fn floor_px(x: f32) -> f32 {
+    if x.abs() >= 8_388_608.0 || x.is_nan() {
+        return x;
+    }
+    let t = x as i32 as f32;
+    if t > x { t - 1.0 } else { t }
 }
 
 /// The transform of a group at `origin` inside coordinates that start at `outer`.
@@ -3655,6 +3666,30 @@ mod tests {
         many.extend((100..100 + SORTED_CHANGES).step_by(2).map(|i| i..i + 1));
         let got = merge_changes(&mut many, &mut Vec::new(), &grouped, Vec::new());
         assert_eq!(got[..4], want[..]);
+    }
+
+    #[test]
+    fn floor_px_is_floor() {
+        for x in [
+            0.0f32,
+            -0.0,
+            0.5,
+            -0.5,
+            1.0,
+            -1.0,
+            2.999,
+            -2.001,
+            1e7 + 0.5,
+            -1e7,
+            8_388_608.0,
+            3e9,
+            -3e9,
+            1e-9,
+        ] {
+            // (Minus zero comes back as zero, the same to `==`.)
+            assert_eq!(floor_px(x), x.floor(), "{x}");
+        }
+        assert!(floor_px(f32::NAN).is_nan());
     }
 
     #[test]

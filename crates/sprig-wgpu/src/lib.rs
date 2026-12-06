@@ -252,6 +252,27 @@ fn xf_at(info: &[XfInfo], k: usize) -> Xf {
     }
 }
 
+/// The device bounds of `bounds` through transform `k` of `info`, as [`xf_at`]'s, without composing one that's
+/// relative: its move is added to `bounds`, then its parent's taken.
+#[inline]
+fn device_bounds_at(info: &[XfInfo], k: usize, bounds: Bounds) -> Bounds {
+    let i = &info[k];
+    if !i.relative {
+        return i.xf.device_bounds(bounds);
+    }
+    let (x, y) = (i.local[4], i.local[5]);
+    info[i.parent as usize]
+        .xf
+        .device_bounds([bounds[0] + x, bounds[1] + y, bounds[2] + x, bounds[3] + y])
+}
+
+/// Whether transform `k` of `info` only moves things, as [`xf_at`]'s does.
+#[inline]
+fn moves_only_at(info: &[XfInfo], k: usize) -> bool {
+    let i = &info[k];
+    if i.relative { &info[i.parent as usize] } else { i }.xf.moves_only()
+}
+
 /// What a transform record came from, to compose it again when a patch changes it or one around it.
 #[derive(Clone, Copy, Debug)]
 struct XfInfo {
@@ -2433,7 +2454,7 @@ impl Build {
         let device = if xform == 0 {
             bounds
         } else {
-            xf_at(&self.xf_info, xform as usize).device_bounds(bounds)
+            device_bounds_at(&self.xf_info, xform as usize, bounds)
         };
         let visible = intersect(device, self.clip_bounds());
         (!is_empty(visible) || xform != 0).then_some(visible)
@@ -2509,9 +2530,9 @@ impl Build {
         let c = self.clip_bounds();
         // Through a transform that only moves, each glyph's device bounds are its own moved, so their union is
         // `bounds` moved: they're all inside the clip, as without one, when that is.
-        let xf = self.xf();
-        let bounds = if self.xform == 0 || xf.moves_only() {
-            xf.device_bounds(bounds)
+        let k = self.xform as usize;
+        let bounds = if k == 0 || moves_only_at(&self.xf_info, k) {
+            device_bounds_at(&self.xf_info, k, bounds)
         } else {
             [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY]
         };
@@ -2594,7 +2615,7 @@ impl Build {
         let mut i = self.clip as usize;
         while i != 0 {
             let c = &self.clips[i];
-            if c.radii.iter().any(|&r| r > 0.0) || !xf_at(&self.xf_info, c.xform as usize).moves_only() {
+            if c.radii.iter().any(|&r| r > 0.0) || !moves_only_at(&self.xf_info, c.xform as usize) {
                 return true;
             }
             i = self.clips[i].parent as usize;

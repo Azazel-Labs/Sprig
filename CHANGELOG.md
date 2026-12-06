@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.5 — Cheaper drawing in groups
+
+- Drawing inside a group costs less: on the GPU, culling and placing what's drawn through a transform that only moves from its parent's takes the parent's bounds with the move added, without composing the two, and a group's corner is rounded down inline rather than through a call into libc.
+
 ## 0.17.4 — Boxes that draw nothing stay put
 
 - A box that draws nothing and opens nothing (a paragraph in a card: no background, border, shadow, outline, clip, mask or drawing of its own) isn't drawn again when a relayout moves or resizes it, as when a resize widens every card. One restyled to draw something is.
