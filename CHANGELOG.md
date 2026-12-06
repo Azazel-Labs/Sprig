@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.6 — Paint list emptied in place
+
+- Rebuilding the display list empties the old one in place: only an animation's or svg's path commands are moved out, to keep their path memory, and the rest are dropped where they are rather than each copied out first.
+
 ## 0.16.5 — Smaller paint commands
 
 - Display list commands are 120 bytes instead of 144, small enough to copy inline: a gradient brush is shared, and kept in its path's own coordinates, so moving or scaling a path's command (a lottie frame drawn somewhere new, a page drawn at another scale) no longer rebuilds its gradient.

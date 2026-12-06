@@ -800,13 +800,17 @@ struct Builder<'a> {
 /// runs, when that's more.
 const DEAD_GLYPHS: usize = 1 << 14;
 
-/// Keeps the paths of `cmds` that nothing else holds in `paths`.
-fn recycle_paths(paths: &mut lottie::Scratch, cmds: impl Iterator<Item = Cmd>) {
-    for c in cmds {
-        if let Cmd::Path { path, .. } = c {
+/// Empties `cmds`, keeping the paths that nothing else holds in `paths`. Only a path's command is moved out;
+/// the rest are dropped where they are.
+fn recycle_paths(paths: &mut lottie::Scratch, cmds: &mut Vec<Cmd>) {
+    for c in cmds.iter_mut() {
+        if matches!(c, Cmd::Path { .. })
+            && let Cmd::Path { path, .. } = std::mem::replace(c, Cmd::PopClip)
+        {
             paths.recycle(path);
         }
     }
+    cmds.clear();
 }
 
 /// Where each box's and each text's commands are in a display list, so that a change to an element that
@@ -1228,7 +1232,7 @@ pub fn rebuild(
     *index = b.index.take().unwrap_or_default();
     // What wasn't moved from the old list is emptied to fill again, and its buffers kept for the next build.
     let mut prev = b.prev.take().unwrap_or_default();
-    recycle_paths(&mut b.lottie, prev.cmds.drain(..));
+    recycle_paths(&mut b.lottie, &mut prev.cmds);
     prev.glyphs.clear();
     prev.texts.clear();
     prev.run_ranges.clear();
@@ -1310,7 +1314,7 @@ pub fn patch(
     index.work = work;
     index.work.text_runs = std::mem::take(&mut b.text_runs);
     // Whatever happened, the builder's memory goes back for the next patch.
-    recycle_paths(&mut b.lottie, b.cmds.drain(..));
+    recycle_paths(&mut b.lottie, &mut b.cmds);
     b.glyphs.clear();
     (index.patch_glyphs, index.scratch, index.svg, index.lottie) = (b.glyphs, b.cmds, b.svg, b.lottie);
     index.readers = b.readers;
