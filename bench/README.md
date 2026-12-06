@@ -4,9 +4,15 @@ Sprig against the UI libraries it means to beat, scene by scene. The same UI is 
 is timed on the CPU the way an app would run it:
 
 - **Sprig:** change the document, `Document::update`, then upload what changed with the GPU renderer
-  (`Renderer::patch` or `Renderer::prepare`). Without a GPU adapter the upload is left out, and the run says so.
-- **Dear ImGui** (through `dear-imgui-rs`): submit the whole UI and generate the frame's draw data.
-- **egui:** run the whole UI and tessellate its shapes into meshes.
+  (`Renderer::patch` or `Renderer::prepare`).
+- **Dear ImGui** (through `dear-imgui-rs`): submit the whole UI, generate the frame's draw data, and upload its
+  vertices and indices.
+- **egui:** run the whole UI, tessellate its shapes into meshes, and upload their vertices and indices.
+
+Every library uploads the same way, on the same device: written into a wgpu staging belt with the copies into
+its GPU buffers recorded, as their wgpu renderers do, and submitted after the timed frame
+([`src/upload.rs`](src/upload.rs)). The immediate mode libraries upload their whole frame, as they must; Sprig
+uploads what changed. Without a GPU adapter no library uploads, and the run says so.
 
 This is a workspace of its own, so these libraries never become dependencies of Sprig's crates.
 

@@ -1174,10 +1174,12 @@ dependencies = [
 name = "sprig-bench"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "dear-imgui-rs",
  "egui",
  "sprig-ui",
  "sprig-wgpu",
+ "wgpu",
 ]
 
 [[package]]

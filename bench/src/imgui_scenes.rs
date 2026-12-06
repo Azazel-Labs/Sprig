@@ -1,5 +1,5 @@
-//! The scenes in Dear ImGui: the whole UI submitted every frame, as immediate mode does, and the frame's draw
-//! data generated (what its renderer would upload).
+//! The scenes in Dear ImGui: the whole UI submitted every frame, as immediate mode does, the frame's draw data
+//! generated, and its vertices and indices uploaded to the GPU, as its renderer would (see [`crate::upload`]).
 
 use dear_imgui_rs::render::{DrawIdx, DrawVert};
 use dear_imgui_rs::{BackendFlags, Condition, Context, ListClipper, Ui, WindowFlags};
@@ -12,6 +12,7 @@ use crate::scenes::{
     button_label, label, live_number, row_label, row_label_into, scroll_offset, spinner, spinner_center, spinner_time,
     value, value_into,
 };
+use crate::upload::{self, Vertex};
 use crate::{Frames, Stats, measure};
 
 fn context(size: [f32; 2]) -> Context {
@@ -41,7 +42,18 @@ fn frame(ctx: &mut Context, size: [f32; 2], content: impl FnOnce(&Ui)) -> u64 {
         .build(|| content(ui));
     let rendered = ctx.render_legacy();
     let data = rendered.draw_data();
-    (data.total_vtx_count() * size_of::<DrawVert>() + data.total_idx_count() * size_of::<DrawIdx>()) as u64
+    let index_bytes = data.total_idx_count() * size_of::<DrawIdx>();
+    upload::stage(
+        data.total_vtx_count(),
+        data.draw_lists().flat_map(|l| l.vtx_buffer()).map(|d| Vertex {
+            pos: d.pos,
+            uv: d.uv,
+            color: d.col,
+        }),
+        index_bytes,
+        data.draw_lists().map(|l| bytemuck::cast_slice(l.idx_buffer())),
+    );
+    (data.total_vtx_count() * size_of::<DrawVert>() + index_bytes) as u64
 }
 
 struct Dashboard {

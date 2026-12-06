@@ -31,7 +31,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bench
-      # No GPU on the runner: lavapipe stands in, so Sprig's frames include its upload.
+      # No GPU on the runner: lavapipe stands in, so every library's frames include its upload.
       - name: Install lavapipe
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - name: Check the bench code

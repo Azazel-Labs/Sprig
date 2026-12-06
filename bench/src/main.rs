@@ -14,6 +14,7 @@ mod egui_scenes;
 mod imgui_scenes;
 mod scenes;
 mod sprig_scenes;
+mod upload;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt::Write as _;
@@ -70,8 +71,9 @@ pub struct Stats {
 }
 
 /// Runs `frame` for `frames` and summarizes it. `frame` gets the frame number and returns the bytes it produced.
+/// The immediate mode libraries' uploads are submitted after each frame, as Sprig's are.
 pub fn measure(frames: Frames, frame: impl FnMut(usize) -> u64) -> Stats {
-    measure_with(frames, frame, || {})
+    measure_with(frames, frame, upload::submit)
 }
 
 /// [`measure`], calling `after` after each frame, untimed and uncounted: the host's part of a frame, such as
@@ -119,9 +121,10 @@ fn main() {
     let repeat: usize = value("--repeat").and_then(|r| r.parse().ok()).unwrap_or(1).max(1);
 
     let gpu = sprig_wgpu::headless_device();
+    upload::init(gpu.clone());
     eprintln!(
-        "Sprig's frames {} its GPU upload",
-        if gpu.is_some() {
+        "Every library's frames {} its GPU upload",
+        if upload::enabled() {
             "include"
         } else {
             "don't include (no GPU adapter)"
@@ -156,6 +159,8 @@ fn main() {
             results.push((scene, library, stats));
         }
     }
+    // The device goes before the thread's other storage, as Sprig's does.
+    upload::init(None);
 
     if smoke {
         // Allocations and bytes depend on the code, not the machine, so they're worth a look here.

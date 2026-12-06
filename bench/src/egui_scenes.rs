@@ -1,5 +1,5 @@
-//! The scenes in egui: the whole UI run every frame, as immediate mode does, and its shapes tessellated into
-//! meshes (what its renderer would upload).
+//! The scenes in egui: the whole UI run every frame, as immediate mode does, its shapes tessellated into meshes,
+//! and their vertices and indices uploaded to the GPU, as its renderer would (see [`crate::upload`]).
 
 use egui::epaint::Primitive;
 use egui::{Color32, Context, Event, Pos2, RawInput, Rect, Shape, Stroke, Ui, Visuals, pos2, vec2};
@@ -13,6 +13,7 @@ use crate::scenes::{
 
 /// Segments in a whole circle of the spinner's arc.
 const ARC_SEGMENTS: f32 = 48.0;
+use crate::upload::{self, Vertex};
 use crate::{Frames, Stats, measure};
 
 /// One frame of `content` on a screen of `size`, with `events`. Returns the bytes of vertices and indices.
@@ -33,13 +34,26 @@ fn frame(ctx: &Context, size: (f32, f32), events: Vec<Event>, content: impl FnMu
         .sum();
     out.textures_delta.clear();
     let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
-    let meshes: usize = primitives
-        .iter()
-        .map(|p| match &p.primitive {
-            Primitive::Mesh(m) => size_of_val(m.vertices.as_slice()) + size_of_val(m.indices.as_slice()),
-            Primitive::Callback(_) => 0,
+    let meshes = || {
+        primitives.iter().filter_map(|p| match &p.primitive {
+            Primitive::Mesh(m) => Some(m),
+            Primitive::Callback(_) => None,
         })
-        .sum();
+    };
+    let (vertex_count, index_bytes) = meshes().fold((0, 0), |(v, i), m| {
+        (v + m.vertices.len(), i + size_of_val(m.indices.as_slice()))
+    });
+    upload::stage(
+        vertex_count,
+        meshes().flat_map(|m| &m.vertices).map(|d| Vertex {
+            pos: [d.pos.x, d.pos.y],
+            uv: [d.uv.x, d.uv.y],
+            color: u32::from_ne_bytes(d.color.to_array()),
+        }),
+        index_bytes,
+        meshes().map(|m| bytemuck::cast_slice(&m.indices)),
+    );
+    let meshes = vertex_count * size_of::<egui::epaint::Vertex>() + index_bytes;
     (textures + meshes) as u64
 }
 
