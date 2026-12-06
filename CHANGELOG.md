@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.0 — Fonts learned once per process
+
+- glyphux 0.6.3: what one document's text engine learns of how plain ASCII shapes in each font (the font's analysis, and the kerning between letter pairs) is shared with every document made after it in the process. A second window, a game's next menu or a reloaded page lays out its labels without analyzing the font or shaping letter pairs through the full shaper again. Only the first document to use a font pays for it.
+- A minor version: the 0.15 series added floats and `clear`, `contain`, and a long run of speedups to live text, cold starts and restyles.
+
 ## 0.15.80 — Shared layout styles
 
 - Building the layout tree, elements that share a computed style share one layout style: the boxes of a page of repeated cards are styled without converting and comparing a style for each. Anonymous text boxes share the default style the same way. Styles with lengths kept for their element (math functions with percentages) or in viewport units are still converted for each.
