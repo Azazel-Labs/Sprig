@@ -100,6 +100,7 @@ textarea {
   <button id="reset" title="Put back the sample as it was, dropping your edits">Reset</button>
   <button id="swap" title="Swap the editor and the drawing">Swap sides</button>
   <label title="Seconds into the page's animations">Time <input id="time" type="number" min="0" step="0.1" value="0"></label>
+  <button id="play" aria-pressed="false" title="Play the page's animations from this time, drawing each frame as soon as the one before it is shown">Play</button>
   <label id="cpu-label" title="Draw with the CPU reference renderer instead of the GPU"><input id="cpu" type="checkbox"> CPU</label>
   <label id="system-label" title="Find font families among the fonts installed on this machine, as the browser does, instead of drawing with the built-in Inter"><input id="system" type="checkbox"> System fonts</label>
   <label title="Show the same markup as this browser draws it, beside Sprig's drawing"><input id="compare" type="checkbox"> Compare with browser</label>
@@ -174,7 +175,36 @@ $("swap").addEventListener("click", () => {
   store.set("swapped", main.classList.contains("swapped") ? "1" : "");
 });
 if (store.get("swapped")) main.classList.add("swapped");
-time.addEventListener("input", () => schedule(0));
+time.addEventListener("input", () => {
+  // Typing a time while playing plays on from it.
+  if (playing) { playFrom = Math.max(0, Number(time.value) || 0); playStart = performance.now(); }
+  schedule(0);
+});
+
+// Playing: time runs with the clock, and each frame is drawn once the one before it is shown, so a slow drawing
+// skips ahead instead of falling behind.
+let playing = false, playFrom = 0, playStart = 0;
+const playButton = $("play");
+function setPlaying(on) {
+  playing = on;
+  playButton.textContent = on ? "Pause" : "Play";
+  playButton.setAttribute("aria-pressed", String(on));
+  if (on) {
+    playFrom = Math.max(0, Number(time.value) || 0);
+    playStart = performance.now();
+    nextFrame();
+  }
+}
+playButton.addEventListener("click", () => setPlaying(!playing));
+// Called when the latest drawing is shown (or failed): while playing, draws the next frame at the clock's time.
+function nextFrame() {
+  if (!playing) return;
+  requestAnimationFrame(() => {
+    if (!playing) return;
+    time.value = (playFrom + (performance.now() - playStart) / 1000).toFixed(2);
+    draw();
+  });
+}
 cpu.addEventListener("change", () => schedule(0));
 system.checked = BACKEND === "server" && !!store.get("system");
 system.addEventListener("change", () => {
@@ -286,7 +316,10 @@ async function drawOnServer() {
     shown = seq;
     fail(e.message);
   } finally {
-    if (seq === sent) status.classList.remove("busy");
+    if (seq === sent) {
+      status.classList.remove("busy");
+      nextFrame();
+    }
   }
 }
 
@@ -328,6 +361,7 @@ function drawInWorker() {
       show(r, `in this page ${(performance.now() - started).toFixed(0)} ms`);
     }
     if (again) drawInWorker();
+    else nextFrame();
   };
   worker.postMessage(req);
 }
@@ -335,6 +369,8 @@ function drawInWorker() {
 const draw = BACKEND === "wasm" ? drawInWorker : drawOnServer;
 
 function fail(message) {
+  // A renderer that fails fails every frame; stop rather than retry each one.
+  if (playing) setPlaying(false);
   status.textContent = status.title = "can't draw: " + message;
   status.classList.add("failed");
 }

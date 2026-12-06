@@ -46,7 +46,9 @@ Sprig's drawing of it on the other, redrawn as you type, with every diagnostic u
 select its source). The menu holds the pages in [`examples/`](examples), with their linked style sheets
 inlined so you can edit them too; edits are kept in the browser per sample until you press Reset. It draws on
 the GPU when there is one (tick CPU for the reference renderer), at the browser's pixel ratio, and shows how
-long layout and drawing took. The server reads no files and only answers to this machine.
+long layout and drawing took. The server reads no files and only answers to this machine. **Time** is how many
+seconds into the page's animations it draws; **Play** runs it with the clock, drawing each frame as soon as the
+one before it is shown, so a slow drawing skips frames rather than falling behind.
 
 The editor is [Monaco](https://microsoft.github.io/monaco-editor/), loaded from a CDN (the page keeps a plain
 text box without it): HTML and CSS are highlighted, and completions and hovers come from `sprig spec`, so they

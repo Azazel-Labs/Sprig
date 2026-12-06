@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.1 — Play in the playground
+
+- The playground has a **Play** button: time runs with the clock from the **Time** box, so Lottie clips and CSS animations play. Each frame is drawn as soon as the one before it is shown, so a slow drawing skips frames rather than falling behind; typing a time while playing plays on from it, and a renderer that fails stops playback.
+
 ## 0.22.0 — Users, focus and keys
 
 - Users: a document tells up to eight people apart (players at one screen, each with a cursor and a controller), and each has their own pointer, press and focus. `Document::set_hovered(user, element)` and `set_pressed(user, element)` move one user's, and an element stays `:hover` (or `:active`) until every user has left it. `:hover-by(n)`, `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)` style one user's state, numbered from 1. `set_hovered` takes the user in place of the element it moves from.
