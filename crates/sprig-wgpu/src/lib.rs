@@ -2698,6 +2698,16 @@ impl Build {
         true
     }
 
+    /// How many empty instances a glyph run of `drawn` gets to grow into: a quarter more, or once it has changed
+    /// before, half as many again and three at least (a number of up to six digits drawn with four takes any other).
+    fn run_spare(&self, drawn: u32) -> u32 {
+        if self.roomy {
+            drawn.div_ceil(2).max(3)
+        } else {
+            drawn.div_ceil(4)
+        }
+    }
+
     /// Reserves `n` empty instances (a zero-sized rectangle draws nothing) after the last one, for the command
     /// being built to grow into when it's patched. Patching pads its own instances instead.
     fn push_spare(&mut self, n: u32) {
@@ -2879,7 +2889,7 @@ impl Build {
                     self.run_key = glyph_key(*font, *size, [*skew, *blur], glyphs);
                     if self.moved_run(*origin, color) {
                         let drawn = (self.hot.len() - start) as u32;
-                        self.push_spare(if self.roomy { drawn.max(4) } else { drawn.div_ceil(4) });
+                        self.push_spare(self.run_spare(drawn));
                         return;
                     }
                 }
@@ -2945,10 +2955,9 @@ impl Build {
                         self.run_whole = (at - from) as u32;
                     }
                 }
-                // Room to grow: text that changes (a counter, a clock) is patched in place while it fits. Text
-                // that has changed before gets as much again, and a few glyphs at least.
+                // Room to grow: text that changes (a counter, a clock) is patched in place while it fits.
                 let drawn = (self.hot.len() - start) as u32;
-                self.push_spare(if self.roomy { drawn.max(4) } else { drawn.div_ceil(4) });
+                self.push_spare(self.run_spare(drawn));
             }
             Cmd::Path {
                 path,

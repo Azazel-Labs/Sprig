@@ -370,8 +370,8 @@ fn changing_text_gets_room_to_grow() {
     let mut list = doc.current().unwrap().display_list.clone();
     gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
     let text = doc.tree().children(doc.element_by_id("n").unwrap()).next().unwrap();
-    // Two glyphs have room for three: seven don't fit, and then twelve do.
-    for (value, patched) in [("1234567", false), ("123456789012", true), ("98", true)] {
+    // Two glyphs have room for three: seven don't fit, and then eleven do, though twelve wouldn't.
+    for (value, patched) in [("1234567", false), ("12345678901", true), ("98", true)] {
         doc.set_text(text, value);
         let Damage::Paint(ranges) = doc.update(viewport) else {
             panic!("{value}: expected a paint-only update")
