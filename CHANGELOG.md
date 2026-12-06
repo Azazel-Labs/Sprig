@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.70 — Quicker glyph placement
+
+- Glyphs snap to the nearest quarter pixel in one step, counting quarters, and a run finds the slots its glyphs already have without leaving the loop that places them.
+
 ## 0.15.69 — display: flow-root
 
 - `display: flow-root`: a block that starts a formatting context of its own, so its children's margins don't collapse through it. 8 more conformance cases pass (3641, 53.5%); most of the rest also float.

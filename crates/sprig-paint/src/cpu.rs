@@ -152,10 +152,10 @@ pub struct GlyphMask {
 /// Where a glyph whose origin is at (`x`, `y`) is drawn: a whole-pixel origin and a quarter-pixel horizontal
 /// offset (0 to 3) to rasterize it at. Every renderer snaps glyphs the same way, so their pixels agree.
 pub fn snap_glyph(x: f32, y: f32) -> (f32, f32, u8) {
-    let ox = floor_px(x);
-    let sub = floor_px((x - ox) * 4.0 + 0.5) as u8;
-    let (ox, sub) = if sub == 4 { (ox + 1.0, 0) } else { (ox, sub) };
-    (ox, floor_px(y + 0.5), sub)
+    // The nearest quarter pixel, counted in quarters: its whole pixels and the quarters past them. Scaling by 4
+    // and adding a half are exact for any page coordinate (under 2^21).
+    let quarters = floor_px(x * 4.0 + 0.5) as i32;
+    ((quarters >> 2) as f32, floor_px(y + 0.5), (quarters & 3) as u8)
 }
 
 /// `x.floor()` for a page coordinate (well inside `i32`), by a truncating conversion: `floor` is a call into libm
@@ -1350,5 +1350,31 @@ pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) ->
         w,
         h,
         cov,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glyphs_snap_to_the_nearest_quarter_pixel() {
+        // As whole pixels and the quarter past them, rounded up past an eighth short of the next pixel.
+        let old = |x: f32| {
+            let ox = x.floor();
+            let sub = ((x - ox) * 4.0 + 0.5).floor() as u8;
+            if sub == 4 { (ox + 1.0, 0) } else { (ox, sub) }
+        };
+        for i in -40_000..40_000 {
+            for x in [i as f32 * 0.0625, i as f32 * 0.37 + 0.001, i as f32 * 25.123] {
+                let (sx, sy, sub) = snap_glyph(x, x);
+                assert_eq!((sx, sub), old(x), "{x}");
+                assert_eq!(sy, (x + 0.5).floor(), "{x}");
+            }
+        }
+        assert_eq!(snap_glyph(2.874, 0.0), (2.0, 0.0, 3));
+        assert_eq!(snap_glyph(2.876, 0.0), (3.0, 0.0, 0));
+        assert_eq!(snap_glyph(-0.1, -0.5), (0.0, 0.0, 0));
+        assert_eq!(snap_glyph(-0.3, 0.0), (-1.0, 0.0, 3));
     }
 }

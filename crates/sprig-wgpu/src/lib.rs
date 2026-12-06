@@ -574,6 +574,14 @@ impl Atlas {
         at
     }
 
+    /// The slot [`Atlas::face_glyph`] gave a glyph in a face before, if it did: small enough to inline where every
+    /// glyph of a run is placed, which almost always finds it.
+    #[inline]
+    fn known_glyph(&self, face: usize, glyph: u32, sub: u8) -> Option<Option<AtlasSlot>> {
+        let page = self.dense[face].get(glyph as usize / DENSE)?.as_ref()?;
+        page[glyph as usize % DENSE * 4 + usize::from(sub & 3)]
+    }
+
     /// [`Atlas::glyph`] for a run's glyph, in the face [`Atlas::face`] gave.
     #[allow(clippy::too_many_arguments)]
     fn face_glyph(
@@ -2700,7 +2708,10 @@ impl Build {
                 for g in glyphs {
                     let (sx, sy, sub) = snap_glyph(g.x, g.y);
                     let (ox, oy) = (sx + rx, sy + ry);
-                    let slot = match atlas.face_glyph(face, queue, engine, *font, g.glyph, *size, [*skew, *blur], sub) {
+                    let known = atlas.known_glyph(face, g.glyph, sub).ok_or(());
+                    let slot = match known
+                        .or_else(|()| atlas.face_glyph(face, queue, engine, *font, g.glyph, *size, [*skew, *blur], sub))
+                    {
                         Ok(Some(s)) => s,
                         Ok(None) => continue,
                         Err(()) => {
