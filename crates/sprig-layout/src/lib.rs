@@ -724,6 +724,7 @@ impl Layouter {
             }
         }
         let page = last.size.1;
+        let read_out = last.texts.len();
         let mut walk = Walk {
             boxes: &b.boxes,
             leaves: &mut b.leaves,
@@ -736,6 +737,7 @@ impl Layouter {
             was: 0.0,
             depth: 0,
             clipped: false,
+            texts: read_out,
         };
         ok = ok
             && tops.iter().all(|top| {
@@ -1187,10 +1189,10 @@ impl Built {
         out.boxes.clear();
         // Nearly a box laid out per box, so a first readout doesn't grow the list over and over.
         out.boxes.reserve(self.boxes.len());
-        out.texts.clear();
+        // The texts are written over in place (see [`Walk::text`]), and what's left over dropped after.
         out.items.clear();
         // A text laid out per leaf, and an item per box and per text, likewise.
-        out.texts.reserve(self.leaves.len());
+        out.texts.reserve(self.leaves.len().saturating_sub(out.texts.len()));
         out.items.reserve(self.boxes.len() + self.leaves.len());
         out.by_node.clear();
         out.by_node.resize(tree.capacity(), None);
@@ -1211,9 +1213,12 @@ impl Built {
             was: 0.0,
             depth: 0,
             clipped: false,
+            texts: 0,
         };
         let top = walk.collect(self.doc, (0.0, 0.0));
         let bottom = walk.bottom;
+        let texts = walk.texts;
+        out.texts.truncate(texts);
         out.top = top;
         // Every paragraph on the page was just laid out: the engine can forget the rest.
         engine.trim();
@@ -1620,6 +1625,9 @@ struct Walk<'a> {
     /// that they don't reach the page's bottom (see [`clips_page`]).
     depth: u32,
     clipped: bool,
+    /// Where the next text read out goes in the result's texts. A whole readout writes over the last one's,
+    /// which it keeps until the end (see [`Walk::text`]).
+    texts: usize,
 }
 
 /// An outermost box [`Layouter::reread`] reads again: where the box holding it is, how deep it is, and whether a
@@ -1897,11 +1905,34 @@ impl Walk<'_> {
     /// the rect is as tall as the lines.
     fn text(&mut self, i: usize, mut rect: Rect, fit: bool, at: Option<usize>) -> usize {
         let leaf = &mut self.leaves[i];
-        let index = at.unwrap_or(self.out.texts.len());
+        let index = at.unwrap_or(self.texts);
+        if at.is_none() {
+            self.texts += 1;
+        }
         leaf.walked = Walked::Text {
             index: index as u32,
             rect,
         };
+        // The same text there before, with the same lines (moved, or resized without wrapping differently): only
+        // where it is changes, and what it shares stays shared without counting it again.
+        if let Some(old) = self.out.texts.get_mut(index)
+            && old.owner == leaf.owner
+            && Arc::ptr_eq(&old.content, &leaf.content)
+            && leaf
+                .fitting(self.engine, Some(rect.w + 1e-3))
+                .is_some_and(|p| Arc::ptr_eq(p, &old.paragraph))
+        {
+            if fit {
+                rect.h = old.paragraph.height;
+                if !self.clipped {
+                    self.bottom = self.bottom.max(rect.bottom());
+                }
+            }
+            old.rect = rect;
+            old.align = leaf.align;
+            old.align_width = rect.w + 1e-3;
+            return index;
+        }
         let (paragraph, align) = leaf.paragraph(self.engine, rect);
         if fit {
             rect.h = paragraph.height;
@@ -1917,8 +1948,8 @@ impl Walk<'_> {
             align,
             align_width: rect.w + 1e-3,
         };
-        match at {
-            Some(at) => self.out.texts[at] = t,
+        match self.out.texts.get_mut(index) {
+            Some(old) => *old = t,
             None => self.out.texts.push(t),
         }
         index

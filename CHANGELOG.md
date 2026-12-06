@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.2 — Texts read out in place
+
+- Reading a page's layout out again (on a resize, or when much of it moved) writes each text's layout over the last one in place. A text with the same content and lines as before keeps what it shares, without dropping and counting it again.
+
 ## 0.16.1 — Smaller paint index
 
 - Rebuilding the display list (on a resize, or anything else that moves boxes) writes a third as much per box: where each box's commands are is kept as 32-bit positions, without an `Option` around each. Boxes without an outline skip its corner math.
