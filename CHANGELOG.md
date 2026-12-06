@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.74 — Fewer calls per box
+
+- Painting a box no longer goes through an array's `map` for its corner radii, border widths and border colors, a loop the compiler left as a call of its own for each: they're built side by side in place. A box with square corners (most boxes) skips working out its radii.
+- Glyph runs round their origin with `round_px`, the same result as `f32::round` for every input but in a few instructions, instead of a math library call (a CPU without SSE4.1 has no rounding instruction).
+
 ## 0.15.73 — Inlined accessors
 
 - The small accessors other crates call on every element and glyph (the tree's node, parent, child and sibling lookups and its child iterator, a style's lookup, length and color resolution, a layout's box lookups, glyph snapping) can be inlined across crates, so an application built without link-time optimization doesn't pay a call for each.

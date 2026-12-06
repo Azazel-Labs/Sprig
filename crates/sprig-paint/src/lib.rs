@@ -71,7 +71,7 @@ impl RRect {
             (self.rect.w + 2.0 * d).max(0.0),
             (self.rect.h + 2.0 * d).max(0.0),
         );
-        let radii = self.radii.map(|r| if r > 0.0 { (r + d).max(0.0) } else { 0.0 });
+        let radii = map4(self.radii, |r| if r > 0.0 { (r + d).max(0.0) } else { 0.0 });
         RRect { rect, radii }
     }
 
@@ -1946,18 +1946,18 @@ impl<'a> Builder<'a> {
         use BorderStyle::{Double, Groove, Ridge};
         let shows = |w: [f32; 4], c: [Color; 4]| w.iter().zip(c).any(|(&w, c)| w > 0.0 && !c.is_transparent());
         let sides = [0, 1, 2, 3];
-        let outer = sides.map(|i| match styles[i] {
+        let outer = map4(sides, |i| match styles[i] {
             Double => widths[i] / 3.0,
             Groove | Ridge => widths[i] / 2.0,
             _ => widths[i],
         });
-        let outer_colors = sides.map(|i| side_color(colors[i], styles[i], i, false));
+        let outer_colors = map4(sides, |i| side_color(colors[i], styles[i], i, false));
         if shows(outer, outer_colors) {
             self.cmds.push(Cmd::Border {
                 outer: shape,
                 widths: outer,
                 colors: outer_colors,
-                dash: styles.map(|s| match s {
+                dash: map4(styles, |s| match s {
                     BorderStyle::Dashed => Dash::Dashed,
                     BorderStyle::Dotted => Dash::Dotted,
                     _ => Dash::Solid,
@@ -1971,17 +1971,17 @@ impl<'a> Builder<'a> {
         {
             return;
         }
-        let inset = sides.map(|i| match styles[i] {
+        let inset = map4(sides, |i| match styles[i] {
             Double => widths[i] * 2.0 / 3.0,
             Groove | Ridge => widths[i] / 2.0,
             _ => widths[i],
         });
-        let inner = sides.map(|i| match styles[i] {
+        let inner = map4(sides, |i| match styles[i] {
             Double => widths[i] / 3.0,
             Groove | Ridge => widths[i] / 2.0,
             _ => 0.0,
         });
-        let inner_colors = sides.map(|i| side_color(colors[i], styles[i], i, true));
+        let inner_colors = map4(sides, |i| side_color(colors[i], styles[i], i, true));
         if shows(inner, inner_colors) {
             self.cmds.push(Cmd::Border {
                 outer: shape.inset(inset),
@@ -2052,7 +2052,7 @@ impl<'a> Builder<'a> {
             });
         }
         if border.iter().any(|&w| w > 0.0) {
-            let colors = [0, 1, 2, 3].map(|i| style.border_color[i].resolve(current));
+            let colors = map4(style.border_color, |c| c.resolve(current));
             self.border(shape, border, colors, style.border_style);
         }
     }
@@ -2374,12 +2374,12 @@ impl<'a> Builder<'a> {
             let (a, d, _) = self.engine.metrics(f);
             (a, d)
         });
-        let padding = [0, 1, 2, 3].map(|i| style.padding[i].resolve(0.0, ctx));
-        let border = [0, 1, 2, 3].map(|i| style.border_px(i, ctx));
+        let padding = map4(style.padding, |l| l.resolve(0.0, ctx));
+        let border = map4([0, 1, 2, 3], |i| style.border_px(i, ctx));
         SpanEdges {
             ascent,
             descent,
-            outer: [0, 1, 2, 3].map(|i| padding[i] + border[i]),
+            outer: map4([0, 1, 2, 3], |i| padding[i] + border[i]),
             border,
         }
     }
@@ -2714,7 +2714,15 @@ fn px(l: Length, ctx: &LengthCtx) -> f32 {
 
 /// Used corner radii: percentages of the width, scaled down together when neighbors would overlap.
 fn radii(style: &ComputedStyle, rect: Rect, ctx: &LengthCtx) -> [f32; 4] {
-    let r = style.border_radius.map(|l| l.resolve(rect.w, ctx).max(0.0));
+    // Square corners (most boxes) are the same in any box.
+    if style
+        .border_radius
+        .iter()
+        .all(|l| matches!(l, Length::Px(v) if *v <= 0.0))
+    {
+        return [0.0; 4];
+    }
+    let r = map4(style.border_radius, |l| l.resolve(rect.w, ctx).max(0.0));
     let mut f: f32 = 1.0;
     for (sum, side) in [
         (r[0] + r[1], rect.w),
@@ -2726,7 +2734,14 @@ fn radii(style: &ComputedStyle, rect: Rect, ctx: &LengthCtx) -> [f32; 4] {
             f = f.min(side / sum);
         }
     }
-    r.map(|v| v * f)
+    map4(r, |v| v * f)
+}
+
+/// `a.map(f)` for the four sides or corners of a box, built in place: an array's `map` is a loop the compiler
+/// leaves as a call of its own, on paths that run for every box.
+#[inline]
+fn map4<T: Copy, U>(a: [T; 4], mut f: impl FnMut(T) -> U) -> [U; 4] {
+    [f(a[0]), f(a[1]), f(a[2]), f(a[3])]
 }
 
 /// Where background layer `k` of a box with padding box `area` is drawn: the rect of its first tile, and the

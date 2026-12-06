@@ -172,7 +172,29 @@ fn floor_px(x: f32) -> f32 {
 #[inline]
 pub fn snap_glyph_at(origin: [f32; 2], x: f32, y: f32) -> (f32, f32, u8) {
     let (sx, sy, sub) = snap_glyph(x, y);
-    (sx + origin[0].round(), sy + origin[1].round(), sub)
+    (sx + round_px(origin[0]), sy + round_px(origin[1]), sub)
+}
+
+/// [`f32::round`] (halves away from zero), the same for every input, in a few instructions rather than a math
+/// library call (a CPU without SSE4.1 has no instruction to round with): text rounds its origin with it.
+#[inline]
+pub fn round_px(x: f32) -> f32 {
+    // Past 2^23 every float is whole (and NaN and infinity round to themselves).
+    if x.is_nan() || x.abs() >= 8_388_608.0 {
+        return x;
+    }
+    // Truncated toward zero, then the fraction left, which is exact.
+    let t = x as i32 as f32;
+    let f = x - t;
+    let r = if f >= 0.5 {
+        t + 1.0
+    } else if f <= -0.5 {
+        t - 1.0
+    } else {
+        t
+    };
+    // A negative fraction rounds to -0.
+    r.copysign(x)
 }
 
 /// A transform as the rasterizers apply it: from local coordinates to device pixels and back, and how much it
@@ -1380,5 +1402,36 @@ mod tests {
         assert_eq!(snap_glyph(2.876, 0.0), (3.0, 0.0, 0));
         assert_eq!(snap_glyph(-0.1, -0.5), (0.0, 0.0, 0));
         assert_eq!(snap_glyph(-0.3, 0.0), (-1.0, 0.0, 3));
+    }
+
+    #[test]
+    fn round_px_rounds_as_f32_round() {
+        let mut xs = vec![
+            0.0,
+            -0.0,
+            0.5,
+            -0.5,
+            1.5,
+            -1.5,
+            2.5,
+            0.49999997,
+            -0.49999997,
+            8_388_607.5,
+            -8_388_607.5,
+            8_388_608.0,
+            1e10,
+            -1e10,
+            f32::MAX,
+            f32::MIN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN_POSITIVE,
+        ];
+        xs.extend((-40_000..40_000).map(|i| i as f32 * 0.0137));
+        xs.extend((0..2000).map(|i| f32::from_bits(0x4AFF_FF00 + i)));
+        for x in xs {
+            assert_eq!(round_px(x).to_bits(), x.round().to_bits(), "{x}");
+        }
+        assert!(round_px(f32::NAN).is_nan());
     }
 }

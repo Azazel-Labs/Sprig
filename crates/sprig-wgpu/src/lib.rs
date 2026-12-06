@@ -25,7 +25,8 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use sprig_paint::cpu::{
-    GlyphMask, Image, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, snap_glyph, snap_path,
+    GlyphMask, Image, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, round_px, snap_glyph,
+    snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Spread, Stop, Tile};
@@ -232,6 +233,7 @@ struct Globals {
 }
 
 /// Straight-alpha RGBA8, red in the low byte (WGSL's `unpack4x8unorm`).
+#[inline]
 fn pack(c: Color) -> u32 {
     let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
     b(c.r) | (b(c.g) << 8) | (b(c.b) << 16) | (b(c.a) << 24)
@@ -1413,7 +1415,7 @@ impl Renderer {
             } = cmd
             {
                 key = glyph_key(*font, *size, [*skew, *blur], list.run(*glyphs));
-                at = origin.map(f32::round);
+                at = origin.map(round_px);
                 if key == rec.key && at == rec.at && closes.is_none() {
                     let color = pack(*color);
                     let range = rec.first as usize..(rec.first + rec.count) as usize;
@@ -2183,7 +2185,7 @@ impl Build {
                 _ => (first, b.hot.len() as u32 - first),
             };
             let (key, at) = match cmd {
-                Cmd::Glyphs { origin, .. } => (b.run_key, origin.map(f32::round)),
+                Cmd::Glyphs { origin, .. } => (b.run_key, origin.map(round_px)),
                 _ => (0, [0.0; 2]),
             };
             b.records.push(CmdRecord {
@@ -2483,7 +2485,7 @@ impl Build {
         if rec.whole == NOT_WHOLE || rec.xform != 0 || self.xform != 0 || rec.key != self.run_key {
             return false;
         }
-        let at = origin.map(f32::round);
+        let at = origin.map(round_px);
         let (dx, dy) = (at[0] - rec.at[0], at[1] - rec.at[1]);
         let start = self.hot.len();
         let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
@@ -2609,7 +2611,7 @@ impl Build {
                     Dash::Dashed => f | (1 << i),
                     Dash::Dotted => f | (DOTTED << i),
                 });
-                let (mut color, mut aux1) = (0, colors.map(pack));
+                let (mut color, mut aux1) = (0, [pack(colors[0]), pack(colors[1]), pack(colors[2]), pack(colors[3])]);
                 if aux1.iter().all(|&c| c == aux1[0]) {
                     (color, aux1) = (aux1[0], [0; 4]);
                     flags |= ONE_COLOR;
@@ -2704,7 +2706,7 @@ impl Build {
                 let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
                 let face = atlas.face(*font, *size, [*skew, *blur]);
                 // As `snap_glyph_at`, with the origin rounded once.
-                let (rx, ry) = (origin[0].round(), origin[1].round());
+                let (rx, ry) = (round_px(origin[0]), round_px(origin[1]));
                 for g in glyphs {
                     let (sx, sy, sub) = snap_glyph(g.x, g.y);
                     let (ox, oy) = (sx + rx, sy + ry);
