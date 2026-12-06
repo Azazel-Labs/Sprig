@@ -1655,12 +1655,13 @@ impl Renderer {
             self.patch_colds = colds_written;
             return false;
         }
-        merge_ranges(&mut writes, 0);
-        // Instances written whole have their colors written too. Colors are small: writing a few unchanged ones
-        // between two runs of changed ones costs less than another copy.
+        // The records kept here are what the GPU has: writing a few unchanged ones between two runs of changed
+        // ones costs less than another copy (a resize moves a little of everything).
+        merge_ranges(&mut writes, HOT_GAP);
+        // Instances written whole have their colors written too.
         recolors.extend_from_slice(&writes);
         merge_ranges(&mut recolors, COLOR_GAP);
-        merge_ranges(&mut colds_written, 0);
+        merge_ranges(&mut colds_written, COLD_GAP);
         self.uploaded = clips_written as u64;
         for r in writes.iter().cloned() {
             let data = &self.cpu_hot[r.start as usize..r.end as usize];
@@ -2206,6 +2207,10 @@ fn same_words<const N: usize>(a: &[u32; N], b: &[u32; N]) -> bool {
 
 /// How many unchanged colors a patch writes rather than start another copy.
 const COLOR_GAP: u32 = 64;
+/// As [`COLOR_GAP`], for instances: 2 KiB.
+const HOT_GAP: u32 = 64;
+/// As [`COLOR_GAP`], for cold records: 2 KiB.
+const COLD_GAP: u32 = 32;
 
 /// Sorts ranges and merges those that overlap or are at most `gap` apart, in place.
 fn merge_ranges(ranges: &mut Vec<Range<u32>>, gap: u32) {
@@ -2891,11 +2896,15 @@ impl Build {
                             self.hot.push(hot);
                         }
                         at += 1;
+                        // Compared rather than `min` and `max`, which treat NaN as missing: one instruction each
+                        // for what's never NaN.
+                        let lower = |a: f32, b: f32| if a < b { a } else { b };
+                        let upper = |a: f32, b: f32| if a > b { a } else { b };
                         bounds = [
-                            bounds[0].min(x),
-                            bounds[1].min(y),
-                            bounds[2].max(x + w),
-                            bounds[3].max(y + h),
+                            lower(x, bounds[0]),
+                            lower(y, bounds[1]),
+                            upper(x + w, bounds[2]),
+                            upper(y + h, bounds[3]),
                         ];
                     } else {
                         self.push_glyph([x, y, w, h], slot.u, slot.v, color);
