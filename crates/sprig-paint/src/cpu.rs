@@ -152,10 +152,17 @@ pub struct GlyphMask {
 /// Where a glyph whose origin is at (`x`, `y`) is drawn: a whole-pixel origin and a quarter-pixel horizontal
 /// offset (0 to 3) to rasterize it at. Every renderer snaps glyphs the same way, so their pixels agree.
 pub fn snap_glyph(x: f32, y: f32) -> (f32, f32, u8) {
-    let ox = x.floor();
-    let sub = ((x - ox) * 4.0).round() as u8;
+    let ox = floor_px(x);
+    let sub = floor_px((x - ox) * 4.0 + 0.5) as u8;
     let (ox, sub) = if sub == 4 { (ox + 1.0, 0) } else { (ox, sub) };
-    (ox, y.round(), sub)
+    (ox, floor_px(y + 0.5), sub)
+}
+
+/// `x.floor()` for a page coordinate (well inside `i32`), by a truncating conversion: `floor` is a call into libm
+/// where the CPU has no rounding instruction, and every glyph snaps.
+fn floor_px(x: f32) -> f32 {
+    let t = x as i32 as f32;
+    if t > x { t - 1.0 } else { t }
 }
 
 /// [`snap_glyph`] for a glyph at (`x`, `y`) from a run's `origin`: the origin snaps to the nearest pixel, and the

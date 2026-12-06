@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.67 — Paged glyph slots
+
+- A face's glyph slots are kept in pages of 128 glyph ids, made as runs first draw in them, so fonts whose digits and letters sit at high glyph ids (Inter) find them in the table too. Glyphs snap with a truncating conversion instead of libm's `floor` and `round`.
+
 ## 0.15.66 — Implicit grid tracks
 
 - `grid-auto-rows` and `grid-auto-columns` size a grid's implicit tracks (one or more sizes, used in turn). 38 more conformance cases pass (3585, 52.7%).

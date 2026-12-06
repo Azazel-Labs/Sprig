@@ -419,12 +419,18 @@ type Recent = (GlyphKey, Option<AtlasSlot>);
 /// A run's font, size, skew and blur: what its glyphs share.
 type FaceKey = (FontId, u32, u32, u32);
 
-/// The glyph ids a face's dense table holds (the Latin letters, digits and punctuation of most fonts), each at
-/// four subpixel offsets.
+/// The glyph ids a page of a face's dense table holds, each at four subpixel offsets.
 const DENSE: usize = 128;
 
-/// A face's slots by glyph id and subpixel offset: `None` until the glyph is looked up.
+/// A page of a face's slots by glyph id and subpixel offset: `None` until the glyph is looked up.
 type Dense = Box<[Option<Option<AtlasSlot>>; DENSE * 4]>;
+
+/// A face's pages, by glyph id / [`DENSE`], made when a run first draws a glyph in them: a page's text uses a
+/// few pages of its fonts' glyphs, wherever the font puts them.
+type Pages = Vec<Option<Dense>>;
+
+/// The pages a face may have: glyph ids past them go through the shared maps.
+const PAGES: usize = 512;
 
 /// How many glyphs [`Atlas::recent`] holds.
 const RECENT: usize = 256;
@@ -448,9 +454,9 @@ struct Atlas {
     recent: Box<[Option<Recent>; RECENT]>,
     /// The faces runs have drawn in since the atlas was last emptied, each with its index in `dense`.
     faces: FastMap<FaceKey, u32>,
-    /// The faces' slots of their low glyph ids, looked up ahead of `recent` and `slots`. Kept when the atlas
-    /// empties, to be filled again.
-    dense: Vec<Dense>,
+    /// The faces' slots, looked up ahead of `recent` and `slots`. Kept when the atlas empties, to be filled
+    /// again.
+    dense: Vec<Pages>,
     /// Vector paths' masks, by [`vector::mask_key`].
     paths: FastMap<MaskKey, Option<AtlasSlot>>,
     /// The shelf being filled: its top, height, and the next free x.
@@ -561,8 +567,8 @@ impl Atlas {
         let at = *self.faces.entry(key).or_insert(next as u32) as usize;
         if at == next {
             match self.dense.get_mut(at) {
-                Some(table) => table.fill(None),
-                None => self.dense.push(Box::new([None; DENSE * 4])),
+                Some(pages) => pages.iter_mut().flatten().for_each(|page| page.fill(None)),
+                None => self.dense.push(Vec::new()),
             }
         }
         at
@@ -581,15 +587,24 @@ impl Atlas {
         style: [f32; 2],
         sub: u8,
     ) -> Result<Option<AtlasSlot>, ()> {
-        let at = glyph as usize * 4 + usize::from(sub & 3);
-        if glyph as usize >= DENSE {
+        let (page, at) = (
+            glyph as usize / DENSE,
+            glyph as usize % DENSE * 4 + usize::from(sub & 3),
+        );
+        if page >= PAGES {
             return self.glyph(queue, engine, font, glyph, size, style, sub);
         }
-        if let Some(slot) = self.dense[face][at] {
+        if let Some(Some(p)) = self.dense[face].get(page)
+            && let Some(slot) = p[at]
+        {
             return Ok(slot);
         }
         let slot = self.glyph(queue, engine, font, glyph, size, style, sub)?;
-        self.dense[face][at] = Some(slot);
+        let pages = &mut self.dense[face];
+        if pages.len() <= page {
+            pages.resize_with(page + 1, || None);
+        }
+        pages[page].get_or_insert_with(|| Box::new([None; DENSE * 4]))[at] = Some(slot);
         Ok(slot)
     }
 
