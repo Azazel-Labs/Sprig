@@ -1,0 +1,57 @@
+name: Pages
+
+# Publishes the playground on GitHub Pages: the samples to edit, drawn by Sprig in the browser (sprig-web built
+# for wasm32-wasip1, run in a worker) beside the browser's own drawing of the same markup, and the conformance
+# report at conform/.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the renderer as WebAssembly
+        run: cargo build --release --locked -p sprig-web --target wasm32-wasip1
+      - name: Export the playground
+        run: |
+          cargo run --locked -p sprig-cli -- playground --export site
+          cp target/wasm32-wasip1/release/sprig-web.wasm site/
+      - name: Write the conformance report
+        run: cargo run --release --locked -p sprig-conform -- --report site/conform
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

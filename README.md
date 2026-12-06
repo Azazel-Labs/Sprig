@@ -6,6 +6,10 @@
 look like the web's, supports the parts of CSS it can run fast, and reports everything else as a diagnostic with a
 line, a column and a fix, so an agent learns the subset by being told instead of guessing.
 
+**[Try it in your browser](https://azazel-labs.github.io/Sprig/)**: edit the samples and watch Sprig draw them,
+built as WebAssembly, beside your browser's drawing of the same markup. The
+[conformance report](https://azazel-labs.github.io/Sprig/conform/) is there too.
+
 The page above is [`examples/dashboard.html`](examples/dashboard.html), rendered by Sprig itself:
 
 ```sh
@@ -30,6 +34,7 @@ sprig view   page.html [--size WxH]                                    a live wi
 sprig check  page.html [--json]                                        report every problem; exit 1 on errors
 sprig dump   page.html [--json]                                        the laid-out boxes and text
 sprig playground [--port N] [--no-open]                                edit a page in a browser and see it drawn as you type
+                                                                       (--export DIR: as a static site, drawn in the browser)
 sprig spec                                                             the supported subset, as JSON
 ```
 
@@ -41,6 +46,17 @@ select its source). The menu holds the pages in [`examples/`](examples), with th
 inlined so you can edit them too; edits are kept in the browser per sample until you press Reset. It draws on
 the GPU when there is one (tick CPU for the reference renderer), at the browser's pixel ratio, and shows how
 long layout and drawing took. The server reads no files and only answers to this machine.
+
+Tick **Compare with browser** to see the same markup as your browser draws it in a third pane, scrolled along
+with Sprig's. Font names Sprig draws with its built-in Inter (`sans-serif`, `system-ui`, `Segoe UI`, `Arial` and
+the like) stand for Inter there too, so the two differ by what each engine does, not by which fonts you have.
+
+`sprig playground --export DIR` writes the same page as a static site that draws in the browser instead: put
+`sprig-web.wasm` beside its `index.html`, built with
+`cargo build --release -p sprig-web --target wasm32-wasip1`. That's the
+[published playground](https://azazel-labs.github.io/Sprig/), which [`pages.yml`](.github/workflows/pages.yml)
+builds and deploys on every push to main. `sprig-web` is a plain WASI command (arguments in, the page on stdin,
+JSON and RGBA out), run by a small shim in a worker, so it needs no bindings and no unsafe code.
 
 `check` is made for the edit loop:
 
@@ -215,6 +231,7 @@ layer, is drawn into a texture that Sprig composites with antialiased corners. S
 | `sprig-ui` | `Document` and `Frame`: the whole pipeline |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
+| `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |
 
 ## Conformance
 

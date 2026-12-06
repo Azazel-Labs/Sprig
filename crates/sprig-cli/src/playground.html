@@ -22,11 +22,15 @@ body {
   margin: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--text);
   font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
+[hidden] { display: none !important }
 header {
   display: flex; align-items: center; gap: 10px; padding: 8px 12px;
   background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap;
 }
 header h1 { font-size: 14px; margin: 0 8px 0 0; font-weight: 650 }
+header h1 a { color: inherit; text-decoration: none }
+header h1 a:hover { color: var(--accent) }
+header > a { color: var(--accent) }
 header label { display: flex; align-items: center; gap: 6px; color: var(--muted) }
 select, button, input {
   font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
@@ -41,8 +45,15 @@ input[type=number] { width: 70px }
 main { flex: 1; display: flex; min-height: 0 }
 main.swapped { flex-direction: row-reverse }
 .pane { flex: 1 1 50%; min-width: 0; display: flex; flex-direction: column }
-#edit { border-right: 1px solid var(--line) }
-main.swapped #edit { border-right: 0; border-left: 1px solid var(--line) }
+main.compare .pane { flex-basis: 33.3% }
+.pane + .pane { border-left: 1px solid var(--line) }
+main.swapped .pane + .pane { border-left: 0; border-right: 1px solid var(--line) }
+.caption {
+  flex: none; padding: 3px 12px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--muted); background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.caption span { font-weight: 400; text-transform: none; letter-spacing: 0 }
+main:not(.compare) .caption { display: none }
 textarea {
   flex: 1; width: 100%; resize: none; border: 0; outline: none; padding: 12px 14px; margin: 0;
   background: var(--code-bg); color: var(--text); tab-size: 2; white-space: pre; overflow: auto;
@@ -61,36 +72,66 @@ textarea {
 #problems .warning .code { color: var(--warning) }
 #problems .note .code { color: var(--accent) }
 #problems .help { color: var(--muted) }
+#view, #browser { flex: 1; min-height: 0 }
 #view { overflow: auto; background: repeating-conic-gradient(var(--line) 0 25%, transparent 0 50%) 0 0 / 16px 16px }
-#view img { display: block }
+#view img, #view canvas { display: block }
 #view .empty { padding: 24px; color: var(--muted) }
+#browser { display: block; width: 100%; border: 0; background: #fff }
+@media (max-width: 760px) {
+  main, main.swapped { flex-direction: column }
+  .pane, main.compare .pane { flex-basis: auto; flex: 1 1 0; min-height: 0 }
+  .pane + .pane, main.swapped .pane + .pane { border: 0; border-top: 1px solid var(--line) }
+}
 </style>
 </head>
 <body>
 <header>
-  <h1>Sprig playground</h1>
+  <h1><a href="https://github.com/Azazel-Labs/Sprig" title="Sprig on GitHub">Sprig playground</a></h1>
   <label>Sample <select id="sample"></select></label>
   <button id="reset" title="Put back the sample as it was, dropping your edits">Reset</button>
   <button id="swap" title="Swap the editor and the drawing">Swap sides</button>
   <label title="Seconds into the page's animations">Time <input id="time" type="number" min="0" step="0.1" value="0"></label>
-  <label title="Draw with the CPU reference renderer instead of the GPU"><input id="cpu" type="checkbox"> CPU</label>
+  <label id="cpu-label" title="Draw with the CPU reference renderer instead of the GPU"><input id="cpu" type="checkbox"> CPU</label>
+  <label title="Show the same markup as this browser draws it, beside Sprig's drawing"><input id="compare" type="checkbox"> Compare with browser</label>
+  <a id="conform-link" href="conform/" hidden title="Which layout tests Sprig passes, box by box against Chrome">Conformance</a>
   <span id="status"></span>
 </header>
 <main id="main">
   <section class="pane" id="edit">
+    <div class="caption">Markup</div>
     <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Page markup"></textarea>
     <ul id="problems" aria-label="Problems"></ul>
   </section>
-  <section class="pane" id="view"><div class="empty">Drawing…</div></section>
+  <section class="pane">
+    <div class="caption">Sprig</div>
+    <div id="view"><div class="empty">Drawing…</div></div>
+  </section>
+  <section class="pane" id="browser-pane" hidden>
+    <div class="caption">This browser <span>· Sprig's built-in font names stand for Inter here too</span></div>
+    <iframe id="browser" sandbox="allow-same-origin" title="The page as this browser draws it"></iframe>
+  </section>
 </main>
 <script>
 "use strict";
 const SAMPLES = /*SAMPLES*/[];
+// "server": `sprig playground` draws pages on this machine. "wasm": Sprig draws them in this page, in a worker.
+const BACKEND = /*BACKEND*/"server";
 const $ = (id) => document.getElementById(id);
 const code = $("code"), view = $("view"), problems = $("problems"), status = $("status");
 const sample = $("sample"), main = $("main"), time = $("time"), cpu = $("cpu");
+const compare = $("compare"), browser = $("browser"), browserPane = $("browser-pane");
 const KEY = "sprig-playground:";
 const original = new Map(SAMPLES);
+const store = {
+  get(k) { try { return localStorage.getItem(KEY + k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(KEY + k, v); } catch {} },
+  remove(k) { try { localStorage.removeItem(KEY + k); } catch {} },
+};
+
+if (BACKEND === "wasm") {
+  $("cpu-label").hidden = true;
+  $("conform-link").hidden = false;
+}
 
 for (const [name, html] of SAMPLES) {
   const title = (html.match(/<title>([^<]*)<\/title>/) || [])[1] || name;
@@ -100,29 +141,38 @@ for (const [name, html] of SAMPLES) {
 function load(name) {
   if (!original.has(name)) name = SAMPLES[0][0];
   sample.value = name;
-  localStorage.setItem(KEY + "sample", name);
-  code.value = localStorage.getItem(KEY + "edit:" + name) ?? original.get(name);
+  store.set("sample", name);
+  code.value = store.get("edit:" + name) ?? original.get(name);
   schedule(0);
 }
 
 sample.addEventListener("change", () => load(sample.value));
 $("reset").addEventListener("click", () => {
-  localStorage.removeItem(KEY + "edit:" + sample.value);
+  store.remove("edit:" + sample.value);
   code.value = original.get(sample.value);
   schedule(0);
 });
 $("swap").addEventListener("click", () => {
   main.classList.toggle("swapped");
-  localStorage.setItem(KEY + "swapped", main.classList.contains("swapped") ? "1" : "");
+  store.set("swapped", main.classList.contains("swapped") ? "1" : "");
 });
-if (localStorage.getItem(KEY + "swapped")) main.classList.add("swapped");
+if (store.get("swapped")) main.classList.add("swapped");
 time.addEventListener("input", () => schedule(0));
 cpu.addEventListener("change", () => schedule(0));
+function setCompare(on) {
+  compare.checked = on;
+  main.classList.toggle("compare", on);
+  browserPane.hidden = !on;
+  store.set("compare", on ? "1" : "");
+  if (on) showInBrowser();
+  else browser.srcdoc = "";
+}
+compare.addEventListener("change", () => setCompare(compare.checked));
 
 code.addEventListener("input", () => {
   const value = code.value;
-  if (value === original.get(sample.value)) localStorage.removeItem(KEY + "edit:" + sample.value);
-  else localStorage.setItem(KEY + "edit:" + sample.value, value);
+  if (value === original.get(sample.value)) store.remove("edit:" + sample.value);
+  else store.set("edit:" + sample.value, value);
   schedule(120);
 });
 code.addEventListener("keydown", (e) => {
@@ -133,56 +183,114 @@ code.addEventListener("keydown", (e) => {
   code.dispatchEvent(new Event("input"));
 });
 
-let timer = 0, sent = 0, shown = 0, inflight = null;
+let timer = 0;
 function schedule(delay) {
   clearTimeout(timer);
-  timer = setTimeout(draw, delay);
+  timer = setTimeout(() => { draw(); if (compare.checked) showInBrowser(); }, delay);
 }
 new ResizeObserver(() => schedule(120)).observe(view);
 
-async function draw() {
+function request() {
+  return {
+    name: sample.value,
+    width: Math.max(1, Math.floor(view.clientWidth)),
+    height: Math.max(1, Math.floor(view.clientHeight)),
+    scale: Math.min(4, Math.max(0.25, window.devicePixelRatio || 1)),
+    time: Math.max(0, Number(time.value) || 0),
+    html: code.value,
+  };
+}
+
+// The server draws one page at a time and a newer request cancels the one before it.
+let sent = 0, shown = 0, inflight = null;
+async function drawOnServer() {
   const seq = ++sent;
   if (inflight) inflight.abort();
   inflight = new AbortController();
-  const width = Math.max(1, Math.floor(view.clientWidth));
-  const height = Math.max(1, Math.floor(view.clientHeight));
-  const scale = Math.min(4, Math.max(0.25, window.devicePixelRatio || 1));
-  const t = Math.max(0, Number(time.value) || 0);
-  const query = new URLSearchParams({ name: sample.value, width, height, scale, time: t });
+  const { html, ...params } = request();
+  const query = new URLSearchParams(params);
   if (cpu.checked) query.set("cpu", "1");
   status.classList.add("busy");
   status.classList.remove("failed");
   const started = performance.now();
   try {
-    const response = await fetch("/render?" + query, {
-      method: "POST", body: code.value, signal: inflight.signal,
+    const response = await fetch("render?" + query, {
+      method: "POST", body: html, signal: inflight.signal,
       headers: { "Content-Type": "text/html; charset=utf-8" },
     });
     if (!response.ok) throw new Error(await response.text() || response.statusText);
-    const result = await response.json();
+    const r = await response.json();
     if (seq < shown) return;
     shown = seq;
-    show(result, performance.now() - started);
+    const img = new Image();
+    img.width = r.width / r.scale;
+    img.height = r.height / r.scale;
+    img.alt = "The page as Sprig draws it";
+    img.src = "data:image/png;base64," + r.png;
+    img.decode().catch(() => {}).then(() => view.replaceChildren(img));
+    show(r, `round trip ${(performance.now() - started).toFixed(0)} ms`);
   } catch (e) {
     if (e.name === "AbortError" || seq < shown) return;
     shown = seq;
-    status.textContent = "can't draw: " + e.message;
-    status.classList.add("failed");
+    fail(e.message);
   } finally {
     if (seq === sent) status.classList.remove("busy");
   }
 }
 
-function show(r, roundTrip) {
-  const img = new Image();
-  img.width = r.width / r.scale;
-  img.height = r.height / r.scale;
-  img.alt = "The page as Sprig draws it";
-  img.src = "data:image/png;base64," + r.png;
-  img.decode().catch(() => {}).then(() => view.replaceChildren(img));
+// The worker draws one page at a time; edits made meanwhile are drawn, latest first, once it's free.
+let worker = null, drawing = false, again = false, onDone = null;
+function drawInWorker() {
+  if (drawing) { again = true; return; }
+  if (!worker) {
+    worker = new Worker("worker.js");
+    worker.onmessage = (e) => onDone(e.data);
+    worker.onerror = (e) => {
+      e.preventDefault();
+      worker.terminate();
+      worker = null;
+      onDone({ error: "the renderer failed: " + (e.message || "it couldn't load") });
+    };
+  }
+  drawing = true;
+  again = false;
+  status.classList.add("busy");
+  status.classList.remove("failed");
+  const req = request();
+  const started = performance.now();
+  onDone = (m) => {
+    drawing = false;
+    status.classList.remove("busy");
+    if (m.error) fail(m.error);
+    else {
+      const r = m.result;
+      const canvas = document.createElement("canvas");
+      canvas.width = r.width;
+      canvas.height = r.height;
+      canvas.style.width = r.width / r.scale + "px";
+      canvas.style.height = r.height / r.scale + "px";
+      canvas.setAttribute("aria-label", "The page as Sprig draws it");
+      if (r.width && r.height) canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(m.pixels), r.width, r.height), 0, 0);
+      view.replaceChildren(canvas);
+      show(r, `in this page ${(performance.now() - started).toFixed(0)} ms`);
+    }
+    if (again) drawInWorker();
+  };
+  worker.postMessage(req);
+}
+
+const draw = BACKEND === "wasm" ? drawInWorker : drawOnServer;
+
+function fail(message) {
+  status.textContent = "can't draw: " + message;
+  status.classList.add("failed");
+}
+
+function show(r, took) {
+  const renderer = r.renderer === "wasm" ? "WebAssembly (CPU)" : r.renderer.toUpperCase();
   status.textContent =
-    `${r.renderer.toUpperCase()} · layout ${r.layout_ms.toFixed(1)} ms · draw ${r.draw_ms.toFixed(1)} ms` +
-    ` · ${r.width}×${r.height} · round trip ${roundTrip.toFixed(0)} ms`;
+    `${renderer} · layout ${r.layout_ms.toFixed(1)} ms · draw ${r.draw_ms.toFixed(1)} ms` +
+    ` · ${r.width}×${r.height} · ${took}`;
   const items = [];
   for (const note of r.notes) items.push(item("note", "playground", note, null, ""));
   for (const d of r.diagnostics) {
@@ -192,6 +300,39 @@ function show(r, roundTrip) {
   }
   problems.replaceChildren(...items);
 }
+
+// The browser pane shows the markup as it is, but for fonts: the family names Sprig draws with its built-in Inter
+// name Inter here too (generic families by rewriting them, the rest with @font-face), so the two drawings
+// differ by what each engine does, not by which fonts the machine has.
+const ALIASES = ["Inter", "Segoe UI", "-apple-system", "BlinkMacSystemFont", "Helvetica", "Helvetica Neue", "Arial", "Roboto"];
+const FONT_CSS = ALIASES.flatMap((name) => [
+  `@font-face{font-family:"${name}";src:url(fonts/InterVariable.ttf);font-weight:100 900;font-style:normal}`,
+  `@font-face{font-family:"${name}";src:url(fonts/InterVariable-Italic.ttf);font-weight:100 900;font-style:italic}`,
+]).join("\n") + "\nhtml{font-family:Inter}";
+const GENERIC = /(^|[\s,])(sans-serif|serif|monospace|system-ui|ui-sans-serif|ui-serif|ui-monospace)(?=\s*(,|!|$))/gi;
+
+function browserDocument(html) {
+  html = html.replace(/(font-family\s*:)([^;}<]*)/gi, (_, key, value) => key + value.replace(GENERIC, "$1Inter"));
+  // First in the head, so the page's own styles come after it; never before the doctype.
+  const style = `<style>\n${FONT_CSS}\n</style>`;
+  const head = html.match(/<head(\s[^>]*)?>/i);
+  if (head) return html.slice(0, head.index + head[0].length) + style + html.slice(head.index + head[0].length);
+  const doctype = html.match(/^\s*<!doctype[^>]*>/i);
+  const at = doctype ? doctype[0].length : 0;
+  return html.slice(0, at) + style + html.slice(at);
+}
+
+let browserScroll = [0, 0];
+function showInBrowser() {
+  const win = browser.contentWindow;
+  if (win && win.document.body) browserScroll = [win.scrollX, win.scrollY];
+  browser.srcdoc = browserDocument(code.value);
+}
+browser.addEventListener("load", () => browser.contentWindow?.scrollTo(...browserScroll));
+// Scrolling Sprig's drawing scrolls the browser's along with it.
+view.addEventListener("scroll", () => {
+  if (compare.checked) browser.contentWindow?.scrollTo(view.scrollLeft, view.scrollTop);
+});
 
 function item(severity, codeName, message, at, where, help) {
   const li = document.createElement("li");
@@ -231,7 +372,8 @@ function select(d) {
   code.scrollTop = Math.max(0, (d.line - 3) * lineHeight);
 }
 
-load(localStorage.getItem(KEY + "sample") || SAMPLES[0][0]);
+if (store.get("compare")) setCompare(true);
+load(store.get("sample") || SAMPLES[0][0]);
 </script>
 </body>
 </html>

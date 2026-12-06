@@ -2,7 +2,11 @@
 //!
 //! The server speaks just enough HTTP for the page: `GET /` serves it, with the samples built in, and
 //! `POST /render` takes a page's markup and returns the PNG Sprig draws of it, with the diagnostics, as JSON.
-//! It reads no files: the pages' linked style sheets and animations come from the examples built into it.
+//! It reads no files: the pages' linked style sheets and animations come from the examples built into it. It
+//! also serves those, and the built-in font, for the page's side by side view of the markup in the browser.
+//!
+//! [`export`] writes the same page as a static site that draws in the browser instead, with `sprig-web` built
+//! as WebAssembly: the playground published on GitHub Pages.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -11,29 +15,19 @@ use std::time::{Duration, Instant};
 
 use sprig_ui::{Document, Viewport};
 
+use crate::samples::{FILES, file, json_string, samples_json};
+
 const PAGE: &str = include_str!("playground.html");
-
-/// The pages the sample menu offers, by file name.
-const SAMPLES: &[(&str, &str)] = &[
-    ("flex-cards.html", include_str!("../../../examples/flex-cards.html")),
+/// What runs `sprig-web.wasm` for the exported page.
+const WORKER: &str = include_str!("playground-worker.js");
+/// The built-in font, for the browser's view of the markup, and its license.
+const FONTS: &[(&str, &[u8])] = &[
+    ("fonts/InterVariable.ttf", sprig_text::INTER),
+    ("fonts/InterVariable-Italic.ttf", sprig_text::INTER_ITALIC),
     (
-        "grid-dashboard.html",
-        include_str!("../../../examples/grid-dashboard.html"),
+        "fonts/Inter-OFL.txt",
+        include_bytes!("../../sprig-text/fonts/Inter-OFL.txt"),
     ),
-    ("text-styles.html", include_str!("../../../examples/text-styles.html")),
-    ("decoration.html", include_str!("../../../examples/decoration.html")),
-    ("transforms.html", include_str!("../../../examples/transforms.html")),
-    ("dashboard.html", include_str!("../../../examples/dashboard.html")),
-    ("clips.html", include_str!("../../../examples/clips.html")),
-    ("text.html", include_str!("../../../examples/text.html")),
-    ("loader.html", include_str!("../../../examples/loader.html")),
-];
-
-/// The files pages can link to by name: style sheets and animations.
-const FILES: &[(&str, &str)] = &[
-    ("dashboard.css", include_str!("../../../examples/dashboard.css")),
-    ("loader.json", include_str!("../../../examples/loader.json")),
-    ("reveal.json", include_str!("../../../examples/reveal.json")),
 ];
 
 /// The most markup a render request may carry.
@@ -138,43 +132,38 @@ fn open_browser(url: &str) -> std::io::Result<()> {
     }
 }
 
-/// The page, with the samples in it as JSON: `{"name": "markup", ...}` in menu order.
+/// The page, with the samples in it, talking to this server.
 fn page_html() -> String {
-    let mut json = String::from("[");
-    for (i, (name, html)) in SAMPLES.iter().enumerate() {
-        if i > 0 {
-            json.push(',');
-        }
-        json.push_str(&format!("[{},{}]", json_string(name), json_string(&inline_links(html))));
-    }
-    json.push(']');
-    // `</` can't appear in a script element's text.
-    PAGE.replace("/*SAMPLES*/[]", &json.replace("</", "<\\/"))
+    PAGE.replace("/*SAMPLES*/[]", &samples_json())
 }
 
-/// `html` with each `<link rel="stylesheet" href="...">` to a built-in file replaced by a `style` element
-/// holding it, so the sample's styles can be edited along with its markup.
-fn inline_links(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    const OPEN: &str = "<link rel=\"stylesheet\" href=\"";
-    while let Some(at) = rest.find(OPEN) {
-        let after = &rest[at + OPEN.len()..];
-        let Some(end) = after.find("\">") else { break };
-        let href = &after[..end];
-        let Some((_, css)) = FILES.iter().find(|(name, _)| *name == href) else {
-            out.push_str(&rest[..at + OPEN.len()]);
-            rest = after;
-            continue;
-        };
-        out.push_str(&rest[..at]);
-        out.push_str("<style>\n");
-        out.push_str(css);
-        out.push_str("</style>");
-        rest = &after[end + 2..];
+/// Writes the playground to `dir` as a static site that draws pages in the browser: `index.html`, its worker,
+/// the font, and the files pages link to. It needs `sprig-web.wasm`, `sprig-web` built for `wasm32-wasip1`, put
+/// beside them.
+pub fn export(dir: &std::path::Path) -> Result<(), String> {
+    let page = page_html();
+    let backend = "/*BACKEND*/\"server\"";
+    if !page.contains(backend) {
+        return Err("the playground page has no backend to set (a bug)".into());
     }
-    out.push_str(rest);
-    out
+    let mut files: Vec<(&str, Vec<u8>)> = vec![
+        ("index.html", page.replace(backend, "\"wasm\"").into_bytes()),
+        ("worker.js", WORKER.as_bytes().to_vec()),
+    ];
+    files.extend(FONTS.iter().map(|(name, bytes)| (*name, bytes.to_vec())));
+    files.extend(FILES.iter().map(|(name, text)| (*name, text.as_bytes().to_vec())));
+    for (name, bytes) in files {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("can't make {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    }
+    eprintln!(
+        "wrote the playground to {}: put sprig-web.wasm beside its index.html",
+        dir.display()
+    );
+    Ok(())
 }
 
 fn handle(stream: TcpStream, state: &State) -> Result<(), String> {
@@ -216,6 +205,7 @@ fn respond(request: &Request, state: &State) -> Reply {
             content_type: "text/html; charset=utf-8",
             body: state.page.clone().into_bytes(),
         },
+        ("GET", path) if let Some(reply) = asset(&path[1..]) => reply,
         ("GET", "/favicon.ico") => Reply {
             status: 204,
             content_type: "text/plain",
@@ -252,6 +242,32 @@ fn respond(request: &Request, state: &State) -> Reply {
         ("GET" | "POST", _) => Reply::text(404, "not found"),
         _ => Reply::text(405, "only GET and POST"),
     }
+}
+
+/// A font or a file pages link to, by its path.
+fn asset(path: &str) -> Option<Reply> {
+    if let Some((_, bytes)) = FONTS.iter().find(|(name, _)| *name == path) {
+        let content_type = if path.ends_with(".ttf") {
+            "font/ttf"
+        } else {
+            "text/plain; charset=utf-8"
+        };
+        return Some(Reply {
+            status: 200,
+            content_type,
+            body: bytes.to_vec(),
+        });
+    }
+    let (name, text) = FILES.iter().find(|(name, _)| *name == path)?;
+    Some(Reply {
+        status: 200,
+        content_type: if name.ends_with(".css") {
+            "text/css; charset=utf-8"
+        } else {
+            "application/json"
+        },
+        body: text.as_bytes().to_vec(),
+    })
 }
 
 struct Reply {
@@ -575,38 +591,8 @@ fn render(html: &str, params: &Params, gpu: Option<&mut Gpu>) -> Result<Rendered
     })
 }
 
-/// A file built into the playground that pages can link to.
-fn file(name: &str) -> Result<&'static str, String> {
-    FILES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, text)| *text)
-        .ok_or_else(|| {
-            let names: Vec<&str> = FILES.iter().map(|(n, _)| *n).collect();
-            format!("the playground has no file `{name}`; it has {}", names.join(", "))
-        })
-}
-
 fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.0
-}
-
-fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -631,6 +617,7 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::samples::{SAMPLES, inline_links};
 
     fn read(raw: &str) -> Result<Request, HttpError> {
         read_request(&mut std::io::Cursor::new(raw.as_bytes().to_vec()))
@@ -775,6 +762,48 @@ mod tests {
         .unwrap();
         assert!(r.diagnostics.contains("missing-stylesheet"), "{}", r.diagnostics);
         assert!(r.diagnostics.contains("missing-animation"), "{}", r.diagnostics);
+    }
+
+    #[test]
+    fn serves_the_font_and_linked_files() {
+        let state = State {
+            gpu: Mutex::new(None),
+            page: String::new(),
+            port: 8642,
+        };
+        let get = |path: &str| {
+            let raw = format!(
+                "GET {path} HTTP/1.1
+Host: 127.0.0.1:8642
+
+"
+            );
+            respond(&read(&raw).unwrap(), &state)
+        };
+        let font = get("/fonts/InterVariable.ttf");
+        assert_eq!((font.status, font.content_type), (200, "font/ttf"));
+        assert_eq!(font.body, sprig_text::INTER);
+        assert_eq!(get("/dashboard.css").content_type, "text/css; charset=utf-8");
+        assert_eq!(get("/fonts/missing.ttf").status, 404);
+    }
+
+    #[test]
+    fn exports_a_site_that_draws_in_the_browser() {
+        let dir = std::env::temp_dir().join(format!("sprig-playground-export-{}", std::process::id()));
+        export(&dir).unwrap();
+        let index = std::fs::read_to_string(dir.join("index.html")).unwrap();
+        assert!(index.contains("const BACKEND = \"wasm\";"));
+        assert!(!index.contains("/*SAMPLES*/"));
+        for name in [
+            "worker.js",
+            "fonts/InterVariable.ttf",
+            "fonts/Inter-OFL.txt",
+            "dashboard.css",
+            "loader.json",
+        ] {
+            assert!(dir.join(name).is_file(), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

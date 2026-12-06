@@ -1,0 +1,20 @@
+[package]
+name = "sprig-web"
+description = "The playground's renderer built for the web: draws a page on the CPU as a WASI command"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sprig-ui.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sprig-web"
+path = "src/main.rs"
+doc = false

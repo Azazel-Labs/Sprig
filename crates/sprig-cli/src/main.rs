@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use sprig_ui::{Document, Severity, Viewport};
 
 mod playground;
+mod samples;
 
 const USAGE: &str = "\
 sprig: render, check and inspect Sprig pages
@@ -15,7 +16,7 @@ usage:
   sprig view   <page.html> [--size WxH]
   sprig check  <page.html> [--json] [--size WxH|Wxauto]
   sprig dump   <page.html> [--json] [--size WxH|Wxauto]
-  sprig playground [--port N] [--no-open]
+  sprig playground [--port N] [--no-open] [--export DIR]
   sprig spec
   sprig --version
 
@@ -32,6 +33,7 @@ spec     prints the supported HTML and CSS subset as JSON
 --gpu    render with the GPU renderer instead (the same pixels, to within rounding)
 --port   the playground's port on 127.0.0.1; 0 picks a free one (default 8642)
 --no-open  don't open the playground in a browser
+--export   write the playground as a static site to DIR instead, drawing in the browser with sprig-web.wasm
 ";
 
 struct Args {
@@ -46,6 +48,7 @@ struct Args {
     time: f64,
     port: u16,
     open: bool,
+    export: Option<PathBuf>,
 }
 
 fn parse_size(s: &str) -> Option<Viewport> {
@@ -81,6 +84,7 @@ fn parse_args() -> Result<Args, String> {
         time: 0.0,
         port: 8642,
         open: true,
+        export: None,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -113,6 +117,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| format!("bad --port `{v}`: expected a number from 0 to 65535"))?;
             }
             "--no-open" => args.open = false,
+            "--export" => args.export = Some(it.next().ok_or("--export needs a directory")?.into()),
             "--json" => args.json = true,
             "--gpu" => args.gpu = true,
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`\n\n{USAGE}")),
@@ -161,7 +166,10 @@ fn run(args: Args) -> Result<ExitCode, String> {
                     page.display()
                 ));
             }
-            playground::serve(args.port, args.open)?;
+            match &args.export {
+                Some(dir) => playground::export(dir)?,
+                None => playground::serve(args.port, args.open)?,
+            }
             Ok(ExitCode::SUCCESS)
         }
         "view" => {

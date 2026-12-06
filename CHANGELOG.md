@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.0 — Playground on the web
+
+- The playground is on the web at https://azazel-labs.github.io/Sprig/: the samples to edit, drawn as you type by Sprig built as WebAssembly, in a worker in the page. The Pages workflow builds and publishes it on every push to main, with the conformance report at `conform/`.
+- **Compare with browser** shows the same markup as the browser draws it, in a third pane that scrolls along with Sprig's. The font names Sprig draws with its built-in Inter (`sans-serif`, `system-ui`, `Segoe UI`, `Arial` and the like) stand for Inter there too, so the two differ by what each engine does, not by which fonts are installed. It works in `sprig playground` too.
+- `sprig playground --export DIR` writes the playground as a static site that draws in the browser, given `sprig-web.wasm` beside it. `sprig-web` is the CPU renderer as a plain WASI command (arguments in, the page on stdin, JSON and RGBA out), so the web build needs no bindings and no unsafe code.
+- A restyle in a document with no `svg` element no longer looks for SVG roots to lay out again.
+
 ## 0.18.1 — Animations drawn in place
 
 - A list of animations (spinners, say) draws each frame over what it drew. With nothing restyled, an animation that draws as many commands as it did writes them straight into the display list, changing only what differs, instead of drawing every copy afresh and comparing it: a hundred spinners take an eighth less a frame.
