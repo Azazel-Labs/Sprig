@@ -74,7 +74,11 @@ pub fn texture(origin: Option<[u32; 2]>, size: [u32; 2], texel: u32, pixels: &[u
             height: size[1],
             depth_or_array_layers: 1,
         };
-        if origin.is_none() && u.font.as_ref().is_none_or(|t| t.size() != extent || t.format() != format) {
+        if origin.is_none()
+            && u.font
+                .as_ref()
+                .is_none_or(|t| t.size() != extent || t.format() != format)
+        {
             u.font = Some(u.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("immediate mode font"),
                 size: extent,
