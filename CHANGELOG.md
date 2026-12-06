@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.79 — Paragraph ids per thread
+
+- Each laid-out paragraph gets its id without an atomic operation: a thread takes a block of ids at a time.
+
 ## 0.15.78 — Lines added in place
 
 - Text lines are added to a paragraph in place, so a one-line label no longer moves its line in and out of a temporary.
