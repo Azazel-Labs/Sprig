@@ -15,7 +15,7 @@ sprig-wgpu = { path = "../crates/sprig-wgpu" }
 wgpu = "30.0.1"
 bytemuck = { version = "1.25", features = ["derive"] }
 dear-imgui-rs = "0.23"
-egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+egui = { version = "0.37", default-features = false, features = ["default_fonts", "bytemuck"] }
 
 [profile.release]
 debug = "line-tables-only"

@@ -1,7 +1,7 @@
 //! The scenes in egui: the whole UI run every frame, as immediate mode does, its shapes tessellated into meshes,
 //! and their vertices and indices uploaded to the GPU, as its renderer would (see [`crate::upload`]).
 
-use egui::epaint::Primitive;
+use egui::epaint::{ImageData, Primitive};
 use egui::{Color32, Context, Event, Pos2, RawInput, Rect, Shape, Stroke, Ui, Visuals, pos2, vec2};
 
 use crate::scenes::{
@@ -14,7 +14,7 @@ use crate::scenes::{
 /// Segments in a whole circle of the spinner's arc.
 const ARC_SEGMENTS: f32 = 48.0;
 use crate::upload::{self, Vertex};
-use crate::{Frames, Stats, measure};
+use crate::{Frames, Stats, measure, measure_cold};
 
 /// One frame of `content` on a screen of `size`, with `events`. Returns the bytes of vertices and indices.
 fn frame(ctx: &Context, size: (f32, f32), events: Vec<Event>, content: impl FnMut(&mut Ui)) -> u64 {
@@ -24,14 +24,15 @@ fn frame(ctx: &Context, size: (f32, f32), events: Vec<Event>, content: impl FnMu
         ..Default::default()
     };
     let mut out = ctx.run_ui(input, content);
-    // Texture changes (the font atlas as glyphs are added) would be uploaded too.
-    let textures: usize = out
-        .textures_delta
-        .set
-        .values()
-        .flatten()
-        .map(|d| d.image.size()[0] * d.image.size()[1] * d.image.bytes_per_pixel())
-        .sum();
+    // Texture changes (the font atlas as glyphs are added) are uploaded too.
+    let mut textures = 0;
+    for delta in out.textures_delta.set.values().flatten() {
+        let ImageData::Color(image) = &delta.image;
+        let [w, h] = image.size.map(|v| v as u32);
+        let origin = delta.pos.map(|p| p.map(|v| v as u32));
+        upload::texture(origin, [w, h], 4, image.as_raw());
+        textures += image.as_raw().len();
+    }
     out.textures_delta.clear();
     let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
     let meshes = || {
@@ -91,7 +92,7 @@ pub fn run(scene: Scene, frames: Frames) -> Stats {
     match scene {
         Scene::ColdStart => {
             let d = Dashboard::new();
-            measure(frames, |_| {
+            measure_cold(frames, |_| {
                 let ctx = Context::default();
                 frame(&ctx, dash, Vec::new(), |ui| d.draw(ui))
             })

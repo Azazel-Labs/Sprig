@@ -1,6 +1,7 @@
 //! The GPU upload the immediate mode libraries' renderers make every frame, timed with the frame as Sprig's own is:
 //! the frame's vertices and indices written into a staging belt and copied into GPU buffers on the same device,
-//! as their wgpu backends do. Submitting is the host's part, outside the timed frame, as it is for Sprig.
+//! and their font textures written through the queue, as their wgpu backends do. Submitting is the host's part,
+//! outside the timed frame, as it is for Sprig.
 
 use std::cell::RefCell;
 
@@ -20,15 +21,16 @@ struct Upload {
     vertices: Option<wgpu::Buffer>,
     indices: Option<wgpu::Buffer>,
     encoder: Option<wgpu::CommandEncoder>,
+    font: Option<wgpu::Texture>,
 }
 
 thread_local! {
     static UPLOAD: RefCell<Option<Upload>> = const { RefCell::new(None) };
 }
 
-/// Staging memory comes in chunks this big: big enough for a whole frame of the biggest scene, so no frame makes
-/// a staging buffer of its own.
-const CHUNK: u64 = 8 << 20;
+/// Staging memory comes in chunks at least this big (a write bigger than it gets a chunk its size), as Sprig's
+/// renderer has it.
+const CHUNK: u64 = 256 * 1024;
 
 /// Uploads go to `gpu` from now on; with none, staging does nothing.
 pub fn init(gpu: Option<(wgpu::Device, wgpu::Queue)>) {
@@ -40,7 +42,67 @@ pub fn init(gpu: Option<(wgpu::Device, wgpu::Queue)>) {
             vertices: None,
             indices: None,
             encoder: None,
+            font: None,
         });
+    });
+}
+
+/// Lets go of the staging memory and the buffers, as a new renderer starts without them: the next frame makes
+/// them again. The font texture stays, as a renderer makes its own when it's made.
+pub fn fresh() {
+    UPLOAD.with_borrow_mut(|u| {
+        let Some(u) = u else { return };
+        u.belt = wgpu::util::StagingBelt::new(u.device.clone(), CHUNK);
+        u.vertices = None;
+        u.indices = None;
+    });
+}
+
+/// Writes `pixels` to the font texture: `size` texels of `texel` bytes each (4 for RGBA, 1 for coverage) at
+/// `origin`, or as the whole texture when there's none, which makes the texture again when its size or format
+/// changes.
+pub fn texture(origin: Option<[u32; 2]>, size: [u32; 2], texel: u32, pixels: &[u8]) {
+    UPLOAD.with_borrow_mut(|u| {
+        let Some(u) = u else { return };
+        let format = match texel {
+            4 => wgpu::TextureFormat::Rgba8Unorm,
+            1 => wgpu::TextureFormat::R8Unorm,
+            _ => panic!("a font texture of {texel}-byte texels"),
+        };
+        let extent = wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        };
+        if origin.is_none() && u.font.as_ref().is_none_or(|t| t.size() != extent || t.format() != format) {
+            u.font = Some(u.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("immediate mode font"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            }));
+        }
+        let texture = u.font.as_ref().expect("the whole font texture before a part of it");
+        let [x, y] = origin.unwrap_or([0, 0]);
+        u.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size[0] * texel),
+                rows_per_image: Some(size[1]),
+            },
+            extent,
+        );
     });
 }
 

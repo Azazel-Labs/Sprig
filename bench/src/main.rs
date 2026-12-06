@@ -76,6 +76,15 @@ pub fn measure(frames: Frames, frame: impl FnMut(usize) -> u64) -> Stats {
     measure_with(frames, frame, upload::submit)
 }
 
+/// [`measure`] for starts: each frame uploads with no staging memory or buffers yet, as Sprig's starts do with a
+/// new renderer each.
+pub fn measure_cold(frames: Frames, frame: impl FnMut(usize) -> u64) -> Stats {
+    measure_with(frames, frame, || {
+        upload::submit();
+        upload::fresh();
+    })
+}
+
 /// [`measure`], calling `after` after each frame, untimed and uncounted: the host's part of a frame, such as
 /// submitting to the GPU.
 pub fn measure_with(frames: Frames, mut frame: impl FnMut(usize) -> u64, mut after: impl FnMut()) -> Stats {

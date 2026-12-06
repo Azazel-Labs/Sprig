@@ -13,7 +13,7 @@ use crate::scenes::{
     value, value_into,
 };
 use crate::upload::{self, Vertex};
-use crate::{Frames, Stats, measure};
+use crate::{Frames, Stats, measure, measure_cold};
 
 fn context(size: [f32; 2]) -> Context {
     let mut ctx = Context::create();
@@ -24,10 +24,22 @@ fn context(size: [f32; 2]) -> Context {
     ctx.io_mut().set_backend_flags(flags);
     ctx.io_mut().set_display_size(size);
     ctx.io_mut().set_delta_time(1.0 / 60.0);
-    ctx.font_atlas()
-        .try_claim_legacy_renderer()
-        .expect("a backend-free context uses the legacy font atlas")
-        .build();
+    {
+        let atlas = ctx.font_atlas();
+        let legacy = atlas
+            .try_claim_legacy_renderer()
+            .expect("a backend-free context uses the legacy font atlas");
+        legacy.build();
+        // Its renderer uploads the atlas it built.
+        let texture = legacy.tex_data().expect("a built font atlas");
+        let pixels = texture.pixels().expect("the font atlas's pixels");
+        upload::texture(
+            None,
+            [texture.width(), texture.height()],
+            texture.bytes_per_pixel() as u32,
+            pixels,
+        );
+    }
     ctx
 }
 
@@ -87,7 +99,7 @@ pub fn run(scene: Scene, frames: Frames) -> Stats {
     match scene {
         Scene::ColdStart => {
             let d = Dashboard::new();
-            measure(frames, |_| {
+            measure_cold(frames, |_| {
                 let mut ctx = context(dash);
                 frame(&mut ctx, dash, |ui| d.draw(ui))
             })
