@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.59 — Every character reference
+
+- Markup decodes every named character reference HTML has (all 2,125, such as `&ZeroWidthSpace;` and `&NotEqualTilde;`, two code points), not a short list; the table is written from the WHATWG's list by `scripts/gen-entities.py`.
+- Numeric references read as browsers read them: zero, a surrogate or a number past the last code point is U+FFFD, and 0x80 to 0x9F is the Windows-1252 character there.
+- 132 more conformance cases pass: 3,521 of 6,800 (51.8%).
+
 ## 0.15.58 — Conformance report fix
 
 - The conformance report reads its results again: a measurement that rounded to a whole number (5.9996 to `6.`) was written as JSON no reader accepts.

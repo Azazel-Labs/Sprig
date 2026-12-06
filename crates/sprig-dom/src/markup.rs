@@ -552,14 +552,12 @@ impl<'a> Parser<'a> {
                 .unwrap_or(rest.len());
             let name = &rest[1..end];
             let has_semi = rest[end..].starts_with(';');
-            let decoded = if has_semi { decode_entity(name) } else { None };
-            match decoded {
-                Some(c) => {
-                    out.push(c);
+            match has_semi && decode_entity(name, &mut out) {
+                true => {
                     rest = &rest[end + 1..];
                     off += end + 1;
                 }
-                None => {
+                false => {
                     if !name.is_empty() {
                         let span = Span::new(off, off + end + usize::from(has_semi));
                         let msg = if has_semi {
@@ -862,56 +860,42 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn decode_entity(name: &str) -> Option<char> {
+/// Appends what the character reference `&name;` stands for to `out`, or returns false when HTML has no such
+/// reference. A number HTML can't use as a character (zero, a surrogate, past the last code point) stands for
+/// U+FFFD, and one in 0x80 to 0x9F for the Windows-1252 character there, as browsers read them.
+fn decode_entity(name: &str, out: &mut String) -> bool {
     if let Some(num) = name.strip_prefix('#') {
         let code = match num.strip_prefix(['x', 'X']) {
-            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-            None => num.parse().ok()?,
+            Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                u32::from_str_radix(hex, 16).unwrap_or(u32::MAX)
+            }
+            None if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) => num.parse().unwrap_or(u32::MAX),
+            _ => return false,
         };
-        return char::from_u32(code);
+        let c = match code {
+            0x80..=0x9f => WINDOWS_1252[code as usize - 0x80],
+            _ => char::from_u32(code).filter(|&c| c != '\0').unwrap_or('\u{fffd}'),
+        };
+        out.push(c);
+        return true;
     }
-    Some(match name {
-        "amp" => '&',
-        "lt" => '<',
-        "gt" => '>',
-        "quot" => '"',
-        "apos" => '\'',
-        "nbsp" => '\u{a0}',
-        "copy" => '©',
-        "reg" => '®',
-        "trade" => '™',
-        "mdash" => '—',
-        "ndash" => '–',
-        "hellip" => '…',
-        "middot" => '·',
-        "bull" => '•',
-        "times" => '×',
-        "divide" => '÷',
-        "larr" => '←',
-        "rarr" => '→',
-        "uarr" => '↑',
-        "darr" => '↓',
-        "laquo" => '«',
-        "raquo" => '»',
-        "lsquo" => '‘',
-        "rsquo" => '’',
-        "ldquo" => '“',
-        "rdquo" => '”',
-        "deg" => '°',
-        "plusmn" => '±',
-        "check" => '✓',
-        "euro" => '€',
-        "pound" => '£',
-        "yen" => '¥',
-        "cent" => '¢',
-        "sect" => '§',
-        "para" => '¶',
-        "zwj" => '\u{200d}',
-        "zwnj" => '\u{200c}',
-        "shy" => '\u{ad}',
-        _ => return None,
-    })
+    match crate::entities::ENTITIES.binary_search_by(|(n, _)| n.as_bytes().cmp(name.as_bytes())) {
+        Ok(i) => {
+            out.push_str(crate::entities::ENTITIES[i].1);
+            true
+        }
+        Err(_) => false,
+    }
 }
+
+/// What a numeric character reference from 0x80 to 0x9F stands for: Windows-1252's character at that byte, or
+/// the C1 control itself where it has none.
+const WINDOWS_1252: [char; 32] = [
+    '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2c6}', '\u{2030}',
+    '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}',
+    '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}',
+    '\u{17e}', '\u{178}',
+];
 
 #[cfg(test)]
 mod tests {
@@ -1043,5 +1027,16 @@ mod tests {
                 "uppercase-name"
             ]
         );
+    }
+
+    #[test]
+    fn decodes_every_named_and_numeric_reference() {
+        let (m, atoms) =
+            parse_str("<p>a&ZeroWidthSpace;b &NotEqualTilde; &bsol;&quot; &#x41;&#66; &#128; &#0; &#xD800;</p>");
+        assert_eq!(shape(&m, &atoms), r#"(p("a\u{200b}b ≂\u{338} \\\" AB € � �"))"#);
+        assert!(codes(&m).is_empty());
+        // Names are matched exactly, case and all.
+        let (m, _) = parse_str("<p>&zerowidthspace; &#; &#x;</p>");
+        assert_eq!(codes(&m), ["bad-character-reference"; 3]);
     }
 }

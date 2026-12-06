@@ -3,6 +3,7 @@
 
 pub mod atom;
 pub mod diag;
+mod entities;
 pub mod json;
 pub mod markup;
 pub mod tree;
