@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.72 — Single-line glyph runs
+
+- A run of text on one line with nothing cut is painted straight from its glyphs, without checking each glyph for a line break or a cut.
+
 ## 0.15.71 — Fewer cold-start allocations
 
 - Every text engine shares the built-in fonts' bytes instead of copying both into each new document, and a paragraph laid out on the ASCII path makes room for its glyphs at once instead of growing their list glyph by glyph. A cold start makes about 2,800 fewer allocations.

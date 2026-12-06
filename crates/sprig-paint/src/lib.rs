@@ -2132,23 +2132,34 @@ impl<'a> Builder<'a> {
                 });
             }
             if let Some(style) = style {
-                let positions = p.glyphs[i..j].iter().enumerate().filter_map(|(k, g)| {
-                    while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
-                        line += 1;
-                        shift = t.shift(&p.lines[line]);
-                    }
-                    (!Cut::hides(&cuts, line, i + k)).then_some(GlyphPos {
-                        glyph: g.glyph,
-                        x: g.x + shift,
-                        y: g.y,
-                    })
-                });
                 let skew = if run.is_some_and(|r| r.synthetic_italic) {
                     ITALIC_SKEW
                 } else {
                     0.0
                 };
-                self.push_glyphs(first.font, first.size, style.color, [skew, 0.0], [ox, oy], positions);
+                let (font, size, color) = (first.font, first.size, style.color);
+                if p.lines.len() <= 1 && cuts.is_empty() {
+                    // One line with nothing cut (most text): every glyph, moved by its alignment.
+                    let positions = p.glyphs[i..j].iter().map(|g| GlyphPos {
+                        glyph: g.glyph,
+                        x: g.x + shift,
+                        y: g.y,
+                    });
+                    self.push_glyphs(font, size, color, [skew, 0.0], [ox, oy], positions);
+                } else {
+                    let positions = p.glyphs[i..j].iter().enumerate().filter_map(|(k, g)| {
+                        while line + 1 < p.lines.len() && i + k >= p.lines[line].glyphs.end {
+                            line += 1;
+                            shift = t.shift(&p.lines[line]);
+                        }
+                        (!Cut::hides(&cuts, line, i + k)).then_some(GlyphPos {
+                            glyph: g.glyph,
+                            x: g.x + shift,
+                            y: g.y,
+                        })
+                    });
+                    self.push_glyphs(font, size, color, [skew, 0.0], [ox, oy], positions);
+                }
             }
             if let Some((d, by)) = decorations.zip(placed_by) {
                 self.decoration(t, i..j, by, [None, None, d.line_through], &cuts);
