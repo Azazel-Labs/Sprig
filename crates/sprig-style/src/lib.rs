@@ -48,6 +48,7 @@ button {
   font-size: 13.333px; cursor: default;
 }
 button:disabled { color: #6d6d6d; background-color: #f6f6f6; border-color: #c4c4c4 }
+a:focus-visible, button:focus-visible { outline: 2px solid #2f6fdf; outline-offset: 1px }
 "#;
 
 fn status_json(s: Status) -> String {

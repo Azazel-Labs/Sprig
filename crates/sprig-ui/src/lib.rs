@@ -32,6 +32,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
 pub use sprig_paint::cpu::Image;
@@ -41,6 +42,7 @@ pub use sprig_text::{FaceInfo, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
 
 mod extent;
+mod focus;
 mod virtual_list;
 
 use extent::Extent;
@@ -107,6 +109,8 @@ pub struct Document {
     work: UpdateWork,
     /// What an attribute change restyles for, kept for the next.
     features: Vec<Feature>,
+    /// Each user's pointer and focus.
+    users: focus::Users,
 }
 
 /// The lists an update fills, emptied after it so the next one reuses their memory: the changes it takes in
@@ -307,6 +311,7 @@ impl Document {
             restructured: false,
             lottie_attrs,
             layouter: Layouter::default(),
+            users: Default::default(),
         }
     }
 
@@ -860,8 +865,10 @@ impl Document {
         true
     }
 
-    /// Turns an interaction state (hover, active, focus) on or off for one element. A host hovering an element
-    /// also hovers its ancestors, as CSS does: see [`Document::set_hovered`].
+    /// Turns an element's own interaction state on or off (`:hover`, `:active`, `:focus` and the rest), apart
+    /// from any user's. Hosts mostly move users' states instead, which keep these in step with them and set
+    /// them on ancestors too, as CSS does: see [`Document::set_hovered`], [`Document::set_pressed`] and
+    /// [`Document::focus`].
     pub fn set_state(&mut self, node: NodeId, state: ElementState, on: bool) -> bool {
         let Some(n) = self.tree.get_mut(node) else { return false };
         if !matches!(n.kind, NodeKind::Element(_)) || n.state.contains(state) == on {
@@ -870,27 +877,6 @@ impl Document {
         n.state.set(state, on);
         self.restyle_from(node, &[Feature::State]);
         true
-    }
-
-    /// Moves the hover from one element to another (either can be `None`): the element and its ancestors are
-    /// hovered, and what's no longer under the pointer isn't.
-    pub fn set_hovered(&mut self, from: Option<NodeId>, to: Option<NodeId>) {
-        // The chains are walked, not collected: they're only as long as the tree is deep.
-        let on_chain = |tree: &Tree, top: Option<NodeId>, n: NodeId| {
-            top.is_some_and(|t| t == n || tree.get(t).is_some() && tree.ancestors(t).any(|a| a == n))
-        };
-        let mut next = from;
-        while let Some(n) = next {
-            next = self.tree.get(n).and_then(|x| x.parent());
-            if !on_chain(&self.tree, to, n) {
-                self.set_state(n, ElementState::HOVER, false);
-            }
-        }
-        let mut next = to;
-        while let Some(n) = next {
-            next = self.tree.get(n).and_then(|x| x.parent());
-            self.set_state(n, ElementState::HOVER, true);
-        }
     }
 
     /// Sets an attribute, or removes it with `None`. `class` and `id` set the element's classes and id too.
@@ -935,6 +921,10 @@ impl Document {
         set_attr_value(self.tree.element_mut(node).expect("an element"), name_atom, value);
         self.restyle_from(node, &features);
         self.features = features;
+        // These say whether it can have the focus.
+        if matches!(name, "disabled" | "tabindex" | "href") {
+            self.check_focus(node);
+        }
         if self
             .atoms
             .get("lottie")
@@ -1894,7 +1884,7 @@ mod tests {
         let bold = doc.tree().children(b).next().unwrap();
         let d = step(&mut doc, |d| _ = d.set_text(bold, "bolder"));
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
-        step(&mut doc, |d| d.set_hovered(None, Some(a)));
+        step(&mut doc, |d| d.set_hovered(User::FIRST, Some(a)));
         step(&mut doc, |d| {
             _ = d.set_text(bold, "a much longer bold text that wraps onto a second line, or more")
         });
@@ -2002,7 +1992,7 @@ mod tests {
         let words = doc.tree().children(s).next().unwrap();
         step(&mut doc, |d| _ = d.set_text(words, "outlined"));
         assert_eq!(rings(&doc, 0x0000ff).len(), 1);
-        step(&mut doc, |d| d.set_hovered(None, Some(s)));
+        step(&mut doc, |d| d.set_hovered(User::FIRST, Some(s)));
         class(&mut doc, s, "thick", false);
     }
 
@@ -2310,7 +2300,7 @@ mod tests {
             "the underline shows once its span is before the cut"
         );
         step(&mut doc, |d| _ = d.set_text(first, "A much longer line of "));
-        step(&mut doc, |d| d.set_hovered(None, Some(u)));
+        step(&mut doc, |d| d.set_hovered(User::FIRST, Some(u)));
         step(&mut doc, |d| _ = d.set_text(first, "A "));
     }
 
@@ -2407,7 +2397,7 @@ mod tests {
         class(&mut doc, b, "plain", false);
         let bold = doc.tree().children(b).next().unwrap();
         step(&mut doc, |d| _ = d.set_text(bold, "bolder"));
-        step(&mut doc, |d| d.set_hovered(None, Some(b)));
+        step(&mut doc, |d| d.set_hovered(User::FIRST, Some(b)));
         step(&mut doc, |d| {
             _ = d.set_text(bold, "a much longer bold text that wraps onto a second line")
         });
@@ -2662,7 +2652,7 @@ mod tests {
         let mut last = None;
         for _ in 0..4 {
             let now = if hovered.is_some() { None } else { Some(a) };
-            let Damage::Paint(ranges) = step(&mut doc, |d| d.set_hovered(hovered, now)) else {
+            let Damage::Paint(ranges) = step(&mut doc, |d| d.set_hovered(User::FIRST, now)) else {
                 panic!("a hover repaints in place");
             };
             hovered = now;
@@ -2684,14 +2674,14 @@ mod tests {
         let t = doc.element_by_id("t").unwrap();
 
         // Hovering repaints the card's background and border, in place.
-        let d = step(&mut doc, |d| d.set_hovered(None, Some(a)));
+        let d = step(&mut doc, |d| d.set_hovered(User::FIRST, Some(a)));
         assert!(
             matches!(d, Damage::Paint(ref r) if r.len() == 1 && r[0].len() == 2),
             "{d:?}"
         );
-        let d = step(&mut doc, |d| d.set_hovered(Some(a), Some(c)));
+        let d = step(&mut doc, |d| d.set_hovered(User::FIRST, Some(c)));
         assert!(matches!(d, Damage::Paint(ref r) if r.len() == 2), "{d:?}");
-        step(&mut doc, |d| d.set_hovered(Some(c), None));
+        step(&mut doc, |d| d.set_hovered(User::FIRST, None));
         // A class tested from an ancestor recolors the text inside: only its glyph runs.
         let d = step(&mut doc, |d| assert!(d.set_class(a, "dark", true)));
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
@@ -2823,7 +2813,7 @@ mod tests {
         // Scrolled with other changes, the rows repaint with it in place.
         let r45 = row(&doc, 45).unwrap();
         let d = step(&mut doc, |d| {
-            d.set_hovered(None, Some(r45));
+            d.set_hovered(User::FIRST, Some(r45));
             d.scroll_by(list, (0.0, -21.0));
         });
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
@@ -3217,9 +3207,9 @@ mod tests {
             id(&doc, "tri"),
         );
         // Hovering the svg recolors its `currentColor` shapes, in place.
-        let d = step(&mut doc, |d| d.set_hovered(None, Some(icon)));
+        let d = step(&mut doc, |d| d.set_hovered(User::FIRST, Some(icon)));
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
-        step(&mut doc, |d| d.set_hovered(Some(icon), None));
+        step(&mut doc, |d| d.set_hovered(User::FIRST, None));
         // A class on a shape, tested by a selector, repaints the svg it's in.
         let d = step(&mut doc, |d| _ = d.set_class(c, "hot", true));
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
@@ -3258,14 +3248,14 @@ mod tests {
         doc.update(viewport());
         let a = doc.element_by_id("a").unwrap();
         // A transform that changes repaints one command: everything inside moves with it.
-        let d = step(&mut doc, |d| d.set_hovered(None, Some(a)));
+        let d = step(&mut doc, |d| d.set_hovered(User::FIRST, Some(a)));
         assert!(
             matches!(d, Damage::Paint(ref r) if r.len() == 1 && r[0].len() == 1),
             "{d:?}"
         );
         let d = step(&mut doc, |d| _ = d.set_class(a, "wide", true));
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
-        step(&mut doc, |d| d.set_hovered(Some(a), None));
+        step(&mut doc, |d| d.set_hovered(User::FIRST, None));
         // Gaining or losing a transform changes the list's shape.
         step(&mut doc, |d| _ = d.set_class(a, "up", true));
         step(&mut doc, |d| _ = d.set_class(a, "flat", true));
@@ -3471,7 +3461,7 @@ mod tests {
         assert_eq!(image.pixel(15, 105), [255, 255, 255, 255]);
         // Hovering restyles the stroke, a paint-only patch.
         let d = doc.element_by_id("d").unwrap();
-        let damage = step(&mut doc, |doc| doc.set_hovered(None, Some(d)));
+        let damage = step(&mut doc, |doc| doc.set_hovered(User::FIRST, Some(d)));
         assert!(matches!(damage, Damage::Paint(_)), "{damage:?}");
         let rect = doc
             .tree()
@@ -3898,12 +3888,10 @@ mod tests {
                 .descendants(doc.tree().root())
                 .filter(|&n| doc.tree().element(n).is_some())
                 .collect();
-            let mut hovered = None;
             let mut patched = 0;
             for &n in &elements {
-                let d = step(&mut doc, |d| d.set_hovered(hovered, Some(n)));
+                let d = step(&mut doc, |d| d.set_hovered(User::FIRST, Some(n)));
                 patched += usize::from(matches!(d, Damage::Paint(_)));
-                hovered = Some(n);
                 // And pressing it.
                 step(&mut doc, |d| _ = d.set_state(n, ElementState::ACTIVE, true));
                 step(&mut doc, |d| _ = d.set_state(n, ElementState::ACTIVE, false));

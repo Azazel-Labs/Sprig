@@ -8,7 +8,7 @@ use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
 
 use crate::computed::{ComputedStyle, DecorationLines, Display, Float, affects_layout};
 use crate::props::{self, Decl};
-use crate::selector::{MatchAtoms, Pseudo, Selector, matches};
+use crate::selector::{MatchAtoms, Selector, matches};
 use crate::sheet::{Declaration, InlineScratch, Origin, StyleSheet, decl_error, parse_inline_into};
 use crate::token::{Tok, tokenize};
 use crate::values::Root;
@@ -71,12 +71,7 @@ impl RuleIndex {
                         index.ancestor_classes.extend(compound.classes.iter().copied());
                         index.ancestor_ids.extend(compound.id);
                         index.ancestor_attrs.extend(compound.attrs.iter().map(|a| a.name));
-                        index.ancestor_states |= compound.pseudos.iter().any(|p| {
-                            matches!(
-                                p,
-                                Pseudo::Hover | Pseudo::Active | Pseudo::Focus | Pseudo::Disabled | Pseudo::Enabled
-                            )
-                        });
+                        index.ancestor_states |= compound.pseudos.iter().any(|p| p.is_state());
                     }
                     let s = sel.subject();
                     if let Some(id) = s.id {

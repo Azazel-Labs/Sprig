@@ -81,7 +81,7 @@ instead of being repaired into a different tree.
 | `input`, `textarea` | Text entry (M3) |
 | `scene` | A Speedline `.pvs` scene (M5) |
 
-Attributes: `id`, `class`, `style` (declarations), `src`, `alt`, `value`, `placeholder`, `disabled`, `hidden`,
+Attributes: `id`, `class`, `style` (declarations), `src`, `alt`, `value`, `placeholder`, `disabled`, `hidden`, `tabindex`,
 `data-*` (for scripts and selectors), and `on<event>` naming a script handler. In an `svg`: `viewBox`,
 `preserveAspectRatio`, `width`, `height`, shape geometry (`d`, `x`, `y`, `rx`, `ry`, `cx`, `cy`, `r`, `x1`–`y2`,
 `points`), `transform`, `href` (a use's target), `clipPathUnits`, and the presentation attributes `opacity`,
@@ -92,7 +92,7 @@ properties too (inherited), and an attribute is a declaration below every author
 ### Selectors
 
 Type, `.class`, `#id`, `*`, `[attr]` and `[attr=value]`, compound selectors (`button.primary`), descendant (`a b`) and
-child (`a > b`) combinators, selector lists, and the pseudo-classes `:hover`, `:active`, `:focus`, `:disabled`,
+child (`a > b`) combinators, selector lists, and the pseudo-classes `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, their per-user forms `:hover-by(n)`, `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)`, `:disabled`,
 `:first-child`, `:last-child`. No sibling combinators or `:nth-*` in v0: they make one change dirty arbitrarily many
 nodes.
 
@@ -424,8 +424,21 @@ from a browser today:
   boxes around it, and paint writes the new glyphs straight into its command. An absolutely positioned box whose width and height are each set, or
   fixed by both insets, is a relayout boundary: a change inside it lays it out alone, with what it was last laid
   out with, and the boxes holding it keep what they measured, unless it comes out a different size after all. Reloading a file restyles and lays out the whole page.
-- **Hover and active work in `sprig view`**, from M2's hit testing, which came early: the pointer sets `:hover` on
-  the element under it and its ancestors, and the left button `:active`. Focus and keyboard input are still M2.
+- **Hover, active and focus work in `sprig view`**, from M2's hit testing and keyboard navigation: the pointer sets
+  `:hover` on the element under it and its ancestors, and the left button `:active`. A document tells up to eight
+  users apart (players sharing a screen, each with a cursor and a controller): each has their own pointer, press
+  and focus, kept per element as a bit per user, so an element is `:hover` until every pointer over it has left,
+  two users can focus one element, and one user's keys never move another's focus. `:hover-by(n)` and the other
+  `-by(n)` forms style one user's state (a character portrait ringed in each hovering player's color). Buttons,
+  links with an `href`, text fields and anything with a `tabindex` can take a focus, unless disabled or not
+  rendered. Tab follows HTML's order (positive `tabindex`es first, then document order) and wraps; the arrow
+  keys move the focus to the nearest focusable element that way, counting distance across twice so what's in
+  line wins, as a gamepad's d-pad does; a click focuses the nearest focusable element under it. Moving the focus
+  scrolls each scroll container it's in as little as shows it. `:focus-visible` matches focus from the keyboard
+  (or a script after it), not the pointer, and the user-agent sheet rings focused buttons and links with it.
+  Enter activates the focused button or link, Space a button when it's let go (`:active` while it's down), and
+  the host is told which (`KeyOutcome::Activated`): until the script protocol, what activation does is the
+  host's. A focused element that stops being rendered keeps the focus until it moves.
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their
   backgrounds and borders line by line, but their padding, borders and margins don't move the text. `display:
   inline` on anything else makes it block-level.

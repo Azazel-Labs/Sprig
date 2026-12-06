@@ -6,18 +6,22 @@
 //! a reload, a resize, a scroll (one uniform write, no new upload), or the pointer moving onto another
 //! element. `:hover` and `:active` follow the mouse, and a change that only repaints (a hover color) costs a
 //! restyle of the elements involved and a rewrite of their GPU instances, not a new frame.
+//!
+//! Tab and Shift+Tab move the focus, the arrow keys move it by direction once something's focused (and scroll
+//! the page otherwise), and a click focuses what it lands on. Enter, or Space let go, activates the focused
+//! button or link; the window prints which.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use sprig_ui::{Damage, DisplayList, Document, ElementState, NodeId, Severity, Viewport};
+use sprig_ui::{Damage, DisplayList, Document, Key as NavKey, KeyOutcome, NodeId, Severity, User, Viewport};
 use sprig_wgpu::{Renderer, block_on, wgpu};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState as Press, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 /// How often the page's files are checked for changes.
@@ -62,6 +66,7 @@ pub fn run(page: &Path, options: Options) -> Result<(), String> {
         cursor: None,
         hovered: None,
         pressed: false,
+        modifiers: ModifiersState::empty(),
         started: Instant::now(),
     };
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
@@ -133,6 +138,8 @@ struct App {
     hovered: Option<NodeId>,
     /// Whether the left button is down (`:active`).
     pressed: bool,
+    /// The modifier keys held (Shift+Tab moves the focus back).
+    modifiers: ModifiersState,
     /// When the page's animations started: when it was opened or last reloaded.
     started: Instant,
 }
@@ -286,21 +293,54 @@ impl App {
             return;
         }
         g.window.request_redraw();
-        self.doc.set_hovered(self.hovered, target);
+        self.doc.set_hovered(User::FIRST, target);
         if self.pressed {
-            self.set_active(self.hovered, false);
-            self.set_active(target, true);
+            self.doc.set_pressed(User::FIRST, target);
         }
         self.hovered = target;
     }
 
-    /// Turns `:active` on or off for an element and its ancestors.
-    fn set_active(&mut self, node: Option<NodeId>, on: bool) {
-        let Some(node) = node else { return };
-        let chain: Vec<NodeId> = std::iter::once(node).chain(self.doc.tree().ancestors(node)).collect();
-        for n in chain {
-            self.doc.set_state(n, ElementState::ACTIVE, on);
+    /// A key that moves the focus or acts on it, going down or up.
+    fn key(&mut self, key: NamedKey, down: bool) {
+        let key = match key {
+            NamedKey::Tab => NavKey::Tab,
+            NamedKey::Enter => NavKey::Enter,
+            NamedKey::Space => NavKey::Space,
+            NamedKey::ArrowUp => NavKey::Up,
+            NamedKey::ArrowDown => NavKey::Down,
+            NamedKey::ArrowLeft => NavKey::Left,
+            NamedKey::ArrowRight => NavKey::Right,
+            _ => return,
+        };
+        let outcome = if down {
+            self.doc.key_down(User::FIRST, key, self.modifiers.shift_key())
+        } else {
+            self.doc.key_up(User::FIRST, key)
+        };
+        let Some(g) = &self.gfx else { return };
+        let h = g.config.height as f32 / g.window.scale_factor() as f32;
+        match outcome {
+            KeyOutcome::Focused(n) => {
+                // The page scrolls as little as shows it.
+                if let Some(r) = self.doc.element_rect(n) {
+                    if r.y < self.scroll {
+                        self.scroll = r.y;
+                    } else if r.bottom() > self.scroll + h {
+                        self.scroll = (r.bottom() - h).min(r.y);
+                    }
+                }
+            }
+            KeyOutcome::Activated(n) => println!("activated {}", self.doc.selector(n)),
+            KeyOutcome::Ignored if down => match key {
+                NavKey::Up => self.scroll -= LINE,
+                NavKey::Down => self.scroll += LINE,
+                _ => return,
+            },
+            KeyOutcome::Pressed | KeyOutcome::Ignored => {}
         }
+        g.window.request_redraw();
+        self.clamp_scroll();
+        self.hover();
     }
 
     fn clamp_scroll(&mut self) {
@@ -385,6 +425,16 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => event_loop.exit(),
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key: Key::Named(named),
+                        state,
+                        ..
+                    },
+                ..
+            } => self.key(named, state == Press::Pressed),
             WindowEvent::Resized(size) => {
                 if let Some(g) = &mut self.gfx {
                     g.config.width = size.width.max(1);
@@ -436,8 +486,14 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 self.pressed = state == Press::Pressed;
-                self.set_active(self.hovered, self.pressed);
+                self.doc.set_pressed(User::FIRST, self.hovered.filter(|_| self.pressed));
                 if let Some(g) = &self.gfx {
+                    if self.pressed
+                        && let Some((x, y)) = self.cursor
+                    {
+                        let scale = g.window.scale_factor() as f32;
+                        self.doc.focus_at(User::FIRST, x / scale, y / scale + self.scroll);
+                    }
                     g.window.request_redraw();
                 }
             }

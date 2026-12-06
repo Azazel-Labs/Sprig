@@ -2,7 +2,7 @@
 //! combinators. Sibling combinators and `:nth-*` are left out on purpose: they make one change restyle arbitrarily
 //! many nodes.
 
-use sprig_dom::{Atom, Atoms, ElementState, NodeId, NodeKind, Span, Tree};
+use sprig_dom::{Atom, Atoms, ElementState, NodeId, NodeKind, Span, Tree, USERS};
 
 use crate::token::{Tok, Token, lowercase};
 
@@ -36,6 +36,10 @@ pub enum Pseudo {
     Hover,
     Active,
     Focus,
+    FocusVisible,
+    FocusWithin,
+    /// One of the states users have, for the users in the mask (a bit each): `:hover-by(n)` and the like.
+    By(ElementState, u8),
     Disabled,
     Enabled,
     FirstChild,
@@ -48,6 +52,8 @@ const PSEUDOS: &[(&str, Pseudo)] = &[
     ("hover", Pseudo::Hover),
     ("active", Pseudo::Active),
     ("focus", Pseudo::Focus),
+    ("focus-visible", Pseudo::FocusVisible),
+    ("focus-within", Pseudo::FocusWithin),
     ("disabled", Pseudo::Disabled),
     ("enabled", Pseudo::Enabled),
     ("first-child", Pseudo::FirstChild),
@@ -56,9 +62,41 @@ const PSEUDOS: &[(&str, Pseudo)] = &[
     ("root", Pseudo::Root),
 ];
 
-/// The pseudo-classes Sprig supports, for the spec.
+/// The pseudo-classes that take a user, `:hover-by(n)` for user `n` from 1: what the plain one is for one user.
+const PSEUDOS_BY: &[(&str, ElementState)] = &[
+    ("hover-by", ElementState::HOVER),
+    ("active-by", ElementState::ACTIVE),
+    ("focus-by", ElementState::FOCUS),
+    ("focus-visible-by", ElementState::FOCUS_VISIBLE),
+    ("focus-within-by", ElementState::FOCUS_WITHIN),
+];
+
+/// The pseudo-classes Sprig supports, for the spec: the ones that take a user end in `()`.
 pub fn pseudo_classes() -> impl Iterator<Item = &'static str> {
-    PSEUDOS.iter().map(|(n, _)| *n)
+    PSEUDOS.iter().map(|(n, _)| *n).chain([
+        "hover-by()",
+        "active-by()",
+        "focus-by()",
+        "focus-visible-by()",
+        "focus-within-by()",
+    ])
+}
+
+impl Pseudo {
+    /// Whether it reads an interaction state, which changes without the tree changing.
+    pub fn is_state(self) -> bool {
+        matches!(
+            self,
+            Pseudo::Hover
+                | Pseudo::Active
+                | Pseudo::Focus
+                | Pseudo::FocusVisible
+                | Pseudo::FocusWithin
+                | Pseudo::By(..)
+                | Pseudo::Disabled
+                | Pseudo::Enabled
+        )
+    }
 }
 
 /// A run of simple selectors without combinators: `button.primary:hover`.
@@ -199,6 +237,34 @@ fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, Selector
                         span,
                     }) => {
                         let n = n.to_ascii_lowercase();
+                        if let Some(&(_, state)) = PSEUDOS_BY.iter().find(|(p, _)| *p == n) {
+                            // One user, a whole number from 1, up to the `)`.
+                            let close = toks[i..]
+                                .iter()
+                                .position(|t| t.tok == Tok::RParen)
+                                .map(|p| i + p)
+                                .ok_or_else(|| err(*span, format!("`:{n}(` is never closed"), None))?;
+                            let mut args = toks[i + 2..close].iter().filter(|t| t.tok != Tok::Whitespace);
+                            let user = match (args.next().map(|t| t.tok), args.next()) {
+                                (Some(Tok::Number(v)), None)
+                                    if v.fract() == 0.0 && (1.0..=USERS as f32).contains(&v) =>
+                                {
+                                    v as u8
+                                }
+                                _ => {
+                                    return Err(err(
+                                        *span,
+                                        format!("`:{n}()` takes a user, a whole number from 1 to {USERS}"),
+                                        Some(&format!("`:{n}(1)` is the first user's")),
+                                    ));
+                                }
+                            };
+                            cur.pseudos.push(Pseudo::By(state, 1 << (user - 1)));
+                            classes += 1;
+                            i = close + 1;
+                            cur_empty = false;
+                            continue;
+                        }
                         let help = if n.starts_with("nth") {
                             "`:nth-*` isn't supported; add a class to the elements instead"
                         } else {
@@ -408,6 +474,9 @@ fn compound_matches(c: &Compound, tree: &Tree, node: NodeId, ma: &MatchAtoms) ->
             Pseudo::Hover => n.state.contains(ElementState::HOVER),
             Pseudo::Active => n.state.contains(ElementState::ACTIVE),
             Pseudo::Focus => n.state.contains(ElementState::FOCUS),
+            Pseudo::FocusVisible => n.state.contains(ElementState::FOCUS_VISIBLE),
+            Pseudo::FocusWithin => n.state.contains(ElementState::FOCUS_WITHIN),
+            Pseudo::By(state, users) => n.users.get(*state) & users != 0,
             Pseudo::Disabled => e.attr(ma.disabled).is_some(),
             Pseudo::Enabled => e.attr(ma.disabled).is_none(),
             Pseudo::FirstChild => !element_siblings(tree, node, false),
@@ -465,6 +534,28 @@ mod tests {
         );
         assert!(sel("a,", &mut a).is_err());
         assert!(sel("> a", &mut a).is_err());
+    }
+
+    /// `:hover-by(n)` and the others name one user, a whole number from 1 to 8, and count as a pseudo-class.
+    #[test]
+    fn user_pseudo_classes() {
+        let mut a = Atoms::default();
+        let one = sel("button:focus-within-by( 2 ).x", &mut a).unwrap();
+        assert_eq!(one[0].subject().pseudos, [Pseudo::By(ElementState::FOCUS_WITHIN, 0b10)]);
+        assert_eq!(one[0].specificity, (2 << 10) | 1);
+        assert_eq!(sel(":hover-by(8), :active-by(1)", &mut a).unwrap().len(), 2);
+        for bad in [
+            ":hover-by(0)",
+            ":hover-by(9)",
+            ":hover-by(1.5)",
+            ":hover-by(x)",
+            ":hover-by()",
+            ":hover-by(1 2)",
+        ] {
+            let e = sel(bad, &mut a).unwrap_err();
+            assert!(e.message.contains("takes a user"), "{bad}: {}", e.message);
+        }
+        assert!(sel(":hover-by(1", &mut a).is_err());
     }
 
     #[test]

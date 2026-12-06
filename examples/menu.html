@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+<title>Menu</title>
+<style>
+  body {
+    margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(160deg, #141a2e, #0b0e18); color: #dfe6ff; font-family: sans-serif;
+  }
+  .panel {
+    display: grid; grid-template-columns: 220px 300px; gap: 24px; padding: 28px;
+    border: 1px solid #2c3658; border-radius: 14px; background: rgba(20, 26, 46, 0.85);
+  }
+  h1 { grid-column: span 2; margin: 0; font-size: 28px; letter-spacing: 2px }
+  nav { display: flex; flex-direction: column; gap: 10px }
+  button {
+    width: 100%; height: 44px; justify-content: flex-start; padding: 0 16px; font-size: 16px;
+    color: #dfe6ff; background: #1d2540; border: 1px solid #2c3658; border-radius: 8px;
+  }
+  button:hover { background: #26305a }
+  button:focus { background: #2f3d78; border-color: #6f8cff }
+  button:focus-visible { outline: 2px solid #9fb4ff; outline-offset: 2px }
+  button:active { background: #3d4f99 }
+  button:disabled { color: #5a6488; background: #161c30 }
+  .settings { padding: 16px; border-radius: 10px; background: #161c30; border: 1px solid transparent }
+  .settings:focus-within { border-color: #6f8cff }
+  .settings h2 { margin: 0 0 12px; font-size: 16px; color: #9fb4ff }
+  .row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 8px }
+  .row button { justify-content: center; padding: 0 }
+  .hint { grid-column: span 2; font-size: 13px; color: #7b86b0 }
+</style>
+</head>
+<body>
+  <div class="panel">
+    <h1>STARFALL</h1>
+    <nav>
+      <button id="continue">Continue</button>
+      <button id="new">New game</button>
+      <button id="load" disabled>Load (no saves)</button>
+      <button id="quit">Quit</button>
+    </nav>
+    <div class="settings">
+      <h2>Difficulty</h2>
+      <div class="row"><button>Easy</button><button>Normal</button><button>Hard</button></div>
+      <h2>Display</h2>
+      <div class="row"><button>Window</button><button>Borderless</button><button>Full</button></div>
+    </div>
+    <p class="hint">Tab and Shift+Tab, or the arrow keys, move the focus. Enter or Space chooses.</p>
+  </div>
+</body>
+</html>

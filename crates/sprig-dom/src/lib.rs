@@ -12,4 +12,4 @@ pub use atom::{Atom, Atoms};
 pub use diag::{Diagnostic, Severity, Source, SourceId, Sources, Span};
 pub use markup::{Markup, Status, StyleBlock, StyleLink, parse};
 pub use sprig_hash::{Few, SmallString};
-pub use tree::{Attr, Dirty, Element, ElementState, Node, NodeId, NodeKind, Tree};
+pub use tree::{Attr, Dirty, Element, ElementState, Node, NodeId, NodeKind, Tree, USERS, UserStates};

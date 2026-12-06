@@ -69,6 +69,10 @@ impl ElementState {
     pub const HOVER: ElementState = ElementState(1);
     pub const ACTIVE: ElementState = ElementState(2);
     pub const FOCUS: ElementState = ElementState(4);
+    /// Focused, and to be shown as focused: from the keyboard, or by a script after it (`:focus-visible`).
+    pub const FOCUS_VISIBLE: ElementState = ElementState(8);
+    /// Focused, or holding the focused element (`:focus-within`).
+    pub const FOCUS_WITHIN: ElementState = ElementState(16);
 
     #[inline]
     pub fn contains(self, other: ElementState) -> bool {
@@ -80,6 +84,39 @@ impl ElementState {
             self.0 |= flag.0;
         } else {
             self.0 &= !flag.0;
+        }
+    }
+}
+
+/// How many users (players, people) a document tells apart: each has their own pointer, hover, press and focus.
+pub const USERS: u8 = 8;
+
+/// Which users have each interaction state on an element, one bit per user (user `n`'s is bit `n - 1`), for
+/// `:hover-by(n)` and the like. The element's own [`ElementState`] is on while any user's is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UserStates([u8; 5]);
+
+impl UserStates {
+    /// The slot of one of the states users have: hover, active, focus, focus-visible and focus-within.
+    fn slot(state: ElementState) -> usize {
+        let i = state.0.trailing_zeros() as usize;
+        assert!(state.0.count_ones() == 1 && i < 5, "{state:?} isn't one state");
+        i
+    }
+
+    /// The users who have `state`, a bit each.
+    #[inline]
+    pub fn get(self, state: ElementState) -> u8 {
+        self.0[Self::slot(state)]
+    }
+
+    /// Turns `state` on or off for the users in `users` (a bit each).
+    pub fn set(&mut self, state: ElementState, users: u8, on: bool) {
+        let s = &mut self.0[Self::slot(state)];
+        if on {
+            *s |= users;
+        } else {
+            *s &= !users;
         }
     }
 }
@@ -138,6 +175,8 @@ pub struct Node {
     pub span: Span,
     pub dirty: Dirty,
     pub state: ElementState,
+    /// Which users have the states in `state` that users have.
+    pub users: UserStates,
     parent: Option<NodeId>,
     first_child: Option<NodeId>,
     last_child: Option<NodeId>,
@@ -256,6 +295,7 @@ impl Tree {
             span,
             dirty: Dirty::ALL,
             state: ElementState::default(),
+            users: UserStates::default(),
             parent: None,
             first_child: None,
             last_child: None,

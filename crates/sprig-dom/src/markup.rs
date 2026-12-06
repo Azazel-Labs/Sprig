@@ -70,7 +70,10 @@ pub const ELEMENTS: &[ElementSpec] = &[
     el("h5", "Heading"),
     el("h6", "Heading"),
     el("span", "Inline text run"),
-    el("a", "Inline text run (links navigate through scripts, M2)"),
+    el(
+        "a",
+        "Inline text run; with an `href` it's focusable and Enter activates it (links navigate through scripts, M2)",
+    ),
     el("b", "Inline text run, bold"),
     el("strong", "Inline text run, bold"),
     el("i", "Inline text run, italic"),
@@ -80,7 +83,10 @@ pub const ELEMENTS: &[ElementSpec] = &[
     el("label", "Inline text run"),
     el("br", "Line break"),
     el("hr", "Horizontal rule"),
-    el("button", "A clickable container that shrinks to its content"),
+    el(
+        "button",
+        "A clickable container that shrinks to its content; focusable, and Enter or Space activates it",
+    ),
     el(
         "canvas",
         "A box the host draws into between Sprig's own drawing (a game view, a 3D model, video); its children are fallback content and aren't rendered",
@@ -176,7 +182,14 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("rel", "Relation of a link element (`stylesheet`)"),
     ("value", "Value of an input"),
     ("placeholder", "Hint text of an empty input"),
-    ("disabled", "Disables a control; matches `:disabled`"),
+    (
+        "disabled",
+        "Disables a control; matches `:disabled`, and can't be focused",
+    ),
+    (
+        "tabindex",
+        "Makes an element focusable; 0 or more puts it in the Tab order too, positive values first in their order",
+    ),
     ("hidden", "Removes the element from rendering, like `display: none`"),
     ("title", "Tooltip text"),
     ("type", "Kind of an input or button"),

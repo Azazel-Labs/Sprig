@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sprig_ui::{Damage, Document, Image, Viewport};
+use sprig_ui::{Damage, Document, Image, User, Viewport};
 use sprig_wgpu::{Renderer, headless_device, wgpu};
 
 /// Channel differences up to this are rounding: the GPU blends in 8 bits per draw, the CPU in `f32`.
@@ -252,22 +252,22 @@ fn patched_frames_match_the_cpu_reference() {
     type Step = (&'static str, Box<dyn Fn(&mut Document)>);
     let steps: [Step; 20] = [
         // A transform that changes moves everything in it by rewriting one record.
-        ("tilt-hover", Box::new(move |d| d.set_hovered(None, Some(tilt)))),
-        ("tilt-leave", Box::new(move |d| d.set_hovered(Some(tilt), None))),
+        ("tilt-hover", Box::new(move |d| d.set_hovered(User::FIRST, Some(tilt)))),
+        ("tilt-leave", Box::new(move |d| d.set_hovered(User::FIRST, None))),
         // An svg's `currentColor` shapes and gradient stops recolor, and its geometry changes, in place.
-        ("svg-hover", Box::new(move |d| d.set_hovered(None, Some(icon)))),
+        ("svg-hover", Box::new(move |d| d.set_hovered(User::FIRST, Some(icon)))),
         (
             "svg-path",
             Box::new(move |d| _ = d.set_attr(icon_path, "d", Some("M4 12L12 4L20 12L12 20Z"))),
         ),
-        ("svg-leave", Box::new(move |d| d.set_hovered(Some(icon), None))),
-        ("hover-a", Box::new(move |d| d.set_hovered(None, Some(a)))),
-        ("hover-b", Box::new(move |d| d.set_hovered(Some(a), Some(b)))),
+        ("svg-leave", Box::new(move |d| d.set_hovered(User::FIRST, None))),
+        ("hover-a", Box::new(move |d| d.set_hovered(User::FIRST, Some(a)))),
+        ("hover-b", Box::new(move |d| d.set_hovered(User::FIRST, Some(b)))),
         // Text that only changes color keeps its glyphs' instances and takes the new color, there and back.
         ("dark", Box::new(move |d| _ = d.set_class(a, "dark", true))),
         ("light", Box::new(move |d| _ = d.set_class(a, "dark", false))),
         ("dark-again", Box::new(move |d| _ = d.set_class(a, "dark", true))),
-        ("leave", Box::new(move |d| d.set_hovered(Some(b), None))),
+        ("leave", Box::new(move |d| d.set_hovered(User::FIRST, None))),
         // Geometry: the last card grows, and its text moves. (Moving what's in a layer, like the faded card,
         // can leave the layer's texture: that's a full upload.)
         ("grow", Box::new(move |d| _ = d.set_class(a, "grow", true))),

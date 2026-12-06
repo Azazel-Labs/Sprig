@@ -20,9 +20,10 @@ Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (in
 `sprig-flow`, grown from [taffy](https://github.com/DioxusLabs/taffy)), shaped text (through Glyphux), a display list, a CPU reference
 renderer, and a GPU renderer on wgpu that draws the same pixels, checked against the reference in CI.
 `sprig view` opens a page in a window, reloads it as you edit, and shows `:hover` and `:active` as you point and
-click, and scrolls scroll containers with the wheel. A live document updates incrementally: a change restyles
+click, and scrolls scroll containers with the wheel. Tab and Shift+Tab move the focus, the arrow keys move it by
+direction (as a gamepad's d-pad would), Enter activates the focused button or link, and Space a button. A live document updates incrementally: a change restyles
 only what it reaches, layout keeps its tree and its shaped text between frames, and paint rewrites only the GPU
-instances of what changed or moved. Focus and keyboard input, transitions and scripting come next; see [`docs/design.md`](docs/design.md)
+instances of what changed or moved. Transitions, text entry and scripting come next; see [`docs/design.md`](docs/design.md)
 for the plan and for what differs from a browser today. Rust 1.93 or later.
 
 ## The `sprig` command
@@ -91,7 +92,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   text (`p`, `h1`–`h6`, `span`, `b`, `i`, `code`, `a`, `br`, …), lists, `button`, `canvas` (where your engine
   draws, see below), `<style>`, `<link rel="stylesheet">` and `style` attributes.
 - **Selectors:** type, class, id, universal and attribute selectors, compounds, descendant and child combinators,
-  and `:hover`, `:active`, `:focus`, `:disabled`, `:enabled`, `:first-child`, `:last-child`, `:only-child`, `:root`.
+  and `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:disabled`, `:enabled`, `:first-child`,
+  `:last-child`, `:only-child`, `:root`; and for one of up to eight users (players at one screen), `:hover-by(n)`,
+  `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)`.
 - **Layout:** `display: block | flow-root | flex | grid | none`, sizes (with `fit-content` and `stretch`) and limits, `box-sizing`, margins, padding, gaps, every
   flex and alignment property, grid templates with `repeat()`, `minmax()` and `fr`, implicit track sizes, line placement and spans,
   `position: relative | absolute`, `overflow`, `float: left | right` and `clear` (blocks and formatting contexts

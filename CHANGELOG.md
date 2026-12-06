@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.22.0 — Users, focus and keys
+
+- Users: a document tells up to eight people apart (players at one screen, each with a cursor and a controller), and each has their own pointer, press and focus. `Document::set_hovered(user, element)` and `set_pressed(user, element)` move one user's, and an element stays `:hover` (or `:active`) until every user has left it. `:hover-by(n)`, `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)` style one user's state, numbered from 1. `set_hovered` takes the user in place of the element it moves from.
+- Focus and keyboard navigation, per user. Each user can focus one element, and two can focus the same one: buttons, links with an `href`, text fields and anything with a `tabindex` can take it, unless they're disabled or not rendered. `Document::focus`, `focused`, `is_focusable`, `focus_next` (Tab order, as HTML has it: positive `tabindex`es first, then document order, wrapping around), `focus_toward` (the nearest focusable element in a direction, for arrow keys and a gamepad's d-pad) and `focus_at` (what a click focuses). Moving the focus scrolls the scroll containers it's in as little as shows it, and `element_rect` says where it is for a host that scrolls the page.
+- `Document::key_down` and `key_up` take a user's Tab, Enter, Space and arrow keys, acting on that user's focus alone. Enter activates the focused button or link, Space a button when it's let go (`:active` while it's down), and the host is told which with `KeyOutcome::Activated`.
+- `:focus-visible` (focus from the keyboard, or from a script after it, not from the pointer) and `:focus-within`. The user-agent style sheet rings focused buttons and links with `:focus-visible`.
+- `sprig view` moves the focus with Tab, Shift+Tab and the arrow keys (the arrows scroll the page while nothing is focused), focuses what you click, and prints what Enter or Space activates. `examples/menu.html` is a game menu to try it on.
+- The `tabindex` attribute is known, so it isn't reported as a mistake.
+
 ## 0.21.2 — One staging piece per frame
 
 - The renderer stages a frame's buffer writes in one piece of staging memory rather than one for each buffer, so a first frame (whose writes outgrow a staging chunk) makes one staging buffer, not several.
