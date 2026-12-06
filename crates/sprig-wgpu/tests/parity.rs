@@ -211,12 +211,13 @@ fn patched_frames_match_the_cpu_reference() {
         .dark .title { color: #a0a }
         .grow { padding: 20px }
         .row { display: flex; gap: 4px; font-size: 10px }
+        .dim .row span { color: #448 }
         .icon { width: 30px; color: #262 }
         .icon:hover { color: #c22 }
         .tilt { margin: 8px; padding: 6px; background: #cdf; border-radius: 4px; transform: rotate(3deg) }
         .tilt:hover { transform: rotate(-8deg) scale(1.2); background: #fdc }
         .clip { width: 60px; height: 20px; margin: 4px; overflow: hidden; white-space: nowrap; background: #ffd }
-    </style></head><body>
+    </style></head><body id="page">
         <div class="tilt" id="t">Tilted <b>text</b></div>
         <div class="clip" id="c">Cut off</div>
         <svg class="icon" id="i" viewBox="0 0 24 24"><path id="ip" d="M4 4L20 12L4 20Z" fill="currentColor"/>
@@ -247,8 +248,9 @@ fn patched_frames_match_the_cpu_reference() {
     let tilt = doc.element_by_id("t").unwrap();
     let tilted = doc.tree().children(tilt).next().unwrap();
     let cut = doc.tree().children(doc.element_by_id("c").unwrap()).next().unwrap();
+    let page = doc.element_by_id("page").unwrap();
     type Step = (&'static str, Box<dyn Fn(&mut Document)>);
-    let steps: [Step; 18] = [
+    let steps: [Step; 20] = [
         // A transform that changes moves everything in it by rewriting one record.
         ("tilt-hover", Box::new(move |d| d.set_hovered(None, Some(tilt)))),
         ("tilt-leave", Box::new(move |d| d.set_hovered(Some(tilt), None))),
@@ -279,6 +281,9 @@ fn patched_frames_match_the_cpu_reference() {
         ("tilted-text", Box::new(move |d| _ = d.set_text(tilted, "Turned "))),
         ("cut-text", Box::new(move |d| _ = d.set_text(cut, "WWWWWWW"))),
         ("cut-shorter", Box::new(move |d| _ = d.set_text(cut, "Cut"))),
+        // Both rows (groups side by side) restyled: one range across the end of one and the start of the next.
+        ("rows-dim", Box::new(move |d| _ = d.set_class(page, "dim", true))),
+        ("rows-light", Box::new(move |d| _ = d.set_class(page, "dim", false))),
     ];
     for (name, change) in steps {
         change(&mut doc);

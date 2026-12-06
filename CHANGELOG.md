@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.3 — Restyles join across groups
+
+- A restyle that changes every card (a theme) hands out one range again, not one for each card: changed ranges with only the transforms around groups between them are joined, and the GPU renderer passes over a transform in a range that didn't change. `Damage::Paint` ranges can take in those few unchanged transform commands.
+
 ## 0.17.2 — Scrolling skips its rows
 
 - Scrolling a list whose rows are groups is cheap again: a patch on the GPU composes again only the transforms that aren't offsets from the one around them (a scroll container's), not one for each row, and works out a row's when something asks for it.

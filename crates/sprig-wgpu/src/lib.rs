@@ -1430,16 +1430,16 @@ impl Renderer {
                     // stays so only while it only moves.
                     let k = rec.first as usize;
                     match b.xf_info.get_mut(k) {
+                        // One the same (a range joined across it) changes nothing.
+                        Some(info) if info.local == *t => {}
                         Some(info) if info.simple && k > 0 && (!info.relative || vector::is_translation(t)) => {
-                            if info.local != *t {
-                                info.local = *t;
-                                xforms_from = xforms_from.min(k);
-                                if info.relative {
-                                    b.xforms[k] = XformRecord::at(&b.xf_info, k);
-                                    (written_from, written_to) = (written_from.min(k), written_to.max(k + 1));
-                                } else {
-                                    deep_from = deep_from.min(k);
-                                }
+                            info.local = *t;
+                            xforms_from = xforms_from.min(k);
+                            if info.relative {
+                                b.xforms[k] = XformRecord::at(&b.xf_info, k);
+                                (written_from, written_to) = (written_from.min(k), written_to.max(k + 1));
+                            } else {
+                                deep_from = deep_from.min(k);
                             }
                         }
                         _ => {
@@ -1449,11 +1449,13 @@ impl Renderer {
                     }
                     continue;
                 }
+                // The end of a transform holds nothing: one in a range is the end of a group the range was joined
+                // across.
+                Cmd::PopTransform => continue,
                 Cmd::PushClip(_)
                 | Cmd::PushClipPath(_)
                 | Cmd::PopClip
                 | Cmd::PopLayer
-                | Cmd::PopTransform
                 | Cmd::PushMask { .. }
                 | Cmd::MaskContent
                 | Cmd::PopMask => {

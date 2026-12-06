@@ -229,7 +229,8 @@ pub enum Damage {
     /// Nothing: the last frame is still right.
     None,
     /// Only these commands changed, in place; the list kept its length and every other command (the canvas
-    /// color may have changed too).
+    /// color may have changed too). A range can take in a few unchanged transform commands between two that
+    /// changed (the end of one group and the start of the next), to join them.
     Paint(Vec<Range<usize>>),
     /// The whole list is new.
     Full,
@@ -2869,11 +2870,12 @@ mod tests {
         let d = step(&mut doc, |d| _ = d.set_class(row, "pad", true));
         assert!(matches!(d, Damage::Paint(_)), "{d:?}");
         // One near the top moves most of the page, but each row is a group: the rows after it only change the
-        // transform they're drawn through, one command each.
+        // transform they're drawn through, one command each (the first joins the grown row's range across the
+        // end of its group).
         let row = doc.tree().node(doc.element_by_id("v1").unwrap()).parent().unwrap();
         let d = step(&mut doc, |d| _ = d.set_class(row, "pad", true));
         let Damage::Paint(ranges) = &d else { panic!("{d:?}") };
-        assert_eq!(ranges.len(), 19, "{d:?}");
+        assert_eq!(ranges.len(), 18, "{d:?}");
         assert!(ranges[1..].iter().all(|r| r.len() == 1), "{d:?}");
         let cmds = &doc.current().unwrap().display_list.cmds;
         assert!(

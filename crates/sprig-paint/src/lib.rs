@@ -1804,7 +1804,7 @@ fn patch_with(
             changed.push(at..at + 1);
         }
     }
-    Some(merge_changes(changed, marks, list.cmds.len(), std::mem::take(spare)))
+    Some(merge_changes(changed, marks, &list.cmds, std::mem::take(spare)))
 }
 
 /// Adds `glyphs` to the end of `to`, as a run.
@@ -1859,12 +1859,26 @@ fn recolor_runs(styles: &Styles, runs: &[TextRun], cmds: Range<usize>, out: &mut
 /// Changes below this many are merged by sorting them; more, by marking a bit per command.
 const SORTED_CHANGES: usize = 256;
 
-/// Merges changed ranges of a list of `len` commands into ranges in order, joining those that touch, emptying
-/// `changed`. Many are marked in `marks` and read back in order, rather than sorted.
+/// The most commands between two changed ranges that [`merge_changes`] joins them across.
+const JOINED_GAP: usize = 6;
+
+/// Whether two changed ranges with `gap` between them are handed out as one: when it's only the transforms
+/// around groups (one group's end and the next one's start, as a theme that recolors every card leaves), which
+/// a renderer passes over unchanged, so it has one range to visit rather than one for each group.
+fn joins(gap: &[Cmd]) -> bool {
+    gap.len() <= JOINED_GAP
+        && gap
+            .iter()
+            .all(|c| matches!(c, Cmd::PushTransform(_) | Cmd::PopTransform))
+}
+
+/// Merges changed ranges of `cmds` into ranges in order, joining those that touch or that only transforms
+/// separate ([`joins`]), emptying `changed`. Many are marked in `marks` and read back in order, rather than
+/// sorted.
 fn merge_changes(
     changed: &mut Vec<Range<usize>>,
     marks: &mut Vec<u64>,
-    len: usize,
+    cmds: &[Cmd],
     mut merged: Vec<Range<usize>>,
 ) -> Vec<Range<usize>> {
     // The one list a patch hands out, given back by the host to fill again, sized once.
@@ -1874,14 +1888,14 @@ fn merge_changes(
         changed.sort_unstable_by_key(|r| r.start);
         for r in changed.drain(..) {
             match merged.last_mut() {
-                Some(m) if m.end >= r.start => m.end = m.end.max(r.end),
+                Some(m) if m.end >= r.start || joins(&cmds[m.end..r.start]) => m.end = m.end.max(r.end),
                 _ => merged.push(r),
             }
         }
         return merged;
     }
     marks.clear();
-    marks.resize(len.div_ceil(64), 0);
+    marks.resize(cmds.len().div_ceil(64), 0);
     for r in changed.drain(..) {
         for i in r {
             marks[i / 64] |= 1 << (i % 64);
@@ -1894,7 +1908,7 @@ fn merge_changes(
             let run = (bits >> skip).trailing_ones() as usize;
             let (start, end) = (w * 64 + skip, w * 64 + skip + run);
             match merged.last_mut() {
-                Some(m) if m.end == start => m.end = end,
+                Some(m) if m.end == start || joins(&cmds[m.end..start]) => m.end = end,
                 _ => merged.push(start..end),
             }
             bits = if skip + run >= 64 {
@@ -3558,15 +3572,39 @@ mod tests {
                 _ => want.push(r),
             }
         }
-        let got = merge_changes(&mut changed, &mut Vec::new(), len, vec![0..1, 2..3]);
+        let cmds = vec![Cmd::PopLayer; len];
+        let got = merge_changes(&mut changed, &mut Vec::new(), &cmds, vec![0..1, 2..3]);
         assert_eq!(got, want);
         assert!(changed.is_empty());
         // Few are sorted, and merge the same.
         let mut few = vec![5..6, 1..2, 2..3, 9..10, 6..7];
         assert_eq!(
-            merge_changes(&mut few, &mut Vec::new(), len, Vec::new()),
+            merge_changes(&mut few, &mut Vec::new(), &cmds, Vec::new()),
             vec![1..3, 5..7, 9..10]
         );
+        // Only transforms between two (groups side by side) join them, both ways; a gap with anything else, or
+        // a longer one, doesn't.
+        let mut grouped = cmds.clone();
+        for i in [3, 4, 20, 21] {
+            grouped[i] = if i % 2 == 1 {
+                Cmd::PopTransform
+            } else {
+                Cmd::PushTransform([1.0, 0.0, 0.0, 1.0, 1.0, 2.0])
+            };
+        }
+        grouped[30..30 + JOINED_GAP + 1].fill(Cmd::PopTransform);
+        let mut few = vec![1..3, 5..7, 19..20, 22..23, 29..30, 30 + JOINED_GAP + 1..40];
+        let want = vec![1..7, 19..23, 29..30, 30 + JOINED_GAP + 1..40];
+        assert_eq!(merge_changes(&mut few, &mut Vec::new(), &grouped, Vec::new()), want);
+        let mut many: Vec<Range<usize>> = want
+            .iter()
+            .flat_map(|r| r.clone())
+            .filter(|&i| !matches!(grouped[i], Cmd::PushTransform(_) | Cmd::PopTransform))
+            .map(|i| i..i + 1)
+            .collect();
+        many.extend((100..100 + SORTED_CHANGES).step_by(2).map(|i| i..i + 1));
+        let got = merge_changes(&mut many, &mut Vec::new(), &grouped, Vec::new());
+        assert_eq!(got[..4], want[..]);
     }
 
     #[test]
