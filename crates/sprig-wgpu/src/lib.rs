@@ -518,6 +518,9 @@ const PAGES: usize = 512;
 /// How many glyphs [`Atlas::recent`] holds.
 const RECENT: usize = 256;
 
+/// How many paths [`Atlas::recent_paths`] holds.
+const RECENT_PATHS: usize = 4;
+
 /// Where a glyph goes in [`Atlas::recent`].
 fn recent_slot(key: &GlyphKey) -> usize {
     let (_, glyph, size, sub, skew, blur) = *key;
@@ -544,6 +547,10 @@ struct Atlas {
     dense: Vec<Pages>,
     /// Vector paths' masks, by [`vector::mask_key`].
     paths: FastMap<MaskKey, Option<AtlasSlot>>,
+    /// The paths last looked up, ahead of `paths`, the oldest next to go: copies of an animation or an icon ask
+    /// for the same few masks in turn.
+    recent_paths: [Option<(MaskKey, Option<AtlasSlot>)>; RECENT_PATHS],
+    next_recent_path: usize,
     /// The shelf being filled: its top, height, and the next free x.
     shelf_y: u32,
     shelf_h: u32,
@@ -583,6 +590,8 @@ impl Atlas {
             last_face: None,
             dense: Vec::new(),
             paths: FastMap::default(),
+            recent_paths: [None; RECENT_PATHS],
+            next_recent_path: 0,
             shelf_y: 0,
             shelf_h: 0,
             next_x: 0,
@@ -622,6 +631,7 @@ impl Atlas {
         self.faces.clear();
         self.last_face = None;
         self.paths.clear();
+        self.recent_paths = [None; RECENT_PATHS];
         self.shelf_y = 0;
         self.shelf_h = 0;
         self.next_x = 0;
@@ -751,11 +761,19 @@ impl Atlas {
         sub: [u8; 2],
     ) -> Result<Option<AtlasSlot>, ()> {
         let key = vector::mask_key(path, t, sub, style);
-        if let Some(slot) = self.paths.get(&key) {
-            return Ok(*slot);
+        if let Some(&(_, slot)) = self.recent_paths.iter().flatten().find(|(k, _)| *k == key) {
+            return Ok(slot);
         }
-        let slot = self.upload(queue, &path_mask(path, t, style, sub))?;
-        self.paths.insert(key, slot);
+        let slot = match self.paths.get(&key) {
+            Some(&slot) => slot,
+            None => {
+                let slot = self.upload(queue, &path_mask(path, t, style, sub))?;
+                self.paths.insert(key, slot);
+                slot
+            }
+        };
+        self.recent_paths[self.next_recent_path] = Some((key, slot));
+        self.next_recent_path = (self.next_recent_path + 1) % RECENT_PATHS;
         Ok(slot)
     }
 
