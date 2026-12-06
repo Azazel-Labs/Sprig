@@ -40,12 +40,14 @@ pub use sprig_style::{ComputedStyle, Styles, spec_json};
 pub use sprig_text::{FaceInfo, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
 
+mod extent;
 mod virtual_list;
 
+use extent::Extent;
 use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
 use sprig_paint::lottie::Animation;
 use sprig_paint::{Media, PaintIndex, Playing};
-use sprig_style::computed::{Overflow, PointerEvents, Visibility};
+use sprig_style::computed::{PointerEvents, Visibility};
 use sprig_style::{CascadeInput, Feature, Origin, RestyleRoot, RuleIndex, StyleSheet, USER_AGENT_CSS, parse_sheet};
 
 /// A style sheet's name and the diagnostics parsing it produced.
@@ -85,6 +87,9 @@ pub struct Document {
     /// How far each scroll container asked about can scroll in the live frame's layout (see
     /// [`Document::scroll_range`]), until it's laid out again.
     scroll_ranges: Vec<(NodeId, (f32, f32))>,
+    /// What each scrolled container's content reaches in the live frame's layout, kept to take in a layout
+    /// changed in place.
+    extents: Vec<Extent>,
     /// Loaded animations, the clock, and the scroll offsets.
     media: Media,
     /// The `lottie` elements, found again whenever nodes are added.
@@ -135,29 +140,6 @@ impl UpdateWork {
     }
 }
 
-/// Grows `right` and `bottom` to take in the boxes and text of `items` and what they hold, but not what a box
-/// inside clips: a scroll container's scrollable overflow.
-fn content_extent(styles: &Styles, layout: &LayoutResult, items: &[Item], right: &mut f32, bottom: &mut f32) {
-    for &item in items {
-        match item {
-            Item::Box(i) => {
-                let b = &layout.boxes[i];
-                *right = right.max(b.rect.right());
-                *bottom = bottom.max(b.rect.bottom());
-                let clips = styles.get(b.node).is_some_and(ComputedStyle::clips);
-                if !clips {
-                    content_extent(styles, layout, layout.children(b), right, bottom);
-                }
-            }
-            Item::Text(t) => {
-                let t = &layout.texts[t];
-                *right = right.max(t.rect.x + t.rect.w.max(t.paragraph.content_width));
-                *bottom = bottom.max(t.rect.bottom());
-            }
-        }
-    }
-}
-
 /// Whether a tree has an `svg` element.
 fn has_svg(tree: &Tree, atoms: &Atoms) -> bool {
     atoms.svg().is_some_and(|svg| {
@@ -178,39 +160,37 @@ fn find_lotties(tree: &Tree, atoms: &Atoms) -> Vec<NodeId> {
 
 /// [`Document::scroll_range`] in a layout.
 fn scroll_range_in(styles: &Styles, layout: &LayoutResult, node: NodeId) -> Option<(f32, f32)> {
-    let style = styles.get(node)?;
-    if !sprig_paint::scrolls(style) {
-        return None;
-    }
-    let b = layout.box_of(node)?;
-    let pad = b.padding_box();
-    let (mut right, mut bottom) = (pad.x, pad.y);
-    content_extent(styles, layout, layout.children(b), &mut right, &mut bottom);
-    let axis = |o: Overflow, end: f32, edge: f32| {
-        if o == Overflow::Scroll {
-            (end - edge).max(0.0)
-        } else {
-            0.0
-        }
-    };
-    Some((
-        axis(style.overflow_x, right + b.padding[1], pad.right()),
-        axis(style.overflow_y, bottom + b.padding[2], pad.bottom()),
-    ))
+    Extent::new(node).measure(styles, layout, false)
 }
 
 /// Keeps each scroll offset in `media` within its container's range in a new layout: content that shrank
 /// scrolls back with it, and a box that's no longer a scroll container isn't scrolled. Each one that moves goes
-/// in `moved`, to repaint. The ranges it finds go in `ranges`, kept until the next layout.
+/// in `moved`, to repaint. The ranges it finds go in `ranges`, kept until the next layout, and what each
+/// container's content reaches in `extents`. With `in_place`, the layout is the last one changed in place: the
+/// boxes in `moved` from that index on and the texts given were laid out again, and nothing was restyled, so
+/// `extents` takes in only those.
 fn clamp_scrolls(
     styles: &Styles,
     layout: &LayoutResult,
     media: &mut Media,
     moved: &mut Vec<NodeId>,
     ranges: &mut Vec<(NodeId, (f32, f32))>,
+    extents: &mut Vec<Extent>,
+    in_place: Option<(usize, &[usize])>,
 ) {
+    let end = moved.len();
     media.scroll.retain(|&node, offset| {
-        let range = scroll_range_in(styles, layout, node);
+        let at = match extents.iter().position(|e| e.node == node) {
+            Some(at) => at,
+            None => {
+                extents.push(Extent::new(node));
+                extents.len() - 1
+            }
+        };
+        let e = &mut extents[at];
+        let range = in_place
+            .and_then(|(from, texts)| e.update(styles, layout, &moved[from..end], texts))
+            .or_else(|| e.measure(styles, layout, true));
         if let Some(r) = range {
             ranges.push((node, r));
         }
@@ -221,6 +201,7 @@ fn clamp_scrolls(
         }
         to != (0.0, 0.0)
     });
+    extents.retain(|e| media.scroll.contains_key(&e.node));
 }
 
 /// What changed in the display list at an [`Document::update`], for a renderer to redraw.
@@ -310,6 +291,7 @@ impl Document {
             scrolled: Vec::new(),
             translated: Vec::new(),
             scroll_ranges: Vec::new(),
+            extents: Vec::new(),
             work: UpdateWork::default(),
             features: Vec::new(),
             media: Media::default(),
@@ -450,6 +432,7 @@ impl Document {
     fn restructured(&mut self) {
         self.restructured = true;
         self.scroll_ranges.clear();
+        self.extents.clear();
         self.lotties = find_lotties(&self.tree, &self.atoms);
         self.has_svg = has_svg(&self.tree, &self.atoms);
         self.find_playing();
@@ -658,6 +641,10 @@ impl Document {
                 changes,
             );
         }
+        // A restyled box may clip what it didn't: what scrolled containers' content reaches is measured again.
+        if !changes.is_empty() {
+            self.extents.clear();
+        }
         // What layout has to take in: styles that change it (or that appeared or went away), and text.
         moved.extend(changes.iter().filter(|c| c.layout).map(|c| c.node));
         moved.append(texts_changed);
@@ -684,6 +671,10 @@ impl Document {
         let mut patchable = true;
         if relayout {
             self.scroll_ranges.clear();
+            // What's kept of scrolled containers is kept for those still scrolled, and only while they are.
+            if self.media.scroll.is_empty() {
+                self.extents.clear();
+            }
             frame.viewport = viewport;
             // Texts that move nothing are laid out again in place; anything else makes a new layout, compared
             // with the old for what moved.
@@ -710,17 +701,21 @@ impl Document {
                             &mut self.media,
                             nodes,
                             &mut self.scroll_ranges,
+                            &mut self.extents,
+                            None,
                         );
                     }
                 }
-                // Boxes moved in place: how far what they're in scrolls may have changed.
-                None if nodes.len() > boxes && !self.media.scroll.is_empty() => {
+                // Boxes or texts laid out again in place: how far what they're in scrolls may have changed.
+                None if (nodes.len() > boxes || !texts.is_empty()) && !self.media.scroll.is_empty() => {
                     clamp_scrolls(
                         &frame.styles,
                         &frame.layout,
                         &mut self.media,
                         nodes,
                         &mut self.scroll_ranges,
+                        &mut self.extents,
+                        Some((boxes, texts.as_slice())),
                     );
                 }
                 None => {}
@@ -1152,6 +1147,8 @@ impl Document {
                 &mut self.media,
                 &mut Vec::new(),
                 &mut self.scroll_ranges,
+                &mut self.extents,
+                None,
             );
         }
         let (display_list, paint_index) = sprig_paint::build_indexed(
@@ -2837,6 +2834,71 @@ mod tests {
         // Content that fits leaves it unscrolled.
         step(&mut doc, |d| _ = d.set_class(row(d, 45).unwrap(), "gone", true));
         assert_eq!(doc.scroll_offset(list), (0.0, 0.0));
+    }
+
+    /// How far a scrolled container scrolls, as its content is laid out again in place, is what a fresh measure
+    /// finds: through text that reaches furthest and shrinks, text that passes it, text a box inside clips, an
+    /// absolutely positioned row, and a row that wraps onto more lines and back; mostly taken in from what changed.
+    #[test]
+    fn scroll_ranges_kept_in_place_match_fresh() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 13px }
+            .list { width: 200px; height: 100px; overflow: scroll; position: relative; padding: 3px }
+            .row { white-space: nowrap }
+            .wrap { width: 150px }
+            .clip { overflow: hidden; width: 40px; white-space: nowrap }
+            .abs { position: absolute; top: 120px; left: 10px; white-space: nowrap }
+        </style></head><body><div class="list" id="list">
+            <div class="row" id="r0">first</div>
+            <div class="row" id="r1">second</div>
+            <div class="row" id="r2">third</div>
+            <div class="clip" id="c">clipped</div>
+            <div class="wrap" id="w">short</div>
+            <div class="abs" id="a">placed</div>
+            <div class="row" id="r3">last</div>
+        </div></body></html>"#;
+        let mut doc = Document::from_html("scroll.html", html);
+        doc.update(viewport());
+        let list = doc.element_by_id("list").unwrap();
+        let text = |doc: &Document, id: &str| {
+            let el = doc.element_by_id(id).unwrap();
+            doc.tree().children(el).next().unwrap()
+        };
+        let long = "a row of text long enough to reach well past the list";
+        let frames: [&[(&str, &str)]; 8] = [
+            &[("r0", long)],
+            &[("r1", "a little longer")],
+            // What reached furthest shrinks: the next furthest is.
+            &[("r0", "short")],
+            &[("c", long), ("a", "placed further along than the rest of them all")],
+            &[("w", "words enough to wrap this box onto lines below the rest")],
+            &[("r2", long), ("r3", "x")],
+            &[("w", "short"), ("a", "p")],
+            &[("r2", "t")],
+        ];
+        doc.scroll_to(list, (1000.0, 1000.0));
+        step(&mut doc, |_| {});
+        for (f, changes) in frames.iter().enumerate() {
+            step(&mut doc, |d| {
+                for &(id, s) in *changes {
+                    let t = text(d, id);
+                    d.set_text(t, s);
+                }
+            });
+            let fresh = doc.scroll_range(list).unwrap();
+            let kept = doc.scroll_ranges.iter().find(|(n, _)| *n == list).map(|&(_, r)| r);
+            assert_eq!(kept, Some(fresh), "frame {f}");
+            let offset = doc.scroll_offset(list);
+            assert!(
+                offset.0 <= fresh.0 && offset.1 <= fresh.1,
+                "frame {f}: {offset:?} in {fresh:?}"
+            );
+            // Scrolled as far as it goes again, for the next frame to clamp.
+            doc.scroll_to(list, (1000.0, 1000.0));
+            step(&mut doc, |_| {});
+        }
+        let updates = doc.extents.iter().find(|e| e.node == list).unwrap().updates;
+        assert!(updates >= 4, "{updates} taken in place");
     }
 
     /// A table of numbers that all change every frame draws as a fresh frame does, through numbers that grow and

@@ -437,7 +437,12 @@ mod tests {
             let live = doc.current().unwrap().display_list.clone();
             let fresh = doc.frame(vp).display_list;
             assert_eq!(live, fresh, "{k}");
+            let kept = doc.scroll_ranges.iter().find(|(n, _)| *n == scroller).map(|&(_, r)| r);
+            assert_eq!(kept, doc.scroll_range(scroller), "{k}");
         }
+        // How far the list scrolls was taken in from the rows laid out again, after the first.
+        let updates = doc.extents.iter().find(|e| e.node == scroller).unwrap().updates;
+        assert!(updates >= 10, "{updates}");
     }
 
     #[test]
