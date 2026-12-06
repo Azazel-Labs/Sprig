@@ -969,28 +969,130 @@ struct Prev {
 /// A text's place in `PaintIndex::run_ranges` once a patch changed how many runs it has: recolored from its layout.
 const STALE_RUNS: Range<u32> = u32::MAX..u32::MAX;
 
-#[derive(Clone, Debug, Default)]
+/// Where one box's commands are in the list. Every rebuild writes one per box, so it's kept small: positions are
+/// `u32`, [`NO_CMD`] where the box has no such command.
+#[derive(Clone, Copy, Debug)]
 struct BoxCmds {
     /// Whether the box was painted at all (it isn't at `opacity: 0`).
     painted: bool,
     /// Its `PushTransform`, when it has a transform.
-    transform: Option<usize>,
+    transform: u32,
     /// Its `PushLayer`, when its opacity made one.
-    layer: Option<usize>,
+    layer: u32,
     /// The clip its `clip-path` makes.
-    clip_path: Option<usize>,
-    /// Its mask's commands, from the clip to its region through `MaskContent`.
-    mask: Option<Range<usize>>,
-    /// Its shadows, background and border.
-    decor: Range<usize>,
+    clip_path: u32,
     /// Its `PushClip`, when its overflow clips.
-    clip: Option<usize>,
+    clip: u32,
     /// The `PushTransform` its content is scrolled through, when it's a scroll container.
-    scroll: Option<usize>,
+    scroll: u32,
+    /// Its mask's commands, from the clip to its region through `MaskContent`, starting at [`NO_CMD`] without one.
+    mask: Span,
+    /// Its shadows, background and border.
+    decor: Span,
     /// An svg's or a lottie's drawing, inside its clip.
-    content: Range<usize>,
+    content: Span,
     /// Its outline, after its children and outside its clip.
-    outline: Range<usize>,
+    outline: Span,
+}
+
+/// A box without one of the commands [`BoxCmds`] keeps the place of.
+const NO_CMD: u32 = u32::MAX;
+
+/// No mask, in [`BoxCmds::mask`].
+const NO_SPAN: Span = Span {
+    start: NO_CMD,
+    end: NO_CMD,
+};
+
+impl Default for BoxCmds {
+    fn default() -> Self {
+        BoxCmds {
+            painted: false,
+            transform: NO_CMD,
+            layer: NO_CMD,
+            clip_path: NO_CMD,
+            clip: NO_CMD,
+            scroll: NO_CMD,
+            mask: NO_SPAN,
+            decor: Span::default(),
+            content: Span::default(),
+            outline: Span::default(),
+        }
+    }
+}
+
+impl BoxCmds {
+    fn transform(&self) -> Option<usize> {
+        some_cmd(self.transform)
+    }
+
+    fn layer(&self) -> Option<usize> {
+        some_cmd(self.layer)
+    }
+
+    fn clip_path(&self) -> Option<usize> {
+        some_cmd(self.clip_path)
+    }
+
+    fn clip(&self) -> Option<usize> {
+        some_cmd(self.clip)
+    }
+
+    fn scroll(&self) -> Option<usize> {
+        some_cmd(self.scroll)
+    }
+
+    fn mask(&self) -> Option<Range<usize>> {
+        (self.mask.start != NO_CMD).then(|| self.mask.range())
+    }
+}
+
+/// A place in the list kept by [`BoxCmds`], `None` at [`NO_CMD`].
+#[inline]
+fn some_cmd(at: u32) -> Option<usize> {
+    (at != NO_CMD).then_some(at as usize)
+}
+
+/// A place in the list as [`BoxCmds`] keeps it, when there's a command there, or [`NO_CMD`].
+#[inline]
+fn cmd_at(at: Option<usize>) -> u32 {
+    at.map_or(NO_CMD, cmd_index)
+}
+
+/// A place in the list as a `u32`. A list of four billion commands (over half a terabyte) can't be built.
+#[inline]
+fn cmd_index(at: usize) -> u32 {
+    u32::try_from(at)
+        .ok()
+        .filter(|&a| a != NO_CMD)
+        .expect("a display list has fewer than 4294967295 commands")
+}
+
+/// A range of commands, as [`BoxCmds`] keeps it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Span {
+    start: u32,
+    end: u32,
+}
+
+impl Span {
+    #[inline]
+    fn new(r: Range<usize>) -> Span {
+        Span {
+            start: cmd_index(r.start),
+            end: cmd_index(r.end),
+        }
+    }
+
+    #[inline]
+    fn range(self) -> Range<usize> {
+        self.start as usize..self.end as usize
+    }
+
+    #[inline]
+    fn len(self) -> usize {
+        (self.end - self.start) as usize
+    }
 }
 
 /// Builds the display list of a laid-out page.
@@ -1218,14 +1320,14 @@ pub fn scroll(
 ) -> Option<Vec<Range<usize>>> {
     // Every one is checked first, so nothing changes when one can't be scrolled in place.
     for &node in nodes {
-        let i = index.boxes.get(layout.box_index(node)?)?.scroll?;
+        let i = index.boxes.get(layout.box_index(node)?)?.scroll()?;
         matches!(list.cmds.get(i), Some(Cmd::PushTransform(_))).then_some(())?;
     }
     let mut changed = std::mem::take(&mut index.work.spare);
     changed.clear();
     changed.reserve(nodes.len());
     for &node in nodes {
-        let i = index.boxes[layout.box_index(node)?].scroll?;
+        let i = index.boxes[layout.box_index(node)?].scroll()?;
         let cmd = scroll_transform(media.scroll_offset(node));
         if list.cmds[i] != cmd {
             list.cmds[i] = cmd;
@@ -1289,7 +1391,7 @@ fn patch_with(
         let bc = &index.boxes[i];
         let style = styles.get(node)?;
         let (painted, layered) = (style.opacity > 0.0, style.opacity < 1.0);
-        if painted != bc.painted || (painted && layered != bc.layer.is_some()) {
+        if painted != bc.painted || (painted && layered != bc.layer().is_some()) {
             return None;
         }
         if !painted {
@@ -1297,29 +1399,29 @@ fn patch_with(
         }
         let ctx = b.ctx(style);
         let transform = element_transform(style, layout.boxes[i].rect, &ctx, b.media.translate(node));
-        if transform.is_some() != bc.transform.is_some() {
+        if transform.is_some() != bc.transform().is_some() {
             return None;
         }
-        if let (Some(at), Some(t)) = (bc.transform, transform) {
+        if let (Some(at), Some(t)) = (bc.transform(), transform) {
             edits.push((at..at + 1, b.cmds.len()));
             b.cmds.push(Cmd::PushTransform(t));
         }
-        if let Some(l) = bc.layer {
+        if let Some(l) = bc.layer() {
             edits.push((l..l + 1, b.cmds.len()));
             b.cmds.push(Cmd::PushLayer { opacity: style.opacity });
         }
         // Clips aren't patched (on the GPU, everything inside refers to them): one that changed is a rebuild.
-        match (bc.clip_path, b.box_clip(&layout.boxes[i], style)) {
+        match (bc.clip_path(), b.box_clip(&layout.boxes[i], style)) {
             (None, None) => {}
             (Some(at), Some(c)) if list.cmds.get(at) == Some(&c) => {}
             _ => return None,
         }
-        if let Some(c) = bc.clip
+        if let Some(c) = bc.clip()
             && list.cmds.get(c) != Some(&Cmd::PushClip(b.clip_shape(&layout.boxes[i], style)))
         {
             return None;
         }
-        match bc.scroll {
+        match bc.scroll() {
             Some(at) if scrolls(style) => {
                 edits.push((at..at + 1, b.cmds.len()));
                 b.cmds.push(scroll_transform(b.media.scroll_offset(node)));
@@ -1330,7 +1432,7 @@ fn patch_with(
         // A mask whose region or drawing changed shape is a rebuild; what it draws can change in place.
         let at = b.cmds.len();
         let masked = b.box_mask(&layout.boxes[i], style);
-        match &bc.mask {
+        match bc.mask() {
             None if !masked => {}
             Some(r) if masked && b.cmds.len() - at == r.len() && list.cmds.get(r.start) == b.cmds.get(at) => {
                 edits.push((r.clone(), at));
@@ -1342,19 +1444,19 @@ fn patch_with(
         if b.cmds.len() - at != bc.decor.len() {
             return None;
         }
-        edits.push((bc.decor.clone(), at));
+        edits.push((bc.decor.range(), at));
         let at = b.cmds.len();
         b.content(&layout.boxes[i], style);
         if b.cmds.len() - at != bc.content.len() {
             return None;
         }
-        edits.push((bc.content.clone(), at));
+        edits.push((bc.content.range(), at));
         let at = b.cmds.len();
         b.box_outline(&layout.boxes[i], style);
         if b.cmds.len() - at != bc.outline.len() {
             return None;
         }
-        edits.push((bc.outline.clone(), at));
+        edits.push((bc.outline.range(), at));
     }
     // A box that only draws something else in its content box keeps the rest of what it drew.
     for &node in redrawn {
@@ -1369,7 +1471,7 @@ fn patch_with(
         if b.cmds.len() - at != bc.content.len() {
             return None;
         }
-        edits.push((bc.content.clone(), at));
+        edits.push((bc.content.range(), at));
     }
     // A text laid out again, and restyled too, is laid out again.
     texts.sort_unstable_by_key(|&(t, laid_out)| (t, !laid_out));
@@ -1782,21 +1884,21 @@ impl<'a> Builder<'a> {
         if let Some(index) = &mut self.index {
             index.boxes[i] = BoxCmds {
                 painted: true,
-                transform: transform.map(|_| transform_at),
-                layer: layer.then_some(layer_at),
-                clip_path: clipped.then_some(clip_path_at),
-                mask,
-                decor: start..end,
-                clip: None,
-                scroll: None,
-                content: 0..0,
-                outline: 0..0,
+                transform: cmd_at(transform.map(|_| transform_at)),
+                layer: cmd_at(layer.then_some(layer_at)),
+                clip_path: cmd_at(clipped.then_some(clip_path_at)),
+                clip: NO_CMD,
+                scroll: NO_CMD,
+                mask: mask.map_or(NO_SPAN, Span::new),
+                decor: Span::new(start..end),
+                content: Span::default(),
+                outline: Span::default(),
             };
         }
         let clip = style.clips();
         if clip {
             if let Some(index) = &mut self.index {
-                index.boxes[i].clip = Some(self.cmds.len());
+                index.boxes[i].clip = cmd_index(self.cmds.len());
             }
             let shape = self.clip_shape(b, style);
             self.cmds.push(Cmd::PushClip(shape));
@@ -1804,14 +1906,14 @@ impl<'a> Builder<'a> {
         let content = self.cmds.len();
         self.content(b, style);
         if let Some(index) = &mut self.index {
-            index.boxes[i].content = content..self.cmds.len();
+            index.boxes[i].content = Span::new(content..self.cmds.len());
         }
         // A scroll container's children move through a transform of their own, even unscrolled, so scrolling
         // rewrites it alone.
         let scrolled = scrolls(style);
         if scrolled {
             if let Some(index) = &mut self.index {
-                index.boxes[i].scroll = Some(self.cmds.len());
+                index.boxes[i].scroll = cmd_index(self.cmds.len());
             }
             self.cmds.push(scroll_transform(self.media.scroll_offset(b.node)));
         }
@@ -1828,7 +1930,7 @@ impl<'a> Builder<'a> {
         let outline = self.cmds.len();
         self.box_outline(b, style);
         if let Some(index) = &mut self.index {
-            index.boxes[i].outline = outline..self.cmds.len();
+            index.boxes[i].outline = Span::new(outline..self.cmds.len());
         }
         if masked {
             self.cmds.push(Cmd::PopMask);
@@ -1918,7 +2020,7 @@ impl<'a> Builder<'a> {
 
     /// A box's outline, if it's visible and has one.
     fn box_outline(&mut self, b: &BoxLayout, style: &ComputedStyle) {
-        if style.visibility == Visibility::Visible {
+        if style.visibility == Visibility::Visible && style.outline_style != BorderStyle::None {
             let ctx = self.ctx(style);
             self.outline(style, &ctx, RRect::new(b.rect, radii(style, b.rect, &ctx)));
         }

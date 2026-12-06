@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.1 — Smaller paint index
+
+- Rebuilding the display list (on a resize, or anything else that moves boxes) writes a third as much per box: where each box's commands are is kept as 32-bit positions, without an `Option` around each. Boxes without an outline skip its corner math.
+
 ## 0.16.0 — Fonts learned once per process
 
 - glyphux 0.6.3: what one document's text engine learns of how plain ASCII shapes in each font (the font's analysis, and the kerning between letter pairs) is shared with every document made after it in the process. A second window, a game's next menu or a reloaded page lays out its labels without analyzing the font or shaping letter pairs through the full shaper again. Only the first document to use a font pays for it.
