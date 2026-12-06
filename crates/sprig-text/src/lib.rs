@@ -725,6 +725,11 @@ impl TextEngine {
         key
     }
 
+    /// Makes room in the cache for `paragraphs` more, so a first layout of many doesn't grow it over and over.
+    pub fn reserve(&mut self, paragraphs: usize) {
+        self.shaped.reserve(paragraphs);
+    }
+
     /// Forgets the paragraphs not laid out (or measured) since the last call, unless their unwrapped layout is
     /// still held (by a caller that keeps it, see [`TextEngine::unwrapped`]). A host that lays out every
     /// paragraph each pass calls this after one, so the cache holds what's on the page.

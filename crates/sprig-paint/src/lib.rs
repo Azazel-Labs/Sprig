@@ -1044,8 +1044,13 @@ pub fn rebuild(
     cmds.reserve(layout.boxes.len() + layout.texts.len());
     let mut glyphs = std::mem::replace(&mut prev.glyphs, std::mem::take(&mut list.glyphs));
     glyphs.clear();
-    // About as many glyphs as the last build drew.
-    glyphs.reserve(prev.glyphs.len().saturating_sub(index_now.dead));
+    // About as many glyphs as the last build drew, or for a first, as many as the texts have.
+    let drawn = prev.glyphs.len().saturating_sub(index_now.dead);
+    glyphs.reserve(if drawn > 0 {
+        drawn
+    } else {
+        layout.texts.iter().map(|t| t.paragraph.glyphs.len()).sum()
+    });
     index_now.dead = 0;
     index_now.moved = 0;
     std::mem::swap(&mut prev.texts, &mut index_now.texts);
@@ -1062,6 +1067,9 @@ pub fn rebuild(
     index_now.run_ranges.clear();
     index_now.run_ranges.resize(layout.texts.len(), 0..0);
     index_now.text_runs.clear();
+    // Each text draws from at least one run and has at least one node.
+    index_now.text_runs.reserve(layout.texts.len());
+    index_now.node_texts.reserve(layout.texts.len());
     let text_runs = std::mem::take(&mut index_now.work.text_runs);
     index_now.propagated = propagated;
     let svg_cache = std::mem::take(&mut index_now.svg);

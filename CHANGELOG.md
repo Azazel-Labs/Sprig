@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.55 — First-build reserves
+
+- A first build sizes its buffers up front instead of growing them as it fills them. This covers the text leaves, the shaping cache, the blocks' elastic records, the layout's lists of texts and items, the display list's glyph buffer and its index of text runs. Building the benchmark dashboard now allocates 17.9 MB instead of 20.5 MB, in 12.4k allocations, and none of these buffers is reallocated along the way. Later builds already reuse the buffers they grew.
+
 ## 0.15.54 — smaller layout caches
 
 - A box's layout cache keeps three of its nine measurements in itself and the rest in a box made the first time a node is measured more ways than that, which none of the benchmark's are: the cache shrinks from 392 bytes to 184, and building the benchmark dashboard allocates 2 MB less (22.4 MB to 20.5 MB). Which measurements are kept, and which make way, is as before.

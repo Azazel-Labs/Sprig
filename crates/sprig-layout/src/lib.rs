@@ -864,10 +864,11 @@ impl Built {
         info.resize(tree.capacity(), NodeInfo::default());
         // At most a box per element and one for the document; text joins the box it's in.
         boxes.reserve(tree.len() + 1);
-        // A first build expects about a leaf per three nodes (a text, its element and a container's share): room
-        // made once rather than grown into.
+        // A first build expects at most about a leaf per two nodes (a text and its element): room made once rather
+        // than grown into, and the text engine's for as many paragraphs.
         if leaves.capacity() == 0 {
-            leaves.reserve(tree.len() / 3);
+            leaves.reserve(tree.len() / 2);
+            engine.reserve(tree.len() / 2);
         }
         // The document node is the initial containing block.
         let doc = boxes.leaf(doc_style(viewport), Kind::Document);
@@ -1169,6 +1170,9 @@ impl Built {
         out.boxes.reserve(self.boxes.len());
         out.texts.clear();
         out.items.clear();
+        // A text laid out per leaf, and an item per box and per text, likewise.
+        out.texts.reserve(self.leaves.len());
+        out.items.reserve(self.boxes.len() + self.leaves.len());
         out.by_node.clear();
         out.by_node.resize(tree.capacity(), None);
         flow.clear();
