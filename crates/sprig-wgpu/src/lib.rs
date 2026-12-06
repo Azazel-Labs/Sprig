@@ -313,8 +313,15 @@ struct Globals {
 #[inline]
 #[expect(clippy::manual_clamp, reason = "`clamp` keeps a NaN, `max` makes it 0")]
 fn pack(c: Color) -> u32 {
-    let [r, g, b, a] = [c.r, c.g, c.b, c.a].map(|v| (v.max(0.0).min(1.0) * 255.0 + 8_388_608.0).to_bits() & 0xff);
-    r | (g << 8) | (b << 16) | (a << 24)
+    // Each channel by hand: an array's `map` goes through machinery the optimizer doesn't always see through.
+    let byte = |v: f32| (v.max(0.0).min(1.0) * 255.0 + 8_388_608.0).to_bits() & 0xff;
+    byte(c.r) | (byte(c.g) << 8) | (byte(c.b) << 16) | (byte(c.a) << 24)
+}
+
+/// A run's origin, rounded to the pixel its glyphs snap from.
+#[inline]
+fn run_at(origin: [f32; 2]) -> [f32; 2] {
+    [round_px(origin[0]), round_px(origin[1])]
 }
 
 fn rect4(r: &RRect) -> [f32; 4] {
@@ -350,6 +357,70 @@ const NOT_WHOLE: u32 = u32::MAX;
 
 /// What a glyph run's instances are made from, besides its color and where it is: its font, size, skew and
 /// glyphs, placed from its origin (see [`snap_glyph_at`](sprig_paint::cpu::snap_glyph_at)).
+/// The record of a bare glyph in `slot` at `(ox, oy)`, its snapped origin, under the clip and transform in
+/// `head`, widening `bounds` to hold it.
+#[inline(always)]
+fn bare_glyph((ox, oy): (f32, f32), slot: AtlasSlot, (clip, transform): (u32, u32), bounds: &mut Bounds) -> Hot {
+    let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
+    let (w, h) = (slot.w as f32, slot.h as f32);
+    // Compared rather than `min` and `max`, which treat NaN as missing: one instruction each for what's never NaN.
+    let lower = |a: f32, b: f32| if a < b { a } else { b };
+    let upper = |a: f32, b: f32| if a > b { a } else { b };
+    *bounds = [
+        lower(x, bounds[0]),
+        lower(y, bounds[1]),
+        upper(x + w, bounds[2]),
+        upper(y + h, bounds[3]),
+    ];
+    Hot {
+        rect: [x, y, w, h],
+        kind: BARE_GLYPH,
+        clip,
+        transform,
+        more: slot.u | slot.v << 16,
+    }
+}
+
+/// Writes the glyphs from the start of a run that its face's `pages` have slots for already into `out`, from
+/// its start, as [`Build::direct_glyph`] would each, snapped from the run's rounded origin `(rx, ry)`. Stops at
+/// the first glyph without a slot, or when `out` is full; a glyph with nothing to draw takes no record. Returns
+/// how many glyphs it took and how many records it wrote.
+///
+/// A loop of its own, away from [`Build::cmd`]'s many locals, so what it carries from glyph to glyph stays in
+/// registers.
+#[inline(never)]
+fn known_glyphs(
+    glyphs: &[GlyphPos],
+    pages: &Pages,
+    (rx, ry): (f32, f32),
+    head: (u32, u32),
+    out: &mut [Hot],
+    bounds: &mut Bounds,
+) -> (usize, usize) {
+    let mut b = *bounds;
+    let mut wrote = 0;
+    let mut taken = 0;
+    for g in glyphs {
+        let (sx, sy, sub) = snap_glyph(g.x, g.y);
+        let Some(Some(page)) = pages.get(g.glyph as usize / DENSE) else {
+            break;
+        };
+        let Some(known) = page[g.glyph as usize % DENSE * 4 + usize::from(sub & 3)] else {
+            break;
+        };
+        let Some(slot) = known else {
+            taken += 1;
+            continue;
+        };
+        let Some(record) = out.get_mut(wrote) else { break };
+        *record = bare_glyph((sx + rx, sy + ry), slot, head, &mut b);
+        wrote += 1;
+        taken += 1;
+    }
+    *bounds = b;
+    (taken, wrote)
+}
+
 fn glyph_key(font: FontId, size: f32, [skew, blur]: [f32; 2], glyphs: &[GlyphPos]) -> u64 {
     let mut h = FastHasher::default();
     font.hash(&mut h);
@@ -1543,7 +1614,7 @@ impl Renderer {
             } = cmd
             {
                 key = glyph_key(*font, *size, [*skew, *blur], list.run(*glyphs));
-                at = origin.map(round_px);
+                at = run_at(*origin);
                 if key == rec.key && at == rec.at && closes.is_none() {
                     let color = pack(*color);
                     let range = rec.first as usize..(rec.first + rec.count) as usize;
@@ -2354,7 +2425,7 @@ impl Build {
                 _ => (first, b.hot.len() as u32 - first),
             };
             let (key, at) = match cmd {
-                Cmd::Glyphs { origin, .. } => (b.run_key, origin.map(round_px)),
+                Cmd::Glyphs { origin, .. } => (b.run_key, run_at(*origin)),
                 _ => (0, [0.0; 2]),
             };
             b.records.push(CmdRecord {
@@ -2548,32 +2619,14 @@ impl Build {
     /// Writes a glyph of a run placed all at once (see [`Build::place_run`]) at `origin`, snapped, to record `at`
     /// and the next, widening `bounds` to hold it.
     #[inline(always)]
-    fn direct_glyph(&mut self, at: &mut usize, bounds: &mut Bounds, (ox, oy): (f32, f32), slot: AtlasSlot) {
-        let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
-        let (w, h) = (slot.w as f32, slot.h as f32);
-        let hot = Hot {
-            rect: [x, y, w, h],
-            kind: BARE_GLYPH,
-            clip: self.clip,
-            transform: self.xform,
-            more: slot.u | slot.v << 16,
-        };
+    fn direct_glyph(&mut self, at: &mut usize, bounds: &mut Bounds, origin: (f32, f32), slot: AtlasSlot) {
+        let hot = bare_glyph(origin, slot, (self.clip, self.xform), bounds);
         if self.patch.is_some() {
             self.hot[*at] = hot;
         } else {
             self.hot.push(hot);
         }
         *at += 1;
-        // Compared rather than `min` and `max`, which treat NaN as missing: one instruction each for what's never
-        // NaN.
-        let lower = |a: f32, b: f32| if a < b { a } else { b };
-        let upper = |a: f32, b: f32| if a > b { a } else { b };
-        *bounds = [
-            lower(x, bounds[0]),
-            lower(y, bounds[1]),
-            upper(x + w, bounds[2]),
-            upper(y + h, bounds[3]),
-        ];
     }
 
     /// Places the bare glyphs a run wrote to records `start..end`, whose union is `bounds`, as
@@ -2932,20 +2985,21 @@ impl Build {
                 // Written straight to their slots, glyphs the face has slots for already go through a loop of
                 // their own, its page table looked up once; the rest from the first it lacks go the long way.
                 let mut rest = glyphs;
-                if direct.is_some() {
-                    let pages = &atlas.dense[face];
-                    let mut taken = 0;
-                    for g in glyphs {
-                        let (sx, sy, sub) = snap_glyph(g.x, g.y);
-                        let Some(Some(page)) = pages.get(g.glyph as usize / DENSE) else {
-                            break;
-                        };
-                        let Some(known) = page[g.glyph as usize % DENSE * 4 + usize::from(sub & 3)] else {
-                            break;
-                        };
-                        taken += 1;
-                        let Some(slot) = known else { continue };
-                        self.direct_glyph(&mut at, &mut bounds, (sx + rx, sy + ry), slot);
+                if let Some(from) = direct {
+                    // Into the command's slots, or onto the end made room for and cut back to what was written.
+                    let end = match &self.patch {
+                        Some(p) => p.end,
+                        None => {
+                            self.hot.resize(from + glyphs.len(), Hot::default());
+                            self.hot.len()
+                        }
+                    };
+                    let head = (self.clip, self.xform);
+                    let out = &mut self.hot[from..end];
+                    let (taken, wrote) = known_glyphs(glyphs, &atlas.dense[face], (rx, ry), head, out, &mut bounds);
+                    at = from + wrote;
+                    if self.patch.is_none() {
+                        self.hot.truncate(at);
                     }
                     rest = &glyphs[taken..];
                 }

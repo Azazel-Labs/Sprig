@@ -155,8 +155,15 @@ pub struct GlyphMask {
 pub fn snap_glyph(x: f32, y: f32) -> (f32, f32, u8) {
     // The nearest quarter pixel, counted in quarters: its whole pixels and the quarters past them. Scaling by 4
     // and adding a half are exact for any page coordinate (under 2^21).
-    let quarters = floor_px(x * 4.0 + 0.5) as i32;
+    let quarters = floor_i32(x * 4.0 + 0.5);
     ((quarters >> 2) as f32, floor_px(y + 0.5), (quarters & 3) as u8)
+}
+
+/// `floor_px(x) as i32`, with one conversion rather than two.
+#[inline]
+fn floor_i32(x: f32) -> i32 {
+    let t = x as i32;
+    if t as f32 > x { t.saturating_sub(1) } else { t }
 }
 
 /// `x.floor()` for a page coordinate (well inside `i32`), by a truncating conversion: `floor` is a call into libm
@@ -1465,6 +1472,34 @@ mod tests {
         assert_eq!(snap_glyph(2.876, 0.0), (3.0, 0.0, 0));
         assert_eq!(snap_glyph(-0.1, -0.5), (0.0, 0.0, 0));
         assert_eq!(snap_glyph(-0.3, 0.0), (-1.0, 0.0, 3));
+    }
+
+    #[test]
+    fn floor_i32_is_floor_px_converted() {
+        let mut xs = vec![
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -0.0,
+            2_147_483_648.0,
+            -2_147_483_648.0,
+            -2_147_483_904.0,
+            2_147_483_520.0,
+            -2_147_483_520.0,
+            1e10,
+            -1e10,
+            0.99999994,
+            -0.99999994,
+        ];
+        // Every quarter of an eighth of a pixel across a page, and the floats either side of each.
+        for k in -(1 << 21)..(1 << 21) {
+            let x = k as f32 / 32.0;
+            xs.extend([x, x.next_up(), x.next_down()]);
+        }
+        for x in xs {
+            assert_eq!(floor_i32(x), floor_px(x) as i32, "{x}");
+        }
     }
 
     #[test]

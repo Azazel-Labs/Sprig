@@ -47,6 +47,8 @@ struct Node {
     /// Whether to keep its records: set on a leaf once its content changes, as content that changed once
     /// likely changes again. (Most never do, and needn't pay for them.)
     watched: bool,
+    /// The [`Boxes::kept_answers_all`] call that last went up through it.
+    kept: u32,
     /// The widths it was given since what it measured was last dropped.
     widths: Widths,
     /// What it was last laid out with, for laying a box of a fixed size out again on its own (see
@@ -288,8 +290,8 @@ pub(crate) struct Boxes {
     free_elastics: Vec<u32>,
     /// Boxes still to go through, for [`Boxes::shift_widths`].
     walk: Vec<NodeId>,
-    /// The boxes [`Boxes::kept_answers_all`] went up through for the leaf before, and for this one.
-    kept_paths: [Vec<NodeId>; 2],
+    /// Counts [`Boxes::kept_answers_all`] calls, to mark the boxes each goes up through.
+    kept_call: u32,
     /// By DOM node index: the math functions in the element's style that sprig-flow resolves through
     /// [`Boxes::resolve_calc`] by handle (see [`kept`]), and what their relative units are of.
     calcs: Vec<Calcs>,
@@ -341,7 +343,7 @@ impl Default for Boxes {
             elastics: Vec::new(),
             free_elastics: Vec::new(),
             walk: Vec::new(),
-            kept_paths: [Vec::new(), Vec::new()],
+            kept_call: 0,
             calcs: Vec::new(),
             relayout: Vec::new(),
             track: false,
@@ -548,6 +550,7 @@ impl Boxes {
                 n.stretch_from = f32::INFINITY;
                 n.elastic = NONE;
                 n.watched = false;
+                n.kept = 0;
                 n.widths = Widths::None;
                 n.input = None;
                 n.uniform = Uniform::No;
@@ -569,6 +572,7 @@ impl Boxes {
                 stretch_from: f32::INFINITY,
                 elastic: NONE,
                 watched: false,
+                kept: 0,
                 widths: Widths::None,
                 input: None,
             },
@@ -758,27 +762,32 @@ impl Boxes {
         self.unstretch_up(n);
     }
 
-    /// [`Boxes::kept_answers`] for each of `leaves`, going up from each only as far as a box the leaf before went
+    /// [`Boxes::kept_answers`] for each of `leaves`, going up from each only as far as a box a leaf before it went
     /// through: the boxes above it were gone through then. (Siblings, such as the cells of a table, share all
     /// but their first few.)
     pub(crate) fn kept_answers_all(&mut self, leaves: impl IntoIterator<Item = NodeId>) {
-        let [mut before, mut now] = std::mem::take(&mut self.kept_paths);
-        before.clear();
+        // Each box gone through is marked with the call; a count that comes round again starts the marks over.
+        self.kept_call = self.kept_call.wrapping_add(1);
+        if self.kept_call == 0 {
+            for node in &mut self.nodes {
+                node.kept = 0;
+            }
+            self.kept_call = 1;
+        }
+        let call = self.kept_call;
         for n in leaves {
             self.caches[index(n)].clear();
-            now.clear();
             let mut next = Some(n);
             while let Some(m) = next {
-                now.push(m);
-                if before.contains(&m) {
+                let node = &mut self.nodes[index(m)];
+                if node.kept == call {
                     break;
                 }
+                node.kept = call;
+                next = node.parent;
                 self.unstretch(index(m));
-                next = self.nodes[index(m)].parent;
             }
-            std::mem::swap(&mut before, &mut now);
         }
-        self.kept_paths = [before, now];
     }
 
     /// Forgets how leaf `n` and the boxes holding it stretch: its text changed, and they kept what they
