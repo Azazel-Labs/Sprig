@@ -1417,8 +1417,9 @@ pub fn rebuild(
     let mut prev = std::mem::take(&mut index_now.prev);
     let mut cmds = std::mem::replace(&mut prev.cmds, std::mem::take(&mut list.cmds));
     cmds.clear();
-    // About a command per box (its background or border) and one per text: room made once, not grown into.
-    cmds.reserve(layout.boxes.len() + layout.texts.len());
+    // Up to about two commands per box (its background and border, or a group's push and pop) and one per text:
+    // room made once, not grown into by copying. What isn't used is never touched, so costs no memory.
+    cmds.reserve(2 * layout.boxes.len() + layout.texts.len());
     let mut glyphs = std::mem::replace(&mut prev.glyphs, std::mem::take(&mut list.glyphs));
     glyphs.clear();
     // About as many glyphs as the last build drew, or for a first, as many as the texts have.
