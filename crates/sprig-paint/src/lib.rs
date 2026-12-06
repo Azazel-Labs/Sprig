@@ -1781,7 +1781,12 @@ fn patch_with(
     // A text laid out again, and restyled too, is laid out again.
     texts.sort_unstable_by_key(|&(t, laid_out)| (t, !laid_out));
     texts.dedup_by_key(|t| t.0);
+    // With nothing restyled, text drawn as one glyph run takes its new glyphs straight into its command.
+    let lane = nodes.is_empty();
     for &mut (t, laid_out) in texts {
+        if lane && laid_out && lane_text(layout, index, list, t as usize, &mut origins, changed) {
+            continue;
+        }
         let range = index.texts.get(t as usize)?.clone();
         // Text only restyled is where it was: when its color is all that changed, its runs are recolored.
         if !laid_out {
@@ -1889,6 +1894,87 @@ fn patch_with(
         }
     }
     Some(merge_changes(changed, marks, &list.cmds, std::mem::take(spare)))
+}
+
+/// Draws text `t`, laid out again with nothing restyled, in place in `list`, as [`Builder::text`] and the edit
+/// [`patch_with`] makes of it would, when it was drawn as one glyph run and is laid out as one again, in the same
+/// style, on one line with nothing cut: every other command it could draw depends on its style alone. Pushes its
+/// command to `changed` if it changed; returns false, changing nothing, when the text isn't drawn so.
+fn lane_text(
+    layout: &LayoutResult,
+    index: &mut PaintIndex,
+    list: &mut DisplayList,
+    t: usize,
+    origins: &mut Origins,
+    changed: &mut Vec<Range<usize>>,
+) -> bool {
+    let (Some(range), Some(&(space, cut)), Some(runs)) =
+        (index.texts.get(t), index.text_space.get(t), index.run_ranges.get(t))
+    else {
+        return false;
+    };
+    let style = match index.text_runs.get(runs.start as usize) {
+        Some(&TextRun::Glyphs { drawn: true, style, .. }) if runs.len() == 1 && !cut && range.len() == 1 => style,
+        _ => return false,
+    };
+    let text = &layout.texts[t];
+    let p = &text.paragraph;
+    let Some(first) = p.glyphs.first() else { return false };
+    if !text.content.spans.is_empty()
+        || p.lines.len() > 1
+        || first.style != style
+        || p.glyphs[1..]
+            .iter()
+            .any(|g| g.font != first.font || g.size != first.size || g.style != style)
+    {
+        return false;
+    }
+    let at = range.start;
+    let DisplayList { cmds, glyphs: all, .. } = list;
+    let Some(Cmd::Glyphs {
+        font,
+        size,
+        origin,
+        glyphs,
+        ..
+    }) = cmds.get_mut(at)
+    else {
+        return false;
+    };
+    let o = origins.of(layout, space);
+    let now = [text.rect.x - o.0, text.rect.y - o.1];
+    let shift = p.lines.first().map_or(0.0, |l| text.shift(l));
+    let place = |g: &sprig_text::Glyph| GlyphPos {
+        glyph: g.glyph,
+        x: g.x + shift,
+        y: g.y,
+    };
+    let mut same = *font == first.font && *size == first.size && *origin == now;
+    if glyphs.len() == p.glyphs.len() {
+        for (old, g) in all[glyphs.range()].iter_mut().zip(&p.glyphs) {
+            let new = place(g);
+            if *old != new {
+                *old = new;
+                same = false;
+            }
+        }
+    } else {
+        index.dead += glyphs.len();
+        let start = all.len() as u32;
+        all.extend(p.glyphs.iter().map(place));
+        *glyphs = GlyphRun {
+            start,
+            end: all.len() as u32,
+        };
+        same = false;
+    }
+    // Drawn now from a layout its key may not say, as [`patch_with`] has it.
+    index.keys[t] = NO_KEY;
+    if !same {
+        (*font, *size, *origin) = (first.font, first.size, now);
+        changed.push(at..at + 1);
+    }
+    true
 }
 
 /// Adds `glyphs` to the end of `to`, as a run.

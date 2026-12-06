@@ -2839,6 +2839,52 @@ mod tests {
         assert_eq!(doc.scroll_offset(list), (0.0, 0.0));
     }
 
+    /// A table of numbers that all change every frame draws as a fresh frame does, through numbers that grow and
+    /// shrink, cells that underline, shadow or cut their text, and a cell restyled in the same frame.
+    #[test]
+    fn number_tables_draw_as_fresh_frames() {
+        let mut cells = String::new();
+        for i in 0..24 {
+            let class = ["", "u", "s", "c", "g", ""][i % 6];
+            cells.push_str(&format!(r#"<span class="{class}" id="n{i}">{i}.00</span>"#));
+        }
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; font-size: 13px }}
+            .grid {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px }}
+            span {{ text-align: right }}
+            .u {{ text-decoration: underline }}
+            .s {{ text-shadow: 1px 1px 2px #0008 }}
+            .c {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap }}
+            .g {{ transform: translateX(2px) }}
+            .hot {{ color: #c00 }}
+        </style></head><body><div class="grid">{cells}</div></body></html>"#
+        );
+        let mut doc = Document::from_html("numbers.html", &html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        let texts: Vec<NodeId> = (0..24)
+            .map(|i| {
+                let el = doc.element_by_id(&format!("n{i}")).unwrap();
+                doc.tree().children(el).next().unwrap()
+            })
+            .collect();
+        let hot = doc.element_by_id("n6").unwrap();
+        let frames = [
+            "{}.25", "{}.50", "{}.75", "1{}.5", "{}", "-{}.125", "{}.00", "{}.10", "9{}9.99", "{}.20",
+        ];
+        for (f, pattern) in frames.iter().enumerate() {
+            let d = step(&mut doc, |d| {
+                for (i, &t) in texts.iter().enumerate() {
+                    d.set_text(t, &pattern.replace("{}", &i.to_string()));
+                }
+                if f % 3 == 2 {
+                    d.set_class(hot, "hot", f % 2 == 0);
+                }
+            });
+            assert!(matches!(d, Damage::Paint(_)), "{pattern}: {d:?}");
+        }
+    }
+
     #[test]
     fn geometry_changes_patch_in_place() {
         let mut rows = String::new();
