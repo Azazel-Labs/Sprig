@@ -270,6 +270,10 @@ pub(crate) struct Boxes {
     recent_styles: [u32; RECENT_STYLES],
     /// By box: its style in `styles`.
     style_of: Vec<u32>,
+    /// How many boxes are floated or clear floats (see [`floats_matter`]). While any are, a block in another's
+    /// formatting context is laid out afresh each time it's asked, and no block is laid out from its
+    /// [`Elastic`] record.
+    floaters: usize,
     caches: Vec<Cache>,
     layouts: Vec<Layout>,
     kids: Vec<NodeId>,
@@ -325,6 +329,7 @@ impl Default for Boxes {
             free_styles: Vec::new(),
             recent_styles: [NONE; RECENT_STYLES],
             style_of: Vec::new(),
+            floaters: 0,
             caches: Vec::new(),
             layouts: Vec::new(),
             kids: Vec::new(),
@@ -405,6 +410,19 @@ fn holds_width(style: &Style, leaf: bool) -> bool {
         || style.size.width == sprig_flow::Dimension::max_content())
 }
 
+impl Boxes {
+    /// Whether any box is floated or clears floats.
+    pub(crate) fn has_floats(&self) -> bool {
+        self.floaters > 0
+    }
+}
+
+/// Whether a box takes part in float layout: floated, or clearing floats. A block's layout in a formatting context
+/// with floats depends on the floats placed before it, which its cached answers don't know.
+fn floats_matter(style: &Style) -> bool {
+    style.float != sprig_flow::Float::None || style.clear != sprig_flow::Clear::None
+}
+
 /// How many styles a new box's is compared with before it's kept as another: a page's boxes mostly repeat a
 /// few in turn (a card, its label, its value, its button).
 const RECENT_STYLES: usize = 8;
@@ -423,6 +441,7 @@ impl Boxes {
         self.free_styles.clear();
         self.recent_styles = [NONE; RECENT_STYLES];
         self.style_of.clear();
+        self.floaters = 0;
         self.caches.clear();
         self.layouts.clear();
         self.kids.clear();
@@ -530,6 +549,7 @@ impl Boxes {
             },
         };
         self.nodes.push(node);
+        self.floaters += usize::from(floats_matter(&style));
         let s = self.intern(style);
         self.style_of.push(s);
         self.caches.push(Cache::new());
@@ -576,6 +596,8 @@ impl Boxes {
     }
 
     pub(crate) fn set_style(&mut self, n: NodeId, style: Style) {
+        self.floaters -= usize::from(floats_matter(self.style_at(n)));
+        self.floaters += usize::from(floats_matter(&style));
         // Kept before the old is let go of, so that the same style stays where it is.
         let s = self.intern(style);
         let old = std::mem::replace(&mut self.style_of[index(n)], s);
@@ -777,6 +799,10 @@ impl Boxes {
     /// and nothing depends on its width otherwise: percentages, auto margins across, boxes out of flow, or
     /// layout of another kind. Infinity when it isn't.
     fn stretches_from(&self, n: NodeId, width: f32) -> f32 {
+        // Floats are placed by the width there is, and push what follows them about.
+        if self.floaters > 0 {
+            return f32::INFINITY;
+        }
         let Some((left, across)) = fixed_edges(self.style_at(n)) else {
             return f32::INFINITY;
         };
@@ -974,7 +1000,12 @@ impl Boxes {
             self.unstretch(index(n));
             let node = &mut self.nodes[index(n)];
             node.widths = Widths::None;
-            if matches!(self.caches[index(n)].clear(), sprig_flow::ClearState::AlreadyEmpty) && !first {
+            // While there are floats a block in another's formatting context isn't cached (see
+            // [`View::child_layout`]), so an empty one says nothing of the boxes holding it.
+            if matches!(self.caches[index(n)].clear(), sprig_flow::ClearState::AlreadyEmpty)
+                && !first
+                && self.floaters == 0
+            {
                 break;
             }
             // `n` itself changed, maybe in how it's placed: only a box it's in can be laid out on its own.
@@ -1107,45 +1138,64 @@ where
             self.boxes.record(index(n), inputs, &output);
             return output;
         }
+        // A block in another's formatting context is laid out by the floats placed before it, and places its own
+        // floats there: neither is in what its cache keeps, so while there are floats it's laid out afresh.
+        if block_ctx.is_some()
+            && self.boxes.floaters > 0
+            && self.boxes.style_at(n).display == sprig_flow::Display::Block
+            && self.node(n).len > 0
+        {
+            return self.uncached_layout(n, inputs, block_ctx);
+        }
+        sprig_flow::compute_cached_layout(self, n, inputs, |tree, n, inputs| {
+            tree.uncached_layout(n, inputs, block_ctx)
+        })
+    }
+
+    /// Lays `n` out from `inputs`, past sprig-flow's cache.
+    fn uncached_layout(
+        &mut self,
+        n: NodeId,
+        inputs: LayoutInput,
+        block_ctx: Option<&mut BlockContext<'_>>,
+    ) -> LayoutOutput {
         // A block in a formatting context of its own may be laid out at another width from its elastic record.
         let own_context = block_ctx.is_none();
-        sprig_flow::compute_cached_layout(self, n, inputs, |tree, n, inputs| {
-            tree.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
-            let mut output = match (tree.boxes.style_at(n).display, tree.node(n).len > 0) {
-                (sprig_flow::Display::None, _) => sprig_flow::compute_hidden_layout(tree, n),
-                (sprig_flow::Display::Block, true) => {
-                    match own_context.then(|| tree.boxes.stretched(n, &inputs)).flatten() {
-                        Some(output) => output,
-                        None => {
-                            let output = sprig_flow::compute_block_layout(tree, n, inputs, block_ctx);
-                            if inputs.run_mode == RunMode::PerformLayout {
-                                tree.boxes.elastic(n, &inputs, &output);
-                            }
-                            output
-                        }
-                    }
-                }
-                (sprig_flow::Display::FlowRoot, true) => sprig_flow::compute_block_layout(tree, n, inputs, None),
-                (sprig_flow::Display::Flex, true) => sprig_flow::compute_flexbox_layout(tree, n, inputs),
-                (sprig_flow::Display::Grid, true) => match tree.uniform_grid(n, inputs) {
+        self.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
+        let mut output = match (self.boxes.style_at(n).display, self.node(n).len > 0) {
+            (sprig_flow::Display::None, _) => sprig_flow::compute_hidden_layout(self, n),
+            (sprig_flow::Display::Block, true) => {
+                match own_context.then(|| self.boxes.stretched(n, &inputs)).flatten() {
                     Some(output) => output,
-                    None => sprig_flow::compute_grid_layout(tree, n, inputs),
-                },
-                (_, false) => {
-                    let kind = tree.boxes.nodes[index(n)].kind;
-                    let (output, from) = (tree.measure)(inputs, kind, tree.boxes.style_at(n));
-                    tree.boxes.record(index(n), inputs, &output);
-                    if inputs.run_mode == RunMode::PerformLayout {
-                        tree.boxes.nodes[index(n)].stretch_from = from;
+                    None => {
+                        let output = sprig_flow::compute_block_layout(self, n, inputs, block_ctx);
+                        if inputs.run_mode == RunMode::PerformLayout {
+                            self.boxes.elastic(n, &inputs, &output);
+                        }
+                        output
                     }
-                    output
                 }
-            };
-            if inputs.run_mode == RunMode::PerformLayout {
-                sprig_flow::compute_oof_layout(tree, n, &mut output);
             }
-            output
-        })
+            (sprig_flow::Display::FlowRoot, true) => sprig_flow::compute_block_layout(self, n, inputs, None),
+            (sprig_flow::Display::Flex, true) => sprig_flow::compute_flexbox_layout(self, n, inputs),
+            (sprig_flow::Display::Grid, true) => match self.uniform_grid(n, inputs) {
+                Some(output) => output,
+                None => sprig_flow::compute_grid_layout(self, n, inputs),
+            },
+            (_, false) => {
+                let kind = self.boxes.nodes[index(n)].kind;
+                let (output, from) = (self.measure)(inputs, kind, self.boxes.style_at(n));
+                self.boxes.record(index(n), inputs, &output);
+                if inputs.run_mode == RunMode::PerformLayout {
+                    self.boxes.nodes[index(n)].stretch_from = from;
+                }
+                output
+            }
+        };
+        if inputs.run_mode == RunMode::PerformLayout {
+            sprig_flow::compute_oof_layout(self, n, &mut output);
+        }
+        output
     }
 }
 
@@ -1537,6 +1587,10 @@ where
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
         self.child_layout(n, inputs, block_ctx)
+    }
+
+    fn may_have_floats(&self) -> bool {
+        self.boxes.floaters > 0
     }
 }
 

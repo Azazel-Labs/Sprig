@@ -31,6 +31,33 @@ pub enum BoxSizing {
     BorderBox,
 }
 
+/// `float`. A floated box is block-level: it leaves inline runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Float {
+    None,
+    Left,
+    Right,
+}
+
+/// `contain`: the containment a box has. Layout and paint containment each make it a formatting context of its
+/// own (it holds its floats, and its margins don't collapse with its children's); layout containment also leaves
+/// it without a baseline, and paint containment clips what overflows its padding box. Style containment has
+/// nothing to scope in Sprig, which has no counters or quotes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Contain {
+    pub layout: bool,
+    pub paint: bool,
+}
+
+/// `clear`: which earlier floats a block moves below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clear {
+    None,
+    Left,
+    Right,
+    Both,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
     Visible,
@@ -424,6 +451,9 @@ pub struct ComputedStyle {
     pub max_height: Size,
     pub aspect_ratio: Option<f32>,
     pub box_sizing: BoxSizing,
+    pub float: Float,
+    pub clear: Clear,
+    pub contain: Contain,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
     /// Not inherited: it's the container's, for the lines in it.
@@ -540,6 +570,12 @@ impl ComputedStyle {
             max_height: Size::None,
             aspect_ratio: None,
             box_sizing: BoxSizing::ContentBox,
+            float: Float::None,
+            clear: Clear::None,
+            contain: Contain {
+                layout: false,
+                paint: false,
+            },
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             text_overflow: TextOverflow::Clip,
@@ -654,6 +690,12 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether the box clips what overflows its padding box: its overflow isn't visible, or it has paint
+    /// containment.
+    pub fn clips(&self) -> bool {
+        self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible || self.contain.paint
+    }
+
     /// The used border width of a side: zero when its style is `none`.
     pub fn border_px(&self, side: usize, ctx: &LengthCtx) -> f32 {
         if self.border_style[side] == BorderStyle::None {
@@ -710,6 +752,9 @@ pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         || a.max_height != b.max_height
         || a.aspect_ratio != b.aspect_ratio
         || a.box_sizing != b.box_sizing
+        || a.float != b.float
+        || a.clear != b.clear
+        || a.contain != b.contain
         || a.overflow_x != b.overflow_x
         || a.text_overflow != b.text_overflow
         || a.overflow_y != b.overflow_y

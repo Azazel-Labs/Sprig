@@ -55,6 +55,18 @@ pub trait BlockItemStyle: CoreStyle {
     fn align_content(&self) -> AlignContent {
         AlignContent::NORMAL
     }
+
+    /// Whether the item is floated
+    #[inline(always)]
+    fn float(&self) -> super::Float {
+        super::Float::None
+    }
+
+    /// Which floats the item clears
+    #[inline(always)]
+    fn clear(&self) -> super::Clear {
+        super::Clear::None
+    }
 }
 
 /// Used by block layout to implement the legacy behaviour of `<center>` and `<div align="left | right | center">`

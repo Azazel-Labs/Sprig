@@ -20,8 +20,8 @@ use sprig_dom::{Atom, Atoms, NodeId, NodeKind, Tree};
 use sprig_flow::{AvailableSpace, CheapCloneStr};
 use sprig_style::Styles;
 use sprig_style::computed::{
-    BoxSizing, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, FontStyle, GridAutoFlow, ItemAlign,
-    Overflow, Position, TextAlign, TextTransform, WhiteSpace,
+    BoxSizing, Clear, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow,
+    ItemAlign, Overflow, Position, TextAlign, TextTransform, WhiteSpace,
 };
 use sprig_style::values::{
     Breadth, Calc, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
@@ -180,7 +180,7 @@ impl LayoutResult {
         &self.items[self.top.start as usize..self.top.end as usize]
     }
 
-    /// A box's children in paint order: in-flow content first, then absolutely positioned boxes.
+    /// A box's children in paint order: in-flow content first, then floats, then absolutely positioned boxes.
     #[inline]
     pub fn children(&self, b: &BoxLayout) -> &[Item] {
         &self.items[b.children.start as usize..b.children.end as usize]
@@ -501,6 +501,8 @@ struct NodeInfo {
     flow: Option<sprig_flow::NodeId>,
     /// The display it was laid out with: elements with boxes, and inline content.
     display: Option<Display>,
+    /// Whether it was floated when laid out (a float is block-level whatever its display).
+    floated: bool,
     /// The text leaf holding it, for inline content.
     leaf: Option<u32>,
     /// The leaves made while building its box: its own and its descendants'.
@@ -985,7 +987,10 @@ impl Built {
                 NodeKind::Element(_) => {
                     let Some(style) = styles.get(n) else { return false };
                     let flex_text = !self.plain_flex && flex_place(style).is_some();
-                    if info.display != Some(style.display) || info.flex_text != flex_text {
+                    if info.display != Some(style.display)
+                        || info.floated != (style.float != Float::None)
+                        || info.flex_text != flex_text
+                    {
                         return false;
                     }
                     if let Some(l) = info.leaf {
@@ -1602,13 +1607,10 @@ struct Top {
 }
 
 /// Whether element `dom`, `depth` boxes deep, keeps what's in it from reaching an automatic page's bottom: it
-/// clips its overflow, as a scroll container does (a box that clips one way scrolls the other). The root
-/// element and its body, at depth 0 and 1, don't: their overflow is the viewport's.
+/// clips its overflow, as a scroll container does (a box that clips one way scrolls the other), or by paint
+/// containment. The root element and its body, at depth 0 and 1, don't: their overflow is the viewport's.
 fn clips_page(styles: &Styles, dom: NodeId, depth: u32) -> bool {
-    depth >= 2
-        && styles
-            .get(dom)
-            .is_some_and(|s| s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible)
+    depth >= 2 && styles.get(dom).is_some_and(ComputedStyle::clips)
 }
 
 impl Walk<'_> {
@@ -1688,7 +1690,24 @@ impl Walk<'_> {
         }
         // Children are done (theirs went out first): this node's go out together.
         let start = self.out.items.len() as u32;
-        self.out.items.extend(self.flow.drain(flow..));
+        if boxes.has_floats() {
+            // Floats paint over the in-flow blocks beside them (CSS 2.2 appendix E), so they go after them.
+            let out = &mut *self.out;
+            let styles = self.styles;
+            let floated = |item: &Item| match *item {
+                Item::Box(b) => styles.get(out.boxes[b].node).is_some_and(|s| s.float != Float::None),
+                Item::Text(_) => false,
+            };
+            let items = &self.flow[flow..];
+            let order = items
+                .iter()
+                .filter(|i| !floated(i))
+                .chain(items.iter().filter(|i| floated(i)));
+            out.items.extend(order.copied());
+            self.flow.truncate(flow);
+        } else {
+            self.out.items.extend(self.flow.drain(flow..));
+        }
         self.out.items.extend(self.positioned.drain(positioned..));
         start..self.out.items.len() as u32
     }
@@ -1890,6 +1909,12 @@ fn same_nodes(a: &InlineText, b: &InlineText) -> bool {
         && a.spans.iter().map(|s| s.node).eq(b.spans.iter().map(|s| s.node))
 }
 
+/// Whether an element with style `s` is inline content: `display: inline` and not floated (a float is
+/// block-level whatever its display).
+fn joins_runs(s: &ComputedStyle) -> bool {
+    s.display == Display::Inline && s.float == Float::None
+}
+
 impl Builder<'_> {
     /// Builds the sprig-flow node for a rendered element, or `None` for text and `display: none`. Inline elements
     /// that get here (at the root, or as flex and grid items) are block-level.
@@ -1911,9 +1936,8 @@ impl Builder<'_> {
             }
             let child_style = self.styles.get(child);
             let is_text = matches!(&self.tree.node(child).kind, NodeKind::Text(_));
-            // A canvas or an svg is never part of a text run.
-            let is_inline =
-                child_style.is_some_and(|s| s.display == Display::Inline) && !self.replaced.is(self.tree, child);
+            // A canvas or an svg is never part of a text run, nor is a float: floating makes a box block-level.
+            let is_inline = child_style.is_some_and(joins_runs) && !self.replaced.is(self.tree, child);
             if is_text || (is_inline && inline_runs) {
                 run = Some((run.map_or(child, |r| r.0), child));
                 continue;
@@ -1950,6 +1974,7 @@ impl Builder<'_> {
             if let Some(info) = self.built.info.get_mut(node.index()) {
                 info.flow = Some(n);
                 info.display = Some(style.display);
+                info.floated = style.float != Float::None;
                 info.leaves = first_leaf..self.built.leaves.len() as u32;
                 info.flex_text = place.is_some();
             }
@@ -1967,6 +1992,7 @@ impl Builder<'_> {
         if let Some(info) = self.built.info.get_mut(node.index()) {
             info.flow = Some(n);
             info.display = Some(style.display);
+            info.floated = style.float != Float::None;
             info.leaves = first_leaf..self.built.leaves.len() as u32;
             info.flex_text = place.is_some();
         }
@@ -2032,7 +2058,7 @@ impl Builder<'_> {
                     .styles
                     .get(owner)
                     .is_some_and(|s| matches!(s.display, Display::Block | Display::FlowRoot | Display::Inline));
-                inline_runs && self.styles.get(node).is_some_and(|s| s.display == Display::Inline)
+                inline_runs && self.styles.get(node).is_some_and(joins_runs)
             }
             NodeKind::Document => false,
         }
@@ -2161,6 +2187,7 @@ impl Builder<'_> {
         let Some(style) = self.styles.get(node) else { return };
         if let Some(info) = self.built.info.get_mut(node.index()) {
             info.display = Some(style.display);
+            info.floated = style.float != Float::None;
         }
         if style.display == Display::None || Some(e.tag) == self.br {
             return;
@@ -2648,6 +2675,28 @@ fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative
             start: placement(s.grid_row.0),
             end: placement(s.grid_row.1),
         },
+        contain: {
+            let mut c = sprig_flow::Contain::NONE;
+            if s.contain.layout {
+                c |= sprig_flow::Contain::LAYOUT;
+            }
+            if s.contain.paint {
+                c |= sprig_flow::Contain::PAINT;
+            }
+            c
+        },
+        // An absolutely positioned box isn't floated (CSS 2.2 9.7).
+        float: match (s.float, s.position) {
+            (_, Position::Absolute) | (Float::None, _) => sprig_flow::Float::None,
+            (Float::Left, _) => sprig_flow::Float::Left,
+            (Float::Right, _) => sprig_flow::Float::Right,
+        },
+        clear: match s.clear {
+            Clear::None => sprig_flow::Clear::None,
+            Clear::Left => sprig_flow::Clear::Left,
+            Clear::Right => sprig_flow::Clear::Right,
+            Clear::Both => sprig_flow::Clear::Both,
+        },
         ..Default::default()
     }
 }
@@ -2853,6 +2902,38 @@ mod tests {
             },
         );
         assert_eq!(p.result.size, (300.0, 1016.0));
+    }
+
+    #[test]
+    fn floats_place_clear_and_paint_after_flow() {
+        let p = page(
+            r#"<div id="w"><div id="l"></div><div id="r"></div><div id="fr"></div><div id="c"></div><span id="s"></span></div>"#,
+            "#w { width: 300px } #l { float: left; width: 50px; height: 40px }
+             #r { float: right; width: 60px; height: 20px } #fr { display: flow-root; height: 10px }
+             #c { clear: both; height: 10px } #s { float: left; width: 20px; height: 20px }",
+            fixed(400.0, 300.0),
+        );
+        assert_eq!(p.by_id("l").rect, Rect::new(8.0, 8.0, 50.0, 40.0));
+        assert_eq!(p.by_id("r").rect, Rect::new(248.0, 8.0, 60.0, 20.0));
+        // A formatting context of its own fits beside the floats.
+        assert_eq!(p.by_id("fr").rect, Rect::new(58.0, 8.0, 190.0, 10.0));
+        assert_eq!(p.by_id("c").rect, Rect::new(8.0, 48.0, 300.0, 10.0));
+        // A floated span is block-level: it takes its width and height.
+        assert_eq!(p.by_id("s").rect, Rect::new(8.0, 58.0, 20.0, 20.0));
+        // The floats don't make the block they're in, which isn't a formatting context, any taller.
+        assert_eq!(p.by_id("w").rect.h, 50.0);
+        // The floats paint after the in-flow blocks.
+        let w = p.by_id("w");
+        let order: Vec<f32> = p
+            .result
+            .children(w)
+            .iter()
+            .map(|item| match *item {
+                Item::Box(b) => p.result.boxes[b].rect.w,
+                Item::Text(_) => 0.0,
+            })
+            .collect();
+        assert_eq!(order, [190.0, 300.0, 50.0, 60.0, 20.0]);
     }
 
     #[test]

@@ -339,6 +339,13 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
         let _ = block_ctx;
         self.compute_child_layout(node_id, inputs)
     }
+
+    /// Whether any box in the tree may be floated or clear floats. A block sized inside another's formatting
+    /// context lays its content out even when its own size is known, to place the floats in it, unless this says
+    /// there are none.
+    fn may_have_floats(&self) -> bool {
+        true
+    }
 }
 
 // --- PRIVATE TRAITS

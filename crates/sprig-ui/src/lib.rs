@@ -144,9 +144,7 @@ fn content_extent(styles: &Styles, layout: &LayoutResult, items: &[Item], right:
                 let b = &layout.boxes[i];
                 *right = right.max(b.rect.right());
                 *bottom = bottom.max(b.rect.bottom());
-                let clips = styles
-                    .get(b.node)
-                    .is_some_and(|s| s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
+                let clips = styles.get(b.node).is_some_and(ComputedStyle::clips);
                 if !clips {
                     content_extent(styles, layout, layout.children(b), right, bottom);
                 }
@@ -990,8 +988,7 @@ impl Document {
                 }
                 // What its overflow clips is hit only inside its padding box, and a scroll container's content
                 // where it's scrolled to.
-                let clips =
-                    style.is_some_and(|s| s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
+                let clips = style.is_some_and(ComputedStyle::clips);
                 if !clips || b.padding_box().contains(x, y) {
                     let (sx, sy) = media.scroll_offset(b.node);
                     if let Some(n) = search(frame, media, frame.layout.children(b), x + sx, y + sy) {
@@ -2400,6 +2397,58 @@ mod tests {
         doc.update(viewport());
         let d = &doc.current().unwrap().diagnostics;
         assert!(d.iter().any(|d| d.message.contains("text shadows")), "{d:?}");
+    }
+
+    /// Floats and what clears them lay out again as a fresh frame does: a float, in a block it overhangs, made
+    /// wider and floated and not, a span floated and not, a block clearing it and not, and text changed beside it.
+    #[test]
+    fn floats_update_as_fresh_frames() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 14px }
+            #w { width: 300px }
+            .f { float: left; width: 50px; height: 40px; background: red }
+            .wide { width: 120px }
+            .fr { display: flow-root; background: blue }
+            .cl { clear: left }
+        </style></head><body><div id="w">
+            <div><div id="f" class="f"></div></div>
+            <p id="beside" class="fr">beside</p>
+            <p id="after">some <span id="s">span</span> text</p>
+        </div></body></html>"#;
+        let mut doc = Document::from_html("floats.html", html);
+        doc.update(viewport());
+        assert!(doc.current().unwrap().diagnostics.is_empty());
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let rect = |d: &Document, n| d.current().unwrap().layout.box_of(n).unwrap().rect;
+        let (f, beside, after, span) = (id(&doc, "f"), id(&doc, "beside"), id(&doc, "after"), id(&doc, "s"));
+        assert_eq!(rect(&doc, beside).x, 50.0);
+        step(&mut doc, |d| assert!(d.set_class(f, "wide", true)));
+        assert_eq!(rect(&doc, beside).x, 120.0);
+        step(&mut doc, |d| assert!(d.set_class(after, "cl", true)));
+        assert!(rect(&doc, after).y >= 40.0);
+        step(&mut doc, |d| assert!(d.set_class(after, "cl", false)));
+        step(&mut doc, |d| assert!(d.set_class(span, "f", true)));
+        assert_eq!(rect(&doc, span).w, 50.0);
+        let text = doc.tree().children(beside).next().unwrap();
+        step(&mut doc, |d| _ = d.set_text(text, "beside the float, at more length"));
+        step(&mut doc, |d| assert!(d.set_class(span, "f", false)));
+        step(&mut doc, |d| assert!(d.set_class(f, "f", false)));
+        assert_eq!(rect(&doc, beside).x, 0.0);
+        step(&mut doc, |d| assert!(d.set_class(f, "f", true)));
+        assert_eq!(rect(&doc, beside).x, 120.0);
+    }
+
+    /// A float inside an inline element is laid out with its text, and says so; one in a block doesn't.
+    #[test]
+    fn float_in_inline_warns() {
+        let html = r#"<html><head><style>
+            .f { float: left; width: 20px }
+        </style></head><body><p><span><b class="f">in</b></span></p><div class="f">out</div></body></html>"#;
+        let mut doc = Document::from_html("floatinline.html", html);
+        doc.update(viewport());
+        let d = &doc.current().unwrap().diagnostics;
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert!(d[0].message.contains("inside an inline element"), "{d:?}");
     }
 
     /// `letter-spacing` goes after each character, page and svg text alike. An `em` is of the font size where

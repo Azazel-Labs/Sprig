@@ -25,6 +25,7 @@ pub(crate) mod leaf;
 pub(crate) mod oof;
 
 pub(crate) mod block;
+pub(crate) mod float;
 
 pub(crate) mod flexbox;
 
@@ -33,7 +34,10 @@ pub(crate) mod grid;
 pub use leaf::compute_leaf_layout;
 pub use oof::{OofLayoutResult, compute_oof_layout, compute_oof_layout_for_area, resolve_static_offset};
 
-pub use self::block::{BlockContext, BlockFormattingContext, compute_block_align_content_offset, compute_block_layout};
+pub use self::block::{
+    BlockContext, BlockFormattingContext, FloatMark, compute_block_align_content_offset, compute_block_layout,
+};
+pub use self::float::{BfcSlot, ContentSlot, FloatContext, FloatIntrinsicWidthCalculator};
 
 pub use self::flexbox::compute_flexbox_layout;
 

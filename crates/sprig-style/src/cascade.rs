@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
 
-use crate::computed::{ComputedStyle, DecorationLines, Display, affects_layout};
+use crate::computed::{ComputedStyle, DecorationLines, Display, Float, affects_layout};
 use crate::props::{self, Decl};
 use crate::selector::{MatchAtoms, Pseudo, Selector, matches};
 use crate::sheet::{Declaration, InlineScratch, Origin, StyleSheet, decl_error, parse_inline_into};
@@ -933,6 +933,21 @@ impl<'a> Cascader<'a> {
                 ctx.report(
                     Diagnostic::warning("unsupported-value", src, d.span, "svg text doesn't draw text shadows")
                         .with_help("draw the shadow as a copy of the text, or shadow html text instead"),
+                );
+            }
+        }
+        // A float inside an inline element is laid out with the inline's text, not floated.
+        if parent_style.display == Display::Inline && style.float != Float::None {
+            let declared = decls().rfind(|(_, d, _)| matches!(d.decl, Decl::Float(f) if f != Float::None));
+            if let Some((src, d, _)) = declared {
+                ctx.report(
+                    Diagnostic::warning(
+                        "unsupported-value",
+                        src,
+                        d.span,
+                        "a float inside an inline element isn't floated",
+                    )
+                    .with_help("make the float a child of a block, not of an inline element"),
                 );
             }
         }

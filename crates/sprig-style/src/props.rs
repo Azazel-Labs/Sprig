@@ -74,6 +74,9 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("max-height", "box", MAX_SIZE),
     p("aspect-ratio", "box", "auto | <number> | <number> / <number>"),
     p("box-sizing", "box", "content-box | border-box"),
+    p("float", "box", "none | left | right"),
+    p("clear", "box", "none | left | right | both"),
+    p("contain", "box", "none | content | [layout || paint || style]"),
     p("overflow", "box", "[visible | hidden | clip | scroll | auto]{1,2}"),
     p("overflow-x", "box", "visible | hidden | clip | scroll | auto"),
     p("overflow-y", "box", "visible | hidden | clip | scroll | auto"),
@@ -311,13 +314,6 @@ pub const PROPERTIES: &[PropSpec] = &[
         "[<name> <duration> <easing>? <delay>? <count>? <direction>? <fill-mode>?]#",
         "M3",
     ),
-    later("float", "box", "none | left | right | inline-start | inline-end", "M6"),
-    later(
-        "clear",
-        "box",
-        "none | left | right | both | inline-start | inline-end",
-        "M6",
-    ),
     later(
         "vertical-align",
         "text",
@@ -408,6 +404,9 @@ pub enum Decl {
     MaxHeight(Size),
     AspectRatio(Option<f32>),
     BoxSizing(BoxSizing),
+    Float(Float),
+    Clear(Clear),
+    Contain(Contain),
     OverflowX(Overflow),
     OverflowY(Overflow),
     Margin(usize, LengthAuto),
@@ -641,6 +640,67 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             out,
             Decl::BoxSizing(kw!("content-box" => BoxSizing::ContentBox, "border-box" => BoxSizing::BorderBox)),
         ),
+        "float" => {
+            let v = match i.ident().map(lowercase).as_deref() {
+                Some("none") => Float::None,
+                Some("left") => Float::Left,
+                Some("right") => Float::Right,
+                Some("inline-start" | "inline-end") => {
+                    return Err(Some(DeclError::UnsupportedValue {
+                        reason: "logical float sides aren't supported; use float: left | right",
+                    }));
+                }
+                _ => return Err(None),
+            };
+            push(out, Decl::Float(v));
+        }
+        "clear" => {
+            let v = match i.ident().map(lowercase).as_deref() {
+                Some("none") => Clear::None,
+                Some("left") => Clear::Left,
+                Some("right") => Clear::Right,
+                Some("both") => Clear::Both,
+                Some("inline-start" | "inline-end") => {
+                    return Err(Some(DeclError::UnsupportedValue {
+                        reason: "logical clear sides aren't supported; use clear: left | right | both",
+                    }));
+                }
+                _ => return Err(None),
+            };
+            push(out, Decl::Clear(v));
+        }
+        "contain" => {
+            let mut v = Contain::default();
+            let mut seen = (false, false, false);
+            loop {
+                let Some(word) = i.ident().map(lowercase) else {
+                    return Err(None);
+                };
+                match word.as_str() {
+                    "none" | "content" if !(seen.0 || seen.1 || seen.2) && i.at_end() => {
+                        let on = word == "content";
+                        v = Contain { layout: on, paint: on };
+                        break;
+                    }
+                    "layout" if !seen.0 => (v.layout, seen.0) = (true, true),
+                    "paint" if !seen.1 => seen.1 = true,
+                    "style" if !seen.2 => seen.2 = true,
+                    "size" | "inline-size" | "strict" => {
+                        return Err(Some(DeclError::UnsupportedValue {
+                            reason: "size containment isn't supported; give the box a width and height instead",
+                        }));
+                    }
+                    _ => return Err(None),
+                }
+                if word == "paint" {
+                    v.paint = true;
+                }
+                if i.at_end() {
+                    break;
+                }
+            }
+            push(out, Decl::Contain(v));
+        }
         "overflow" | "overflow-x" | "overflow-y" => {
             let x = overflow(i)?;
             let y = if name == "overflow" && !i.at_end() {
@@ -1916,6 +1976,9 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::MaxHeight(v) => s.max_height = *v,
         Decl::AspectRatio(v) => s.aspect_ratio = *v,
         Decl::BoxSizing(v) => s.box_sizing = *v,
+        Decl::Float(v) => s.float = *v,
+        Decl::Clear(v) => s.clear = *v,
+        Decl::Contain(v) => s.contain = *v,
         Decl::OverflowX(v) => s.overflow_x = *v,
         Decl::OverflowY(v) => s.overflow_y = *v,
         Decl::Margin(i, v) => s.margin[*i] = *v,
@@ -2860,7 +2923,41 @@ mod tests {
             parse_str("table-layout", "fixed"),
             Err(DeclError::Unsupported { .. })
         ));
-        assert_eq!(parse_str("float", "left"), Err(DeclError::Planned { milestone: "M6" }));
+        assert!(matches!(
+            parse_str("float", "inline-start"),
+            Err(DeclError::UnsupportedValue { .. })
+        ));
+        assert!(matches!(
+            parse_str("clear", "inline-end"),
+            Err(DeclError::UnsupportedValue { .. })
+        ));
+        assert!(matches!(parse_str("float", "up"), Err(DeclError::Invalid { .. })));
+        assert_eq!(
+            parse_str("contain", "paint style"),
+            Ok(vec![Decl::Contain(Contain {
+                layout: false,
+                paint: true
+            })])
+        );
+        assert_eq!(
+            parse_str("contain", "content"),
+            Ok(vec![Decl::Contain(Contain {
+                layout: true,
+                paint: true
+            })])
+        );
+        assert!(matches!(
+            parse_str("contain", "layout size"),
+            Err(DeclError::UnsupportedValue { .. })
+        ));
+        assert!(matches!(
+            parse_str("contain", "layout layout"),
+            Err(DeclError::Invalid { .. })
+        ));
+        assert!(matches!(
+            parse_str("contain", "none paint"),
+            Err(DeclError::Invalid { .. })
+        ));
         assert_eq!(
             parse_str("transition", "none"),
             Err(DeclError::Planned { milestone: "M3" })

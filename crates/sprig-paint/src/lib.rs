@@ -1793,7 +1793,7 @@ impl<'a> Builder<'a> {
                 outline: 0..0,
             };
         }
-        let clip = style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible;
+        let clip = style.clips();
         if clip {
             if let Some(index) = &mut self.index {
                 index.boxes[i].clip = Some(self.cmds.len());

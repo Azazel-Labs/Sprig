@@ -100,7 +100,7 @@ nodes.
 
 | Group | Properties |
 |---|---|
-| Box | `display` (`block`, `flow-root`, `flex`, `grid`, `none`), `position` (`relative`, `absolute`), `inset`, `top`/`right`/`bottom`/`left`, `width` and `height` (lengths, `auto`, `min-content`, `max-content`, `fit-content`, `stretch`), `min-*`, `max-*`, `aspect-ratio`, `box-sizing`, `overflow` (`visible`, `hidden`, `scroll`) |
+| Box | `display` (`block`, `flow-root`, `flex`, `grid`, `none`), `position` (`relative`, `absolute`), `inset`, `top`/`right`/`bottom`/`left`, `width` and `height` (lengths, `auto`, `min-content`, `max-content`, `fit-content`, `stretch`), `min-*`, `max-*`, `aspect-ratio`, `box-sizing`, `overflow` (`visible`, `hidden`, `scroll`), `float` (`left`, `right`), `clear` (`left`, `right`, `both`), `contain` (`layout`, `paint`, `content`; `style` is accepted and has nothing to scope) |
 | Spacing | `margin`, `padding`, and their sides; `gap`, `row-gap`, `column-gap` |
 | Flex | `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content` |
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-auto-columns`, `grid-auto-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
@@ -121,7 +121,7 @@ resolving it is a multiply-add; any other names an entry in a per-element list t
 Viewport units are pixels in layout's styles, so a resize converts again the styles of the elements that have
 them, and nothing else.
 
-Not in v0: `filter`, `backdrop-filter`, 3D transforms, `float`, `display: inline-block`, `@media` (except a later
+Not in v0: `filter`, `backdrop-filter`, 3D transforms, text wrapping around floats, `display: inline-block`, `@media` (except a later
 `width` query), `@keyframes` (transitions first; keyframes reuse the same tracks), `!important`. `display: table`
 isn't planned. The Milestones list where the rest land.
 
@@ -399,7 +399,7 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 | **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (caret, selection, IME). |
 | **M4** | Hosts: C ABI, Godot and Unreal plugins sharing the engine's GPU device, wasm/WebGPU. |
 | **M5** | `<scene>`: Speedline scenes as elements. |
-| **M6** | The rest of the CSS people reach for. `float` and `clear` in sprig-flow (from taffy's float layout), with `display: flow-root`. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` and `backdrop-filter` as GPU passes the size of the element (blur as two separable passes, color filters as one matrix folded into the instance's color where nothing else needs a pass). `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
+| **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` and `backdrop-filter` as GPU passes the size of the element (blur as two separable passes, color filters as one matrix folded into the instance's color where nothing else needs a pass). `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
 
 ## Status
 
@@ -496,6 +496,14 @@ from a browser today:
 - **Lottie leaves out** mask expansion and feathering, track matte modes past alpha and luma, effects, image and text layers, expressions, 3D (drawn flat), round corners, merge paths, repeaters, offset,
   pucker, twist and zig-zag, and rounded star points; each is reported once per file. Every animation plays from
   the document's clock at 0, without per-element play, pause or speed yet.
+- **Floats came early from M6,** in sprig-flow from taffy's float layout: `float: left | right` and `clear`
+  place floats, move cleared blocks below them, and fit blocks that are formatting contexts of their own
+  (`flow-root`, `overflow` other than `visible`, `contain: layout` or `paint`) beside them. A floated element is
+  block-level, and paints after the in-flow boxes beside it, in the box holding it. Not yet: text wrapping around
+  floats (a paragraph beside a float sets its lines across its whole width, and the float paints over them), `inline-start` and
+  `inline-end`, and floats inside inline elements, which are laid out with the inline's text and reported.
+  While a page has floats, a block in another's formatting context is laid out afresh each time it's asked
+  rather than from its cache, which doesn't know the floats placed before it.
 - **Scroll containers came early from M3,** without culling yet. An `overflow: scroll` or `auto` box draws its
   content through a transform of its own, so scrolling rewrites that one transform on the GPU and uploads nothing
   else; `sprig view` scrolls the innermost one under the pointer with the wheel, and the page when none can move.

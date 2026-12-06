@@ -6,6 +6,7 @@ mod dimension;
 
 mod block;
 mod flex;
+mod float;
 mod grid;
 
 pub use self::alignment::{
@@ -22,6 +23,7 @@ use crate::sys::DefaultCheapStr;
 
 pub use self::block::{BlockContainerStyle, BlockItemStyle, TextAlign};
 pub use self::flex::{FlexDirection, FlexWrap, FlexboxContainerStyle, FlexboxItemStyle};
+pub use self::float::{Clear, Float, FloatDirection};
 pub use self::grid::{
     ExpandedMaxTrackSizingFunction, ExpandedMinTrackSizingFunction, GenericGridPlacement, GenericGridTemplateComponent,
     GenericRepetition, GridAutoFlow, GridAutoTracks, GridContainerStyle, GridItemStyle, GridPlacement,
@@ -649,6 +651,12 @@ pub struct Style<S: CheapCloneStr = DefaultCheapStr> {
     /// How items elements should aligned in the inline axis
     pub text_align: TextAlign,
 
+    // Block item properties
+    /// Should the box be floated
+    pub float: Float,
+    /// Should the box clear floats
+    pub clear: Clear,
+
     // Flexbox container properties
     /// Which direction does the main axis flow in?
     pub flex_direction: FlexDirection,
@@ -729,6 +737,8 @@ impl<S: CheapCloneStr> Style<S> {
         justify_content: JustifyContent::NORMAL,
         // Block
         text_align: TextAlign::Auto,
+        float: Float::None,
+        clear: Clear::None,
         // Flexbox
         flex_direction: FlexDirection::Row,
         flex_wrap: FlexWrap::NoWrap,
@@ -1011,6 +1021,16 @@ impl<S: CheapCloneStr> BlockItemStyle for Style<S> {
     }
 
     #[inline(always)]
+    fn float(&self) -> Float {
+        self.float
+    }
+
+    #[inline(always)]
+    fn clear(&self) -> Clear {
+        self.clear
+    }
+
+    #[inline(always)]
     fn align_self(&self) -> Option<AlignSelf> {
         self.align_self
     }
@@ -1030,6 +1050,16 @@ impl<T: BlockItemStyle> BlockItemStyle for &'_ T {
     #[inline(always)]
     fn is_table(&self) -> bool {
         (*self).is_table()
+    }
+
+    #[inline(always)]
+    fn float(&self) -> Float {
+        (*self).float()
+    }
+
+    #[inline(always)]
+    fn clear(&self) -> Clear {
+        (*self).clear()
     }
 
     #[inline(always)]
@@ -1407,6 +1437,8 @@ mod tests {
             border: Rect::zero(),
             gap: Size::zero(),
             text_align: Default::default(),
+            float: Default::default(),
+            clear: Default::default(),
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: super::Dimension::AUTO,
