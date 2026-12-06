@@ -25,7 +25,8 @@ and CSS we can make run fast. It runs in native apps, inside game engines, and i
 
 ## Non-goals
 
-- Web compatibility. No JavaScript DOM API, no quirks, no floats, no `display: table`, no arbitrary selectors.
+- Web compatibility. No JavaScript DOM API, no quirks, no `display: table`, no arbitrary selectors. Sprig follows
+  the standards where it implements them, so pages lay out as a browser's do, but it isn't a browser.
 - An editor. Agents and text editors write the source; Sprig renders it and reports what it couldn't use.
 
 ## Pipeline
@@ -120,9 +121,9 @@ resolving it is a multiply-add; any other names an entry in a per-element list t
 Viewport units are pixels in layout's styles, so a resize converts again the styles of the elements that have
 them, and nothing else.
 
-Not in v0: `filter`, `backdrop-filter`, `mask`, 3D transforms, `float`, `display: inline-block` /
-`table`, `@media` (except a later `width` query), `@keyframes` (transitions first; keyframes reuse the same tracks),
-`!important`.
+Not in v0: `filter`, `backdrop-filter`, 3D transforms, `float`, `display: inline-block`, `@media` (except a later
+`width` query), `@keyframes` (transitions first; keyframes reuse the same tracks), `!important`. `display: table`
+isn't planned. The Milestones list where the rest land.
 
 ## Performance rules
 
@@ -393,9 +394,10 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 | **M0** | Headless pipeline: markup and CSS parsing with diagnostics, cascade, sprig-flow layout, display list (fills, gradients, borders, box shadows, clips, opacity layers), CPU reference renderer, text through Glyphux; `sprig render`, `check`, `dump`, `spec`. |
 | **M1** | The GPU scene in wgpu: resident instance records with transform, clip and track indices, per-node uploads, analytic AA and Glyphux MSDF text, image-compared against the CPU reference. Incremental style, layout and paint from the dirty bits. A winit host with live reload. The benchmark workspace with the idle, restyle, resize and cold-start scenes. |
 | **M2** | Input: hit testing, hover/active/focus, keyboard navigation, events; the script protocol and a first language. |
-| **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; text entry (caret, selection, IME). |
+| **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (caret, selection, IME). |
 | **M4** | Hosts: C ABI, Godot and Unreal plugins sharing the engine's GPU device, wasm/WebGPU. |
 | **M5** | `<scene>`: Speedline scenes as elements. |
+| **M6** | The rest of the CSS people reach for. `float` and `clear` in sprig-flow (from taffy's float layout), with `display: flow-root`. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` and `backdrop-filter` as GPU passes the size of the element (blur as two separable passes, color filters as one matrix folded into the instance's color where nothing else needs a pass). `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
 
 ## Status
 

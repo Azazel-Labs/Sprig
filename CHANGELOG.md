@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.62 — CSS roadmap: M6
+
+- `float`, `clear`, `vertical-align`, `filter`, `backdrop-filter`, `perspective` (with `perspective-origin`, `transform-style` and `backface-visibility`) and `content` are planned for a new milestone, M6, and `animation` joins transitions in M3. `sprig check` and `sprig spec` report them as planned instead of unsupported. M6 also plans vello-rendered svg and lottie layers for drawings too large or too animated for the path atlas.
+
 ## 0.15.61 — One-pass ASCII lines
 
 - The usual label or number, one run of printable ASCII with no width to wrap in, is shaped and placed in one pass straight into the paragraph (Glyphux 0.6.1's `ascii_line`), skipping the line breaker and the copy from Glyphux's glyphs into Sprig's.

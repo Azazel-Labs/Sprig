@@ -137,6 +137,6 @@ mod tests {
         assert!(j.contains("\"name\":\"grid-template-columns\""));
         assert!(j.contains("\"status\":\"planned M3\""));
         assert!(j.contains("\":hover\""));
-        assert!(j.contains("{\"name\":\"float\",\"instead\":\"use display: flex or grid\"}"));
+        assert!(j.contains("{\"name\":\"table-layout\",\"instead\":\"tables aren't supported; use display: grid\"}"));
     }
 }

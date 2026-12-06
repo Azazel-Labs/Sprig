@@ -39,10 +39,10 @@ card.css:4:3: error[unknown-property]: `colr` isn't a property Sprig knows
   4 |   colr: #333;
     |   ^^^^
   help: did you mean `color`?
-card.css:5:3: warning[unsupported-property]: `float` isn't supported and is ignored
-  5 |   float: left;
-    |   ^^^^^
-  help: use display: flex or grid
+card.css:5:3: warning[unsupported-property]: `table-layout` isn't supported and is ignored
+  5 |   table-layout: fixed;
+    |   ^^^^^^^^^^^^
+  help: tables aren't supported; use display: grid
 card.css:9:3: warning[planned-property]: `transition` is planned for M3 and ignored until then
   9 |   transition: background 0.2s;
     |   ^^^^^^^^^^

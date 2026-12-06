@@ -302,24 +302,36 @@ pub const PROPERTIES: &[PropSpec] = &[
         "M3",
     ),
     later("user-select", "interaction", "auto | none | text", "M3"),
+    later(
+        "animation",
+        "motion",
+        "[<name> <duration> <easing>? <delay>? <count>? <direction>? <fill-mode>?]#",
+        "M3",
+    ),
+    later("float", "box", "none | left | right | inline-start | inline-end", "M6"),
+    later(
+        "clear",
+        "box",
+        "none | left | right | both | inline-start | inline-end",
+        "M6",
+    ),
+    later(
+        "vertical-align",
+        "text",
+        "baseline | top | middle | bottom | text-top | text-bottom | sub | super | <length> | <percentage>",
+        "M6",
+    ),
+    later("content", "text", "normal | none | <string>+", "M6"),
+    later("filter", "paint", "none | <filter-function>+", "M6"),
+    later("backdrop-filter", "paint", "none | <filter-function>+", "M6"),
+    later("perspective", "paint", "none | <length>", "M6"),
+    later("perspective-origin", "paint", "<position>", "M6"),
+    later("transform-style", "paint", "flat | preserve-3d", "M6"),
+    later("backface-visibility", "paint", "visible | hidden", "M6"),
 ];
 
 /// Properties Sprig deliberately leaves out, and what to use instead.
 pub const UNSUPPORTED: &[(&str, &str)] = &[
-    ("float", "use display: flex or grid"),
-    ("clear", "use display: flex or grid"),
-    ("vertical-align", "align with flex or grid (align-items) instead"),
-    ("filter", "filters need an offscreen pass per element; not in Sprig"),
-    (
-        "backdrop-filter",
-        "backdrop filters need an offscreen pass per element; not in Sprig",
-    ),
-    (
-        "animation",
-        "keyframe animations aren't supported; transitions are planned for M3",
-    ),
-    ("perspective", "3D transforms aren't supported"),
-    ("content", "pseudo-elements aren't supported; use a real element"),
     (
         "list-style",
         "list markers aren't drawn; use a real element for the marker",
@@ -2834,7 +2846,11 @@ mod tests {
                 suggestion: Some("color")
             })
         );
-        assert!(matches!(parse_str("float", "left"), Err(DeclError::Unsupported { .. })));
+        assert!(matches!(
+            parse_str("table-layout", "fixed"),
+            Err(DeclError::Unsupported { .. })
+        ));
+        assert_eq!(parse_str("float", "left"), Err(DeclError::Planned { milestone: "M6" }));
         assert_eq!(
             parse_str("transition", "none"),
             Err(DeclError::Planned { milestone: "M3" })
