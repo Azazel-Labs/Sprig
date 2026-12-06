@@ -2523,6 +2523,37 @@ impl Build {
         }
     }
 
+    /// Writes a glyph of a run placed all at once (see [`Build::place_run`]) at `origin`, snapped, to record `at`
+    /// and the next, widening `bounds` to hold it.
+    #[inline(always)]
+    fn direct_glyph(&mut self, at: &mut usize, bounds: &mut Bounds, (ox, oy): (f32, f32), slot: AtlasSlot) {
+        let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
+        let (w, h) = (slot.w as f32, slot.h as f32);
+        let hot = Hot {
+            rect: [x, y, w, h],
+            kind: BARE_GLYPH,
+            clip: self.clip,
+            transform: self.xform,
+            more: slot.u | slot.v << 16,
+        };
+        if self.patch.is_some() {
+            self.hot[*at] = hot;
+        } else {
+            self.hot.push(hot);
+        }
+        *at += 1;
+        // Compared rather than `min` and `max`, which treat NaN as missing: one instruction each for what's never
+        // NaN.
+        let lower = |a: f32, b: f32| if a < b { a } else { b };
+        let upper = |a: f32, b: f32| if a > b { a } else { b };
+        *bounds = [
+            lower(x, bounds[0]),
+            lower(y, bounds[1]),
+            upper(x + w, bounds[2]),
+            upper(y + h, bounds[3]),
+        ];
+    }
+
     /// Places the bare glyphs a run wrote to records `start..end`, whose union is `bounds`, as
     /// [`Build::push_glyph`] would each: all at once when the clip holds them all with no transform, or else one by
     /// one, leaving out those outside the clip. Built afresh, they're the last records; patched, they're the
@@ -2866,7 +2897,27 @@ impl Build {
                 let face = atlas.face(*font, *size, [*skew, *blur]);
                 // As `snap_glyph_at`, with the origin rounded once.
                 let (rx, ry) = (round_px(origin[0]), round_px(origin[1]));
-                for g in glyphs {
+                // Written straight to their slots, glyphs the face has slots for already go through a loop of
+                // their own, its page table looked up once; the rest from the first it lacks go the long way.
+                let mut rest = glyphs;
+                if direct.is_some() {
+                    let pages = &atlas.dense[face];
+                    let mut taken = 0;
+                    for g in glyphs {
+                        let (sx, sy, sub) = snap_glyph(g.x, g.y);
+                        let Some(Some(page)) = pages.get(g.glyph as usize / DENSE) else {
+                            break;
+                        };
+                        let Some(known) = page[g.glyph as usize % DENSE * 4 + usize::from(sub & 3)] else {
+                            break;
+                        };
+                        taken += 1;
+                        let Some(slot) = known else { continue };
+                        self.direct_glyph(&mut at, &mut bounds, (sx + rx, sy + ry), slot);
+                    }
+                    rest = &glyphs[taken..];
+                }
+                for g in rest {
                     let (sx, sy, sub) = snap_glyph(g.x, g.y);
                     let (ox, oy) = (sx + rx, sy + ry);
                     let known = atlas.known_glyph(face, g.glyph, sub).ok_or(());
@@ -2880,33 +2931,11 @@ impl Build {
                             continue;
                         }
                     };
-                    let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
-                    let (w, h) = (slot.w as f32, slot.h as f32);
                     if direct.is_some() {
-                        let hot = Hot {
-                            rect: [x, y, w, h],
-                            kind: BARE_GLYPH,
-                            clip: self.clip,
-                            transform: self.xform,
-                            more: slot.u | slot.v << 16,
-                        };
-                        if self.patch.is_some() {
-                            self.hot[at] = hot;
-                        } else {
-                            self.hot.push(hot);
-                        }
-                        at += 1;
-                        // Compared rather than `min` and `max`, which treat NaN as missing: one instruction each
-                        // for what's never NaN.
-                        let lower = |a: f32, b: f32| if a < b { a } else { b };
-                        let upper = |a: f32, b: f32| if a > b { a } else { b };
-                        bounds = [
-                            lower(x, bounds[0]),
-                            lower(y, bounds[1]),
-                            upper(x + w, bounds[2]),
-                            upper(y + h, bounds[3]),
-                        ];
+                        self.direct_glyph(&mut at, &mut bounds, (ox, oy), slot);
                     } else {
+                        let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
+                        let (w, h) = (slot.w as f32, slot.h as f32);
                         self.push_glyph([x, y, w, h], slot.u, slot.v, color);
                     }
                 }
