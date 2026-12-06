@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.11 — Flex text measured from its paragraph
+
+- A flex row's text (a button's label, say) is measured from the paragraph it already keeps, so laying the page out again (a resize) doesn't look its text up again.
+
 ## 0.16.10 — One-pass text shaping
 
 - Text that changes each frame is shaped straight into its glyph list in one pass, with no list in between (Glyphux 0.6.4).

@@ -1874,11 +1874,19 @@ impl Walk<'_> {
     /// Lays out leaf `i`'s text where a flex row with content box `c` would put it as its one item, and records it
     /// (at index `at` of the texts, or after them).
     fn flex_text(&mut self, i: usize, c: Rect, place: Place, at: Option<usize>) -> usize {
+        let start = sprig_text::TextAlign::Start;
+        // Its max-content width, shrunk to the row but not past its min-content width (see `Leaf::flex_width`):
+        // its unwrapped paragraph's, which it keeps (so a walk after the first needn't look it up), unless it has
+        // right-to-left lines.
+        let unwrapped = self.leaves[i]
+            .fitting(self.engine, None)
+            .map(|p| (p.content_width, p.height));
         let leaf = &self.leaves[i];
         let (text, runs) = (&leaf.content.text, &leaf.content.runs);
-        let start = sprig_text::TextAlign::Start;
-        // Its max-content width, shrunk to the row but not past its min-content width (see `Leaf::flex_width`).
-        let (max, max_h) = self.engine.measure(text, runs, &leaf.params(None, start));
+        let (max, max_h) = match unwrapped {
+            Some(size) => size,
+            None => self.engine.measure(text, runs, &leaf.params(None, start)),
+        };
         let (w, h) = if leaf.wrap && c.w < max {
             let min = match leaf.min_content {
                 Some(m) => m,
