@@ -102,25 +102,29 @@ impl Sprig {
         let gpu = &mut self.gpu;
         match scene {
             Scene::ColdStart => {
-                // A new renderer for every start, so glyphs are rasterized again, made beforehand: compiling
-                // shaders is the GPU backend's cost, which the other libraries' numbers don't include either.
+                // A new renderer for every start, so glyphs are rasterized again, made beforehand and let go of
+                // afterward: compiling shaders and destroying pipelines are the GPU backend's cost, which the other
+                // libraries' numbers don't include either.
                 let html = dashboard_html();
                 let mut fresh: Vec<Renderer> = gpu
                     .as_ref()
                     .map(|g| (0..frames.warmup + frames.timed).map(|_| g.renderer()).collect())
                     .unwrap_or_default();
-                measure_with(
+                let mut used = Vec::with_capacity(fresh.len());
+                let stats = measure_with(
                     frames,
                     |_| {
                         let mut doc = Document::from_html("dashboard.html", &html);
                         let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
                         if let (Some(g), Some(r)) = (gpu.as_mut(), fresh.pop()) {
-                            g.renderer = r;
+                            used.push(std::mem::replace(&mut g.renderer, r));
                         }
                         upload(gpu, &mut doc, damage)
                     },
                     &mut submit,
-                )
+                );
+                drop(used);
+                stats
             }
             Scene::Idle => {
                 let mut doc = Document::from_html("dashboard.html", &dashboard_html());

@@ -15,7 +15,7 @@ use std::hash::{Hash, Hasher};
 
 use sprig_hash::{FastHasher, FastMap};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use glyphux_gpu::glyphux::Segment;
 use glyphux_gpu::paragraph::{self, ParagraphStyle, Paragraphs, Span};
@@ -360,26 +360,22 @@ impl TextEngine {
             scratch: Paragraph::default(),
             words: String::new(),
         };
-        e.builtin = e
-            .add_face(
-                "inter",
-                INTER.to_vec(),
-                FaceInfo {
-                    variable_weight: Some((100, 900)),
-                    ..FaceInfo::default()
-                },
-            )
-            .expect("the built-in font parses");
-        e.add_face(
-            "inter",
-            INTER_ITALIC.to_vec(),
-            FaceInfo {
-                italic: true,
+        // Every engine shares the built-in fonts' bytes, copied once.
+        static BUILTIN: OnceLock<[Arc<Vec<u8>>; 2]> = OnceLock::new();
+        let [upright, italic] = BUILTIN.get_or_init(|| [Arc::new(INTER.to_vec()), Arc::new(INTER_ITALIC.to_vec())]);
+        let face = |data: &Arc<Vec<u8>>, italic| Face {
+            family: "inter".into(),
+            data: data.clone(),
+            index: 0,
+            info: FaceInfo {
+                italic,
                 variable_weight: Some((100, 900)),
                 ..FaceInfo::default()
             },
-        )
-        .expect("the built-in italic parses");
+        };
+        e.faces.push(face(upright, false));
+        e.faces.push(face(italic, true));
+        e.builtin = 0;
         e
     }
 
@@ -879,6 +875,8 @@ impl TextEngine {
             None => 1.0,
         };
         out.glyphs.clear();
+        // One glyph a character, made room for at once.
+        out.glyphs.reserve(text.len());
         let glyphs = &mut out.glyphs;
         let (id, size, style) = (run.font, run.size, run.style);
         let laid = paragraph::ascii_line(
