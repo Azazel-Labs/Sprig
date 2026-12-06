@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+<title>Text styles</title>
+<style>
+body { margin: 0; padding: 28px; background: #fbfaf7; font-family: inter; color: #222831 }
+h1 { font-size: 34px; font-weight: 800; letter-spacing: -0.02em; margin: 0 0 6px }
+.kicker { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.14em; color: #c2541f }
+p { line-height: 1.6; margin: 0 0 14px; max-width: 640px }
+.weights span { margin-right: 14px; font-size: 18px }
+.marks span { margin-right: 16px }
+.under { text-decoration: underline; text-decoration-color: #3b6cf6 }
+.wavy { text-decoration: underline wavy #e3487a }
+.strike { text-decoration: line-through; color: #8a8f99 }
+.dotted { text-decoration: underline dotted }
+.glow { font-size: 28px; font-weight: 800; color: #fff; text-shadow: 0 2px 0 #2a3a8f, 0 6px 14px rgba(42, 58, 143, 0.5) }
+.banner { padding: 14px 18px; border-radius: 10px; background: #3b4cc0; margin-bottom: 14px }
+.clip { width: 280px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 8px 10px; background: #efece4; border-radius: 6px; margin-bottom: 14px }
+.clip:hover { background: #e6e1d4 }
+.center { text-align: center; color: #5a6170 }
+.right { text-align: right; color: #5a6170 }
+</style>
+</head>
+<body>
+<div class="kicker">Typography</div>
+<h1>Text styles</h1>
+<p>Sprig shapes text with real fonts: kerning, ligatures and variable weights. This paragraph wraps at the
+pane's width, with a line height of 1.6 and <em>italic</em> and <strong>bold</strong> runs inside it.</p>
+<p class="weights"><span style="font-weight: 300">Light</span><span style="font-weight: 400">Regular</span><span style="font-weight: 600">Semibold</span><span style="font-weight: 800">Heavy</span></p>
+<p class="marks"><span class="under">underline</span><span class="wavy">wavy</span><span class="dotted">dotted</span><span class="strike">struck</span></p>
+<div class="banner"><span class="glow">Shadowed headline</span></div>
+<div class="clip">A line far too long for its box ends with an ellipsis instead of spilling out</div>
+<p class="center">Centered text sits in the middle of its line.</p>
+<p class="right">Right-aligned text hugs the far edge.</p>
+</body>
+</html>

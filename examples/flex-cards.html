@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+<head>
+<title>Flex cards</title>
+<style>
+body { margin: 0; padding: 24px; background: #eef1f6; font-family: inter; color: #1d2433 }
+h1 { font-size: 22px; margin: 0 0 4px }
+.lede { margin: 0 0 20px; color: #5b6478 }
+.cards { display: flex; flex-wrap: wrap; gap: 16px }
+.card {
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(20, 30, 60, 0.08), 0 4px 12px rgba(20, 30, 60, 0.08);
+}
+.who { display: flex; align-items: center; gap: 10px }
+.avatar { width: 40px; height: 40px; border-radius: 50%; flex: none }
+.name { font-weight: 600 }
+.role { font-size: 12px; color: #7a8399 }
+.card p { margin: 0; line-height: 1.5; color: #3c4559; flex: 1 }
+.actions { display: flex; gap: 8px; justify-content: flex-end }
+.button { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600 }
+.primary { background: #3b6cf6; color: #fff }
+.quiet { background: #e8ecf5; color: #3b4660 }
+.button:hover { background: #2c58d8; color: #fff }
+</style>
+</head>
+<body>
+<h1>Flex cards</h1>
+<p class="lede">The cards wrap to fit the width: make the pane narrower to see them stack.</p>
+<div class="cards">
+  <div class="card">
+    <div class="who">
+      <div class="avatar" style="background: linear-gradient(135deg, #ff9a62, #e3487a)"></div>
+      <div><div class="name">Ada Reyes</div><div class="role">Rendering</div></div>
+    </div>
+    <p>Batched the glyph runs so a page of text draws in two calls.</p>
+    <div class="actions"><span class="button quiet">Later</span><span class="button primary">Review</span></div>
+  </div>
+  <div class="card">
+    <div class="who">
+      <div class="avatar" style="background: linear-gradient(135deg, #5ee0b5, #2a8fd8)"></div>
+      <div><div class="name">Jun Okafor</div><div class="role">Layout</div></div>
+    </div>
+    <p>Grid tracks now size from their content before the free space is shared out.</p>
+    <div class="actions"><span class="button quiet">Later</span><span class="button primary">Review</span></div>
+  </div>
+  <div class="card">
+    <div class="who">
+      <div class="avatar" style="background: linear-gradient(135deg, #b18cff, #5a4fe0)"></div>
+      <div><div class="name">Mira Haddad</div><div class="role">Tools</div></div>
+    </div>
+    <p>Every diagnostic carries a line and column, and a suggestion when a name is a likely typo.</p>
+    <div class="actions"><span class="button primary">Open</span></div>
+  </div>
+</div>
+</body>
+</html>

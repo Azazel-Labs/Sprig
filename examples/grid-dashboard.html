@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+<title>Grid dashboard</title>
+<style>
+:root { --panel: #1b1f2a; --line: #2b3142; --text: #e8ebf2; --muted: #8d95a8; --accent: #6ea8ff }
+body { margin: 0; padding: 20px; background: #12151d; color: var(--text); font-family: inter; font-size: 14px }
+h1 { font-size: 20px; margin: 0 0 16px }
+.grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px }
+.tile { padding: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px }
+.label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em }
+.value { font-size: 26px; font-weight: 700; margin-top: 6px }
+.up { color: #4fd18b; font-size: 12px }
+.tile:hover { border-color: var(--accent) }
+.wide { grid-column: span 3 }
+.tall { grid-row: span 2 }
+.chart { display: flex; align-items: flex-end; gap: 6px; height: 140px; margin-top: 12px }
+.chart div { flex: 1; border-radius: 4px 4px 0 0; background: linear-gradient(to top, #3d6fd8, var(--accent)) }
+.list { display: grid; grid-template-columns: 1fr auto; row-gap: 8px; margin-top: 10px }
+.share { color: var(--muted); text-align: right }
+</style>
+</head>
+<body>
+<h1>Grid dashboard</h1>
+<div class="grid">
+  <div class="tile"><div class="label">Frames</div><div class="value">12,480</div><div class="up">+4.2%</div></div>
+  <div class="tile"><div class="label">Frame time</div><div class="value">0.41 ms</div><div class="up">-8.0%</div></div>
+  <div class="tile"><div class="label">Draw calls</div><div class="value">3</div><div class="up">steady</div></div>
+  <div class="tile tall">
+    <div class="label">Busiest pages</div>
+    <div class="list">
+      <span>Inventory</span><span class="share">38%</span>
+      <span>Settings</span><span class="share">21%</span>
+      <span>Map</span><span class="share">17%</span>
+      <span>Chat</span><span class="share">12%</span>
+      <span>Store</span><span class="share">7%</span>
+      <span>Other</span><span class="share">5%</span>
+    </div>
+  </div>
+  <div class="tile wide">
+    <div class="label">Frame time by hour</div>
+    <div class="chart">
+      <div style="height: 40%"></div><div style="height: 55%"></div><div style="height: 35%"></div>
+      <div style="height: 70%"></div><div style="height: 90%"></div><div style="height: 60%"></div>
+      <div style="height: 45%"></div><div style="height: 80%"></div><div style="height: 65%"></div>
+      <div style="height: 50%"></div><div style="height: 30%"></div><div style="height: 42%"></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

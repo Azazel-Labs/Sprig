@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprig playground</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f4f5f8; --panel: #ffffff; --line: #dfe2ea; --text: #1d2230; --muted: #6a7184;
+  --accent: #3b6cf6; --error: #d43c3c; --warning: #b7791f; --code-bg: #fbfbfd;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12141a; --panel: #1a1d25; --line: #2b303c; --text: #e6e9f0; --muted: #8e95a8;
+    --accent: #7aa2ff; --error: #ff7b7b; --warning: #f0b55a; --code-bg: #15171d;
+  }
+}
+* { box-sizing: border-box }
+html, body { height: 100% }
+body {
+  margin: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+header {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+  background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap;
+}
+header h1 { font-size: 14px; margin: 0 8px 0 0; font-weight: 650 }
+header label { display: flex; align-items: center; gap: 6px; color: var(--muted) }
+select, button, input {
+  font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px 8px;
+}
+button { cursor: pointer }
+button:hover, select:hover { border-color: var(--accent) }
+input[type=number] { width: 70px }
+#status { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap }
+#status.busy::before { content: "drawing… "; color: var(--accent) }
+#status.failed { color: var(--error) }
+main { flex: 1; display: flex; min-height: 0 }
+main.swapped { flex-direction: row-reverse }
+.pane { flex: 1 1 50%; min-width: 0; display: flex; flex-direction: column }
+#edit { border-right: 1px solid var(--line) }
+main.swapped #edit { border-right: 0; border-left: 1px solid var(--line) }
+textarea {
+  flex: 1; width: 100%; resize: none; border: 0; outline: none; padding: 12px 14px; margin: 0;
+  background: var(--code-bg); color: var(--text); tab-size: 2; white-space: pre; overflow: auto;
+  font: 12.5px/1.5 ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+}
+#problems {
+  flex: none; max-height: 30%; overflow: auto; margin: 0; padding: 0; list-style: none;
+  border-top: 1px solid var(--line); background: var(--panel);
+}
+#problems:empty::before { content: "No problems"; display: block; padding: 6px 12px; color: var(--muted) }
+#problems li { display: flex; gap: 8px; padding: 4px 12px; cursor: pointer; align-items: baseline }
+#problems li:hover { background: var(--bg) }
+#problems .where { color: var(--muted); font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: nowrap }
+#problems .code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; font-weight: 600 }
+#problems .error .code { color: var(--error) }
+#problems .warning .code { color: var(--warning) }
+#problems .note .code { color: var(--accent) }
+#problems .help { color: var(--muted) }
+#view { overflow: auto; background: repeating-conic-gradient(var(--line) 0 25%, transparent 0 50%) 0 0 / 16px 16px }
+#view img { display: block }
+#view .empty { padding: 24px; color: var(--muted) }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sprig playground</h1>
+  <label>Sample <select id="sample"></select></label>
+  <button id="reset" title="Put back the sample as it was, dropping your edits">Reset</button>
+  <button id="swap" title="Swap the editor and the drawing">Swap sides</button>
+  <label title="Seconds into the page's animations">Time <input id="time" type="number" min="0" step="0.1" value="0"></label>
+  <label title="Draw with the CPU reference renderer instead of the GPU"><input id="cpu" type="checkbox"> CPU</label>
+  <span id="status"></span>
+</header>
+<main id="main">
+  <section class="pane" id="edit">
+    <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Page markup"></textarea>
+    <ul id="problems" aria-label="Problems"></ul>
+  </section>
+  <section class="pane" id="view"><div class="empty">Drawing…</div></section>
+</main>
+<script>
+"use strict";
+const SAMPLES = /*SAMPLES*/[];
+const $ = (id) => document.getElementById(id);
+const code = $("code"), view = $("view"), problems = $("problems"), status = $("status");
+const sample = $("sample"), main = $("main"), time = $("time"), cpu = $("cpu");
+const KEY = "sprig-playground:";
+const original = new Map(SAMPLES);
+
+for (const [name, html] of SAMPLES) {
+  const title = (html.match(/<title>([^<]*)<\/title>/) || [])[1] || name;
+  sample.add(new Option(`${title} (${name})`, name));
+}
+
+function load(name) {
+  if (!original.has(name)) name = SAMPLES[0][0];
+  sample.value = name;
+  localStorage.setItem(KEY + "sample", name);
+  code.value = localStorage.getItem(KEY + "edit:" + name) ?? original.get(name);
+  schedule(0);
+}
+
+sample.addEventListener("change", () => load(sample.value));
+$("reset").addEventListener("click", () => {
+  localStorage.removeItem(KEY + "edit:" + sample.value);
+  code.value = original.get(sample.value);
+  schedule(0);
+});
+$("swap").addEventListener("click", () => {
+  main.classList.toggle("swapped");
+  localStorage.setItem(KEY + "swapped", main.classList.contains("swapped") ? "1" : "");
+});
+if (localStorage.getItem(KEY + "swapped")) main.classList.add("swapped");
+time.addEventListener("input", () => schedule(0));
+cpu.addEventListener("change", () => schedule(0));
+
+code.addEventListener("input", () => {
+  const value = code.value;
+  if (value === original.get(sample.value)) localStorage.removeItem(KEY + "edit:" + sample.value);
+  else localStorage.setItem(KEY + "edit:" + sample.value, value);
+  schedule(120);
+});
+code.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  // execCommand keeps the edit in the textarea's undo history.
+  if (!document.execCommand("insertText", false, "  ")) code.setRangeText("  ", code.selectionStart, code.selectionEnd, "end");
+  code.dispatchEvent(new Event("input"));
+});
+
+let timer = 0, sent = 0, shown = 0, inflight = null;
+function schedule(delay) {
+  clearTimeout(timer);
+  timer = setTimeout(draw, delay);
+}
+new ResizeObserver(() => schedule(120)).observe(view);
+
+async function draw() {
+  const seq = ++sent;
+  if (inflight) inflight.abort();
+  inflight = new AbortController();
+  const width = Math.max(1, Math.floor(view.clientWidth));
+  const height = Math.max(1, Math.floor(view.clientHeight));
+  const scale = Math.min(4, Math.max(0.25, window.devicePixelRatio || 1));
+  const t = Math.max(0, Number(time.value) || 0);
+  const query = new URLSearchParams({ name: sample.value, width, height, scale, time: t });
+  if (cpu.checked) query.set("cpu", "1");
+  status.classList.add("busy");
+  status.classList.remove("failed");
+  const started = performance.now();
+  try {
+    const response = await fetch("/render?" + query, {
+      method: "POST", body: code.value, signal: inflight.signal,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+    if (!response.ok) throw new Error(await response.text() || response.statusText);
+    const result = await response.json();
+    if (seq < shown) return;
+    shown = seq;
+    show(result, performance.now() - started);
+  } catch (e) {
+    if (e.name === "AbortError" || seq < shown) return;
+    shown = seq;
+    status.textContent = "can't draw: " + e.message;
+    status.classList.add("failed");
+  } finally {
+    if (seq === sent) status.classList.remove("busy");
+  }
+}
+
+function show(r, roundTrip) {
+  const img = new Image();
+  img.width = r.width / r.scale;
+  img.height = r.height / r.scale;
+  img.alt = "The page as Sprig draws it";
+  img.src = "data:image/png;base64," + r.png;
+  img.decode().catch(() => {}).then(() => view.replaceChildren(img));
+  status.textContent =
+    `${r.renderer.toUpperCase()} · layout ${r.layout_ms.toFixed(1)} ms · draw ${r.draw_ms.toFixed(1)} ms` +
+    ` · ${r.width}×${r.height} · round trip ${roundTrip.toFixed(0)} ms`;
+  const items = [];
+  for (const note of r.notes) items.push(item("note", "playground", note, null, ""));
+  for (const d of r.diagnostics) {
+    const ours = d.file === sample.value;
+    const where = (ours ? "" : d.file + ":") + d.line + ":" + d.column;
+    items.push(item(d.severity, d.code, d.message, ours ? d : null, where, d.help));
+  }
+  problems.replaceChildren(...items);
+}
+
+function item(severity, codeName, message, at, where, help) {
+  const li = document.createElement("li");
+  li.className = severity;
+  const w = document.createElement("span");
+  w.className = "where";
+  w.textContent = where;
+  const c = document.createElement("span");
+  c.className = "code";
+  c.textContent = codeName;
+  const m = document.createElement("span");
+  m.textContent = message;
+  li.append(w, c, m);
+  if (help) {
+    const h = document.createElement("span");
+    h.className = "help";
+    h.textContent = help;
+    li.append(h);
+  }
+  if (at) li.addEventListener("click", () => select(at));
+  return li;
+}
+
+// Selects a diagnostic's span in the editor. Lines and columns count from 1, columns in characters.
+function select(d) {
+  const lines = code.value.split("\n");
+  const offset = (line, column) => {
+    let o = 0;
+    for (let i = 0; i < Math.min(line - 1, lines.length); i++) o += lines[i].length + 1;
+    return o + Math.max(0, column - 1);
+  };
+  const start = offset(d.line, d.column);
+  const end = Math.max(start, offset(d.end_line, d.end_column));
+  code.focus();
+  code.setSelectionRange(start, end);
+  const lineHeight = parseFloat(getComputedStyle(code).lineHeight) || 18;
+  code.scrollTop = Math.max(0, (d.line - 3) * lineHeight);
+}
+
+load(localStorage.getItem(KEY + "sample") || SAMPLES[0][0]);
+</script>
+</body>
+</html>

@@ -5,6 +5,8 @@ use std::process::ExitCode;
 
 use sprig_ui::{Document, Severity, Viewport};
 
+mod playground;
+
 const USAGE: &str = "\
 sprig: render, check and inspect Sprig pages
 
@@ -13,6 +15,7 @@ usage:
   sprig view   <page.html> [--size WxH]
   sprig check  <page.html> [--json] [--size WxH|Wxauto]
   sprig dump   <page.html> [--json] [--size WxH|Wxauto]
+  sprig playground [--port N] [--no-open]
   sprig spec
   sprig --version
 
@@ -20,12 +23,15 @@ render   draws the page with the CPU reference renderer and writes a PNG (defaul
 view     opens the page in a window, drawn on the GPU, and reloads it when its files change
 check    reports every problem in the markup and styles; exits 1 if any is an error
 dump     prints the laid-out boxes and text with their positions
+playground  serves a page on this machine to edit markup in and see Sprig draw it as you type
 spec     prints the supported HTML and CSS subset as JSON
 
 --size   viewport in CSS pixels; `auto` height grows the page to fit (default 800xauto)
 --scale  device pixels per CSS pixel (default 1)
 --time   seconds into the page's animations to draw (default 0)
 --gpu    render with the GPU renderer instead (the same pixels, to within rounding)
+--port   the playground's port on 127.0.0.1; 0 picks a free one (default 8642)
+--no-open  don't open the playground in a browser
 ";
 
 struct Args {
@@ -38,6 +44,8 @@ struct Args {
     gpu: bool,
     size_given: bool,
     time: f64,
+    port: u16,
+    open: bool,
 }
 
 fn parse_size(s: &str) -> Option<Viewport> {
@@ -71,6 +79,8 @@ fn parse_args() -> Result<Args, String> {
         gpu: false,
         size_given: false,
         time: 0.0,
+        port: 8642,
+        open: true,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -96,6 +106,13 @@ fn parse_args() -> Result<Args, String> {
                     .filter(|t: &f64| t.is_finite() && *t >= 0.0)
                     .ok_or_else(|| format!("bad --time `{v}`: expected seconds, 0 or more"))?;
             }
+            "--port" => {
+                let v = it.next().ok_or("--port needs a number")?;
+                args.port = v
+                    .parse()
+                    .map_err(|_| format!("bad --port `{v}`: expected a number from 0 to 65535"))?;
+            }
+            "--no-open" => args.open = false,
             "--json" => args.json = true,
             "--gpu" => args.gpu = true,
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`\n\n{USAGE}")),
@@ -135,6 +152,16 @@ fn run(args: Args) -> Result<ExitCode, String> {
         }
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        "playground" => {
+            if let Some(page) = &args.page {
+                return Err(format!(
+                    "playground takes no page (got `{}`)\n\n{USAGE}",
+                    page.display()
+                ));
+            }
+            playground::serve(args.port, args.open)?;
             Ok(ExitCode::SUCCESS)
         }
         "view" => {
@@ -219,10 +246,29 @@ fn s(n: usize) -> &'static str {
 
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| format!("can't create {}: {e}", path.display()))?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encode_png(
+        std::io::BufWriter::new(file),
+        width,
+        height,
+        rgba,
+        png::Compression::Balanced,
+    )
+    .map_err(|e| format!("can't write {}: {e}", path.display()))
+}
+
+/// Encodes an RGBA8 image as a PNG into `out`.
+fn encode_png(
+    out: impl std::io::Write,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    compression: png::Compression,
+) -> Result<(), String> {
+    let mut enc = png::Encoder::new(out, width, height);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(compression);
     let mut w = enc.write_header().map_err(|e| e.to_string())?;
     w.write_image_data(rgba).map_err(|e| e.to_string())?;
-    Ok(())
+    w.finish().map_err(|e| e.to_string())
 }

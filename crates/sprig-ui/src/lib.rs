@@ -336,6 +336,20 @@ impl Document {
     /// Loads the animations of `lottie` elements whose `src` isn't loaded yet, relative to `dir`, reporting the
     /// ones that can't be read.
     pub fn load_animations(&mut self, dir: &Path) {
+        let mut linked = Vec::new();
+        self.load_animations_with(|src| {
+            let file = dir.join(src);
+            let json = std::fs::read_to_string(&file).map_err(|e| e.to_string());
+            linked.push(file);
+            json
+        });
+        self.linked.extend(linked);
+    }
+
+    /// Loads the animations of `lottie` elements whose `src` isn't loaded yet, as [`Document::load_animations`]
+    /// does, from `read`, which returns an animation's JSON from its `src` or why it can't: for a host that
+    /// keeps its files somewhere other than a directory.
+    pub fn load_animations_with(&mut self, mut read: impl FnMut(&str) -> Result<String, String>) {
         let mut srcs: Vec<(String, Span)> = Vec::new();
         for n in self.lotties() {
             if let Some(src) = self.attr(n, "src")
@@ -346,11 +360,7 @@ impl Document {
             }
         }
         for (src, span) in srcs {
-            let file = dir.join(&src);
-            self.linked.push(file.clone());
-            let result = std::fs::read_to_string(&file)
-                .map_err(|e| e.to_string())
-                .and_then(|json| self.set_animation(&src, &json));
+            let result = read(&src).and_then(|json| self.set_animation(&src, &json));
             match result {
                 Ok(warnings) => self.parse_diagnostics.extend(warnings.iter().map(|w| {
                     Diagnostic::warning(
@@ -478,11 +488,24 @@ impl Document {
 
     /// Loads `<link rel="stylesheet">` targets relative to `dir`, reporting the ones that can't be read.
     pub fn load_links(&mut self, dir: &Path) {
+        let mut linked = Vec::new();
+        self.load_links_with(|href| {
+            let file: PathBuf = dir.join(href);
+            let css = std::fs::read_to_string(&file).map_err(|e| e.to_string());
+            let name = file.display().to_string();
+            linked.push(file);
+            css.map(|css| (name, css))
+        });
+        self.linked.extend(linked);
+    }
+
+    /// Loads the style sheets that `link` elements name, as [`Document::load_links`] does, from `read`, which
+    /// returns a sheet's name (what its diagnostics call it) and text from its `href`, or why it can't: for a
+    /// host that keeps its files somewhere other than a directory.
+    pub fn load_links_with(&mut self, mut read: impl FnMut(&str) -> Result<(String, String), String>) {
         for link in std::mem::take(&mut self.pending_links) {
-            let file: PathBuf = dir.join(&link.href);
-            self.linked.push(file.clone());
-            match std::fs::read_to_string(&file) {
-                Ok(css) => self.set_stylesheet(&file.display().to_string(), &css),
+            match read(&link.href) {
+                Ok((name, css)) => self.set_stylesheet(&name, &css),
                 Err(e) => self.parse_diagnostics.push(Diagnostic::error(
                     "missing-stylesheet",
                     self.page,

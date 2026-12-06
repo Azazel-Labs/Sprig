@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.63 — sprig playground
+
+- `sprig playground` serves a local page with an editor beside Sprig's drawing of it, redrawn as you type (on the GPU when there is one), with the diagnostics under the editor (click one to select its text), a menu of samples to start from, a time box for animations and a switch to the CPU reference renderer. Edits are kept per sample until Reset.
+- Five new examples: flex cards, a grid dashboard, text styles, decoration (gradients, shadows and radii) and transforms.
+- `Document::load_links_with` and `load_animations_with` load a page's files from a reader instead of a folder.
+
 ## 0.15.62 — CSS roadmap: M6
 
 - `float`, `clear`, `vertical-align`, `filter`, `backdrop-filter`, `perspective` (with `perspective-origin`, `transform-style` and `backface-visibility`) and `content` are planned for a new milestone, M6, and `animation` joins transitions in M3. `sprig check` and `sprig spec` report them as planned instead of unsupported. M6 also plans vello-rendered svg and lottie layers for drawings too large or too animated for the path atlas.

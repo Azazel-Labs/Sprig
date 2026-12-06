@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head>
+<title>Transforms</title>
+<style>
+body { margin: 0; padding: 24px; background: #101423; font-family: inter; color: #e9ecf5 }
+h1 { font-size: 22px; margin: 0 0 24px }
+.stage { display: flex; flex-wrap: wrap; gap: 36px; padding: 12px }
+.cell { display: flex; flex-direction: column; align-items: center; gap: 10px }
+.slot { width: 120px; height: 120px; border: 1px dashed #3a4262; border-radius: 10px; position: relative }
+.card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 13px;
+  background: linear-gradient(135deg, #6a8cff, #b05cff);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+}
+.rotate { transform: rotate(15deg) }
+.scale { transform: scale(0.7) }
+.skew { transform: skew(-12deg, 4deg) }
+.move { transform: translate(18px, -14px) }
+.corner { transform-origin: top left; transform: rotate(-20deg) }
+.combo { transform: translate(10px, 10px) rotate(45deg) scale(0.75) }
+.slot:hover { border-color: #8f98b8 }
+.label { font-size: 12px; color: #8f98b8 }
+</style>
+</head>
+<body>
+<h1>Transforms</h1>
+<div class="stage">
+  <div class="cell"><div class="slot"><div class="card rotate">rotate</div></div><div class="label">rotate(15deg)</div></div>
+  <div class="cell"><div class="slot"><div class="card scale">scale</div></div><div class="label">scale(0.7)</div></div>
+  <div class="cell"><div class="slot"><div class="card skew">skew</div></div><div class="label">skew(-12deg, 4deg)</div></div>
+  <div class="cell"><div class="slot"><div class="card move">translate</div></div><div class="label">translate(18px, -14px)</div></div>
+  <div class="cell"><div class="slot"><div class="card corner">origin</div></div><div class="label">origin at top left</div></div>
+  <div class="cell"><div class="slot"><div class="card combo">combined</div></div><div class="label">translate, rotate, scale</div></div>
+</div>
+</body>
+</html>

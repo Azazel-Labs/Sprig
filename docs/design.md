@@ -386,6 +386,8 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 - `sprig check page.html`: diagnostics as text or JSON, each with a file, line, column, and what to use instead.
 - `sprig dump page.html`: the node tree with computed styles and laid-out boxes, for checking layout without pixels.
 - `sprig spec`: the supported subset as JSON, so an agent can look up a property before using it.
+- `sprig playground`: a local page with an editor beside Sprig's drawing, redrawn as you type, for people
+  trying the subset by hand.
 
 ## Milestones
 
