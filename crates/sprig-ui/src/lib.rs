@@ -652,8 +652,10 @@ impl Document {
         let size = (viewport.width, viewport.height);
         // What paint has to redo: the restyled elements, and what moved.
         nodes.extend(changes.iter().map(|c| c.node));
-        // What's drawn in an svg is painted with the svg's box.
-        if let Some(svg) = self.atoms.get("svg") {
+        // What's drawn in an svg is painted with the svg's box (in a document with one).
+        if self.has_svg
+            && let Some(svg) = self.atoms.get("svg")
+        {
             svg_roots(&self.tree, svg, nodes, path, svgs_changed);
             // What reads from an svg (a use, a clip path, a gradient) is repainted when any svg changes.
             let readers = paint_index.readers();
