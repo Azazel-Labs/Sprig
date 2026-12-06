@@ -43,6 +43,7 @@ pub struct Rect {
 }
 
 impl Rect {
+    #[inline]
     pub fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }
     }
@@ -57,14 +58,17 @@ impl Rect {
         }
     }
 
+    #[inline]
     pub fn right(self) -> f32 {
         self.x + self.w
     }
 
+    #[inline]
     pub fn bottom(self) -> f32 {
         self.y + self.h
     }
 
+    #[inline]
     pub fn contains(self, x: f32, y: f32) -> bool {
         x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
     }
@@ -92,10 +96,12 @@ pub struct BoxLayout {
 }
 
 impl BoxLayout {
+    #[inline]
     pub fn padding_box(&self) -> Rect {
         self.rect.inset(self.border)
     }
 
+    #[inline]
     pub fn content_box(&self) -> Rect {
         self.padding_box().inset(self.padding)
     }
@@ -136,6 +142,7 @@ pub struct TextLayout {
 
 impl TextLayout {
     /// How far to move a line's glyphs (from the paragraph) right to align them.
+    #[inline]
     pub fn shift(&self, line: &Line) -> f32 {
         line.shift(self.align_width, self.align)
     }
@@ -174,16 +181,19 @@ impl LayoutResult {
     }
 
     /// A box's children in paint order: in-flow content first, then absolutely positioned boxes.
+    #[inline]
     pub fn children(&self, b: &BoxLayout) -> &[Item] {
         &self.items[b.children.start as usize..b.children.end as usize]
     }
 
     /// The box of an element, if it rendered.
+    #[inline]
     pub fn box_of(&self, node: NodeId) -> Option<&BoxLayout> {
         Some(&self.boxes[self.box_index(node)?])
     }
 
     /// The index of an element's box in `boxes`, if it rendered.
+    #[inline]
     pub fn box_index(&self, node: NodeId) -> Option<usize> {
         let i = (*self.by_node.get(node.index())?)? as usize;
         (self.boxes[i].node == node).then_some(i)

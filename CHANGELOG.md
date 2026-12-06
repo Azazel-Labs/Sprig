@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.73 — Inlined accessors
+
+- The small accessors other crates call on every element and glyph (the tree's node, parent, child and sibling lookups and its child iterator, a style's lookup, length and color resolution, a layout's box lookups, glyph snapping) can be inlined across crates, so an application built without link-time optimization doesn't pay a call for each.
+
 ## 0.15.72 — Single-line glyph runs
 
 - A run of text on one line with nothing cut is painted straight from its glyphs, without checking each glyph for a line break or a cut.

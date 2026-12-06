@@ -17,6 +17,7 @@ pub struct NodeId {
 
 impl NodeId {
     /// Index of the node's slot: dense, so per-node side tables can be vectors.
+    #[inline]
     pub fn index(self) -> usize {
         self.index as usize
     }
@@ -36,10 +37,12 @@ impl Dirty {
     pub const PAINT: Dirty = Dirty(4);
     pub const ALL: Dirty = Dirty(7);
 
+    #[inline]
     pub fn contains(self, other: Dirty) -> bool {
         self.0 & other.0 == other.0
     }
 
+    #[inline]
     pub fn is_empty(self) -> bool {
         self.0 == 0
     }
@@ -67,6 +70,7 @@ impl ElementState {
     pub const ACTIVE: ElementState = ElementState(2);
     pub const FOCUS: ElementState = ElementState(4);
 
+    #[inline]
     pub fn contains(self, other: ElementState) -> bool {
         self.0 & other.0 == other.0
     }
@@ -108,10 +112,12 @@ impl Element {
         }
     }
 
+    #[inline]
     pub fn attr(&self, name: Atom) -> Option<&Attr> {
         self.attrs.iter().find(|a| a.name == name)
     }
 
+    #[inline]
     pub fn has_class(&self, class: Atom) -> bool {
         self.classes.contains(&class)
     }
@@ -140,26 +146,32 @@ pub struct Node {
 }
 
 impl Node {
+    #[inline]
     pub fn parent(&self) -> Option<NodeId> {
         self.parent
     }
 
+    #[inline]
     pub fn first_child(&self) -> Option<NodeId> {
         self.first_child
     }
 
+    #[inline]
     pub fn last_child(&self) -> Option<NodeId> {
         self.last_child
     }
 
+    #[inline]
     pub fn prev_sibling(&self) -> Option<NodeId> {
         self.prev_sibling
     }
 
+    #[inline]
     pub fn next_sibling(&self) -> Option<NodeId> {
         self.next_sibling
     }
 
+    #[inline]
     pub fn element(&self) -> Option<&Element> {
         match &self.kind {
             NodeKind::Element(e) => Some(e),
@@ -167,6 +179,7 @@ impl Node {
         }
     }
 
+    #[inline]
     pub fn text(&self) -> Option<&str> {
         match &self.kind {
             NodeKind::Text(t) => Some(t),
@@ -217,6 +230,7 @@ impl Tree {
         t
     }
 
+    #[inline]
     pub fn root(&self) -> NodeId {
         self.root
     }
@@ -268,6 +282,7 @@ impl Tree {
         }
     }
 
+    #[inline]
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         let slot = self.slots.get(id.index as usize)?;
         if slot.generation != id.generation {
@@ -276,6 +291,7 @@ impl Tree {
         slot.node.as_ref()
     }
 
+    #[inline]
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
         let slot = self.slots.get_mut(id.index as usize)?;
         if slot.generation != id.generation {
@@ -285,18 +301,22 @@ impl Tree {
     }
 
     /// The node; panics if `id` is stale. For ids the caller just got from this tree.
+    #[inline]
     pub fn node(&self, id: NodeId) -> &Node {
         self.get(id).expect("stale NodeId")
     }
 
+    #[inline]
     fn node_mut(&mut self, id: NodeId) -> &mut Node {
         self.get_mut(id).expect("stale NodeId")
     }
 
+    #[inline]
     pub fn element(&self, id: NodeId) -> Option<&Element> {
         self.get(id)?.element()
     }
 
+    #[inline]
     pub fn element_mut(&mut self, id: NodeId) -> Option<&mut Element> {
         match &mut self.get_mut(id)?.kind {
             NodeKind::Element(e) => Some(e),
@@ -399,6 +419,7 @@ impl Tree {
         }
     }
 
+    #[inline]
     pub fn children(&self, id: NodeId) -> Children<'_> {
         Children {
             tree: self,
@@ -406,11 +427,13 @@ impl Tree {
         }
     }
 
+    #[inline]
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(self.get(id).and_then(|n| n.parent), |&p| self.node(p).parent)
     }
 
     /// `id` and everything under it, in document order.
+    #[inline]
     pub fn descendants(&self, id: NodeId) -> Descendants<'_> {
         Descendants {
             tree: self,
@@ -427,6 +450,7 @@ pub struct Children<'a> {
 
 impl Iterator for Children<'_> {
     type Item = NodeId;
+    #[inline]
     fn next(&mut self) -> Option<NodeId> {
         let id = self.next?;
         self.next = self.tree.node(id).next_sibling;
@@ -442,6 +466,7 @@ pub struct Descendants<'a> {
 
 impl Iterator for Descendants<'_> {
     type Item = NodeId;
+    #[inline]
     fn next(&mut self) -> Option<NodeId> {
         let id = self.next?;
         let n = self.tree.node(id);

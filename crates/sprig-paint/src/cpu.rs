@@ -151,6 +151,7 @@ pub struct GlyphMask {
 
 /// Where a glyph whose origin is at (`x`, `y`) is drawn: a whole-pixel origin and a quarter-pixel horizontal
 /// offset (0 to 3) to rasterize it at. Every renderer snaps glyphs the same way, so their pixels agree.
+#[inline]
 pub fn snap_glyph(x: f32, y: f32) -> (f32, f32, u8) {
     // The nearest quarter pixel, counted in quarters: its whole pixels and the quarters past them. Scaling by 4
     // and adding a half are exact for any page coordinate (under 2^21).
@@ -168,6 +169,7 @@ fn floor_px(x: f32) -> f32 {
 /// [`snap_glyph`] for a glyph at (`x`, `y`) from a run's `origin`: the origin snaps to the nearest pixel, and the
 /// glyph from there. Glyphs keep their spacing to a quarter pixel, and the same run anywhere draws the same
 /// pixels, moved, so text that moves (a resize, an animation) doesn't shimmer.
+#[inline]
 pub fn snap_glyph_at(origin: [f32; 2], x: f32, y: f32) -> (f32, f32, u8) {
     let (sx, sy, sub) = snap_glyph(x, y);
     (sx + origin[0].round(), sy + origin[1].round(), sub)
@@ -205,11 +207,13 @@ impl Xf {
     }
 
     /// Whether it only moves things: coverage is then exact, as without one.
+    #[inline]
     pub fn moves_only(&self) -> bool {
         vector::is_translation(&self.fwd)
     }
 
     /// Whether it moves by whole pixels only: masks then land on pixels exactly.
+    #[inline]
     pub fn whole_pixels(&self) -> bool {
         self.moves_only() && self.fwd[4].fract() == 0.0 && self.fwd[5].fract() == 0.0
     }

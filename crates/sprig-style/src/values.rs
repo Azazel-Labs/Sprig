@@ -37,6 +37,7 @@ impl Length {
     pub const ZERO: Length = Length::Px(0.0);
 
     /// Pixels, or `None` for a percentage (which only the caller can resolve), or a calc with one.
+    #[inline]
     pub fn to_px(self, ctx: &LengthCtx) -> Option<f32> {
         Some(match self {
             Length::Px(v) => v,
@@ -54,6 +55,7 @@ impl Length {
     }
 
     /// Pixels, with percentages of `basis`.
+    #[inline]
     pub fn resolve(self, basis: f32, ctx: &LengthCtx) -> f32 {
         match self {
             Length::Percent(p) => p * basis / 100.0,
@@ -189,6 +191,7 @@ impl Color {
         Color::rgba(c(16), c(8), c(0), 1.0)
     }
 
+    #[inline]
     pub fn is_transparent(self) -> bool {
         self.a <= 0.0
     }
@@ -203,6 +206,7 @@ impl Color {
         }
     }
 
+    #[inline]
     pub fn with_alpha(self, a: f32) -> Color {
         Color { a, ..self }
     }
@@ -299,6 +303,7 @@ pub enum ColorValue {
 }
 
 impl ColorValue {
+    #[inline]
     pub fn resolve(self, current: Color) -> Color {
         match self {
             ColorValue::Color(c) => c,

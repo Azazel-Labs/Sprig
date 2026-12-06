@@ -665,6 +665,7 @@ impl ComputedStyle {
 
     /// The line height in pixels, as `lh` has it: [`NORMAL_LINE_HEIGHT`] for `normal`, which style doesn't
     /// know the font's own of.
+    #[inline]
     pub fn lh(&self) -> f32 {
         self.line_height_px(NORMAL_LINE_HEIGHT)
     }

@@ -39,10 +39,12 @@ pub struct RRect {
 }
 
 impl RRect {
+    #[inline]
     pub fn new(rect: Rect, radii: [f32; 4]) -> RRect {
         RRect { rect, radii }
     }
 
+    #[inline]
     pub fn is_rect(&self) -> bool {
         self.radii.iter().all(|&r| r <= 0.0)
     }
@@ -73,6 +75,7 @@ impl RRect {
         RRect { rect, radii }
     }
 
+    #[inline]
     pub fn translate(&self, dx: f32, dy: f32) -> RRect {
         RRect {
             rect: Rect::new(self.rect.x + dx, self.rect.y + dy, self.rect.w, self.rect.h),
@@ -293,16 +296,19 @@ pub struct GlyphRun {
 
 impl GlyphRun {
     /// The run's glyphs' indices in [`DisplayList::glyphs`].
+    #[inline]
     pub fn range(self) -> Range<usize> {
         self.start as usize..self.end as usize
     }
 
     /// How many glyphs it has.
+    #[inline]
     pub fn len(self) -> usize {
         (self.end - self.start) as usize
     }
 
     /// Whether it has none.
+    #[inline]
     pub fn is_empty(self) -> bool {
         self.start == self.end
     }
@@ -489,6 +495,7 @@ impl PartialEq for DisplayList {
 
 impl DisplayList {
     /// The glyphs of a [`Cmd::Glyphs`] run of this list.
+    #[inline]
     pub fn run(&self, run: GlyphRun) -> &[GlyphPos] {
         &self.glyphs[run.range()]
     }
@@ -712,11 +719,13 @@ pub struct Playing {
 
 impl Media {
     /// How far a scroll container is scrolled.
+    #[inline]
     pub fn scroll_offset(&self, node: NodeId) -> (f32, f32) {
         self.scroll.get(&node).copied().unwrap_or_default()
     }
 
     /// How far the host moved a box, if it did.
+    #[inline]
     pub fn translate(&self, node: NodeId) -> Option<(f32, f32)> {
         self.translate.get(&node).copied()
     }

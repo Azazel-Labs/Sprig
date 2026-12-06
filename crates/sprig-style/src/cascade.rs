@@ -246,15 +246,18 @@ const SCRATCH_CUSTOMS: usize = 1024;
 
 impl Styles {
     /// The style of an element; `None` for text, the document, stale ids and anything inside `display: none`.
+    #[inline]
     pub fn get(&self, node: NodeId) -> Option<&ComputedStyle> {
         self.id(node).map(|id| self.style(id))
     }
 
+    #[inline]
     fn id(&self, node: NodeId) -> Option<StyleId> {
         let &i = self.by_slot.get(node.index())?;
         (i != NO_STYLE).then_some(StyleId(i))
     }
 
+    #[inline]
     fn style(&self, id: StyleId) -> &ComputedStyle {
         &self.slab[id.0 as usize]
     }
