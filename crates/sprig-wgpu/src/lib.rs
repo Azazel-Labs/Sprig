@@ -456,6 +456,8 @@ struct Atlas {
     recent: Box<[Option<Recent>; RECENT]>,
     /// The faces runs have drawn in since the atlas was last emptied, each with its index in `dense`.
     faces: FastMap<FaceKey, u32>,
+    /// The face last looked up in `faces`, and its index: runs side by side are mostly in one.
+    last_face: Option<(FaceKey, usize)>,
     /// The faces' slots, looked up ahead of `recent` and `slots`. Kept when the atlas empties, to be filled
     /// again.
     dense: Vec<Pages>,
@@ -497,6 +499,7 @@ impl Atlas {
             slots: FastMap::default(),
             recent: Box::new([None; RECENT]),
             faces: FastMap::default(),
+            last_face: None,
             dense: Vec::new(),
             paths: FastMap::default(),
             shelf_y: 0,
@@ -536,6 +539,7 @@ impl Atlas {
         self.slots.clear();
         self.recent.fill(None);
         self.faces.clear();
+        self.last_face = None;
         self.paths.clear();
         self.shelf_y = 0;
         self.shelf_h = 0;
@@ -565,6 +569,11 @@ impl Atlas {
     /// The index in `dense` of a run's face, emptying a kept table for one new since the atlas was emptied.
     fn face(&mut self, font: FontId, size: f32, [skew, blur]: [f32; 2]) -> usize {
         let key = (font, size.to_bits(), skew.to_bits(), blur.to_bits());
+        if let Some((last, at)) = self.last_face
+            && last == key
+        {
+            return at;
+        }
         let next = self.faces.len();
         let at = *self.faces.entry(key).or_insert(next as u32) as usize;
         if at == next {
@@ -573,6 +582,7 @@ impl Atlas {
                 None => self.dense.push(Vec::new()),
             }
         }
+        self.last_face = Some((key, at));
         at
     }
 

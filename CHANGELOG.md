@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.77 — Last face
+
+- The GPU renderer remembers the face its last glyph run drew in, so runs side by side in one font and size (a table of numbers) skip looking their face up again.
+
 ## 0.15.76 — Glyphux 0.6.2
 
 - Text uses glyphux 0.6.2, whose one-line path for the usual label or number checks the text, finds its script and shapes it in two passes instead of six: a number that changes every frame is laid out sooner.
