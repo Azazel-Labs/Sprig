@@ -135,6 +135,7 @@ fn open_browser(url: &str) -> std::io::Result<()> {
 /// The page, with the samples in it, talking to this server.
 fn page_html() -> String {
     PAGE.replace("/*SAMPLES*/[]", &samples_json())
+        .replace("/*SPEC*/null", &sprig_ui::spec_json())
 }
 
 /// Writes the playground to `dir` as a static site that draws pages in the browser: `index.html`, its worker,
@@ -738,6 +739,7 @@ mod tests {
         }
         let page = page_html();
         assert!(!page.contains("/*SAMPLES*/"));
+        assert!(!page.contains("/*SPEC*/"));
         assert!(page.contains("\"flex-cards.html\""));
     }
 

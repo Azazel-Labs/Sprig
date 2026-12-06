@@ -120,7 +120,9 @@ fn render(html: &str, params: &Params) -> (String, sprig_ui::Image) {
         layout_ms,
         draw_ms,
         notes.join(","),
-        doc.render_diagnostics_json(&diagnostics)
+        // On one line, as the JSON ends at the first: the list puts each diagnostic on its own, and strings in it
+        // never hold a raw newline.
+        doc.render_diagnostics_json(&diagnostics).replace('\n', "")
     );
     (json, image)
 }
@@ -149,5 +151,19 @@ mod tests {
             assert!(!json.contains("\"severity\":\"error\""), "{name}: {json}");
             assert_eq!(image.pixels.len(), (image.width * image.height * 4) as usize, "{name}");
         }
+    }
+
+    #[test]
+    fn a_page_with_problems_still_answers_on_one_line() {
+        let params = Params {
+            name: "typo.html".into(),
+            width: 200.0,
+            height: 100.0,
+            scale: 1.0,
+            time: 0.0,
+        };
+        let (json, _) = render("<body style=\"justify-\n<p>one</p><p>two</p>", &params);
+        assert!(!json.contains('\n'), "{json}");
+        assert!(json.contains("\"severity\":\"error\""), "{json}");
     }
 }

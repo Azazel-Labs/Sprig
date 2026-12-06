@@ -47,6 +47,11 @@ inlined so you can edit them too; edits are kept in the browser per sample until
 the GPU when there is one (tick CPU for the reference renderer), at the browser's pixel ratio, and shows how
 long layout and drawing took. The server reads no files and only answers to this machine.
 
+The editor is [Monaco](https://microsoft.github.io/monaco-editor/), loaded from a CDN (the page keeps a plain
+text box without it): HTML and CSS are highlighted, and completions and hovers come from `sprig spec`, so they
+offer what Sprig supports: its elements and attributes, its properties in style sheets and `style` attributes,
+each property's keywords, and the page's own custom properties. Diagnostics show as squiggles too.
+
 Tick **Compare with browser** to see the same markup as your browser draws it in a third pane, scrolled along
 with Sprig's. Font names Sprig draws with its built-in Inter (`sans-serif`, `system-ui`, `Segoe UI`, `Arial` and
 the like) stand for Inter there too, so the two differ by what each engine does, not by which fonts you have.

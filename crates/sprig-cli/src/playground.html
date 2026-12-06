@@ -39,7 +39,12 @@ select, button, input {
 button { cursor: pointer }
 button:hover, select:hover { border-color: var(--accent) }
 input[type=number] { width: 70px }
-#status { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap }
+/* Its width comes from its basis, never its text, so a status that grows or shrinks can't wrap the header and
+   resize the drawing (which would draw again, and change the status again). */
+#status {
+  flex: 1 1 14em; min-width: 0; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 #status.busy::before { content: "drawing… "; color: var(--accent) }
 #status.failed { color: var(--error) }
 main { flex: 1; display: flex; min-height: 0 }
@@ -54,6 +59,7 @@ main.swapped .pane + .pane { border-left: 0; border-right: 1px solid var(--line)
 }
 .caption span { font-weight: 400; text-transform: none; letter-spacing: 0 }
 main:not(.compare) .caption { display: none }
+#monaco { flex: 1; min-height: 0 }
 textarea {
   flex: 1; width: 100%; resize: none; border: 0; outline: none; padding: 12px 14px; margin: 0;
   background: var(--code-bg); color: var(--text); tab-size: 2; white-space: pre; overflow: auto;
@@ -73,8 +79,11 @@ textarea {
 #problems .note .code { color: var(--accent) }
 #problems .help { color: var(--muted) }
 #view, #browser { flex: 1; min-height: 0 }
-#view { overflow: auto; background: repeating-conic-gradient(var(--line) 0 25%, transparent 0 50%) 0 0 / 16px 16px }
-#view img, #view canvas { display: block }
+/* The drawing is as wide as the pane, so it never scrolls sideways; the vertical scrollbar's room is kept
+   whether or not it shows, so a page that grows taller doesn't narrow the pane and draw again. */
+#view { overflow: hidden auto; scrollbar-gutter: stable; background: var(--panel) }
+/* Checks behind the drawing show where a page leaves its canvas see-through. */
+#view img, #view canvas { display: block; background: repeating-conic-gradient(var(--line) 0 25%, transparent 0 50%) 0 0 / 16px 16px }
 #view .empty { padding: 24px; color: var(--muted) }
 #browser { display: block; width: 100%; border: 0; background: #fff }
 @media (max-width: 760px) {
@@ -101,6 +110,7 @@ textarea {
   <section class="pane" id="edit">
     <div class="caption">Markup</div>
     <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Page markup"></textarea>
+    <div id="monaco" hidden></div>
     <ul id="problems" aria-label="Problems"></ul>
   </section>
   <section class="pane">
@@ -115,6 +125,10 @@ textarea {
 <script>
 "use strict";
 const SAMPLES = /*SAMPLES*/[];
+// What Sprig supports (`sprig spec`), for the editor's completions and hovers.
+const SPEC = /*SPEC*/null;
+// The editor, from a CDN; without it (offline, say) the page keeps its plain text box.
+const MONACO = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs";
 // "server": `sprig playground` draws pages on this machine. "wasm": Sprig draws them in this page, in a worker.
 const BACKEND = /*BACKEND*/"server";
 const $ = (id) => document.getElementById(id);
@@ -145,14 +159,14 @@ function load(name) {
   if (!original.has(name)) name = SAMPLES[0][0];
   sample.value = name;
   store.set("sample", name);
-  code.value = store.get("edit:" + name) ?? original.get(name);
+  editor.set(store.get("edit:" + name) ?? original.get(name));
   schedule(0);
 }
 
 sample.addEventListener("change", () => load(sample.value));
 $("reset").addEventListener("click", () => {
   store.remove("edit:" + sample.value);
-  code.value = original.get(sample.value);
+  editor.set(original.get(sample.value));
   schedule(0);
 });
 $("swap").addEventListener("click", () => {
@@ -178,12 +192,21 @@ function setCompare(on) {
 }
 compare.addEventListener("change", () => setCompare(compare.checked));
 
-code.addEventListener("input", () => {
-  const value = code.value;
+// The editor the page reads and writes the markup through: the text box, until Monaco comes.
+const editor = {
+  get: () => code.value,
+  set: (value) => { code.value = value; },
+  select: (d) => selectInText(d),
+  mark: () => {},
+};
+
+function edited() {
+  const value = editor.get();
   if (value === original.get(sample.value)) store.remove("edit:" + sample.value);
   else store.set("edit:" + sample.value, value);
   schedule(120);
-});
+}
+code.addEventListener("input", edited);
 code.addEventListener("keydown", (e) => {
   if (e.key !== "Tab" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
   e.preventDefault();
@@ -197,17 +220,35 @@ function schedule(delay) {
   clearTimeout(timer);
   timer = setTimeout(() => { draw(); if (compare.checked) showInBrowser(); }, delay);
 }
-new ResizeObserver(() => schedule(120)).observe(view);
+// The pane's content box, scrollbar left out, in fractional CSS pixels: `clientWidth` rounds, and rounding up
+// would make the drawing a fraction of a pixel too big for the pane, and scroll. Only a change of size draws
+// again; the observer also sees scrollbars come and go.
+let box = null, drawnSize = "";
+const sizeKey = (r) => `${r.width}x${r.height}@${r.scale}`;
+new ResizeObserver(([entry]) => {
+  box = entry.contentRect;
+  if (sizeKey(request()) !== drawnSize) schedule(120);
+}).observe(view);
 
 function request() {
   return {
     name: sample.value,
-    width: Math.max(1, Math.floor(view.clientWidth)),
-    height: Math.max(1, Math.floor(view.clientHeight)),
+    width: Math.max(1, Math.floor(box ? box.width : view.clientWidth - 1)),
+    height: Math.max(1, Math.floor(box ? box.height : view.clientHeight - 1)),
     scale: Math.min(4, Math.max(0.25, window.devicePixelRatio || 1)),
     time: Math.max(0, Number(time.value) || 0),
-    html: code.value,
+    html: editor.get(),
   };
+}
+
+// Sizes a drawing in CSS pixels: a side within a pixel of the pane's is the pane's exactly (device pixels round),
+// so a drawing that fills the pane never scrolls it.
+function fit(el, r, req) {
+  let w = r.width / r.scale, h = r.height / r.scale;
+  if (Math.abs(w - req.width) < 1) w = req.width;
+  if (Math.abs(h - req.height) < 1) h = req.height;
+  el.style.width = w + "px";
+  el.style.height = h + "px";
 }
 
 // The server draws one page at a time and a newer request cancels the one before it.
@@ -216,7 +257,9 @@ async function drawOnServer() {
   const seq = ++sent;
   if (inflight) inflight.abort();
   inflight = new AbortController();
-  const { html, ...params } = request();
+  const req = request();
+  drawnSize = sizeKey(req);
+  const { html, ...params } = req;
   const query = new URLSearchParams(params);
   if (cpu.checked) query.set("cpu", "1");
   if (system.checked) query.set("system", "1");
@@ -233,8 +276,7 @@ async function drawOnServer() {
     if (seq < shown) return;
     shown = seq;
     const img = new Image();
-    img.width = r.width / r.scale;
-    img.height = r.height / r.scale;
+    fit(img, r, req);
     img.alt = "The page as Sprig draws it";
     img.src = "data:image/png;base64," + r.png;
     img.decode().catch(() => {}).then(() => view.replaceChildren(img));
@@ -250,6 +292,8 @@ async function drawOnServer() {
 
 // The worker draws one page at a time; edits made meanwhile are drawn, latest first, once it's free.
 let worker = null, drawing = false, again = false, onDone = null;
+const canvas = document.createElement("canvas");
+canvas.setAttribute("aria-label", "The page as Sprig draws it");
 function drawInWorker() {
   if (drawing) { again = true; return; }
   if (!worker) {
@@ -267,6 +311,7 @@ function drawInWorker() {
   status.classList.add("busy");
   status.classList.remove("failed");
   const req = request();
+  drawnSize = sizeKey(req);
   const started = performance.now();
   onDone = (m) => {
     drawing = false;
@@ -274,14 +319,12 @@ function drawInWorker() {
     if (m.error) fail(m.error);
     else {
       const r = m.result;
-      const canvas = document.createElement("canvas");
-      canvas.width = r.width;
-      canvas.height = r.height;
-      canvas.style.width = r.width / r.scale + "px";
-      canvas.style.height = r.height / r.scale + "px";
-      canvas.setAttribute("aria-label", "The page as Sprig draws it");
+      // One canvas, drawn over each time; resized only when the drawing's size changes, as resizing clears it.
+      if (canvas.width !== r.width) canvas.width = r.width;
+      if (canvas.height !== r.height) canvas.height = r.height;
+      fit(canvas, r, req);
       if (r.width && r.height) canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(m.pixels), r.width, r.height), 0, 0);
-      view.replaceChildren(canvas);
+      if (canvas.parentNode !== view) view.replaceChildren(canvas);
       show(r, `in this page ${(performance.now() - started).toFixed(0)} ms`);
     }
     if (again) drawInWorker();
@@ -292,7 +335,7 @@ function drawInWorker() {
 const draw = BACKEND === "wasm" ? drawInWorker : drawOnServer;
 
 function fail(message) {
-  status.textContent = "can't draw: " + message;
+  status.textContent = status.title = "can't draw: " + message;
   status.classList.add("failed");
 }
 
@@ -301,6 +344,8 @@ function show(r, took) {
   status.textContent =
     `${renderer} · layout ${r.layout_ms.toFixed(1)} ms · draw ${r.draw_ms.toFixed(1)} ms` +
     ` · ${r.width}×${r.height} · ${took}`;
+  // In full on hover, when it's cut short.
+  status.title = status.textContent;
   const items = [];
   for (const note of r.notes) items.push(item("note", "playground", note, null, ""));
   for (const d of r.diagnostics) {
@@ -309,6 +354,7 @@ function show(r, took) {
     items.push(item(d.severity, d.code, d.message, ours ? d : null, where, d.help));
   }
   problems.replaceChildren(...items);
+  editor.mark(r.diagnostics.filter((d) => d.file === sample.value));
 }
 
 // The browser pane shows the markup as it is, but for fonts: the family names Sprig draws with its built-in Inter
@@ -338,13 +384,205 @@ let browserScroll = [0, 0];
 function showInBrowser() {
   const win = browser.contentWindow;
   if (win && win.document.body) browserScroll = [win.scrollX, win.scrollY];
-  browser.srcdoc = browserDocument(code.value);
+  browser.srcdoc = browserDocument(editor.get());
 }
 browser.addEventListener("load", () => browser.contentWindow?.scrollTo(...browserScroll));
 // Scrolling Sprig's drawing scrolls the browser's along with it.
 view.addEventListener("scroll", () => {
   if (compare.checked) browser.contentWindow?.scrollTo(view.scrollLeft, view.scrollTop);
 });
+
+// Monaco, from the CDN, with completions and hovers for what Sprig supports: its elements and attributes in the
+// markup, its properties and their values in style sheets and style attributes, and its diagnostics as squiggles.
+function loadMonaco() {
+  if (!SPEC) return;
+  const script = document.createElement("script");
+  script.src = MONACO + "/loader.js";
+  script.onload = () => {
+    // Its workers come from the CDN too, which a worker can't be started from: each starts from a data URL
+    // that loads the CDN's.
+    const base = MONACO.slice(0, -"/vs".length);
+    window.MonacoEnvironment = {
+      getWorkerUrl: () => "data:text/javascript;charset=utf-8," + encodeURIComponent(
+        `self.MonacoEnvironment={baseUrl:${JSON.stringify(base + "/")}};importScripts(${JSON.stringify(MONACO + "/base/worker/workerMain.js")});`),
+    };
+    window.require.config({ paths: { vs: MONACO } });
+    window.require(["vs/editor/editor.main"], () => startMonaco(window.monaco), () => {});
+  };
+  document.head.append(script);
+}
+
+function startMonaco(monaco) {
+  const dark = matchMedia("(prefers-color-scheme: dark)");
+  const theme = () => (dark.matches ? "vs-dark" : "vs");
+  monaco.languages.html.htmlDefaults.setOptions({
+    ...monaco.languages.html.htmlDefaults.options,
+    data: { useDefaultDataProvider: false, dataProviders: { sprig: htmlData() } },
+  });
+  registerCss(monaco);
+  const model = monaco.editor.createModel(code.value, "html");
+  const host = $("monaco");
+  host.hidden = false;
+  code.hidden = true;
+  const ed = monaco.editor.create(host, {
+    model, theme: theme(), automaticLayout: true, minimap: { enabled: false }, tabSize: 2, insertSpaces: true,
+    fontSize: 12.5, lineHeight: 19, scrollBeyondLastLine: false, fixedOverflowWidgets: true,
+    fontFamily: 'ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace',
+    quickSuggestions: { other: true, comments: false, strings: true },
+  });
+  dark.addEventListener("change", () => monaco.editor.setTheme(theme()));
+  // Setting the text isn't an edit to keep.
+  let setting = false;
+  model.onDidChangeContent(() => { if (!setting) edited(); });
+  editor.get = () => model.getValue();
+  editor.set = (value) => {
+    setting = true;
+    model.setValue(value);
+    setting = false;
+  };
+  editor.select = (d) => {
+    const range = new monaco.Range(d.line, d.column, d.end_line, Math.max(d.end_column, d.column + (d.end_line === d.line ? 1 : 0)));
+    ed.setSelection(range);
+    ed.revealRangeInCenterIfOutsideViewport(range);
+    ed.focus();
+  };
+  const severity = { error: monaco.MarkerSeverity.Error, warning: monaco.MarkerSeverity.Warning };
+  editor.mark = (diagnostics) => monaco.editor.setModelMarkers(model, "sprig", diagnostics.map((d) => ({
+    severity: severity[d.severity] ?? monaco.MarkerSeverity.Info,
+    message: d.help ? `${d.message}\n${d.help}` : d.message,
+    code: d.code, source: "sprig",
+    startLineNumber: d.line, startColumn: d.column,
+    endLineNumber: d.end_line, endColumn: Math.max(d.end_column, d.column + (d.end_line === d.line ? 1 : 0)),
+  })));
+}
+
+const planned = (status) => status.startsWith("planned ") ? status.slice(8) : null;
+
+// Sprig's elements and attributes, as the HTML language's custom data.
+function htmlData() {
+  const note = (meaning, status) => planned(status) ? `${meaning} (planned for ${planned(status)}: kept, not yet drawn)` : meaning;
+  return {
+    version: 1.1,
+    tags: SPEC.elements.map((e) => ({ name: e.name, description: note(e.meaning, e.status), attributes: [] })),
+    globalAttributes: SPEC.attributes.filter((a) => !a.name.includes("*")).map((a) => ({ name: a.name, description: a.meaning })),
+  };
+}
+
+// Where the cursor is in CSS, if it is: in a style sheet or a style attribute, at a selector, a property's name,
+// or a property's value. `text` is the markup before the cursor.
+function cssContext(text) {
+  const tail = text.slice(-4000);
+  const attr = tail.match(/\sstyle\s*=\s*(["'])([^"']*)$/i);
+  if (attr) return declContext(attr[2]);
+  const lower = text.toLowerCase();
+  const open = lower.lastIndexOf("<style");
+  if (open < 0 || lower.lastIndexOf("</style") > open) return null;
+  const start = text.indexOf(">", open);
+  if (start < 0) return null;
+  const css = text.slice(start + 1).replace(/\/\*[\s\S]*?(\*\/|$)/g, " ");
+  // In declarations after a `{` that opens a rule (not an at-rule's block of rules), until a `}`.
+  let depth = [], last = 0;
+  for (let i = 0; i < css.length; i++) {
+    const c = css[i];
+    if (c === "{") {
+      depth.push(/^\s*@(media|supports|container|layer|keyframes)\b/i.test(css.slice(last, i).split(/[;}]/).pop()) ? "rules" : "decls");
+      last = i + 1;
+    } else if (c === "}") {
+      depth.pop();
+      last = i + 1;
+    } else if (c === ";") last = i + 1;
+  }
+  if (depth.at(-1) === "decls") return declContext(css.slice(last));
+  return { kind: "selector", text: css.slice(last) };
+}
+
+function declContext(text) {
+  const decl = text.split(";").pop();
+  const colon = decl.indexOf(":");
+  if (colon < 0) return { kind: "property" };
+  return { kind: "value", property: decl.slice(0, colon).trim().toLowerCase() };
+}
+
+const COLORS = "transparent currentColor aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen".split(" ");
+
+// The keywords and functions a property's syntax names: `start | end | minmax(<min>, <max>)` gives `start`,
+// `end` and `minmax()`.
+function syntaxWords(syntax) {
+  const words = new Map();
+  for (const m of syntax.replace(/<[^>]*>/g, " ").matchAll(/([a-zA-Z][a-zA-Z0-9-]*)(\()?/g)) {
+    if (m[1] === "where") continue;
+    words.set(m[1], !!m[2]);
+  }
+  return words;
+}
+
+function registerCss(monaco) {
+  const props = new Map(SPEC.properties.map((p) => [p.name, p]));
+  const leftOut = new Map(SPEC.left_out.map((p) => [p.name, p.instead]));
+  const Kind = monaco.languages.CompletionItemKind;
+  const doc = (p) => ({
+    value: `**${p.name}**${planned(p.status) ? ` (planned for ${planned(p.status)}: parsed, not yet used)` : ""}\n\n` +
+      "`" + p.values + "`\n\n" + `${p.group}${p.inherited ? ", inherited" : ""}`,
+  });
+  monaco.languages.registerCompletionItemProvider("html", {
+    triggerCharacters: [":", " ", "-"],
+    provideCompletionItems(model, position, context) {
+      const at = cssContext(model.getValueInRange(new monaco.Range(1, 1, position.lineNumber, position.column)));
+      if (!at) return { suggestions: [] };
+      const typed = context.triggerKind === monaco.languages.CompletionTriggerKind.TriggerCharacter ? context.triggerCharacter : null;
+      const word = model.getWordUntilPosition(position);
+      const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
+      const suggestions = [];
+      if (at.kind === "property") {
+        if (typed === ":" || typed === " ") return { suggestions };
+        for (const p of SPEC.properties) {
+          suggestions.push({
+            label: p.name, kind: Kind.Property, range, documentation: doc(p),
+            detail: planned(p.status) ? `planned for ${planned(p.status)}` : p.values,
+            insertText: p.name + ": ", sortText: (planned(p.status) ? "1" : "0") + p.name,
+            command: { id: "editor.action.triggerSuggest", title: "values" },
+          });
+        }
+      } else if (at.kind === "value") {
+        if (typed === "-") return { suggestions };
+        const p = props.get(at.property);
+        if (!p) return { suggestions };
+        for (const [w, fn] of syntaxWords(p.values)) {
+          suggestions.push(fn
+            ? { label: w + "()", kind: Kind.Function, range, insertText: w + "($0)", insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "1" + w }
+            : { label: w, kind: Kind.Value, range, insertText: w, sortText: "0" + w });
+        }
+        if (/<color>|color/.test(p.values)) {
+          for (const c of COLORS) suggestions.push({ label: c, kind: Kind.Color, range, insertText: c, sortText: "2" + c });
+        }
+        // The page's own custom properties.
+        const names = new Set(model.getValue().match(/--[A-Za-z0-9_-]+(?=\s*:)/g) ?? []);
+        for (const n of names) suggestions.push({ label: `var(${n})`, kind: Kind.Variable, range, insertText: `var(${n})`, sortText: "3" + n });
+      } else if (at.kind === "selector" && (typed === null || typed === ":")) {
+        if (/:[\w-]*$/.test(at.text)) {
+          for (const p of SPEC.selectors.pseudo_classes) suggestions.push({ label: p, kind: Kind.Keyword, range, insertText: p.slice(1) });
+        } else if (typed === null) {
+          for (const e of SPEC.elements) suggestions.push({ label: e.name, kind: Kind.Class, range, insertText: e.name, documentation: e.meaning });
+        }
+      }
+      return { suggestions };
+    },
+  });
+  monaco.languages.registerHoverProvider("html", {
+    provideHover(model, position) {
+      const word = model.getWordAtPosition(position);
+      if (!word) return null;
+      const at = cssContext(model.getValueInRange(new monaco.Range(1, 1, position.lineNumber, word.startColumn)));
+      if (!at || at.kind !== "property") return null;
+      const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
+      const p = props.get(word.word.toLowerCase());
+      if (p) return { range, contents: [doc(p)] };
+      const instead = leftOut.get(word.word.toLowerCase());
+      if (instead) return { range, contents: [{ value: `**${word.word}**: not supported. ${instead}` }] };
+      return null;
+    },
+  });
+}
 
 function item(severity, codeName, message, at, where, help) {
   const li = document.createElement("li");
@@ -364,12 +602,12 @@ function item(severity, codeName, message, at, where, help) {
     h.textContent = help;
     li.append(h);
   }
-  if (at) li.addEventListener("click", () => select(at));
+  if (at) li.addEventListener("click", () => editor.select(at));
   return li;
 }
 
-// Selects a diagnostic's span in the editor. Lines and columns count from 1, columns in characters.
-function select(d) {
+// Selects a diagnostic's span in the text box. Lines and columns count from 1, columns in characters.
+function selectInText(d) {
   const lines = code.value.split("\n");
   const offset = (line, column) => {
     let o = 0;
@@ -385,6 +623,7 @@ function select(d) {
 }
 
 $("browser-note").hidden = system.checked;
+loadMonaco();
 if (store.get("compare")) setCompare(true);
 load(store.get("sample") || SAMPLES[0][0]);
 </script>

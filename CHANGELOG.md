@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.0 — Playground editor with Sprig-aware completion, and a steady drawing
+
+- The playground's editor is Monaco, loaded from a CDN, with a plain text box kept for when it can't load. HTML and CSS are highlighted. Completions and hovers come from `sprig spec`, so they offer what Sprig supports: elements and attributes in the markup; properties in style sheets and `style` attributes, with planned ones marked; each property's keywords and functions; colors; the page's own custom properties; and pseudo-classes in selectors. Diagnostics show as squiggles too.
+- The playground's drawing no longer flickers or shows scrollbars that come and go. It is exactly as wide as its pane, measured in fractional pixels (the rounded width could be up to half a pixel too wide), and the scrollbar's room is kept. It's only drawn again when the pane's size really changes. The status line can no longer wrap the header and resize the pane.
+- The published playground draws pages that have diagnostics again. Before, any warning or error made it say "can't draw", because the diagnostics spanned several lines of what should have been one.
+- Changing text is faster. Glyphs already in the atlas are written in a loop of their own and snapped to the pixel grid with one conversion. Layout marks the boxes it has already gone up through instead of searching the path it took before.
+- Benchmark: cold starts upload with no staging memory or buffers for every library, as Sprig's renderer does with each new start, and the other libraries' font textures are uploaded too.
+
 ## 0.20.1 — Every library's GPU upload timed the same way
 
 - The benchmark times every library's upload to the GPU the same way: the immediate mode libraries' vertices and indices are written into a wgpu staging belt and copied into GPU buffers inside their timed frames, as Sprig's own upload always was, and each library's commands are submitted after its frame. Before, only Sprig's frames included an upload.
