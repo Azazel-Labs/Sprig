@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.6 — Lighter restyle patches
+
+- A restyle patches each box with less work: a group's transform that's as it was isn't rebuilt and compared, a box with no clip path or mask, before or now, skips building one, and only a box that drew nothing is checked for whether it still draws nothing anywhere.
+
 ## 0.17.5 — Cheaper drawing in groups
 
 - Drawing inside a group costs less: on the GPU, culling and placing what's drawn through a transform that only moves from its parent's takes the parent's bounds with the move added, without composing the two, and a group's corner is rounded down inline rather than through a call into libc.

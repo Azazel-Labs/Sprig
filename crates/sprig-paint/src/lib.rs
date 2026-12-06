@@ -24,7 +24,8 @@ use sprig_dom::{Atom, Atoms, Tree};
 use sprig_layout::{BoxLayout, InlineSpan, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{
-    BorderStyle, ComputedStyle, Decoration, DecorationStyle, Overflow, TextOverflow, Visibility,
+    BorderStyle, ClipPathValue, ComputedStyle, Decoration, DecorationStyle, MaskValue, Overflow, TextOverflow,
+    Visibility,
 };
 use sprig_style::values::{
     BG_ORIGIN, BgRepeat, BgSize, Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn,
@@ -1653,10 +1654,14 @@ fn patch_with(
             b.cmds.push(Cmd::PushLayer { opacity: style.opacity });
         }
         // Clips aren't patched (on the GPU, everything inside refers to them): one that changed is a rebuild.
-        match (bc.clip_path(), b.box_clip(&outer, style)) {
-            (None, None) => {}
-            (Some(at), Some(c)) if list.cmds.get(at) == Some(&c) => {}
-            _ => return None,
+        // (Most boxes have none, before or now.)
+        let clip_path = !matches!(style.clip_path, ClipPathValue::None);
+        if clip_path || bc.clip_path().is_some() {
+            match (bc.clip_path(), b.box_clip(&outer, style)) {
+                (None, None) => {}
+                (Some(at), Some(c)) if list.cmds.get(at) == Some(&c) => {}
+                _ => return None,
+            }
         }
         if let Some(c) = bc.clip()
             && list.cmds.get(c) != Some(&Cmd::PushClip(b.clip_shape(&outer, style)))
@@ -1673,7 +1678,7 @@ fn patch_with(
         }
         // A mask whose region or drawing changed shape is a rebuild; what it draws can change in place.
         let at = b.cmds.len();
-        let masked = b.box_mask(&outer, style);
+        let masked = !matches!(style.mask, MaskValue::None) && b.box_mask(&outer, style);
         match bc.mask() {
             None if !masked => {}
             Some(r) if masked && b.cmds.len() - at == r.len() && list.cmds.get(r.start) == b.cmds.get(at) => {
@@ -1688,8 +1693,12 @@ fn patch_with(
         }
         if let Some(at) = bc.group() {
             let o = group_origin(layout.boxes[i].rect);
-            edits.push((at..at + 1, b.cmds.len()));
-            b.cmds.push(group_transform(o, b.origin));
+            // Restyled where it was (a theme), its transform is as it was.
+            let t = group_transform(o, b.origin);
+            if list.cmds.get(at) != Some(&t) {
+                edits.push((at..at + 1, b.cmds.len()));
+                b.cmds.push(t);
+            }
             b.origin = o;
         }
         let inner = b.local(&layout.boxes[i]);
@@ -1711,8 +1720,10 @@ fn patch_with(
             return None;
         }
         edits.push((bc.outline.range(), at));
-        // Restyled, it may draw something somewhere else (a lottie that started), or nothing anywhere now.
-        let inert = !bc.opens() && b.draws_nothing(node, style);
+        // Restyled, it may draw something somewhere else (a lottie that started), or nothing anywhere now. One
+        // that draws something here, or opens something, isn't.
+        let drew = bc.decor.len() + bc.content.len() + bc.outline.len() > 0;
+        let inert = !drew && !bc.opens() && b.draws_nothing(node, style);
         index.boxes[i].inert = inert;
     }
     // A box that only draws something else in its content box keeps the rest of what it drew.
@@ -2343,8 +2354,8 @@ impl<'a> Builder<'a> {
     /// outline, no clip path or mask, and no drawing (an svg's, a lottie's, a canvas) in its content box.
     fn draws_nothing(&self, node: NodeId, style: &ComputedStyle) -> bool {
         if span_decorated(style)
-            || !matches!(style.clip_path, sprig_style::computed::ClipPathValue::None)
-            || !matches!(style.mask, sprig_style::computed::MaskValue::None)
+            || !matches!(style.clip_path, ClipPathValue::None)
+            || !matches!(style.mask, MaskValue::None)
         {
             return false;
         }
