@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.1 — Every library's GPU upload timed the same way
+
+- The benchmark times every library's upload to the GPU the same way: the immediate mode libraries' vertices and indices are written into a wgpu staging belt and copied into GPU buffers inside their timed frames, as Sprig's own upload always was, and each library's commands are submitted after its frame. Before, only Sprig's frames included an upload.
+
 ## 0.20.0 — System fonts
 
 - System fonts: `Document::set_system_fonts(true)` (or `--system-fonts` for `render`, `view`, `check` and `dump`, `Options::system_fonts` in sprig-host) finds font families among the fonts installed on the machine, as a browser does. Faces are matched by family name, weight and style, with italic faces and variable weight axes; `serif`, `monospace` and `system-ui` stand for the platform's own families; and characters the chosen font lacks (CJK, Hangul, Devanagari, symbols) are drawn from the platform's fallback fonts. Fonts the host adds come before installed fonts of the same name. It's off by default, so every machine draws a page the same way with the built-in Inter.
