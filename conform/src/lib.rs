@@ -107,15 +107,15 @@ impl Boxes {
     }
 }
 
-/// A number as JSON, without a fraction when it has none.
+/// A number as JSON to three decimals, without trailing zeros or a fraction when it has none.
 fn num(v: f32) -> String {
     if !v.is_finite() {
-        "null".into()
-    } else if v == v.trunc() {
-        format!("{}", v as i64)
-    } else {
-        format!("{:.3}", v).trim_end_matches('0').to_string()
+        return "null".into();
     }
+    // Rounding can leave no fraction (5.9996 is `6.000`), and `6.` isn't JSON.
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
 }
 
 /// One variant of one page, and what Chrome made of it.
@@ -515,7 +515,7 @@ pub fn results_json(cases: &[Case], results: &[CaseResult], spec: &str, version:
 
 #[cfg(test)]
 mod tests {
-    use super::Boxes;
+    use super::{Boxes, num};
 
     #[test]
     fn expectations_read_back_as_written() {
@@ -529,6 +529,17 @@ mod tests {
         assert_eq!(json, "[0,0,400,300,[[20,15,360,120,[]],[0,1.5,2,3,[[9,9,9,9,[]]]]]]");
         assert!(Boxes::parse("0,0,1").is_none());
         assert!(Boxes::parse("0,0,1,1[").is_none());
+    }
+
+    #[test]
+    fn numbers_are_valid_json() {
+        assert_eq!(num(6.0), "6");
+        assert_eq!(num(5.9996), "6");
+        assert_eq!(num(36.432), "36.432");
+        assert_eq!(num(25.5), "25.5");
+        assert_eq!(num(-0.0001), "0");
+        assert_eq!(num(-3.25), "-3.25");
+        assert_eq!(num(f32::INFINITY), "null");
     }
 
     #[test]

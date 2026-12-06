@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.58 — Conformance report fix
+
+- The conformance report reads its results again: a measurement that rounded to a whole number (5.9996 to `6.`) was written as JSON no reader accepts.
+
 ## 0.15.57 — Doc fixes
 
 - The API docs build without warnings again, as CI checks: broken doc links in sprig-hash and sprig-flow and a malformed table in sprig-flow are fixed.
