@@ -102,18 +102,28 @@ pub enum Spread {
     Repeat,
 }
 
-/// What a [`Cmd::Path`] is painted with.
+/// What a [`Cmd::Path`] is painted with. A gradient is shared, so that the commands stay small enough to copy
+/// quickly, and moving or scaling one leaves its gradient as it is (it's in the path's own coordinates).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Brush {
     Solid(Color),
-    Gradient(PathGradient),
+    Gradient(Arc<PathGradient>),
+}
+
+impl Brush {
+    /// A gradient made in the command's coordinates, for a path drawn through `transform`.
+    pub fn gradient(mut g: PathGradient, transform: &vector::Transform) -> Brush {
+        g.to_unit = vector::concat(&g.to_unit, transform);
+        Brush::Gradient(Arc::new(g))
+    }
 }
 
 /// A gradient across a path, as SVG paints one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathGradient {
-    /// From the command's coordinates (the page's, inside any open transforms) to the gradient's unit space, where
-    /// a linear gradient runs along x from 0 to 1 and a radial one from its focal point out to the unit circle.
+    /// From the coordinates it's made in to the gradient's unit space, where a linear gradient runs along x from 0
+    /// to 1 and a radial one from its focal point out to the unit circle. Made in the command's coordinates (the
+    /// page's, inside any open transforms), and in a [`Brush`], the path's own (before its command's transform).
     pub to_unit: vector::Transform,
     /// A radial gradient's focal point in unit space, inside the unit circle; `None` for a linear gradient.
     pub focal: Option<vector::Point>,
@@ -123,6 +133,12 @@ pub struct PathGradient {
 }
 
 impl PathGradient {
+    /// From the command's coordinates to unit space, for a [`Brush`]'s gradient on a path drawn through
+    /// `transform`; `None` when `transform` flattens everything (so there's nothing to paint).
+    pub fn to_unit_through(&self, transform: &vector::Transform) -> Option<vector::Transform> {
+        Some(vector::concat(&self.to_unit, &vector::invert(transform)?))
+    }
+
     /// A linear gradient from `p1` to `p2`, in coordinates `to_cmd` maps to the command's; `None` when its ends
     /// meet or `to_cmd` flattens everything.
     pub fn linear(
@@ -378,6 +394,9 @@ impl ClipOp {
         }
     }
 }
+
+// Commands are pushed, moved and compared on every rebuild, and past 128 bytes each copy is a call to `memcpy`.
+const _: () = assert!(size_of::<Cmd>() <= 128);
 
 /// One drawing command.
 #[derive(Clone, Debug, PartialEq)]
@@ -669,17 +688,8 @@ impl Cmd {
                 path: path.clone(),
                 transform: transform.map(|v| v * s),
                 style: *style,
-                brush: match brush {
-                    Brush::Solid(c) => Brush::Solid(*c),
-                    // Unit space stays put while the page grows: its linear part shrinks by `s`.
-                    Brush::Gradient(g) => {
-                        let u = g.to_unit;
-                        Brush::Gradient(PathGradient {
-                            to_unit: [u[0] / s, u[1] / s, u[2] / s, u[3] / s, u[4], u[5]],
-                            ..g.clone()
-                        })
-                    }
-                },
+                // A gradient is in the path's own coordinates, which don't scale.
+                brush: brush.clone(),
             },
             Cmd::Host { node, shape } => Cmd::Host {
                 node: *node,

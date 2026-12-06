@@ -724,7 +724,15 @@ impl Raster {
         let (mx, my) = (ox as i32 + mask.x, oy as i32 + mask.y);
         match brush {
             Brush::Solid(c) => self.mask(&mask, mx, my, premul(*c), None),
-            Brush::Gradient(g) => self.mask(&mask, mx, my, [0.0; 4], Some(g)),
+            Brush::Gradient(g) => {
+                if let Some(to_unit) = g.to_unit_through(t) {
+                    let g = PathGradient {
+                        to_unit,
+                        ..(**g).clone()
+                    };
+                    self.mask(&mask, mx, my, [0.0; 4], Some(&g));
+                }
+            }
         }
         self.paths.insert(key, mask);
     }

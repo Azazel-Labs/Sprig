@@ -222,9 +222,9 @@ CSS, then by its `width` and `height` attributes, with its `viewBox`'s aspect ra
 and 300 by 150 with none of those. Its shapes paint in its content box, after its background and inside its clip
 (the UA sheet gives it `overflow: hidden`, as browsers do), through the viewBox fitted by `preserveAspectRatio`.
 Each fill or stroke is one `Path` command: a path in its own units, a transform to the page, a fill rule or a
-stroke, and a brush: a color, or a gradient as a matrix from the page to the gradient's unit space (where a
-linear gradient runs along x and a radial one out to the unit circle, from its focal point), a spread method and
-stops. `url(#id)` resolves when the svg paints: the id in the svg, then in the page, its `href` chain followed
+stroke, and a brush: a color, or a shared gradient as a matrix from the path's own units to the gradient's unit
+space (where a linear gradient runs along x and a radial one out to the unit circle, from its focal point), a
+spread method and stops. In the path's units, moving or scaling the command leaves the gradient as it is. `url(#id)` resolves when the svg paints: the id in the svg, then in the page, its `href` chain followed
 for stops and attributes, `objectBoundingBox` coordinates taken from the shape's bounds (cached with its parsed
 attributes), and the opacities multiplied into the stops. The mask is the same as for a color; only the paint
 differs, so the GPU's instance carries the matrix and a stop range where a color would be. Curves are flattened to a tenth of a device pixel, strokes are outlined (miter, round and

@@ -2806,7 +2806,10 @@ impl Build {
                     Brush::Gradient(g) => {
                         // The mask's coverage, painted with the gradient (`path_paint` in paint.wgsl): the matrix
                         // to unit space in radii and aux0.zw, the focal point and spread in aux1.
-                        let u = g.to_unit;
+                        let Some(u) = g.to_unit_through(transform) else {
+                            self.push_spare(1);
+                            return;
+                        };
                         inst.radii = [u[0], u[1], u[2], u[3]];
                         inst.aux0[2..].copy_from_slice(&u[4..]);
                         let [fx, fy] = g.focal.unwrap_or([0.0; 2]);

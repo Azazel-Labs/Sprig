@@ -304,13 +304,8 @@ fn moved(c: &Cmd, [x, y]: [f32; 2]) -> Cmd {
             path: Arc::clone(path),
             transform: t(transform),
             style: *style,
-            brush: match brush {
-                Brush::Gradient(g) => Brush::Gradient(PathGradient {
-                    to_unit: vector::concat(&g.to_unit, &[1.0, 0.0, 0.0, 1.0, -x, -y]),
-                    ..g.clone()
-                }),
-                b => b.clone(),
-            },
+            // A gradient is in the path's own coordinates, which don't move.
+            brush: brush.clone(),
         },
         Cmd::PushClipPath(c) => Cmd::PushClipPath(ClipPath {
             parts: Arc::clone(&c.parts),
@@ -1393,7 +1388,7 @@ impl Grad {
             PathGradient::linear(s, e, to_cmd, Spread::Pad, Arc::clone(&stops))
         };
         Some(match gradient {
-            Some(g) => Brush::Gradient(g),
+            Some(g) => Brush::gradient(g, to_cmd),
             None => Brush::Solid(stops[stops.len() - 1].color),
         })
     }
@@ -2223,7 +2218,7 @@ mod tests {
                         brush: Brush::Gradient(g),
                         transform,
                         ..
-                    } => Some((g.to_unit, transform)),
+                    } => Some((g.to_unit_through(&transform).unwrap(), transform)),
                     _ => None,
                 })
                 .unwrap()

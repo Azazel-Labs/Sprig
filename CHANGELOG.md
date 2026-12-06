@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.5 — Smaller paint commands
+
+- Display list commands are 120 bytes instead of 144, small enough to copy inline: a gradient brush is shared, and kept in its path's own coordinates, so moving or scaling a path's command (a lottie frame drawn somewhere new, a page drawn at another scale) no longer rebuilds its gradient.
+
 ## 0.16.4 — Cheaper glyph run keys
 
 - The GPU backend tells a glyph run that only moved or changed color from one with other glyphs with half as much hashing: a glyph and its place along the line make one word, and the baselines go to a second hash beside it.

@@ -562,7 +562,7 @@ impl Builder<'_> {
             PathGradient::linear([x1, y1], [x2, y2], &page, spread, Arc::clone(&stops))
         };
         // A gradient with no length or radius paints its last stop.
-        Some(gradient.map(Brush::Gradient).or_else(|| last(&stops)))
+        Some(gradient.map(|g| Brush::gradient(g, t)).or_else(|| last(&stops)))
     }
 
     /// Whether a gradient element has `stop` children.
