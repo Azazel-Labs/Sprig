@@ -531,12 +531,24 @@ pub struct Layouter {
     pass: u64,
     /// The texts an update lays out again in place: leaf, index in the texts, and its new layout.
     retexts: Vec<(u32, u32, Arc<Paragraph>, sprig_text::TextAlign)>,
+    /// Kept for [`Built::lane`].
+    lane: Lane,
     /// The boxes an update reads out again in place, and the outermost of them, with where the boxes holding
     /// them are (see [`Layouter::reread`]).
     rereads: Vec<sprig_flow::NodeId>,
     reread_tops: Vec<Top>,
     /// The elements holding one of them.
     held: Vec<NodeId>,
+}
+
+/// What [`Built::lane`] works in: each text's leaf and index in the texts, its new paragraph (laid out here
+/// first, and swapped with the old, whose buffers the next takes), and a content to hold a leaf's place while its
+/// own is changed.
+#[derive(Default)]
+struct Lane {
+    at: Vec<(u32, u32)>,
+    paragraphs: Vec<Paragraph>,
+    hole: Option<Arc<InlineText>>,
 }
 
 struct Built {
@@ -572,6 +584,9 @@ struct Built {
     /// How many leaves took new text without reading their run again (see [`Builder::retexted`]).
     #[cfg(test)]
     retexted: usize,
+    /// How many of them [`Built::lane`] took.
+    #[cfg(test)]
+    laned: usize,
 }
 
 /// What [`Built::neutral`] works in: a leaf's new answers, and the grids whose columns it has looked at, with
@@ -632,6 +647,12 @@ impl Layouter {
         moved: &mut Vec<NodeId>,
         texts: &mut Vec<usize>,
     ) -> Option<LayoutResult> {
+        if last.pass == self.pass
+            && let Some(built) = &mut self.built
+            && built.lane(tree, styles, engine, viewport, changed, last, texts, &mut self.lane)
+        {
+            return None;
+        }
         let kept = match &mut self.built {
             Some(built) => built.update(tree, atoms, styles, engine, viewport, changed),
             None => false,
@@ -907,6 +928,8 @@ impl Built {
             enveloped: 0,
             #[cfg(test)]
             retexted: 0,
+            #[cfg(test)]
+            laned: 0,
         };
         let mut b = Builder {
             tree,
@@ -939,6 +962,125 @@ impl Built {
             info.viewport = true;
             self.viewport_boxes.push(n);
         }
+    }
+
+    /// Takes in `changed`, every one a text whose new characters [`Builder::retexted`] takes and that lays out
+    /// within its [`Envelope`] as tall as it was, as [`Built::update`] then [`Layouter::retext`] would, writing
+    /// each one's new paragraph and content in place in `last` and putting its index in `texts`. Each is laid out
+    /// before anything changes: returns false, with everything as it was, when one won't do.
+    #[allow(clippy::too_many_arguments)]
+    fn lane(
+        &mut self,
+        tree: &Tree,
+        styles: &Styles,
+        engine: &mut TextEngine,
+        viewport: Viewport,
+        changed: &[NodeId],
+        last: &mut LayoutResult,
+        texts: &mut Vec<usize>,
+        lane: &mut Lane,
+    ) -> bool {
+        if self.info.len() != tree.capacity() || self.root != styles.root || self.viewport != viewport {
+            return false;
+        }
+        lane.at.clear();
+        for (k, &n) in changed.iter().enumerate() {
+            let NodeKind::Text(t) = &tree.node(n).kind else {
+                return false;
+            };
+            let Some(l) = self.info.get(n.index()).and_then(|i| i.leaf) else {
+                return false;
+            };
+            let leaf = &self.leaves[l as usize];
+            let Walked::Text { index, rect } = leaf.walked else {
+                return false;
+            };
+            let old = &leaf.content;
+            if leaf.run != (n, n)
+                || leaf.place.is_some()
+                || old.runs.len() != 1
+                || old.run_styles.len() != 1
+                || !old.spans.is_empty()
+                || !plain_text(t.as_bytes())
+                || styles
+                    .get(old.run_styles[0].node)
+                    .is_none_or(|s| s.text_transform != TextTransform::None)
+            {
+                return false;
+            }
+            let (Some(e), Some(before)) = (
+                self.boxes.envelope(leaf.node),
+                last.texts.get(index as usize).filter(|t| t.owner == leaf.owner),
+            ) else {
+                return false;
+            };
+            if lane.paragraphs.len() <= k {
+                lane.paragraphs.push(Paragraph::default());
+            }
+            let p = &mut lane.paragraphs[k];
+            let run = TextRun {
+                range: 0..t.len(),
+                ..old.runs[0].clone()
+            };
+            if !engine.unwrapped_into(t, std::slice::from_ref(&run), Some(leaf.line_height), p) {
+                return false;
+            }
+            // As [`Built::neutral`] finds it within the envelope, then [`Leaf::paragraph`] where it was laid out.
+            let fits = |width: f32| !leaf.wrap || sprig_text::fits_unbroken(width, p.content_width);
+            if (e.width < f32::INFINITY && !fits(e.width))
+                || p.height != e.height
+                || e.column.is_some_and(|c| p.content_width > c)
+                || !fits(rect.w + 1e-3)
+                || p.height != before.paragraph.height
+            {
+                return false;
+            }
+            lane.at.push((l, index));
+        }
+        self.moved = false;
+        self.restyled = false;
+        self.dirty.clear();
+        for (k, (&n, &(l, index))) in changed.iter().zip(&lane.at).enumerate() {
+            let NodeKind::Text(text) = &tree.node(n).kind else {
+                unreachable!("a text")
+            };
+            let leaf = &mut self.leaves[l as usize];
+            leaf.forget(engine);
+            let t = &mut last.texts[index as usize];
+            // Its content, changed in place once the layout's is the only one that holds it.
+            drop(std::mem::replace(
+                &mut leaf.content,
+                lane.hole.take().unwrap_or_default(),
+            ));
+            let c = Arc::make_mut(&mut t.content);
+            c.text.clear();
+            c.text.push_small(text);
+            c.runs[0].range = 0..text.len();
+            lane.hole = Some(std::mem::replace(&mut leaf.content, t.content.clone()));
+            leaf.min_content = None;
+            leaf.unwrapped = None;
+            leaf.fresh = true;
+            leaf.cached = false;
+            leaf.cache = [None; 4];
+            leaf.cache_next = 0;
+            // Its paragraph, likewise.
+            match Arc::get_mut(&mut t.paragraph) {
+                Some(p) => std::mem::swap(p, &mut lane.paragraphs[k]),
+                None => t.paragraph = Arc::new(std::mem::take(&mut lane.paragraphs[k])),
+            }
+            t.align = leaf.align;
+            self.boxes.kept_answers(leaf.node);
+            self.boxes.watch(leaf.node);
+            texts.push(index as usize);
+            #[cfg(test)]
+            {
+                self.kept += 1;
+                self.enveloped += 1;
+                self.retexted += 1;
+                self.laned += 1;
+            }
+        }
+        true
     }
 
     /// Takes in `changed` in place. Returns false if it can't, and everything must be built again.
@@ -3887,6 +4029,84 @@ mod tests {
             moved.clear();
             let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp);
             assert_same_layout(&last, &fresh, &format!("{id} = {text_now:?}"));
+        }
+    }
+
+    /// A table of numbers that all change at once is laid out again in place, every one within its envelope as
+    /// tall as it was, as a fresh layout does: each in the lane once it's been measured once since it took its
+    /// first new text. One that leaves its envelope, or isn't plain, takes the rest with it the usual way.
+    #[test]
+    fn number_tables_take_the_lane() {
+        let mut html = String::from(r#"<div class="grid">"#);
+        for i in 0..12 {
+            html.push_str(&format!(r#"<span id="n{i}">{i}.00</span>"#));
+        }
+        html.push_str("</div>");
+        let css = ".grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px } span { text-align: right }";
+        let vp = fixed(400.0, 300.0);
+        let (mut tree, atoms, styles) = styled(&html, css, vp);
+        let nodes: Vec<NodeId> = (0..12)
+            .map(|i| {
+                let a = atoms.get(&format!("n{i}")).unwrap();
+                let el = tree
+                    .descendants(tree.root())
+                    .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                    .unwrap();
+                tree.children(el).next().unwrap()
+            })
+            .collect();
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        let (mut texts, mut moved) = (Vec::new(), Vec::new());
+        // Each frame's texts (a number each, `{}` the cell's index) and how many take the lane.
+        let frames: [(&str, usize); 8] = [
+            ("{}.25", 0),
+            ("{}.50", 0),
+            ("{}.75", 12),
+            ("1{}.5", 12),
+            // Two lines in a cell: the grid is taller.
+            ("{} a cell long enough to wrap onto more lines", 0),
+            ("{}.00", 0),
+            ("{}.10", 0),
+            ("{}.20", 12),
+        ];
+        for (f, (pattern, laned)) in frames.into_iter().enumerate() {
+            for (i, &t) in nodes.iter().enumerate() {
+                let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                    panic!("text")
+                };
+                s.set(&pattern.replace("{}", &i.to_string()));
+            }
+            let before = live.built.as_ref().unwrap().laned;
+            texts.clear();
+            let new = live.update(
+                &tree,
+                &atoms,
+                &styles,
+                &mut engine,
+                vp,
+                &nodes,
+                &mut last,
+                &mut moved,
+                &mut texts,
+            );
+            let what = format!("frame {f}: {pattern:?}");
+            assert_eq!(live.built.as_ref().unwrap().laned - before, laned, "{what}");
+            if laned > 0 {
+                assert!(new.is_none(), "{what}");
+                assert_eq!(texts.len(), nodes.len(), "{what}");
+            }
+            if let Some(new) = new {
+                live.recycle(std::mem::replace(&mut last, new));
+            }
+            moved.clear();
+            let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp);
+            assert_same_layout(&last, &fresh, &what);
+            for (a, b) in last.texts.iter().zip(&fresh.texts) {
+                assert_eq!(a.content.text, b.content.text, "{what}");
+                assert_eq!(a.content.runs, b.content.runs, "{what}");
+            }
         }
     }
 

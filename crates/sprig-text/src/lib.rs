@@ -643,17 +643,32 @@ impl TextEngine {
         if runs.is_empty() {
             return None;
         }
+        let mut p = reuse
+            .filter(|p| Arc::strong_count(p) == 1 && Arc::weak_count(p) == 0)
+            .unwrap_or_default();
+        let laid = self.unwrapped_into(text, runs, line_height, Arc::get_mut(&mut p).expect("not shared"));
+        laid.then_some(p)
+    }
+
+    /// [`TextEngine::unwrapped_fresh`]'s paragraph laid out into `out`. False with no runs, or with right-to-left
+    /// lines, when `out` holds nothing to use.
+    pub fn unwrapped_into(
+        &mut self,
+        text: &str,
+        runs: &[TextRun],
+        line_height: Option<f32>,
+        out: &mut Paragraph,
+    ) -> bool {
+        if runs.is_empty() {
+            return false;
+        }
         let params = ParagraphParams {
             width: None,
             wrap: false,
             align: TextAlign::Start,
             line_height,
         };
-        let mut p = reuse
-            .filter(|p| Arc::strong_count(p) == 1 && Arc::weak_count(p) == 0)
-            .unwrap_or_default();
-        let rtl = self.layout_uncached_into(text, runs, &params, Arc::get_mut(&mut p).expect("not shared"));
-        (!rtl).then_some(p)
+        !self.layout_uncached_into(text, runs, &params, out)
     }
 
     /// [`TextEngine::forget`] for a paragraph [`TextEngine::unwrapped`] gave, by its key, without looking at
