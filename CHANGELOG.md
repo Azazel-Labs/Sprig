@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.65 — Implicit head end
+
+- As in HTML, `<body>` closes a `<head>` left open (its end tag is optional), and a second `<head>` inside the first is left out with a `duplicate-head` warning, instead of the whole body ending up in the head. 26 more conformance cases pass (3547, 52.2%).
+
 ## 0.15.64 — Dense glyph slots
 
 - The GPU renderer finds a glyph's atlas slot by its id and subpixel offset in a table for its run's font, size, skew and blur, instead of hashing the whole key for every glyph, and rounds a run's origin once instead of per glyph.

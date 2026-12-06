@@ -681,6 +681,19 @@ impl<'a> Parser<'a> {
         }
 
         let span = Span::new(tag_start, self.pos);
+        // As in HTML: a second `<head>` is left out, and `</head>` is optional, so `<body>` closes the head.
+        if name == "head" && self.stack.iter().any(|o| o.name == "head") {
+            self.warn("duplicate-head", span, "a page has one `<head>`; this one is left out")
+                .help = Some(if self_closing {
+                "`<head/>` opens a head; write `</head>` to close one".into()
+            } else {
+                "remove it".into()
+            });
+            return;
+        }
+        if name == "body" && self.stack.last().is_some_and(|o| o.name == "head") {
+            self.stack.pop();
+        }
         if name == "link" {
             self.link(&element, span);
         }
@@ -973,6 +986,16 @@ mod tests {
         assert_eq!(m.diagnostics[0].span, Span::new(5, 11));
         let (m, _) = parse_str("<section><p>x</p>");
         assert_eq!(codes(&m), ["unclosed-element"]);
+    }
+
+    #[test]
+    fn body_closes_the_head() {
+        let (m, atoms) = parse_str("<html><head><title>t</title><head/><body><p>x</p></body></html>");
+        assert_eq!(shape(&m, &atoms), r#"(html(head(title("t")) body(p("x"))))"#);
+        assert_eq!(codes(&m), ["duplicate-head"]);
+        let (m, atoms) = parse_str("<html><head><style></style><body>y</body></html>");
+        assert_eq!(shape(&m, &atoms), r#"(html(head(style) body("y")))"#);
+        assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
     }
 
     #[test]
