@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.4 — Boxes that draw nothing stay put
+
+- A box that draws nothing and opens nothing (a paragraph in a card: no background, border, shadow, outline, clip, mask or drawing of its own) isn't drawn again when a relayout moves or resizes it, as when a resize widens every card. One restyled to draw something is.
+
 ## 0.17.3 — Restyles join across groups
 
 - A restyle that changes every card (a theme) hands out one range again, not one for each card: changed ranges with only the transforms around groups between them are joined, and the GPU renderer passes over a transform in a range that didn't change. `Damage::Paint` ranges can take in those few unchanged transform commands.

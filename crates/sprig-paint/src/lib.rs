@@ -984,6 +984,9 @@ impl PaintIndex {
         let Some(bc) = self.boxes.get(i) else {
             return a.rect != b.rect;
         };
+        if bc.inert {
+            return false;
+        }
         let local = |r: Rect, o: (f32, f32)| (r.x - o.0, r.y - o.1, r.w, r.h);
         let (oa, ob) = (Self::origin(old, bc.space), Self::origin(new, bc.space));
         if bc.group == NO_CMD {
@@ -1164,6 +1167,9 @@ struct BoxCmds {
     /// The box of the group it's in, or [`NO_CMD`]: its transform, or what it draws when it's no group, is in
     /// that one's coordinates.
     space: u32,
+    /// Whether it opens nothing and draws nothing however it's laid out ([`Builder::draws_nothing`]), as a
+    /// paragraph in a card doesn't: moving it or resizing it changes no command.
+    inert: bool,
 }
 
 /// A box without one of the commands [`BoxCmds`] keeps the place of.
@@ -1174,6 +1180,24 @@ const NO_SPAN: Span = Span {
     start: NO_CMD,
     end: NO_CMD,
 };
+
+impl BoxCmds {
+    /// Whether it opens anything: a transform, a layer, a clip, a mask, a scroll container's transform or a
+    /// group's.
+    fn opens(&self) -> bool {
+        [
+            self.transform,
+            self.layer,
+            self.clip_path,
+            self.clip,
+            self.scroll,
+            self.group,
+        ]
+        .iter()
+        .any(|&c| c != NO_CMD)
+            || self.mask.start != NO_CMD
+    }
+}
 
 impl Default for BoxCmds {
     fn default() -> Self {
@@ -1189,6 +1213,7 @@ impl Default for BoxCmds {
             content: Span::default(),
             outline: Span::default(),
             group: NO_CMD,
+            inert: false,
             space: NO_CMD,
         }
     }
@@ -1675,6 +1700,9 @@ fn patch_with(
             return None;
         }
         edits.push((bc.outline.range(), at));
+        // Restyled, it may draw something somewhere else (a lottie that started), or nothing anywhere now.
+        let inert = !bc.opens() && b.draws_nothing(node, style);
+        index.boxes[i].inert = inert;
     }
     // A box that only draws something else in its content box keeps the rest of what it drew.
     for &node in redrawn {
@@ -2165,6 +2193,7 @@ impl<'a> Builder<'a> {
                 outline: Span::default(),
                 group: cmd_at(group.then_some(group_at)),
                 space,
+                inert: false,
             };
         }
         let clip = style.clips();
@@ -2201,8 +2230,13 @@ impl<'a> Builder<'a> {
         }
         let outline = self.cmds.len();
         self.box_outline(b, style);
-        if let Some(index) = &mut self.index {
-            index.boxes[i].outline = Span::new(outline..self.cmds.len());
+        if self.index.is_some() {
+            let draws_nothing = self.draws_nothing(b.node, style);
+            if let Some(index) = &mut self.index {
+                let bc = &mut index.boxes[i];
+                bc.outline = Span::new(outline..self.cmds.len());
+                bc.inert = !bc.opens() && draws_nothing;
+            }
         }
         if group {
             self.cmds.push(Cmd::PopTransform);
@@ -2292,6 +2326,22 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+    }
+
+    /// Whether box `node` draws nothing of its own however it's laid out: no background, border, shadow or
+    /// outline, no clip path or mask, and no drawing (an svg's, a lottie's, a canvas) in its content box.
+    fn draws_nothing(&self, node: NodeId, style: &ComputedStyle) -> bool {
+        if span_decorated(style)
+            || !matches!(style.clip_path, sprig_style::computed::ClipPathValue::None)
+            || !matches!(style.mask, sprig_style::computed::MaskValue::None)
+        {
+            return false;
+        }
+        if style.visibility != Visibility::Visible {
+            return true;
+        }
+        let tag = self.tree.element(node).map(|e| e.tag);
+        !self.media.playing.contains_key(&node) && (tag.is_none() || (tag != self.svg_tag && tag != self.canvas_tag))
     }
 
     /// A box's outline, if it's visible and has one.

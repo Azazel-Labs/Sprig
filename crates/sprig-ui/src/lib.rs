@@ -2886,6 +2886,48 @@ mod tests {
         );
     }
 
+    /// A paragraph that draws nothing isn't drawn again when it moves or resizes; one restyled in the same update
+    /// to draw something is, and one restyled to draw nothing again is left alone after.
+    #[test]
+    fn inert_boxes_skip_moves_but_not_restyles() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 12px }
+            .card { padding: 4px; border: 1px solid #ccc }
+            .on { background: #fdd; border: 1px solid red }
+            .hidden { visibility: hidden }
+        </style></head><body><div class="card"><p id="p">One</p><p>Two</p></div></body></html>"#;
+        let mut doc = Document::from_html("inert.html", html);
+        let v = |w| Viewport {
+            width: w,
+            height: 300.0,
+            auto_height: false,
+        };
+        doc.update(v(400.0));
+        let p = doc.element_by_id("p").unwrap();
+        let steps = [
+            (380.0, None),
+            (360.0, Some(("on", true))),
+            (340.0, None),
+            (330.0, Some(("hidden", true))),
+            (320.0, None),
+            (310.0, Some(("hidden", false))),
+            (300.0, Some(("on", false))),
+            (290.0, None),
+        ];
+        for (w, class) in steps {
+            if let Some((class, on)) = class {
+                doc.set_class(p, class, on);
+            }
+            let d = doc.update(v(w));
+            let live = doc.current().unwrap().display_list.clone();
+            let fresh = doc.frame(v(w)).display_list;
+            assert_eq!(live, fresh, "{w}: {d:?}");
+            if class.is_none() {
+                assert!(matches!(d, Damage::Paint(_)), "{w}: {d:?}");
+            }
+        }
+    }
+
     /// Cards that reflow as the window resizes are groups: each one that moves has its transform rewritten, and
     /// what's in it (its text, its button) is left as it was.
     #[test]
