@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.75 — Floats
+
+- `float: left | right | none` and `clear: left | right | both | none`, in sprig-flow. Clearance follows CSS 2.2 section 9.5.2, forced clearance included. A block that's its own formatting context (`flow-root`, `overflow` other than `visible`, `contain`) fits beside floats, and a formatting context's root grows to hold its floats. A floated element is blockified, so a floated `span` takes its width and height. A float paints after the in-flow boxes beside it, in the box holding it.
+- `contain: none | content | [layout || paint || style]`: layout and paint containment make a box its own formatting context, and paint containment clips as overflow does. `size`, `inline-size` and `strict` report an unsupported value.
+- Not yet: text doesn't wrap around floats (a paragraph beside one sets its lines across its whole width), `inline-start` and `inline-end` report an unsupported value, and a float inside an inline element is laid out with the inline's text, with a warning.
+- Pages with no floats keep every cached and incremental layout path. While any box floats or clears, a block in another box's formatting context is laid out afresh each time it's asked, since its cache doesn't know which floats came before it.
+- Conformance: 3807 of 6800 cases pass, up from 3641 (floats 166 of 200, up from 32).
+
 ## 0.15.74 — Fewer calls per box
 
 - Painting a box no longer goes through an array's `map` for its corner radii, border widths and border colors, a loop the compiler left as a call of its own for each: they're built side by side in place. A box with square corners (most boxes) skips working out its radii.
