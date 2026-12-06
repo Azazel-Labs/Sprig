@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.76 — Glyphux 0.6.2
+
+- Text uses glyphux 0.6.2, whose one-line path for the usual label or number checks the text, finds its script and shapes it in two passes instead of six: a number that changes every frame is laid out sooner.
+
 ## 0.15.75 — Floats
 
 - `float: left | right | none` and `clear: left | right | both | none`, in sprig-flow. Clearance follows CSS 2.2 section 9.5.2, forced clearance included. A block that's its own formatting context (`flow-root`, `overflow` other than `visible`, `contain`) fits beside floats, and a formatting context's root grows to hold its floats. A floated element is blockified, so a floated `span` takes its width and height. A float paints after the in-flow boxes beside it, in the box holding it.
