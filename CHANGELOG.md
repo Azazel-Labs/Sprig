@@ -1,12 +1,16 @@
 # Changelog
 
+## 0.16.4 — Cheaper glyph run keys
+
+- The GPU backend tells a glyph run that only moved or changed color from one with other glyphs with half as much hashing: a glyph and its place along the line make one word, and the baselines go to a second hash beside it.
+
 ## 0.16.3 — Glyph room in one step
 
 - The GPU backend makes room for a run of glyphs that may grow in one step, not an instance at a time.
 
 ## 0.16.2 — Texts read out in place
 
-- Reading a page's layout out again (on a resize, or when much of it moved) writes each text's layout over the last one in place. A text with the same content and lines as before keeps what it shares, without dropping and counting it again.
+- Reading the layout of moved boxes out again writes each of their texts' layouts over the last one in place. A text with the same content and lines as before keeps what it shares, without dropping and counting it again.
 
 ## 0.16.1 — Smaller paint index
 
