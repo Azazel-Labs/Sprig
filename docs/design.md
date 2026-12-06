@@ -410,13 +410,15 @@ from a browser today:
   layout updates its kept tree in place (a new `display`, or text appearing where there was only whitespace,
   builds the tree again). Paint then compares the new layout with the old: when the same boxes and texts are
   there and fewer than half of them moved, it repaints just the restyled and moved ones in place, and the GPU
-  rewrites just their instances (each glyph run has a quarter more instances than it drew, so text can grow a
-  little in place). A box with two or more children that doesn't clip, scroll, transform or mask is a group: it
+  rewrites just their instances (each glyph run has a quarter more instances than it drew, and once it has
+  changed, half as many again, so text can grow a little in place). A box with two or more children that doesn't clip, scroll, transform or mask is a group: it
   draws its background, border and contents in its own coordinates, through a translation to the whole pixel at
   its corner, so a group that moves (cards a resize reflows, rows pushed down) has only that translation
   rewritten, and what's inside it doesn't count as moved. A box gaining a shadow or a layer, a clip that moved, or what's inside a layer moving past
-  the layer's texture rebuilds the list and uploads all of it. Shaping changed text still goes through layout,
-  even when its box can't change size. An absolutely positioned box whose width and height are each set, or
+  the layer's texture rebuilds the list and uploads all of it. Plain text that changes in place (live numbers, a
+  clock) takes a lane of its own: when only text nodes changed, each plain, in one style, on one line and still
+  within the size its layout allowed for it, layout shapes the new text into its paragraph without touching the
+  boxes around it, and paint writes the new glyphs straight into its command. An absolutely positioned box whose width and height are each set, or
   fixed by both insets, is a relayout boundary: a change inside it lays it out alone, with what it was last laid
   out with, and the boxes holding it keep what they measured, unless it comes out a different size after all. Reloading a file restyles and lays out the whole page.
 - **Hover and active work in `sprig view`**, from M2's hit testing, which came early: the pointer sets `:hover` on

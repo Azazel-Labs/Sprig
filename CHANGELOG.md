@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.0 — Text that changes in place
+
+- Plain text that changes in place (a table of live numbers, a clock, a counter) takes a lane of its own. When only text nodes changed, each one plain, in one style, on one line, and still within the size its layout allowed for it, layout shapes the new text straight into its paragraph and leaves every box around it alone, and painting writes the new glyphs straight into the text's command. Text that leaves its envelope, wraps, or is restyled goes the usual way.
+- The GPU renderer writes nearby instance records that changed in one copy instead of a copy each, as when a resize changes two records in every row, and places a glyph run's glyphs that the atlas already holds in a tight loop of their own.
+- Text that has changed before gets half as many glyphs again to grow into, and three at least, rather than as many again: a table of numbers uploads a quarter less each frame.
+- A first frame makes room for its display list and its GPU instances once, from how many boxes, commands and glyphs it has, instead of growing into them.
+- glyphux-gpu 0.6.5, which shapes plain ASCII lines in one pass.
+- The Profile workflow can show where the time in a function comes from by the Sprig functions that called it (`^name` in `within`), for page faults, the allocator and copies, whose callers are mostly inlined.
+
 ## 0.17.8 — Group origins once
 
 - A restyle works out each group's origin once rather than once per box in it, and checks a group's transform by its move alone.
