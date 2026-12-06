@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.1 — Animations drawn in place
+
+- A list of animations (spinners, say) draws each frame over what it drew. With nothing restyled, an animation that draws as many commands as it did writes them straight into the display list, changing only what differs, instead of drawing every copy afresh and comparing it: a hundred spinners take an eighth less a frame.
+- Paths snap to quarter pixels by converting to integers rather than calling floor and round, which are calls into a math library on targets without those instructions.
+- The GPU renderer looks up the last few path masks it used before its atlas map, as copies of one animation draw the same few paths over and over.
+- A scroll container's scroll range is kept between frames and taken in from what moved in place. A long list whose rows move as it scrolls reads the few rows that moved, not every box it holds, falling back to reading them all when the row that reached furthest no longer does.
+- A text that changes is asked first for the sizes that need it unwrapped, so a layout that can't be reused is found before any wrapped line is shaped. A long list that scrolls shapes half as many lines a frame.
+- The Profile workflow can match a function by its whole name (`=name` in `within`), so a bench's timed closure isn't matched by the generic named after it.
+
 ## 0.18.0 — Text that changes in place
 
 - Plain text that changes in place (a table of live numbers, a clock, a counter) takes a lane of its own. When only text nodes changed, each one plain, in one style, on one line, and still within the size its layout allowed for it, layout shapes the new text straight into its paragraph and leaves every box around it alone, and painting writes the new glyphs straight into the text's command. Text that leaves its envelope, wraps, or is restyled goes the usual way.
