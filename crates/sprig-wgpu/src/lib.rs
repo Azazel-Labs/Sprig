@@ -2253,11 +2253,15 @@ impl Build {
             mut hosts,
             mut records,
         } = spare;
+        // Room for an instance or two per command and one per glyph, with a quarter more to grow into: made once,
+        // not grown into by copying. What isn't used is never touched, so costs no memory.
+        let instances = 2 * list.cmds.len() + list.glyphs.len() + list.glyphs.len().div_ceil(4);
         hot.clear();
-        hot.reserve(list.cmds.len());
+        hot.reserve(instances);
         colors.clear();
-        colors.reserve(list.cmds.len());
+        colors.reserve(instances);
         colds.clear();
+        colds.reserve(list.cmds.len() + 1);
         colds.push(Cold::default());
         clips.clear();
         clips.push(ClipRecord {
