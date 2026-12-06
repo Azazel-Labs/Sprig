@@ -31,12 +31,53 @@ impl SmallString {
         })
     }
 
+    /// The text. A short one's bytes are checked to be UTF-8 on the way (they always are), which costs a call:
+    /// to compare, hash, measure or copy it, [`SmallString::as_bytes`] and the methods here don't.
+    #[inline]
     pub fn as_str(&self) -> &str {
         match &self.0 {
             // Only whole strs are ever copied in, so the bytes are always valid UTF-8.
             Repr::Inline { len, bytes } => std::str::from_utf8(&bytes[..usize::from(*len)]).unwrap_or_default(),
             Repr::Heap(s) => s,
         }
+    }
+
+    /// The text's UTF-8 bytes, read without checking them.
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        match &self.0 {
+            Repr::Inline { len, bytes } => &bytes[..usize::from(*len)],
+            Repr::Heap(s) => s.as_bytes(),
+        }
+    }
+
+    /// Its length in bytes, as `str::len` but without reading it as a `str`.
+    #[inline]
+    pub fn len(&self) -> usize {
+        match &self.0 {
+            Repr::Inline { len, .. } => usize::from(*len),
+            Repr::Heap(s) => s.len(),
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Appends `s`, as [`SmallString::push_str`], copying its bytes straight across when they fit in place.
+    pub fn push_small(&mut self, s: &SmallString) {
+        if let Repr::Inline { len, bytes } = &mut self.0 {
+            let at = usize::from(*len);
+            let more = s.as_bytes();
+            if at + more.len() <= INLINE {
+                // Whole strs on both sides, so still UTF-8.
+                bytes[at..at + more.len()].copy_from_slice(more);
+                *len = (at + more.len()) as u8;
+                return;
+            }
+        }
+        self.push_str(s);
     }
 
     /// Empties the string, keeping any memory it has.
@@ -93,6 +134,7 @@ impl Default for SmallString {
 impl Deref for SmallString {
     type Target = str;
 
+    #[inline]
     fn deref(&self) -> &str {
         self.as_str()
     }
@@ -134,28 +176,34 @@ impl fmt::Write for SmallString {
 
 /// Equal when they hold equal text, however they hold it.
 impl PartialEq for SmallString {
+    #[inline]
     fn eq(&self, other: &SmallString) -> bool {
-        **self == **other
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl Eq for SmallString {}
 
 impl PartialEq<str> for SmallString {
+    #[inline]
     fn eq(&self, other: &str) -> bool {
-        &**self == other
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl PartialEq<&str> for SmallString {
+    #[inline]
     fn eq(&self, other: &&str) -> bool {
-        &**self == *other
+        self.as_bytes() == other.as_bytes()
     }
 }
 
+/// Hashed as its `str` is (the bytes, then 0xff), so a map of them can be read with a `str`.
 impl Hash for SmallString {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (**self).hash(state);
+        state.write(self.as_bytes());
+        state.write_u8(0xff);
     }
 }
 
@@ -205,5 +253,24 @@ mod tests {
         assert_eq!(w.to_string(), "12 items");
         assert_eq!(format!("{w:?}"), "\"12 items\"");
         assert!(SmallString::new().is_empty());
+    }
+
+    #[test]
+    fn bytes_length_hash_and_copies_agree_with_the_str() {
+        use std::hash::{BuildHasher, RandomState};
+        let state = RandomState::new();
+        for text in ["", "12.50", "héllo wörld", "a label longer than fits in place"] {
+            let s = SmallString::from(text);
+            assert_eq!(s.as_bytes(), text.as_bytes());
+            assert_eq!(s.len(), text.len());
+            assert_eq!(s.is_empty(), text.is_empty());
+            assert_eq!(state.hash_one(&s), state.hash_one(text));
+            assert!(s == *text && s == text);
+            for start in ["", "ab", "x".repeat(INLINE).as_str()] {
+                let mut joined = SmallString::from(start);
+                joined.push_small(&s);
+                assert_eq!(&*joined, format!("{start}{text}"));
+            }
+        }
     }
 }

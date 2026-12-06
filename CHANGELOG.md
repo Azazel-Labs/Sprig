@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.8 — Text read as UTF-8 once
+
+- A text that changes (a counter, a clock) is read as UTF-8 once per frame instead of six times: short strings now compare, hash, measure and copy by their bytes.
+
 ## 0.16.7 — Colors packed without casts
 
 - Colors are packed for the GPU without a float-to-integer conversion per channel: the four channels are rounded together, in one register. A channel exactly halfway between two 255ths now rounds to the even one.

@@ -2236,7 +2236,11 @@ impl Builder<'_> {
             return None;
         };
         let old = &leaf.content;
-        if first != last || old.runs.len() != 1 || old.run_styles.len() != 1 || !old.spans.is_empty() || !plain_text(t)
+        if first != last
+            || old.runs.len() != 1
+            || old.run_styles.len() != 1
+            || !old.spans.is_empty()
+            || !plain_text(t.as_bytes())
         {
             return None;
         }
@@ -2253,7 +2257,7 @@ impl Builder<'_> {
         let mut content = self.spare_content();
         let c = Arc::get_mut(&mut content).expect("not shared");
         c.text.clear();
-        c.text.push_str(t);
+        c.text.push_small(t);
         c.runs.clear();
         c.runs.push(TextRun {
             range: 0..t.len(),
@@ -2344,18 +2348,17 @@ impl Builder<'_> {
     }
 }
 
-/// Collects the text of an inline run, collapsing whitespace the way `white-space` asks.
 /// Whether text reads the same under every `white-space`: printable ASCII and single spaces between words,
 /// nothing to collapse, trim or expand. Not blank.
-fn plain_text(t: &str) -> bool {
-    let b = t.as_bytes();
+fn plain_text(b: &[u8]) -> bool {
     !b.is_empty()
         && b[0] != b' '
         && b[b.len() - 1] != b' '
         && b.iter().all(|&c| c.is_ascii_graphic() || c == b' ')
-        && !t.contains("  ")
+        && !b.windows(2).any(|w| w == b"  ")
 }
 
+/// Collects the text of an inline run, collapsing whitespace the way `white-space` asks.
 #[derive(Default)]
 struct InlineBuilder {
     text: String,

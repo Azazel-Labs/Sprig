@@ -281,7 +281,7 @@ struct Shaped {
 
 impl Shaped {
     fn is(&self, text: &str, runs: &[TextRun], line_height: Option<u32>) -> bool {
-        self.line_height == line_height && *self.text == *text && *self.runs == *runs
+        self.line_height == line_height && self.text == *text && *self.runs == *runs
     }
 }
 
