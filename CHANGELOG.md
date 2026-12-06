@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.2 — One staging piece per frame
+
+- The renderer stages a frame's buffer writes in one piece of staging memory rather than one for each buffer, so a first frame (whose writes outgrow a staging chunk) makes one staging buffer, not several.
+
 ## 0.21.1 — Grid items laid out once
 
 - Text in a box with padding or a border is measured at the width its content box has, not its whole width. Before, text a little too wide for its content box could be measured as one line while it was laid out on two, so its box (a card in a grid, say) came out a line short and the text spilled out of it.

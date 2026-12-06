@@ -928,7 +928,15 @@ impl GpuBuffer {
     /// Writes `data` at the start, growing the buffer first if it's too small. Returns whether it was
     /// replaced (so bind groups that use it must be made again).
     fn write(&mut self, device: &wgpu::Device, up: &mut Uploads, data: &[u8]) -> bool {
-        let needed = (data.len() as u64).max(16);
+        let grew = self.fit(device, data.len());
+        up.write(&self.buffer, 0, data);
+        grew
+    }
+
+    /// Makes room for `len` bytes, replacing the buffer with a bigger one if it's too small. Returns whether it
+    /// was replaced (so bind groups that use it must be made again).
+    fn fit(&mut self, device: &wgpu::Device, len: usize) -> bool {
+        let needed = (len as u64).max(16);
         let grew = needed > self.capacity;
         if grew {
             self.capacity = needed.next_power_of_two();
@@ -939,7 +947,6 @@ impl GpuBuffer {
                 mapped_at_creation: false,
             });
         }
-        up.write(&self.buffer, 0, data);
         grew
     }
 }
@@ -988,6 +995,34 @@ impl Uploads {
             offset,
             size: size.get(),
         });
+    }
+
+    /// Stages each `(buffer, data)` to land at the start of its buffer, all in one piece of staging memory: one
+    /// staging buffer for a frame whose writes outgrow a chunk (a first frame's, say), not one for each. Each
+    /// `data` is a multiple of four bytes long.
+    fn write_all(&mut self, writes: &[(&wgpu::Buffer, &[u8])]) {
+        let total: usize = writes.iter().map(|(_, data)| data.len()).sum();
+        let Some(size) = wgpu::BufferSize::new(total as u64) else {
+            return;
+        };
+        let slice = self.belt.allocate(size, wgpu::BufferSize::MIN);
+        let (from, start) = (slice.buffer().clone(), slice.offset());
+        let mut view = slice.get_mapped_range_mut().expect("staging is mapped");
+        let mut at = 0;
+        for &(to, data) in writes {
+            if data.is_empty() {
+                continue;
+            }
+            view.slice(at..at + data.len()).copy_from_slice(data);
+            self.copies.push(Copy {
+                from: from.clone(),
+                at: start + at as u64,
+                to: to.clone(),
+                offset: 0,
+                size: data.len() as u64,
+            });
+            at += data.len();
+        }
     }
 
     /// Records the copies staged into `encoder`; their memory comes back once it's submitted and the GPU is
@@ -1354,14 +1389,39 @@ impl Renderer {
             let at = i * GLOBALS_STRIDE as usize;
             globals[at..at + size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(&g));
         }
-        let up = &mut self.uploads;
-        self.instances.write(device, up, bytemuck::cast_slice(&hot));
-        self.colors.write(device, up, bytemuck::cast_slice(&colors));
-        let mut rebind = self.colds.write(device, up, bytemuck::cast_slice(&colds));
-        rebind |= self.clips.write(device, up, bytemuck::cast_slice(&clips));
-        rebind |= self.stops.write(device, up, bytemuck::cast_slice(&stops));
-        rebind |= self.xforms.write(device, up, bytemuck::cast_slice(&xforms));
-        rebind |= self.globals.write(device, up, &globals);
+        let writes: [&[u8]; 7] = [
+            bytemuck::cast_slice(&hot),
+            bytemuck::cast_slice(&colors),
+            bytemuck::cast_slice(&colds),
+            bytemuck::cast_slice(&clips),
+            bytemuck::cast_slice(&stops),
+            bytemuck::cast_slice(&xforms),
+            &globals,
+        ];
+        let mut rebind = false;
+        let buffers = [
+            &mut self.instances,
+            &mut self.colors,
+            &mut self.colds,
+            &mut self.clips,
+            &mut self.stops,
+            &mut self.xforms,
+            &mut self.globals,
+        ];
+        // The instances' and colors' buffers are bound per draw, not in the bind group.
+        for (i, (buffer, data)) in buffers.into_iter().zip(writes).enumerate() {
+            let grew = buffer.fit(device, data.len());
+            rebind |= grew && i >= 2;
+        }
+        self.uploads.write_all(&[
+            (&self.instances.buffer, writes[0]),
+            (&self.colors.buffer, writes[1]),
+            (&self.colds.buffer, writes[2]),
+            (&self.clips.buffer, writes[3]),
+            (&self.stops.buffer, writes[4]),
+            (&self.xforms.buffer, writes[5]),
+            (&self.globals.buffer, writes[6]),
+        ]);
         if rebind || grown || self.bind0.is_none() {
             self.bind(device);
         }
