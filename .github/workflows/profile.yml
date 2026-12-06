@@ -22,6 +22,10 @@ on:
         description: Part of a function name to report time inside of alone, such as a scene's timed closure, then parts of names to break down by callee, separated by spaces (optional)
         default: ''
         required: false
+      base:
+        description: A commit to profile too, on the same runner, for its counts and breakdown beside head's (optional)
+        default: ''
+        required: false
       repeat:
         description: Times to run each scene's frames (more for scenes so quick that setup outweighs them)
         default: '5'
@@ -42,6 +46,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -58,6 +63,14 @@ jobs:
         env:
           RUSTFLAGS: -C force-frame-pointers=yes -C debuginfo=line-tables-only
         run: cargo build --release --locked
+      - name: Build the base the same way
+        if: inputs.base != ''
+        env:
+          BASE: ${{ inputs.base }}
+          RUSTFLAGS: -C force-frame-pointers=yes -C debuginfo=line-tables-only
+        run: |
+          git worktree add "$RUNNER_TEMP/base" "$BASE"
+          cd "$RUNNER_TEMP/base/bench" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/bench/target-base" cargo build --release --locked
       - name: Profile each scene
         working-directory: bench
         env:
@@ -66,6 +79,7 @@ jobs:
           LINES: ${{ inputs.lines }}
           REPEAT: ${{ inputs.repeat }}
           WITHIN: ${{ inputs.within }}
+          BASE: ${{ inputs.base }}
         run: |
           mkdir -p "$RUNNER_TEMP/perf"
           {
@@ -139,6 +153,31 @@ jobs:
                 echo '```'
                 echo
               done
+              # The base on the same runner: its breakdown, then both runs' counts, alternating, as the samples
+              # of runners differ more than versions do.
+              if [ -n "$BASE" ]; then
+                based="$RUNNER_TEMP/perf/$scene-base.data"
+                perf record -F 2999 -g -o "$based" -- target-base/release/sprig-bench --scene "$scene" --library sprig --repeat "${REPEAT:-5}"
+                if [ -n "$WITHIN" ]; then
+                  echo "Base inside \`$WITHIN\` alone:"
+                  echo
+                  echo '```'
+                  # shellcheck disable=SC2086 # the names are separate arguments
+                  perf script -i "$based" 2>/dev/null | python3 ../scripts/within.py $WITHIN
+                  echo '```'
+                  echo
+                fi
+                echo "Counts, head then base, twice:"
+                echo
+                echo '```'
+                for bin in target/release/sprig-bench target-base/release/sprig-bench target/release/sprig-bench target-base/release/sprig-bench; do
+                  echo "$bin"
+                  perf stat -e task-clock,instructions:u,cycles:u,cache-misses:u -- "$bin" --scene "$scene" --library sprig --repeat "${REPEAT:-5}" 2>&1 |
+                    grep -E 'Median|\| Sprig|task-clock|instructions|cycles|cache-misses' | cut -c1-120
+                done
+                echo '```'
+                echo
+              fi
             } | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - uses: actions/upload-artifact@v7
