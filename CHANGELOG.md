@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.7 — Inline transform checks
+
+- Drawing inside a group costs what it did before groups: the checks for whether a transform only moves things, and the bounds through one, are inlined into the GPU build where every instance and glyph uses them, as is the rounding that snaps each glyph.
+- A restyle no longer looks at each element again to tell whether it still draws nothing: whether it's an svg or a canvas is kept from the build, and the media that's playing is only looked up when some is.
+- The Profile workflow can profile a base commit on the same runner beside head, with both runs' times, as runners differ more than versions do.
+
 ## 0.17.6 — Lighter restyle patches
 
 - A restyle patches each box with less work: a group's transform that's as it was isn't rebuilt and compared, a box with no clip path or mask, before or now, skips building one, and only a box that drew nothing is checked for whether it still draws nothing anywhere.

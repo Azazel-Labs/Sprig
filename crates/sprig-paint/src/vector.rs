@@ -44,6 +44,7 @@ pub fn invert(t: &Transform) -> Option<Transform> {
 }
 
 /// Whether `t` only moves things.
+#[inline]
 pub fn is_translation(t: &Transform) -> bool {
     t[0] == 1.0 && t[1] == 0.0 && t[2] == 0.0 && t[3] == 1.0
 }

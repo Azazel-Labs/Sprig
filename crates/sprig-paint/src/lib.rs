@@ -1171,6 +1171,9 @@ struct BoxCmds {
     /// Whether it opens nothing and draws nothing however it's laid out ([`Builder::draws_nothing`]), as a
     /// paragraph in a card doesn't: moving it or resizing it changes no command.
     inert: bool,
+    /// Whether its element is of a kind that draws in its content box, an svg or a canvas
+    /// ([`Builder::draws_by_kind`]), kept so a restyle needn't look at the element again.
+    by_kind: bool,
 }
 
 /// A box without one of the commands [`BoxCmds`] keeps the place of.
@@ -1215,6 +1218,7 @@ impl Default for BoxCmds {
             outline: Span::default(),
             group: NO_CMD,
             inert: false,
+            by_kind: false,
             space: NO_CMD,
         }
     }
@@ -1723,7 +1727,7 @@ fn patch_with(
         // Restyled, it may draw something somewhere else (a lottie that started), or nothing anywhere now. One
         // that draws something here, or opens something, isn't.
         let drew = bc.decor.len() + bc.content.len() + bc.outline.len() > 0;
-        let inert = !drew && !bc.opens() && b.draws_nothing(node, style);
+        let inert = !drew && !bc.opens() && b.draws_nothing(node, style, bc.by_kind);
         index.boxes[i].inert = inert;
     }
     // A box that only draws something else in its content box keeps the rest of what it drew.
@@ -2216,6 +2220,7 @@ impl<'a> Builder<'a> {
                 group: cmd_at(group.then_some(group_at)),
                 space,
                 inert: false,
+                by_kind: false,
             };
         }
         let clip = style.clips();
@@ -2253,11 +2258,13 @@ impl<'a> Builder<'a> {
         let outline = self.cmds.len();
         self.box_outline(b, style);
         if self.index.is_some() {
-            let draws_nothing = self.draws_nothing(b.node, style);
+            let by_kind = self.draws_by_kind(b.node);
+            let draws_nothing = self.draws_nothing(b.node, style, by_kind);
             if let Some(index) = &mut self.index {
                 let bc = &mut index.boxes[i];
                 bc.outline = Span::new(outline..self.cmds.len());
                 bc.inert = !bc.opens() && draws_nothing;
+                bc.by_kind = by_kind;
             }
         }
         if group {
@@ -2352,7 +2359,8 @@ impl<'a> Builder<'a> {
 
     /// Whether box `node` draws nothing of its own however it's laid out: no background, border, shadow or
     /// outline, no clip path or mask, and no drawing (an svg's, a lottie's, a canvas) in its content box.
-    fn draws_nothing(&self, node: NodeId, style: &ComputedStyle) -> bool {
+    /// `by_kind` is [`Builder::draws_by_kind`]'s answer for it.
+    fn draws_nothing(&self, node: NodeId, style: &ComputedStyle, by_kind: bool) -> bool {
         if span_decorated(style)
             || !matches!(style.clip_path, ClipPathValue::None)
             || !matches!(style.mask, MaskValue::None)
@@ -2362,8 +2370,14 @@ impl<'a> Builder<'a> {
         if style.visibility != Visibility::Visible {
             return true;
         }
+        !by_kind && (self.media.playing.is_empty() || !self.media.playing.contains_key(&node))
+    }
+
+    /// Whether `node`'s element is of a kind that draws in its content box: an svg or a canvas. (A lottie plays
+    /// in any element.)
+    fn draws_by_kind(&self, node: NodeId) -> bool {
         let tag = self.tree.element(node).map(|e| e.tag);
-        !self.media.playing.contains_key(&node) && (tag.is_none() || (tag != self.svg_tag && tag != self.canvas_tag))
+        tag.is_some() && (tag == self.svg_tag || tag == self.canvas_tag)
     }
 
     /// A box's outline, if it's visible and has one.

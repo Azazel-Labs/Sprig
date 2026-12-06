@@ -160,7 +160,8 @@ pub fn snap_glyph(x: f32, y: f32) -> (f32, f32, u8) {
 }
 
 /// `x.floor()` for a page coordinate (well inside `i32`), by a truncating conversion: `floor` is a call into libm
-/// where the CPU has no rounding instruction, and every glyph snaps.
+/// where the CPU has no rounding instruction, and every glyph snaps. (Inline: [`snap_glyph`] is, into other crates.)
+#[inline]
 fn floor_px(x: f32) -> f32 {
     let t = x as i32 as f32;
     if t > x { t - 1.0 } else { t }
@@ -242,6 +243,7 @@ impl Xf {
 
     /// The device pixels the local rectangle `x0, y0, x1, y1` may touch: x0, y0, x1, y1. A transform that turns or
     /// stretches grows them by a pixel, for the edges' antialiasing and masks' filtering.
+    #[inline]
     pub fn device_bounds(&self, r: [f32; 4]) -> [f32; 4] {
         if self.moves_only() {
             let [_, _, _, _, e, f] = self.fwd;
