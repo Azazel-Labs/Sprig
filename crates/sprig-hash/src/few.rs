@@ -49,13 +49,16 @@ impl<T> Few<T> {
         }
     }
 
+    /// Adds `item` at the end, in place: only a second item moves the first.
+    #[inline]
     pub fn push(&mut self, item: T) {
-        match std::mem::take(self) {
+        match self {
             Few::Empty => *self = Few::One(item),
-            Few::One(first) => *self = Few::Many(vec![first, item]),
-            Few::Many(mut v) => {
-                v.push(item);
-                *self = Few::Many(v);
+            Few::Many(v) => v.push(item),
+            Few::One(_) => {
+                if let Few::One(first) = std::mem::take(self) {
+                    *self = Few::Many(vec![first, item]);
+                }
             }
         }
     }
@@ -63,20 +66,17 @@ impl<T> Few<T> {
 
 impl<T: Clone> Few<T> {
     pub fn extend_from_slice(&mut self, items: &[T]) {
-        match (std::mem::take(self), items) {
-            (Few::Empty, []) => {}
-            (Few::Empty, [one]) => *self = Few::One(one.clone()),
-            (Few::Many(mut v), _) => {
-                v.extend_from_slice(items);
-                *self = Few::Many(v);
-            }
-            (old, _) => {
-                let mut v = Vec::with_capacity(old.len() + items.len());
-                v.extend_from_slice(&old);
-                v.extend_from_slice(items);
-                *self = Few::Many(v);
-            }
+        match (&mut *self, items) {
+            (_, []) => return,
+            (Few::Many(v), _) => return v.extend_from_slice(items),
+            (Few::Empty, [one]) => return *self = Few::One(one.clone()),
+            _ => {}
         }
+        let old = std::mem::take(self);
+        let mut v = Vec::with_capacity(old.len() + items.len());
+        v.extend_from_slice(&old);
+        v.extend_from_slice(items);
+        *self = Few::Many(v);
     }
 }
 

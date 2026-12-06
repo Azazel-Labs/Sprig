@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.78 — Lines added in place
+
+- Text lines are added to a paragraph in place, so a one-line label no longer moves its line in and out of a temporary.
+
 ## 0.15.77 — Last face
 
 - The GPU renderer remembers the face its last glyph run drew in, so runs side by side in one font and size (a table of numbers) skip looking their face up again.
