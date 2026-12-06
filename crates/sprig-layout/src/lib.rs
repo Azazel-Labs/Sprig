@@ -2413,6 +2413,7 @@ impl Lengths<'_> {
             Size::MinContent => sprig_flow::Dimension::min_content(),
             Size::MaxContent => sprig_flow::Dimension::max_content(),
             Size::FitContent => sprig_flow::Dimension::fit_content(),
+            Size::Stretch => sprig_flow::Dimension::stretch(),
         }
     }
 

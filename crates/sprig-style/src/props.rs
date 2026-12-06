@@ -45,8 +45,8 @@ const fn later(name: &'static str, group: &'static str, syntax: &'static str, mi
 
 const LEN: &str = "<length> | <percentage>";
 const LEN_AUTO: &str = "<length> | <percentage> | auto";
-const SIZE: &str = "<length> | <percentage> | auto | min-content | max-content | fit-content";
-const MAX_SIZE: &str = "<length> | <percentage> | none | min-content | max-content | fit-content";
+const SIZE: &str = "<length> | <percentage> | auto | min-content | max-content | fit-content | stretch";
+const MAX_SIZE: &str = "<length> | <percentage> | none | min-content | max-content | fit-content | stretch";
 const CONTENT: &str =
     "start | end | flex-start | flex-end | center | stretch | space-between | space-around | space-evenly | normal";
 const ITEMS: &str = "start | end | flex-start | flex-end | center | baseline | stretch | normal";

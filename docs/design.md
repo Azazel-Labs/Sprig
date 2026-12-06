@@ -100,7 +100,7 @@ nodes.
 
 | Group | Properties |
 |---|---|
-| Box | `display` (`block`, `flex`, `grid`, `none`), `position` (`relative`, `absolute`), `inset`, `top`/`right`/`bottom`/`left`, `width`, `height`, `min-*`, `max-*`, `aspect-ratio`, `box-sizing`, `overflow` (`visible`, `hidden`, `scroll`) |
+| Box | `display` (`block`, `flex`, `grid`, `none`), `position` (`relative`, `absolute`), `inset`, `top`/`right`/`bottom`/`left`, `width` and `height` (lengths, `auto`, `min-content`, `max-content`, `fit-content`, `stretch`), `min-*`, `max-*`, `aspect-ratio`, `box-sizing`, `overflow` (`visible`, `hidden`, `scroll`) |
 | Spacing | `margin`, `padding`, and their sides; `gap`, `row-gap`, `column-gap` |
 | Flex | `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content` |
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-auto-columns`, `grid-auto-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |

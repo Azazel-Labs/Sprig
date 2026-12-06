@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.68 — Stretch sizes
+
+- `width: stretch` and `height: stretch` fill the space a box is in, less its margins. 48 more conformance cases pass (3633, 53.4%).
+
 ## 0.15.67 — Paged glyph slots
 
 - A face's glyph slots are kept in pages of 128 glyph ids, made as runs first draw in them, so fonts whose digits and letters sit at high glyph ids (Inter) find them in the table too. Glyphs snap with a truncating conversion instead of libm's `floor` and `round`.

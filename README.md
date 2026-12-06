@@ -70,7 +70,7 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   draws, see below), `<style>`, `<link rel="stylesheet">` and `style` attributes.
 - **Selectors:** type, class, id, universal and attribute selectors, compounds, descendant and child combinators,
   and `:hover`, `:active`, `:focus`, `:disabled`, `:enabled`, `:first-child`, `:last-child`, `:only-child`, `:root`.
-- **Layout:** `display: block | flex | grid | none`, sizes and limits, `box-sizing`, margins, padding, gaps, every
+- **Layout:** `display: block | flex | grid | none`, sizes (with `fit-content` and `stretch`) and limits, `box-sizing`, margins, padding, gaps, every
   flex and alignment property, grid templates with `repeat()`, `minmax()` and `fr`, implicit track sizes, line placement and spans,
   `position: relative | absolute`, `overflow`. A change inside an absolutely positioned box with a set width and
   height lays out that box alone, however much else the page holds. A scroll container (`overflow: scroll` or `auto`) scrolls by

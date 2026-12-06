@@ -155,6 +155,8 @@ pub enum Size {
     MinContent,
     MaxContent,
     FitContent,
+    /// As wide or high as the space it's in, less its margins.
+    Stretch,
 }
 
 /// A margin or inset.
@@ -621,6 +623,7 @@ impl<'t, 'a> Input<'t, 'a> {
             "min-content" => Size::MinContent,
             "max-content" => Size::MaxContent,
             "fit-content" => Size::FitContent,
+            "stretch" => Size::Stretch,
             _ => {
                 self.pos = save;
                 return None;
