@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.10 — One-pass text shaping
+
+- Text that changes each frame is shaped straight into its glyph list in one pass, with no list in between (Glyphux 0.6.4).
+
 ## 0.16.9 — Patches skip the carry-over check
 
 - A new paint list no longer looks for text to carry over from a list that isn't there.

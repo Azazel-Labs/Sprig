@@ -894,28 +894,25 @@ impl TextEngine {
             None => 1.0,
         };
         out.glyphs.clear();
-        // One glyph a character, made room for at once.
-        out.glyphs.reserve(text.len());
-        let glyphs = &mut out.glyphs;
         let (id, size, style) = (run.font, run.size, run.style);
-        let laid = paragraph::ascii_line(
+        // Shaped straight into the glyphs, one a character, made room for at once (and none left on failure).
+        let laid = paragraph::ascii_line_into(
             &mut self.shaper,
             text,
             font,
             size,
             run.letter_spacing,
             line_spacing,
-            |glyph, x, y, advance, cluster| {
-                glyphs.push(Glyph {
-                    font: id,
-                    glyph,
-                    x,
-                    y,
-                    advance,
-                    size,
-                    style,
-                    cluster: cluster as usize,
-                })
+            &mut out.glyphs,
+            |glyph, x, y, advance, cluster| Glyph {
+                font: id,
+                glyph,
+                x,
+                y,
+                advance,
+                size,
+                style,
+                cluster: cluster as usize,
             },
         );
         let Some(line) = laid else { return false };
