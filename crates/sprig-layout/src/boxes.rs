@@ -510,6 +510,28 @@ impl Boxes {
 
     /// A new node without children.
     pub(crate) fn leaf(&mut self, style: Style, kind: Kind) -> NodeId {
+        self.floaters += usize::from(floats_matter(&style));
+        let s = self.intern(style);
+        self.push_node(kind, s)
+    }
+
+    /// A new node with no children, styled as `like` is: no style is made or compared.
+    pub(crate) fn leaf_like(&mut self, like: NodeId, kind: Kind) -> NodeId {
+        let s = self.style_of[index(like)];
+        self.floaters += usize::from(floats_matter(&self.styles[s as usize]));
+        self.style_refs[s as usize] += 1;
+        self.push_node(kind, s)
+    }
+
+    /// A new node with `children`, styled as `like` is.
+    pub(crate) fn node_like(&mut self, like: NodeId, kind: Kind, children: &[NodeId]) -> NodeId {
+        let id = self.leaf_like(like, kind);
+        self.set_children(id, children);
+        id
+    }
+
+    /// A new node of style `s`, which it already holds.
+    fn push_node(&mut self, kind: Kind, s: u32) -> NodeId {
         let id = NodeId::from(self.nodes.len());
         let node = match self.spare.pop() {
             Some(mut n) => {
@@ -549,8 +571,6 @@ impl Boxes {
             },
         };
         self.nodes.push(node);
-        self.floaters += usize::from(floats_matter(&style));
-        let s = self.intern(style);
         self.style_of.push(s);
         self.caches.push(Cache::new());
         self.layouts.push(Layout::new());

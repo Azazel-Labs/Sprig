@@ -916,6 +916,8 @@ impl Built {
             built: &mut built,
             kids: Vec::new(),
             scratch: InlineBuilder::default(),
+            like: [None; LIKE],
+            anonymous: None,
         };
         for child in tree.children(tree.root()) {
             if let Some(n) = b.element(child) {
@@ -1030,6 +1032,8 @@ impl Built {
             scratch: std::mem::take(&mut self.inline),
             built: self,
             kids: Vec::new(),
+            like: [None; LIKE],
+            anonymous: None,
         };
         for &l in &dirty {
             let leaf = &b.built.leaves[l as usize];
@@ -1478,6 +1482,23 @@ struct Builder<'a> {
     kids: Vec<sprig_flow::NodeId>,
     /// Reused for every leaf's text.
     scratch: InlineBuilder,
+    /// Boxes styled from a computed style, by its address, most recent first: an element sharing one (its
+    /// lengths absolute, as each of these is) is styled as the box was, without making or comparing a sprig-flow
+    /// style again. Pages repeat a few in turn (a card, its label, its value, its button).
+    like: [Option<(usize, sprig_flow::NodeId)>; LIKE],
+    /// The first anonymous text leaf, every one of which has the default style.
+    anonymous: Option<sprig_flow::NodeId>,
+}
+
+/// How many computed styles [`Builder::like`] remembers boxes for.
+const LIKE: usize = 8;
+
+/// A new box's sprig-flow style: its own, or the one another box has. (Made and moved once per box: boxing the
+/// style would allocate for every one.)
+#[allow(clippy::large_enum_variant)]
+enum Styled {
+    Own(sprig_flow::Style),
+    Like(sprig_flow::NodeId),
 }
 
 /// Elements whose children aren't laid out: a `canvas` or a `lottie`, whose children are fallback content, and an
@@ -1504,6 +1525,13 @@ impl Replaced {
         }
     }
 
+    /// Whether `node` is an `svg` or a `lottie`, whose size its attributes give when its style doesn't.
+    fn sized_by_attributes(&self, tree: &Tree, node: NodeId) -> bool {
+        tree.element(node).is_some_and(|e| {
+            (self.svg.is_some() && Some(e.tag) == self.svg) || (self.lottie.is_some() && Some(e.tag) == self.lottie)
+        })
+    }
+
     fn is(&self, tree: &Tree, node: NodeId) -> bool {
         tree.element(node).is_some_and(|e| {
             Some(e.tag) == self.canvas
@@ -1524,9 +1552,7 @@ impl Replaced {
         rel: &mut Relative,
     ) -> sprig_flow::Style {
         let mut t = to_flow(style, ctx, node, rel);
-        let Some(e) = tree.element(node).filter(|e| {
-            (self.svg.is_some() && Some(e.tag) == self.svg) || (self.lottie.is_some() && Some(e.tag) == self.lottie)
-        }) else {
+        let Some(e) = tree.element(node).filter(|_| self.sized_by_attributes(tree, node)) else {
             return t;
         };
         let attr = |a: Option<Atom>| a.and_then(|a| e.attr(a)).map(|a| a.value.as_str());
@@ -1962,12 +1988,21 @@ impl Builder<'_> {
             && let Some(run) = run
             && let Some(c) = self.leaf_content(node, run)
         {
-            let ts = to_flow(style, &ctx, node, &mut rel);
-            self.built.boxes.set_calcs(node.index(), &ctx, &rel.calcs);
-            if rel.viewport {
-                self.built.uses_viewport(node);
+            let (styled, key) = match self.liked(style) {
+                Some(like) => (Styled::Like(like), None),
+                None => {
+                    let ts = to_flow(style, &ctx, node, &mut rel);
+                    self.built.boxes.set_calcs(node.index(), &ctx, &rel.calcs);
+                    if rel.viewport {
+                        self.built.uses_viewport(node);
+                    }
+                    (Styled::Own(ts), absolute(&rel).then_some(style))
+                }
+            };
+            let n = self.new_leaf(node, run, c, styled, |leaf| Kind::TextBox(node, leaf));
+            if let Some(style) = key {
+                self.remember(style, n);
             }
-            let n = self.new_leaf(node, run, c, ts, |leaf| Kind::TextBox(node, leaf));
             if let Some(leaf) = self.built.leaves.last_mut() {
                 leaf.place = place;
             }
@@ -1982,12 +2017,25 @@ impl Builder<'_> {
         }
         self.flush(node, run.take());
 
-        let ts = self.replaced.style(self.tree, node, style, &ctx, &mut rel);
-        self.built.boxes.set_calcs(node.index(), &ctx, &rel.calcs);
-        if rel.viewport {
-            self.built.uses_viewport(node);
-        }
-        let n = self.built.boxes.node(ts, Kind::Element(node), &self.kids[base..]);
+        let sized = self.replaced.sized_by_attributes(self.tree, node);
+        let n = match self.liked(style).filter(|_| !sized) {
+            Some(like) => self
+                .built
+                .boxes
+                .node_like(like, Kind::Element(node), &self.kids[base..]),
+            None => {
+                let ts = self.replaced.style(self.tree, node, style, &ctx, &mut rel);
+                self.built.boxes.set_calcs(node.index(), &ctx, &rel.calcs);
+                if rel.viewport {
+                    self.built.uses_viewport(node);
+                }
+                let n = self.built.boxes.node(ts, Kind::Element(node), &self.kids[base..]);
+                if absolute(&rel) && !sized {
+                    self.remember(style, n);
+                }
+                n
+            }
+        };
         self.kids.truncate(base);
         if let Some(info) = self.built.info.get_mut(node.index()) {
             info.flow = Some(n);
@@ -2005,8 +2053,25 @@ impl Builder<'_> {
         let Some(c) = self.leaf_content(owner, run) else {
             return;
         };
-        let n = self.new_leaf(owner, run, c, sprig_flow::Style::default(), Kind::Text);
+        let styled = match self.anonymous {
+            Some(like) => Styled::Like(like),
+            None => Styled::Own(sprig_flow::Style::default()),
+        };
+        let n = self.new_leaf(owner, run, c, styled, Kind::Text);
+        self.anonymous.get_or_insert(n);
         self.kids.push(n);
+    }
+
+    /// A box styled from computed style `style` before, when its lengths were all absolute.
+    fn liked(&self, style: &ComputedStyle) -> Option<sprig_flow::NodeId> {
+        let key = std::ptr::from_ref(style) as usize;
+        self.like.iter().flatten().find(|(k, _)| *k == key).map(|&(_, n)| n)
+    }
+
+    /// Remembers that box `n` was styled from computed style `style` alone.
+    fn remember(&mut self, style: &ComputedStyle, n: sprig_flow::NodeId) {
+        self.like.rotate_right(1);
+        self.like[0] = Some((std::ptr::from_ref(style) as usize, n));
     }
 
     /// Makes a text leaf of `run` with its sprig-flow node, styled `style` and standing for `kind(leaf)`.
@@ -2015,7 +2080,7 @@ impl Builder<'_> {
         owner: NodeId,
         run: (NodeId, NodeId),
         c: LeafContent,
-        style: sprig_flow::Style,
+        style: Styled,
         kind: impl FnOnce(usize) -> Kind,
     ) -> sprig_flow::NodeId {
         let leaf = self.built.leaves.len();
@@ -2026,7 +2091,10 @@ impl Builder<'_> {
                 self.mark(n, leaf as u32);
             }
         }
-        let n = self.built.boxes.leaf(style, kind(leaf));
+        let n = match style {
+            Styled::Own(style) => self.built.boxes.leaf(style, kind(leaf)),
+            Styled::Like(like) => self.built.boxes.leaf_like(like, kind(leaf)),
+        };
         self.built.leaves.push(Leaf {
             owner,
             node: n,
@@ -2370,6 +2438,12 @@ enum Lp {
     /// A fraction of the basis.
     Fraction(f32),
     Calc(sprig_flow::CalcHandle),
+}
+
+/// Whether a style converted with `rel` is the same for any element with the computed style: no length in it
+/// is kept for its element, nor in viewport units.
+fn absolute(rel: &Relative) -> bool {
+    rel.calcs.is_empty() && !rel.viewport
 }
 
 /// What converting an element's style to sprig-flow's finds that layout must keep (see [`Lengths`]).

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.80 — Shared layout styles
+
+- Building the layout tree, elements that share a computed style share one layout style: the boxes of a page of repeated cards are styled without converting and comparing a style for each. Anonymous text boxes share the default style the same way. Styles with lengths kept for their element (math functions with percentages) or in viewport units are still converted for each.
+
 ## 0.15.79 — Paragraph ids per thread
 
 - Each laid-out paragraph gets its id without an atomic operation: a thread takes a block of ids at a time.
