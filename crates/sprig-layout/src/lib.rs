@@ -1275,6 +1275,25 @@ impl Built {
         let (kind, style) = (boxes.kind(node), boxes.style(node));
         replay.answers.clear();
         let mut column = None;
+        // Records asking for a width the text picks itself are answered from its unwrapped paragraph: asked
+        // first, new text of another width is found out before a record asking for a width wraps it there.
+        let unwrapped = |input: &sprig_flow::LayoutInput| {
+            intrinsic_width(input)
+                || input.known_dimensions.width.is_none()
+                    && matches!(input.available_space.width, AvailableSpace::MaxContent)
+        };
+        for (input, old) in asked.filter(|(input, _)| unwrapped(input)) {
+            let new = measure_box(leaves, engine, *input, kind, style);
+            if new != *old
+                && !(intrinsic_width(input)
+                    && column
+                        .get_or_insert_with(|| grid_column(boxes, node, &mut replay.grids))
+                        .is_some_and(|w| new.size.width <= w))
+            {
+                return false;
+            }
+        }
+        let asked = boxes.asked(node).expect("it has records");
         // What the records ask, for the envelope: the narrowest width given, and whether any asks for a width
         // its column holds. A record that asks anything else answers with the text's own width.
         let (mut width, mut intrinsic, mut enclosed) = (f32::INFINITY, false, true);
