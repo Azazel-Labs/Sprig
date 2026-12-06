@@ -268,9 +268,16 @@ impl Document {
                 diagnostics,
             });
         }
+        // Searched for only when the page has their tags.
+        let read_lottie = atoms.get("lottie").is_some_and(|tag| markup.read_tag(tag));
+        let read_svg = atoms.svg().is_some_and(|tag| markup.read_tag(tag));
         let tree = markup.tree;
-        let lotties = find_lotties(&tree, &atoms);
-        let has_svg = has_svg(&tree, &atoms);
+        let lotties = if read_lottie {
+            find_lotties(&tree, &atoms)
+        } else {
+            Vec::new()
+        };
+        let has_svg = read_svg && has_svg(&tree, &atoms);
         let lottie_attrs = [atoms.intern("src"), atoms.intern("loop")];
         Document {
             sources,

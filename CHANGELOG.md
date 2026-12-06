@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.1 — Grid items laid out once
+
+- Text in a box with padding or a border is measured at the width its content box has, not its whole width. Before, text a little too wide for its content box could be measured as one line while it was laid out on two, so its box (a card in a grid, say) came out a line short and the text spilled out of it.
+- Grids start faster. A grid item that lays out the same whether or not its height is given (a block of text, labels and buttons) is laid out once as its row is sized, rather than measured for the row and laid out again in it.
+- Pages start faster when they have no `<svg>` or `<lottie>` tags: the tree is no longer searched for them.
+
 ## 0.21.0 — Playground editor with Sprig-aware completion, and a steady drawing
 
 - The playground's editor is Monaco, loaded from a CDN, with a plain text box kept for when it can't load. HTML and CSS are highlighted. Completions and hovers come from `sprig spec`, so they offer what Sprig supports: elements and attributes in the markup; properties in style sheets and `style` attributes, with planned ones marked; each property's keywords and functions; colors; the page's own custom properties; and pseudo-classes in selectors. Diagnostics show as squiggles too.

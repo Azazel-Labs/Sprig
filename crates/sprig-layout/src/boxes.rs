@@ -202,6 +202,15 @@ fn uniform_item(style: &Style) -> bool {
         && style.overflow.y == sprig_flow::Overflow::Visible
 }
 
+/// A grid item laid out at its column's width with its height left to its content, as the grid sized its row:
+/// that height, its first baseline, and whether nothing in it is positioned by the grid.
+#[derive(Clone, Copy, Debug)]
+struct Once {
+    height: f32,
+    baseline: Option<f32>,
+    in_flow: bool,
+}
+
 /// The widths a box was laid out at.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Widths {
@@ -313,6 +322,8 @@ pub(crate) struct Boxes {
     /// Track sizes and column edges, for [`View::uniform_grid`].
     tracks: Vec<f32>,
     edges: Vec<[f32; 2]>,
+    /// What [`View::uniform_grid`] laid out of each item as it sized the rows, by item (see [`Once`]).
+    once: Vec<Option<Once>>,
     /// How many grids [`View::uniform_grid`] laid out.
     #[cfg(test)]
     pub(crate) uniform_grids: usize,
@@ -356,6 +367,7 @@ impl Default for Boxes {
             plain_grid: false,
             tracks: Vec::new(),
             edges: Vec::new(),
+            once: Vec::new(),
             #[cfg(test)]
             uniform_grids: 0,
         }
@@ -1273,10 +1285,38 @@ where
         }
         let mut tracks = std::mem::take(&mut self.boxes.tracks);
         let mut edges = std::mem::take(&mut self.boxes.edges);
-        let output = self.uniform_grid_in(n, inputs, &mut tracks, &mut edges);
+        let mut once = std::mem::take(&mut self.boxes.once);
+        let output = self.uniform_grid_in(n, inputs, &mut tracks, &mut edges, &mut once);
         self.boxes.tracks = tracks;
         self.boxes.edges = edges;
+        self.boxes.once = once;
         output
+    }
+
+    /// Whether grid item `k` lays out alike at its column's width with its height left to its content and with
+    /// that height given: a block (whose layout never reads the height it has room for) with nothing in it whose
+    /// size or place is a percentage of its height, and no floats about. Laid out the first way as its row is
+    /// sized, it needn't be again when that's the row's height.
+    fn alike_unstretched(&self, k: NodeId) -> bool {
+        let s = self.boxes.style_at(k);
+        if self.boxes.floaters > 0
+            || !matches!(s.display, sprig_flow::Display::Block | sprig_flow::Display::FlowRoot)
+            || self.node(k).len == 0
+        {
+            return false;
+        }
+        let fixed = |raw: CompactLength| matches!(tag(raw), LENGTH | AUTO);
+        self.boxes.kids_of(k).iter().all(|&c| {
+            let cs = self.boxes.style_at(c);
+            let leaf = self.node(c).len == 0;
+            cs.display == sprig_flow::Display::None
+                || ((leaf || cs.display == sprig_flow::Display::Block)
+                    && fixed(cs.size.height.into_raw())
+                    && fixed(cs.min_size.height.into_raw())
+                    && fixed(cs.max_size.height.into_raw())
+                    && fixed(cs.inset.top.into_raw())
+                    && fixed(cs.inset.bottom.into_raw()))
+        })
     }
 
     fn uniform_grid_in(
@@ -1285,6 +1325,7 @@ where
         inputs: LayoutInput,
         tracks: &mut Vec<f32>,
         edges: &mut Vec<[f32; 2]>,
+        once: &mut Vec<Option<Once>>,
     ) -> Option<LayoutOutput> {
         use sprig_flow::{Line, Point, Rect, RequestedAxis, ResolveOrZero, SizingMode};
         let width = inputs.known_dimensions.width?;
@@ -1364,10 +1405,27 @@ where
             }
         };
 
+        // Where the tracks go, from the start of the content box.
+        edges.clear();
+        let mut x = padding.left + border.left;
+        for c in 0..count {
+            if c > 0 {
+                x += column_gap;
+            }
+            let left = x;
+            x += column;
+            edges.push([left, x]);
+        }
+
         // The rows: each as tall as its tallest item at the column width, the same under a min-content height as
-        // a max-content one.
+        // a max-content one. Laying the grid out, an item that lays out alike with its height given (see
+        // [`View::alike_unstretched`]) is laid out here, at the width it's placed at (the column's, but for
+        // rounding), rather than measured.
         let rows = len.div_ceil(count);
         tracks.clear();
+        once.clear();
+        once.resize(len, None);
+        let perform = inputs.run_mode == RunMode::PerformLayout;
         for r in 0..rows {
             let (mut least, mut most) = (0.0f32, 0.0f32);
             for i in r * count..len.min((r + 1) * count) {
@@ -1396,6 +1454,24 @@ where
                     },
                     vertical_margins_are_collapsible: Line::FALSE,
                 };
+                if perform && self.alike_unstretched(k) {
+                    let [left, right] = edges[i % count];
+                    let width = right - left;
+                    input.run_mode = RunMode::PerformLayout;
+                    input.axis = RequestedAxis::Both;
+                    input.known_dimensions.width = Some(width.max(0.0).max(item_pb.width));
+                    input.parent_size.width = Some(width);
+                    input.available_space.width = AvailableSpace::Definite(width.max(0.0));
+                    let output = self.compute_child_layout(k, input);
+                    let height = output.size.height;
+                    once[i] = Some(Once {
+                        height,
+                        baseline: output.baselines.first,
+                        in_flow: output.oof_candidates.is_empty(),
+                    });
+                    (least, most) = (least.max(height), most.max(height));
+                    continue;
+                }
                 least = least.max(self.compute_child_layout(k, input).size.height);
                 input.available_space.height = AvailableSpace::MaxContent;
                 most = most.max(self.compute_child_layout(k, input).size.height);
@@ -1425,17 +1501,6 @@ where
             return None;
         }
 
-        // Where the tracks go, from the start of the content box.
-        edges.clear();
-        let mut x = padding.left + border.left;
-        for c in 0..count {
-            if c > 0 {
-                x += column_gap;
-            }
-            let left = x;
-            x += column;
-            edges.push([left, x]);
-        }
         let mut y = padding.top + border.top;
         let mut baseline = None;
         for (r, &h) in tracks.iter().enumerate() {
@@ -1460,6 +1525,22 @@ where
                     width: area.width.max(0.0).max(item_pb.width),
                     height: area.height.max(0.0).max(item_pb.height),
                 };
+                // Laid out already as its row was sized, at the height it's given.
+                if let Some(o) = once[i].filter(|o| o.height == item_size.height) {
+                    if !o.in_flow {
+                        return None;
+                    }
+                    let mut layout = Layout::with_order(i as u32);
+                    layout.location = Point { x: left, y: top };
+                    layout.size = item_size;
+                    layout.padding = item_padding;
+                    layout.border = item_border;
+                    self.set_unrounded_layout(k, &layout);
+                    if i == 0 && !baseline_hidden {
+                        baseline = Some(top + o.baseline.unwrap_or(item_size.height));
+                    }
+                    continue;
+                }
                 let input = LayoutInput {
                     run_mode: RunMode::PerformLayout,
                     sizing_mode: SizingMode::InherentSize,

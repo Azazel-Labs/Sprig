@@ -348,6 +348,16 @@ pub struct Markup {
     pub style_blocks: Vec<StyleBlock>,
     pub style_links: Vec<StyleLink>,
     pub diagnostics: Vec<Diagnostic>,
+    /// What the parser made of each tag name it read, by atom: a name it never read as a tag was never asked of.
+    tags: Vec<Known>,
+}
+
+impl Markup {
+    /// Whether the page has a start tag named `tag` (though error recovery may have left that element out of the
+    /// tree): a page without one needs no search for it.
+    pub fn read_tag(&self, tag: Atom) -> bool {
+        self.tags.get(tag.index()).is_some_and(|k| *k != Known::NotAsked)
+    }
 }
 
 pub fn element_spec(name: &str) -> Option<&'static ElementSpec> {
@@ -377,6 +387,7 @@ pub fn parse(source: SourceId, text: &str, atoms: &mut Atoms) -> Markup {
         style_blocks: p.out_styles,
         style_links: p.out_links,
         diagnostics: p.diags,
+        tags: p.specs,
     }
 }
 
@@ -404,7 +415,7 @@ struct Parser<'a> {
 }
 
 /// What a parser found out about a name, kept by its atom so each distinct name is looked up once.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Known {
     NotAsked,
     No,

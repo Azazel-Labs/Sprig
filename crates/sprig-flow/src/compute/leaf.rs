@@ -150,10 +150,15 @@ where
             }),
     };
 
-    // Measure node
+    // Measure node. What's known of its size is of its border box; the measure function sizes its content, so it's
+    // given what that leaves for the content box, as the room it has is.
+    let inset = content_box_inset.sum_axes();
     let measured_size = measure_function(
         match run_mode {
-            RunMode::ComputeSize => known_dimensions,
+            RunMode::ComputeSize => Size {
+                width: known_dimensions.width.map(|w| w - inset.width),
+                height: known_dimensions.height.map(|h| h - inset.height),
+            },
             RunMode::PerformLayout => Size::NONE,
             RunMode::PerformHiddenLayout => unreachable!(),
         },
