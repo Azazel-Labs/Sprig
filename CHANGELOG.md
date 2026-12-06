@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.7 — Colors packed without casts
+
+- Colors are packed for the GPU without a float-to-integer conversion per channel: the four channels are rounded together, in one register. A channel exactly halfway between two 255ths now rounds to the even one.
+
 ## 0.16.6 — Paint list emptied in place
 
 - Rebuilding the display list empties the old one in place: only an animation's or svg's path commands are moved out, to keep their path memory, and the rest are dropped where they are rather than each copied out first.

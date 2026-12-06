@@ -232,11 +232,14 @@ struct Globals {
     origin: [f32; 2],
 }
 
-/// Straight-alpha RGBA8, red in the low byte (WGSL's `unpack4x8unorm`).
+/// Straight-alpha RGBA8, red in the low byte (WGSL's `unpack4x8unorm`). Each channel is rounded to the nearest
+/// 255th (half to even) by adding 2^23, which leaves the rounded value in the low bits of the float: no cast, so
+/// the four channels stay side by side in one register. A NaN is taken as 0.
 #[inline]
+#[expect(clippy::manual_clamp, reason = "`clamp` keeps a NaN, `max` makes it 0")]
 fn pack(c: Color) -> u32 {
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-    b(c.r) | (b(c.g) << 8) | (b(c.b) << 16) | (b(c.a) << 24)
+    let [r, g, b, a] = [c.r, c.g, c.b, c.a].map(|v| (v.max(0.0).min(1.0) * 255.0 + 8_388_608.0).to_bits() & 0xff);
+    r | (g << 8) | (b << 16) | (a << 24)
 }
 
 fn rect4(r: &RRect) -> [f32; 4] {
