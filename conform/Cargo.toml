@@ -1,0 +1,16 @@
+[package]
+name = "sprig-conform"
+description = "Lays out browser-measured test pages with Sprig and compares every box with what Chrome drew"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sprig-dom.workspace = true
+sprig-ui.workspace = true
+
+[lints]
+workspace = true

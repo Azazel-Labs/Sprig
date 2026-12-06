@@ -200,6 +200,23 @@ layer, is drawn into a texture that Sprig composites with antialiased corners. S
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 
+## Conformance
+
+[`conform/`](conform) holds 1,717 test pages that Chrome laid out, from Taffy's fixtures: block, flexbox, grid,
+floats and more, each in four variants (border-box or content-box, left-to-right or right-to-left), 6,800 cases in
+all. Sprig lays out every page and compares the border box of every element with Chrome's, to the pixel:
+
+```sh
+cargo run -p sprig-conform --release              # tables by group and variant, and what blocks the most cases
+cargo run -p sprig-conform --release -- --fails   # every case that doesn't match
+```
+
+It writes `target/conform/index.html`, a page to browse the results in: pass rates by group and variant, the
+warnings on the most failing cases, the CSS properties Sprig supports, and each case with Chrome's boxes drawn over
+Sprig's. CI runs it on every push, with the tables in the run's summary and the page as an artifact.
+[`conform/passing.txt`](conform/passing.txt) lists the cases that pass, and `cargo test` fails when one stops
+passing; `--bless` lists the ones that pass now.
+
 ## Benchmarks
 
 [`bench/`](bench/README.md) builds the same scenes in Sprig, Dear ImGui and egui (an idle dashboard, hover, live
@@ -209,4 +226,6 @@ it hands the GPU. The numbers come from CI runners and go here once the reposito
 ## License
 
 [MIT-0](LICENSE). The built-in Inter font is under the SIL Open Font License
-([`crates/sprig-text/fonts/Inter-OFL.txt`](crates/sprig-text/fonts/Inter-OFL.txt)).
+([`crates/sprig-text/fonts/Inter-OFL.txt`](crates/sprig-text/fonts/Inter-OFL.txt)). The conformance pages are
+Taffy's, under its MIT license ([`conform/taffy/LICENSE`](conform/taffy/LICENSE)), and their Ahem font is in the
+public domain ([`conform/fonts/COPYING`](conform/fonts/COPYING)).

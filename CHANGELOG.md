@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.56 — Conformance suite
+
+- A conformance suite, in `conform/`, checks Sprig's layout against Chrome's. It holds Taffy's 1,717 test pages, which cover block, flexbox, grid, floats and more, each laid out by Chrome in four variants: border-box or content-box, left-to-right or right-to-left. Sprig lays out each page in its 6,800 cases and compares every element's border box with Chrome's, to the pixel. `cargo run -p sprig-conform --release` prints pass rates by group and variant and the warnings on the most failing cases. It also writes `target/conform/index.html`, a page for browsing the results that draws Chrome's boxes over Sprig's for each case. Today 49.8% of cases match: 74.5% left-to-right and 25% right-to-left, since Sprig doesn't read `direction` yet. `conform/passing.txt` lists the cases that pass, and `cargo test` fails when one stops passing. CI runs the suite on every push, puts the tables in the run's summary and keeps the page as an artifact. `sprig spec` lists the properties Sprig leaves out on purpose under `left_out`, each with what to use instead.
+
 ## 0.15.55 — First-build reserves
 
 - A first build sizes its buffers up front instead of growing them as it fills them. This covers the text leaves, the shaping cache, the blocks' elastic records, the layout's lists of texts and items, the display list's glyph buffer and its index of text runs. Building the benchmark dashboard now allocates 17.9 MB instead of 20.5 MB, in 12.4k allocations, and none of these buffers is reallocated along the way. Later builds already reuse the buffers they grew.

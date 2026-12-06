@@ -95,6 +95,15 @@ pub fn spec_json() -> String {
             status_json(p.status)
         );
     }
+    out += "\n  ],\n  \"left_out\": [";
+    for (i, (name, instead)) in props::UNSUPPORTED.iter().enumerate() {
+        out += if i == 0 { "\n" } else { ",\n" };
+        out += &format!(
+            "    {{\"name\":{},\"instead\":{}}}",
+            json::string(name),
+            json::string(instead)
+        );
+    }
     out += "\n  ],\n  \"units\": [\"px\", \"%\", \"em\", \"rem\", \"vw\", \"vh\", \"pt\", \"fr (grid tracks)\", \"deg\", \"rad\", \"turn\"],\n";
     out += "  \"colors\": [\"#rgb\", \"#rgba\", \"#rrggbb\", \"#rrggbbaa\", \"rgb()\", \"rgba()\", \"hsl()\", \"hsla()\", \"named colors\", \"transparent\", \"currentColor\"],\n";
     out += "  \"custom_properties\": \"--name: value; read with var(--name, fallback)\"\n}\n";
@@ -128,5 +137,6 @@ mod tests {
         assert!(j.contains("\"name\":\"grid-template-columns\""));
         assert!(j.contains("\"status\":\"planned M3\""));
         assert!(j.contains("\":hover\""));
+        assert!(j.contains("{\"name\":\"float\",\"instead\":\"use display: flex or grid\"}"));
     }
 }

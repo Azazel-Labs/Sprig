@@ -13,6 +13,9 @@ has the plan, the subset and the milestones; read it before changing what Sprig 
   `sprig spec` prints), the README's "What it supports", and the subset in design.md.
 - **Where Sprig supports a property, it means what CSS means.** Differences from browsers go in the Status section
   of design.md until they're fixed.
+- **Layout matches the browser.** `conform/` lays out pages Chrome measured and compares every box (see the
+  README's Conformance section). A change that makes a listed case fail breaks `cargo test`; when a change makes
+  more pass, run `cargo run -p sprig-conform --release -- --bless` and commit `conform/passing.txt` with it.
 - **The examples check clean.** `sprig-ui`'s tests open every `examples/*.html` and fail on any diagnostic, and CI
   renders them.
 

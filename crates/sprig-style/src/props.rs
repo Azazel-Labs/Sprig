@@ -305,7 +305,7 @@ pub const PROPERTIES: &[PropSpec] = &[
 ];
 
 /// Properties Sprig deliberately leaves out, and what to use instead.
-const UNSUPPORTED: &[(&str, &str)] = &[
+pub const UNSUPPORTED: &[(&str, &str)] = &[
     ("float", "use display: flex or grid"),
     ("clear", "use display: flex or grid"),
     ("vertical-align", "align with flex or grid (align-items) instead"),

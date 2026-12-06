@@ -1,7 +1,7 @@
 name: CI
 
-# Formatting, clippy, the API docs, the tests on Linux and Windows (they render and check examples/), and the
-# minimum Rust version Cargo.toml declares. Auto release runs after this passes on main.
+# Formatting, clippy, the API docs, conformance, the tests on Linux and Windows (they render and check
+# examples/), and the minimum Rust version Cargo.toml declares. Auto release runs after this passes on main.
 
 on:
   push:
@@ -45,6 +45,23 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # Lays out the browser-measured pages in conform/ and compares every box with Chrome's. The tables go in the
+  # run's summary and the report page is kept as an artifact; `cargo test` already fails on a lost case.
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo run --release --locked -p sprig-conform -- --report "$RUNNER_TEMP/conform" --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: conformance-report
+          path: ${{ runner.temp }}/conform
   test:
     strategy:
       fail-fast: false
