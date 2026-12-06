@@ -89,6 +89,9 @@ pub struct Document {
     media: Media,
     /// The `lottie` elements, found again whenever nodes are added.
     lotties: Vec<NodeId>,
+    /// Whether the tree has an `svg` element, found again whenever nodes are added: without one, a text that
+    /// changes is never part of a drawing, and [`Document::set_text`] needn't look for one above it.
+    has_svg: bool,
     /// Whether nodes were added since the last update, which then runs the whole pipeline.
     restructured: bool,
     /// The `src` and `loop` attributes' names.
@@ -155,6 +158,14 @@ fn content_extent(styles: &Styles, layout: &LayoutResult, items: &[Item], right:
             }
         }
     }
+}
+
+/// Whether a tree has an `svg` element.
+fn has_svg(tree: &Tree, atoms: &Atoms) -> bool {
+    atoms.svg().is_some_and(|svg| {
+        tree.descendants(tree.root())
+            .any(|n| tree.element(n).is_some_and(|e| e.tag == svg))
+    })
 }
 
 /// The `lottie` elements in a tree.
@@ -279,6 +290,7 @@ impl Document {
         }
         let tree = markup.tree;
         let lotties = find_lotties(&tree, &atoms);
+        let has_svg = has_svg(&tree, &atoms);
         let lottie_attrs = [atoms.intern("src"), atoms.intern("loop")];
         Document {
             sources,
@@ -303,6 +315,7 @@ impl Document {
             features: Vec::new(),
             media: Media::default(),
             lotties,
+            has_svg,
             restructured: false,
             lottie_attrs,
             layouter: Layouter::default(),
@@ -429,6 +442,7 @@ impl Document {
         self.restructured = true;
         self.scroll_ranges.clear();
         self.lotties = find_lotties(&self.tree, &self.atoms);
+        self.has_svg = has_svg(&self.tree, &self.atoms);
         self.find_playing();
     }
 
@@ -916,7 +930,12 @@ impl Document {
             _ => return false,
         }
         // Text in an svg is part of its drawing, which repaints; layout doesn't see it.
-        match svg_root(&self.tree, &self.atoms, node) {
+        let svg = if self.has_svg {
+            svg_root(&self.tree, &self.atoms, node)
+        } else {
+            None
+        };
+        match svg {
             Some(svg) => self.svgs_changed.push(svg),
             None => self.texts_changed.push(node),
         }
@@ -3295,6 +3314,16 @@ mod tests {
             <text id="b" x="100" y="70" font-size="20" fill="url(#g)">Right</text>
         </svg>
     </body></html>"##;
+
+    #[test]
+    fn text_looks_for_an_svg_only_when_the_tree_has_one() {
+        let mut doc = Document::from_html("plain.html", "<body><p>a</p></body>");
+        assert!(!doc.has_svg);
+        let body = doc.tree().children(doc.tree().root()).next().unwrap();
+        doc.append_element(body, "svg");
+        assert!(doc.has_svg, "an svg added later is found");
+        assert!(Document::from_html("svg.html", SVG_TEXT).has_svg);
+    }
 
     #[test]
     fn svg_text_paints_and_patches() {

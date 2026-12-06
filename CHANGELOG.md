@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.60 — No svg walk without an svg
+
+- `Document::set_text` no longer climbs every ancestor of the text looking for an `svg` on a page without one (about 4% of a Live numbers frame): the document notes whether it has an svg whenever nodes are added.
+
 ## 0.15.59 — Every character reference
 
 - Markup decodes every named character reference HTML has (all 2,125, such as `&ZeroWidthSpace;` and `&NotEqualTilde;`, two code points), not a short list; the table is written from the WHATWG's list by `scripts/gen-entities.py`.
