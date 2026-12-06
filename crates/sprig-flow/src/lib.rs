@@ -4,7 +4,7 @@
 //! Sprig's own from there: cut to the algorithms Sprig lays out with, without pointers in its lengths, and
 //! changed to fit how Sprig builds and caches its boxes.
 //!
-//! The caller implements the [traits](crate::tree::traits) (notably [`LayoutPartialTree`]) over its own
+//! The caller implements the traits in [`tree::traits`] (notably [`LayoutPartialTree`]) over its own
 //! nodes and calls [a set of functions](crate::compute) such as [`compute_flexbox_layout`] and
 //! [`compute_grid_layout`], one node at a time, dispatching and caching as it likes.
 #![warn(missing_docs)]

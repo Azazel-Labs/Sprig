@@ -9,7 +9,7 @@ use std::ops::Deref;
 /// The longest string kept in place, in bytes.
 pub const INLINE: usize = 22;
 
-/// A string that holds up to [`INLINE`] bytes in place and longer ones in a `String`. It reads as a `str`.
+/// A string that holds up to `INLINE` (22) bytes in place and longer ones in a `String`. It reads as a `str`.
 #[derive(Clone)]
 pub struct SmallString(Repr);
 
