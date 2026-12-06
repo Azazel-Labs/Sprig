@@ -2608,6 +2608,10 @@ impl<'a> Builder<'a> {
     /// nothing, otherwise; then its old runs are emptied to fill again.
     fn moved_text(&mut self, i: usize, t: &TextLayout) -> bool {
         let styles = self.styles;
+        // A patch has no list before to move from.
+        if self.prev.is_none() {
+            return false;
+        }
         let cut = self.cut_limit(t).is_some();
         let Some(prev) = &mut self.prev else {
             return false;

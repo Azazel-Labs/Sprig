@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.9 — Patches skip the carry-over check
+
+- A new paint list no longer looks for text to carry over from a list that isn't there.
+
 ## 0.16.8 — Text read as UTF-8 once
 
 - A text that changes (a counter, a clock) is read as UTF-8 once per frame instead of six times: short strings now compare, hash, measure and copy by their bytes.
