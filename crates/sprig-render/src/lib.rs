@@ -2279,10 +2279,7 @@ impl Build {
     fn mask_clip(&mut self, c: &ClipPath, atlas: &mut Atlas) -> ClipRecord {
         let (ox, oy, sub) = snap_path(&c.transform);
         let (rect, radii) = match atlas.clip(c, sub) {
-            Ok(Some(s)) => (
-                [ox + s.x, oy + s.y, s.w, s.h],
-                [s.u() as f32, s.v() as f32, 0.0, -1.0],
-            ),
+            Ok(Some(s)) => ([ox + s.x, oy + s.y, s.w, s.h], [s.u() as f32, s.v() as f32, 0.0, -1.0]),
             Ok(None) => ([0.0; 4], [0.0; 4]),
             Err(()) => {
                 self.full = true;

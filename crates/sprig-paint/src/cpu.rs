@@ -201,18 +201,13 @@ pub fn round_px(x: f32) -> f32 {
     if x.is_nan() || x.abs() >= 8_388_608.0 {
         return x;
     }
-    // Truncated toward zero, then the fraction left, which is exact.
+    // Truncated toward zero, then the fraction left, which is exact. The step away from zero is worked out
+    // without a branch: text's origins fall anywhere in their pixel, so one would be guessed wrong half the time.
     let t = x as i32 as f32;
     let f = x - t;
-    let r = if f >= 0.5 {
-        t + 1.0
-    } else if f <= -0.5 {
-        t - 1.0
-    } else {
-        t
-    };
+    let step = f32::from(u8::from(f >= 0.5)) - f32::from(u8::from(f <= -0.5));
     // A negative fraction rounds to -0.
-    r.copysign(x)
+    (t + step).copysign(x)
 }
 
 /// A transform as the rasterizers apply it: from local coordinates to device pixels and back, and how much it
