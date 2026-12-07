@@ -151,7 +151,10 @@ pub const ELEMENTS: &[ElementSpec] = &[
         "A Lottie (Bodymovin) animation from a JSON file (`src`), sized like an svg (`width`, `height`) and fitted into its content box; `loop` repeats it; its children are fallback content",
     ),
     planned("img", "An image (`src`)", "M1"),
-    planned("input", "Single-line text entry", "M3"),
+    el(
+        "input",
+        "Single-line text entry, edited by each user apart with their own caret and selection, from a physical keyboard or a built-in on-screen one (`value`, `placeholder`, `maxlength`, `type=\"password\"`)",
+    ),
     planned("textarea", "Multi-line text entry", "M3"),
     planned("scene", "A Speedline .pvs scene (`src`)", "M5"),
     planned(
@@ -180,8 +183,12 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
         "Target of a link or a stylesheet link; the svg element a use draws, or the gradient one starts from",
     ),
     ("rel", "Relation of a link element (`stylesheet`)"),
-    ("value", "Value of an input"),
-    ("placeholder", "Hint text of an empty input"),
+    ("value", "Value of an input; setting it replaces what was typed"),
+    (
+        "placeholder",
+        "Hint text of an empty input; it then matches `:placeholder-shown`",
+    ),
+    ("maxlength", "Most characters an input takes"),
     (
         "disabled",
         "Disables a control; matches `:disabled`, and can't be focused",
@@ -192,7 +199,10 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ),
     ("hidden", "Removes the element from rendering, like `display: none`"),
     ("title", "Tooltip text"),
-    ("type", "Kind of an input or button"),
+    (
+        "type",
+        "Kind of an input (`text`, `search`, `email`, `url`, `tel`, `number`, and `password`, shown as dots) or button",
+    ),
     ("name", "Name of a control or meta element"),
     ("lang", "Language of the content"),
     ("charset", "Encoding of a meta element (always UTF-8)"),

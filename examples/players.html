@@ -1,0 +1,90 @@
+<!doctype html>
+<html>
+<head>
+<title>Players</title>
+<style>
+  body {
+    margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; gap: 20px;
+    padding: 24px; background: linear-gradient(170deg, #1b1430, #0c0a16); color: #ece6ff; font-family: sans-serif;
+  }
+  h1 { margin: 0; font-size: 26px; letter-spacing: 3px }
+  .roster { display: grid; grid-template-columns: repeat(6, 72px); gap: 8px }
+  .roster button {
+    width: 100%; height: 72px; justify-content: center; font-size: 13px; color: #ece6ff; background: #2a2045;
+    border: 2px solid #3b2f63; border-radius: 10px;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  }
+  .roster button:hover { background: #3a2c62 }
+  .roster button:focus { border-color: #ffd35c }
+  .roster button:active { background: #514085 }
+  .slots { display: grid; grid-template-columns: repeat(4, 170px); gap: 12px }
+  .slot {
+    display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 12px;
+    background: #191329; border: 2px solid #2d2448; transition: border-color 200ms;
+  }
+  .slot:focus-within { border-color: #8f7cff }
+  .slot h2 { margin: 0; font-size: 15px }
+  .p1 h2 { color: #ff6b6b }
+  .p2 h2 { color: #5cb3ff }
+  .p3 h2 { color: #ffd35c }
+  .p4 h2 { color: #6be38f }
+  .slot input {
+    width: auto; padding: 4px 6px; font-size: 14px; color: #ece6ff; background: #0f0b1b;
+    border: 1px solid #3b2f63; border-radius: 6px;
+  }
+  .slot input:placeholder-shown sprig-text { color: #6c6390 }
+  .slot input:focus { outline: 2px solid #8f7cff; outline-offset: 1px }
+  /* Each player's caret and selection in their own color, wherever they type. */
+  sprig-caret[data-user="1"] { background: #ff6b6b } sprig-selection[data-user="1"] { background: rgba(255, 107, 107, 0.35) }
+  sprig-caret[data-user="2"] { background: #5cb3ff } sprig-selection[data-user="2"] { background: rgba(92, 179, 255, 0.35) }
+  sprig-caret[data-user="3"] { background: #ffd35c } sprig-selection[data-user="3"] { background: rgba(255, 211, 92, 0.35) }
+  sprig-caret[data-user="4"] { background: #6be38f } sprig-selection[data-user="4"] { background: rgba(107, 227, 143, 0.35) }
+  .slot .pick { font-size: 12px; color: #9a90c0 }
+  .slot button {
+    width: 100%; height: 30px; justify-content: center; font-size: 13px; color: #ece6ff; background: #2a2045;
+    border: 1px solid #3b2f63; border-radius: 6px;
+  }
+  .slot button:hover { background: #3a2c62 }
+  .slot button:focus { border-color: #ffd35c }
+  .hint { max-width: 720px; margin: 0; font-size: 13px; color: #8a80b0; text-align: center }
+</style>
+</head>
+<body>
+  <h1>CHOOSE YOUR FIGHTER</h1>
+  <div class="roster">
+    <button>Ember</button><button>Tide</button><button>Gale</button>
+    <button>Quarry</button><button>Volt</button><button>Frost</button>
+    <button>Thorn</button><button>Shade</button><button>Lumen</button>
+    <button>Rust</button><button>Brine</button><button>Random</button>
+  </div>
+  <div class="slots">
+    <div class="slot p1">
+      <h2>Player 1</h2>
+      <input id="name1" placeholder="Name" maxlength="12">
+      <span class="pick">No fighter yet</span>
+      <button>Ready</button>
+    </div>
+    <div class="slot p2">
+      <h2>Player 2</h2>
+      <input id="name2" placeholder="Name" maxlength="12">
+      <span class="pick">No fighter yet</span>
+      <button>Ready</button>
+    </div>
+    <div class="slot p3">
+      <h2>Player 3</h2>
+      <input id="name3" placeholder="Name" maxlength="12">
+      <span class="pick">No fighter yet</span>
+      <button>Ready</button>
+    </div>
+    <div class="slot p4">
+      <h2>Player 4</h2>
+      <input id="name4" placeholder="Name" maxlength="12">
+      <span class="pick">No fighter yet</span>
+      <button>Ready</button>
+    </div>
+  </div>
+  <p class="hint">Every player has their own pointer, hover and focus. Type a name into your slot; with the
+    on-screen keyboard (sprig view --on-screen-keyboard), Enter or a click on a name opens a keyboard for that
+    player alone, so nobody else's input stops.</p>
+</body>
+</html>

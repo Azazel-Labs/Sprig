@@ -73,6 +73,8 @@ impl ElementState {
     pub const FOCUS_VISIBLE: ElementState = ElementState(8);
     /// Focused, or holding the focused element (`:focus-within`).
     pub const FOCUS_WITHIN: ElementState = ElementState(16);
+    /// A text field showing its placeholder: it has one, and its value is empty (`:placeholder-shown`).
+    pub const PLACEHOLDER_SHOWN: ElementState = ElementState(32);
 
     #[inline]
     pub fn contains(self, other: ElementState) -> bool {

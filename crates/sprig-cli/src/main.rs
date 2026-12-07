@@ -13,7 +13,7 @@ sprig: render, check and inspect Sprig pages
 
 usage:
   sprig render <page.html> [-o out.png] [--size WxH|Wxauto] [--scale N] [--time S] [--gpu] [--system-fonts]
-  sprig view   <page.html> [--size WxH] [--system-fonts]
+  sprig view   <page.html> [--size WxH] [--system-fonts] [--on-screen-keyboard]
   sprig check  <page.html> [--json] [--size WxH|Wxauto] [--system-fonts]
   sprig dump   <page.html> [--json] [--size WxH|Wxauto] [--system-fonts]
   sprig playground [--port N] [--no-open] [--export DIR]
@@ -34,6 +34,8 @@ spec     prints the supported HTML and CSS subset as JSON
 --system-fonts  find font families among the fonts installed here, as a browser does, and draw characters
          the chosen font lacks from the platform's fallback fonts; without it every machine draws the
          page the same way, with the built-in Inter
+--on-screen-keyboard  type into text fields on Sprig's own on-screen keyboard, opened by Enter or a click
+         on a field, instead of this machine's keyboard
 --port   the playground's port on 127.0.0.1; 0 picks a free one (default 8642)
 --no-open  don't open the playground in a browser
 --export   write the playground as a static site to DIR instead, drawing in the browser with sprig-web.wasm
@@ -53,6 +55,7 @@ struct Args {
     open: bool,
     export: Option<PathBuf>,
     system_fonts: bool,
+    on_screen_keyboard: bool,
 }
 
 fn parse_size(s: &str) -> Option<Viewport> {
@@ -90,6 +93,7 @@ fn parse_args() -> Result<Args, String> {
         open: true,
         export: None,
         system_fonts: false,
+        on_screen_keyboard: false,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -126,6 +130,7 @@ fn parse_args() -> Result<Args, String> {
             "--json" => args.json = true,
             "--gpu" => args.gpu = true,
             "--system-fonts" => args.system_fonts = true,
+            "--on-screen-keyboard" => args.on_screen_keyboard = true,
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`\n\n{USAGE}")),
             _ if args.page.is_none() => args.page = Some(a.into()),
             _ => return Err(format!("unexpected argument `{a}`\n\n{USAGE}")),
@@ -191,6 +196,7 @@ fn run(args: Args) -> Result<ExitCode, String> {
                 options.size = (args.viewport.width, args.viewport.height);
             }
             options.system_fonts = args.system_fonts;
+            options.on_screen_keyboard = args.on_screen_keyboard;
             sprig_host::run(&page, options)?;
             Ok(ExitCode::SUCCESS)
         }

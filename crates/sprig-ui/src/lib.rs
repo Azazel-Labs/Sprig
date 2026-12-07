@@ -32,6 +32,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use field::{KeyboardMode, Selection};
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
@@ -42,6 +43,7 @@ pub use sprig_text::{FaceInfo, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
 
 mod extent;
+mod field;
 mod focus;
 mod virtual_list;
 
@@ -112,6 +114,8 @@ pub struct Document {
     features: Vec<Feature>,
     /// Each user's pointer and focus.
     users: focus::Users,
+    /// The text fields, and each user's editing and on-screen keyboard.
+    fields: field::Fields,
 }
 
 /// The lists an update fills, emptied after it so the next one reuses their memory: the changes it takes in
@@ -284,7 +288,7 @@ impl Document {
         };
         let has_svg = read_svg && has_svg(&tree, &atoms);
         let lottie_attrs = [atoms.intern("src"), atoms.intern("loop")];
-        Document {
+        let mut doc = Document {
             sources,
             atoms,
             tree,
@@ -313,7 +317,10 @@ impl Document {
             lottie_attrs,
             layouter: Layouter::default(),
             users: Default::default(),
-        }
+            fields: Default::default(),
+        };
+        doc.find_fields();
+        doc
     }
 
     /// Reads a page from disk, with the style sheets it links to (relative to the page).
@@ -619,6 +626,16 @@ impl Document {
     /// what changed in its display list. The first update, and any after a style sheet or font was added,
     /// runs the whole pipeline.
     pub fn update(&mut self, viewport: Viewport) -> Damage {
+        let damage = self.update_pass(viewport);
+        // Carets and on-screen keyboards go where the text and fields were laid out: translates, painted by a
+        // second pass with nothing to restyle or lay out but a selection's width.
+        if !self.fields.placing() || !self.place_marks() {
+            return damage;
+        }
+        field::join(damage, self.update_pass(viewport))
+    }
+
+    fn update_pass(&mut self, viewport: Viewport) -> Damage {
         let mut work = std::mem::take(&mut self.work);
         std::mem::swap(&mut self.restyle, &mut work.roots);
         std::mem::swap(&mut self.texts_changed, &mut work.texts_changed);
@@ -967,6 +984,9 @@ impl Document {
             if svg == node && matches!(name, "width" | "height" | "viewbox") {
                 self.texts_changed.push(node);
             }
+        }
+        if matches!(name, "value" | "placeholder" | "type") {
+            self.field_attr_changed(node, name);
         }
         true
     }

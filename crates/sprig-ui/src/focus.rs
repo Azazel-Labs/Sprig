@@ -32,7 +32,7 @@ impl User {
         1 << (self.0 - 1)
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         usize::from(self.0 - 1)
     }
 }
@@ -55,11 +55,22 @@ pub enum Key {
     Enter,
     /// Presses the focused button; it's activated when Space is let go.
     Space,
-    /// The arrow keys (or a d-pad) move the focus to the nearest focusable element that way.
+    /// The arrow keys (or a d-pad) move the focus to the nearest focusable element that way. In a text field,
+    /// Left and Right move the caret instead (with Shift, the selection's end).
     Up,
     Down,
     Left,
     Right,
+    /// In a text field: deletes the selection, or the character before the caret (Backspace) or after it.
+    Backspace,
+    Delete,
+    /// In a text field: moves the caret to the start or the end (with Shift, the selection's end).
+    Home,
+    End,
+    /// Closes the user's on-screen keyboard.
+    Escape,
+    /// In a text field: selects the whole value (Ctrl+A, for a host to map).
+    SelectAll,
 }
 
 /// What a key did: see [`Document::key_down`].
@@ -75,6 +86,14 @@ pub enum KeyOutcome {
     Pressed,
     /// This button or link was activated, as a click would: what that does is the host's to do.
     Activated(NodeId),
+    /// The value of this text field changed: [`Document::value`] has it.
+    Edited(NodeId),
+    /// The user's caret or selection in this text field moved, or the key was taken with nothing to do (Backspace
+    /// at the start).
+    Caret(NodeId),
+    /// Enter in this text field, for a user typing on the host's keyboard: what submitting does is the host's to
+    /// do.
+    Submitted(NodeId),
 }
 
 /// One user's input state.
@@ -253,9 +272,15 @@ impl Document {
     /// and `:focus-within-by(n)`. Returns whether anything changed; an element that can't be focused (see
     /// [`Document::is_focusable`]) leaves the focus where it was.
     pub fn focus(&mut self, user: User, node: Option<NodeId>, from: FocusFrom) -> bool {
-        if node.is_some_and(|n| !self.is_focusable(n)) {
+        if node.is_some_and(|n| !self.is_focusable(n) || !self.may_focus(user, n)) {
             return false;
         }
+        self.move_focus(user, node, from)
+    }
+
+    /// [`Document::focus`], to an element known to be focusable (or about to be: an on-screen key whose
+    /// keyboard just opened).
+    pub(crate) fn move_focus(&mut self, user: User, node: Option<NodeId>, from: FocusFrom) -> bool {
         let u = &mut self.users[user.index()];
         let visible = match from {
             FocusFrom::Keyboard => true,
@@ -290,6 +315,7 @@ impl Document {
             self.set_user_state(n, user, ElementState::FOCUS_VISIBLE, visible);
         }
         self.users[user.index()].focused = node;
+        self.focus_moved(user, node);
         true
     }
 
@@ -327,7 +353,7 @@ impl Document {
                 continue;
             };
             let key = if i > 0 { (false, i, at) } else { (true, 0, at) };
-            if from.is_some_and(|f| f == key) || !self.shown(n, &t) {
+            if from.is_some_and(|f| f == key) || !self.shown(n, &t) || !self.reachable(user, n) {
                 continue;
             }
             let ahead = from.is_none_or(|f| if back { key < f } else { key > f });
@@ -363,6 +389,7 @@ impl Document {
                 || !matches!(self.tree.node(n).kind, NodeKind::Element(_))
                 || self.tab_index(n, &t).is_none_or(|i| i < 0)
                 || !self.shown(n, &t)
+                || !self.reachable(user, n)
             {
                 continue;
             }
@@ -410,16 +437,20 @@ impl Document {
 
     /// Focuses what a press of `user`'s pointer at a point of the live frame focuses: the nearest element that
     /// can take the focus, from the element there up; or takes the user's focus away when there's none. The
-    /// focus isn't shown (no `:focus-visible`). Returns the focused element.
+    /// focus isn't shown (no `:focus-visible`). In a text field, it puts the user's caret by the point, and opens
+    /// their on-screen keyboard if they type on it. Returns the focused element.
     pub fn focus_at(&mut self, user: User, x: f32, y: f32) -> Option<NodeId> {
         let mut at = self.hit_test(x, y);
         while let Some(n) = at {
-            if self.is_focusable(n) {
+            if self.is_focusable(n) && self.may_focus(user, n) {
                 break;
             }
             at = self.tree.node(n).parent();
         }
         self.focus(user, at, FocusFrom::Pointer);
+        if let Some(n) = at.filter(|&n| self.focused(user) == Some(n) && self.is_text_field(n)) {
+            self.pointer_in_field(user, n, x);
+        }
         self.focused(user)
     }
 
@@ -510,7 +541,15 @@ impl Document {
     /// arrow keys move it by direction (when something's focused), Enter activates their focused button or
     /// link, and Space presses their focused button (`:active`) to activate it when it's let go (see
     /// [`Document::key_up`]). Each user's keys act on their own focus alone.
+    ///
+    /// In a text field, the arrow keys, Home and End move the user's caret, Backspace and Delete delete, and
+    /// Enter submits ([`KeyOutcome::Submitted`]) or opens their on-screen keyboard (see
+    /// [`Document::set_keyboard_mode`]); typed text comes in through [`Document::insert_text`]. On their open
+    /// on-screen keyboard, Enter or Space presses the focused key, and Escape closes it.
     pub fn key_down(&mut self, user: User, key: Key, shift: bool) -> KeyOutcome {
+        if let Some(out) = self.field_key(user, key, shift) {
+            return out;
+        }
         let t = self.tags();
         let focused = self.focused(user);
         let focused_tag = focused.and_then(|n| self.tree.element(n)).map(|e| Some(e.tag));
@@ -536,6 +575,7 @@ impl Document {
                 }
                 _ => KeyOutcome::Ignored,
             },
+            Key::Backspace | Key::Delete | Key::Home | Key::End | Key::Escape | Key::SelectAll => KeyOutcome::Ignored,
         }
     }
 

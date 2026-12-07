@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.24.0 — Text entry and on-screen keyboards
+
+- Text entry: `<input>` is a one-line text field with `value`, `placeholder`, `maxlength` and `type="password"`. `:placeholder-shown` matches while the placeholder shows. Other `type`s are a warning and act as text.
+- Up to eight users edit fields apart, even the same field at once. Each has their own caret and selection, in their own color. One user's typing shifts the others' carets instead of moving them. `Document::value`, `set_value`, `editing`, `selection`, `select`, `selected_text` and `insert_text` drive it from the host.
+- In a field, the arrow keys, Home and End move the caret (with Shift, they select), and Backspace, Delete and `Key::SelectAll` edit. Up and Down still move the focus. A click puts the caret by the point. The text scrolls to keep the caret in view. Enter is `KeyOutcome::Submitted`, and edits are `KeyOutcome::Edited`.
+- On-screen keyboard: `Document::set_keyboard_mode(user, KeyboardMode::OnScreen)` makes Enter or a click on a field open Sprig's keyboard for that user alone, below the field. It has Shift, a symbols page, Back, space and Done. The user's d-pad stays among its keys, and other users can't focus them. Local players type at once, without a console's own keyboard pausing everyone's input. `sprig view --on-screen-keyboard` turns it on.
+- Carets, selections and keys are elements (`sprig-caret`, `sprig-selection`, `sprig-keyboard`, `sprig-key`), so pages restyle them with CSS. Moving a caret repaints only the caret.
+- `sprig view` types into fields. It also activates buttons and links on click, and Escape leaves a field before it closes the window.
+- Fix: an absolutely positioned inline element (a `span` with `position: absolute`) is laid out as a block, as in CSS. It used to get no box at all.
+- Fix: `button` is `box-sizing: border-box`, as in browsers, so `width: 100%` buttons fit their cell.
+- `examples/players.html` is a four-player character select, with a name field per player in their own color.
+
 ## 0.23.0 — Transitions on the GPU
 
 - CSS transitions: `transition` and its longhands `transition-property`, `-duration`, `-delay`, `-timing-function` and `-behavior`, on `color`, `background-color`, `border-color` and `opacity`. Easings are the named ones, `cubic-bezier()` and `steps()` with every step position. Text that inherits a transitioning color follows it.

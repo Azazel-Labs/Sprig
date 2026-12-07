@@ -78,10 +78,11 @@ instead of being repaired into a different tree.
 | `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `defs`, `linearGradient`, `radialGradient`, `stop`, `clipPath`, `symbol`, `use` | Vector drawing (see Vector drawing) |
 | `lottie` | A Lottie animation (`src`, `loop`), sized like an svg (see Lottie); its children are fallback and aren't rendered |
 | `img` | An image (`src`) |
-| `input`, `textarea` | Text entry (M3) |
+| `input` | One line of text entry, edited by each user apart (`value`, `placeholder`, `maxlength`, `type="password"`; see Status) |
+| `textarea` | Text entry over several lines (M3) |
 | `scene` | A Speedline `.pvs` scene (M5) |
 
-Attributes: `id`, `class`, `style` (declarations), `src`, `alt`, `value`, `placeholder`, `disabled`, `hidden`, `tabindex`,
+Attributes: `id`, `class`, `style` (declarations), `src`, `alt`, `value`, `placeholder`, `maxlength`, `type`, `disabled`, `hidden`, `tabindex`,
 `data-*` (for scripts and selectors), and `on<event>` naming a script handler. In an `svg`: `viewBox`,
 `preserveAspectRatio`, `width`, `height`, shape geometry (`d`, `x`, `y`, `rx`, `ry`, `cx`, `cy`, `r`, `x1`–`y2`,
 `points`), `transform`, `href` (a use's target), `clipPathUnits`, and the presentation attributes `opacity`,
@@ -420,7 +421,7 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 | **M0** | Headless pipeline: markup and CSS parsing with diagnostics, cascade, sprig-flow layout, display list (fills, gradients, borders, box shadows, clips, opacity layers), CPU reference renderer, text through Glyphux; `sprig render`, `check`, `dump`, `spec`. |
 | **M1** | The GPU scene in wgpu: resident instance records with transform, clip and track indices, per-node uploads, analytic AA and Glyphux MSDF text, image-compared against the CPU reference. Incremental style, layout and paint from the dirty bits. A winit host with live reload. The benchmark workspace with the idle, restyle, resize and cold-start scenes. |
 | **M2** | Input: hit testing, hover/active/focus, keyboard navigation, events; the script protocol and a first language. |
-| **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (caret, selection, IME). |
+| **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (single-line fields and the on-screen keyboard came early, see Status; `textarea` and IME left). |
 | **M4** | Hosts: C ABI, Godot and Unreal plugins sharing the engine's GPU device, wasm/WebGPU. |
 | **M5** | `<scene>`: Speedline scenes as elements. |
 | **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` and `backdrop-filter` as GPU passes the size of the element (blur as two separable passes, color filters as one matrix folded into the instance's color where nothing else needs a pass). `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
@@ -463,9 +464,23 @@ from a browser today:
 - **Transitions run on the GPU from the clock alone** (see Animation): `color`, `background-color`,
   `border-color` and `opacity`, with every easing but `linear()`. `examples/menu.html` fades its buttons'
   colors in `sprig view`.
+- **Text entry came early from M3, one line at a time.** An `input` holds an anonymous `sprig-text` block with
+  its value (or placeholder, matching `:placeholder-shown`, or a dot per character for `type="password"`), set
+  through the plain-text lane. Each user who edits it gets a `sprig-caret` and a `sprig-selection` inside it
+  (with `data-user`, colored per user by the user-agent sheet), made the first time and then only shown,
+  hidden and moved: once a frame is laid out, the carets of fields being edited are placed from the glyph
+  positions by `set_translate`, and the text scrolls the same way to keep the caret in view, in a second pass
+  that has nothing to restyle or lay out, so live frames still equal fresh ones. Selections are byte ranges
+  kept per user; an edit by one shifts the others' as text editors that share a buffer do. A user's keyboard is
+  the host's (typing through `Document::insert_text`; Enter is `KeyOutcome::Submitted`) or Sprig's on-screen
+  keyboard (`KeyboardMode::OnScreen`): rows of `sprig-key` elements in a `sprig-keyboard` opened below the field
+  for that user alone, keeping their focus among its keys and other users out of it, so local players type at
+  once without the console's keyboard pausing all input. `sprig view --on-screen-keyboard` uses it. Still to
+  come: `textarea`, IME composition, clipboard in the host, a blinking caret, caret steps by grapheme rather than
+  character, and the input types beyond text.
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their
   backgrounds and borders line by line, but their padding, borders and margins don't move the text. `display:
-  inline` on anything else makes it block-level.
+  inline` on anything else makes it block-level, as positioning or floating an inline element does.
 - **Absolute positioning is relative to the parent box**, not the nearest positioned ancestor (the layout's model).
 - **No `<body>`, no body margin.** A fragment without `<html>` and `<body>` is laid out as written, so the UA's
   `body { margin: 8px }` doesn't apply to it.

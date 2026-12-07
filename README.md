@@ -21,10 +21,13 @@ Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (in
 renderer, and a GPU renderer on wgpu that draws the same pixels, checked against the reference in CI.
 `sprig view` opens a page in a window, reloads it as you edit, and shows `:hover` and `:active` as you point and
 click, and scrolls scroll containers with the wheel. Tab and Shift+Tab move the focus, the arrow keys move it by
-direction (as a gamepad's d-pad would), Enter activates the focused button or link, and Space a button. A live document updates incrementally: a change restyles
+direction (as a gamepad's d-pad would), Enter activates the focused button or link, and Space a button. Text
+fields take typing from each user apart, each with their own caret and selection, from the machine's keyboard or
+from Sprig's own on-screen keyboard (`--on-screen-keyboard`), which opens for one player without pausing anyone
+else's input. A live document updates incrementally: a change restyles
 only what it reaches, layout keeps its tree and its shaped text between frames, and paint rewrites only the GPU
-instances of what changed or moved. Transitions of colors and opacity run on the GPU from the clock alone. Text
-entry and scripting come next; see [`docs/design.md`](docs/design.md)
+instances of what changed or moved. Transitions of colors and opacity run on the GPU from the clock alone.
+Scripting comes next; see [`docs/design.md`](docs/design.md)
 for the plan and for what differs from a browser today. Rust 1.93 or later.
 
 ## The `sprig` command
@@ -92,10 +95,10 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
 
 - **Markup:** an HTML-shaped document with lowercase tags, closed elements and quoted attributes. It's stricter than
   HTML so that a mistake is reported where it is. Block containers (`div`, `section`, `header`, `nav`, `main`, …),
-  text (`p`, `h1`–`h6`, `span`, `b`, `i`, `code`, `a`, `br`, …), lists, `button`, `canvas` (where your engine
+  text (`p`, `h1`–`h6`, `span`, `b`, `i`, `code`, `a`, `br`, …), lists, `button`, `input`, `canvas` (where your engine
   draws, see below), `<style>`, `<link rel="stylesheet">` and `style` attributes.
 - **Selectors:** type, class, id, universal and attribute selectors, compounds, descendant and child combinators,
-  and `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:disabled`, `:enabled`, `:first-child`,
+  and `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:disabled`, `:enabled`, `:placeholder-shown`, `:first-child`,
   `:last-child`, `:only-child`, `:root`; and for one of up to eight users (players at one screen), `:hover-by(n)`,
   `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)`.
 - **Layout:** `display: block | flow-root | flex | grid | none`, sizes (with `fit-content` and `stretch`) and limits, `box-sizing`, margins, padding, gaps, every
@@ -120,6 +123,16 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   would have: the GPU draws every frame of it from the clock, and a frame where only time moved uploads four
   bytes. One turned back halfway returns from where it is, as quickly as it came (CSS's reversing rules).
   `transform` and the other properties come later; naming one in `transition-property` is a warning.
+- **Text entry:** `<input>` (`value`, `placeholder`, `maxlength`, `type="password"`) is a one-line text field
+  that up to eight users edit apart, even the same field at once: each has their own caret and selection, in
+  their own color, and one user's typing shifts the others' carets rather than moving them. Arrow keys, Home,
+  End, Backspace, Delete and select-all edit; a click puts the caret by the point; the field scrolls to keep the
+  caret in view. `Document::insert_text` takes typed text from the host. Or set a user's keyboard to
+  `KeyboardMode::OnScreen` and Enter or a click on a field opens Sprig's on-screen keyboard for that user alone,
+  driven by their d-pad, with shift and a symbols page: what a console's own keyboard would pause everyone for.
+  Carets, selections and keys are elements (`sprig-caret`, `sprig-selection`, `sprig-key`), so a page restyles
+  them with CSS, and a caret moving repaints only itself. `examples/players.html` is a character select with a
+  name field per player. No `textarea`, IME composition or clipboard yet.
 - **Vector drawing:** inline `<svg>` with `path` (all of SVG's path data, arcs included), `rect`, `circle`,
   `ellipse`, `line`, `polyline`, `polygon` and `g`; `viewBox` and `preserveAspectRatio`; fills (nonzero and
   even-odd), strokes with every join and cap and dashes, `linearGradient` and `radialGradient` (focal points,

@@ -42,6 +42,7 @@ pub enum Pseudo {
     By(ElementState, u8),
     Disabled,
     Enabled,
+    PlaceholderShown,
     FirstChild,
     LastChild,
     OnlyChild,
@@ -56,6 +57,7 @@ const PSEUDOS: &[(&str, Pseudo)] = &[
     ("focus-within", Pseudo::FocusWithin),
     ("disabled", Pseudo::Disabled),
     ("enabled", Pseudo::Enabled),
+    ("placeholder-shown", Pseudo::PlaceholderShown),
     ("first-child", Pseudo::FirstChild),
     ("last-child", Pseudo::LastChild),
     ("only-child", Pseudo::OnlyChild),
@@ -95,6 +97,7 @@ impl Pseudo {
                 | Pseudo::By(..)
                 | Pseudo::Disabled
                 | Pseudo::Enabled
+                | Pseudo::PlaceholderShown
         )
     }
 }
@@ -479,6 +482,7 @@ fn compound_matches(c: &Compound, tree: &Tree, node: NodeId, ma: &MatchAtoms) ->
             Pseudo::By(state, users) => n.users.get(*state) & users != 0,
             Pseudo::Disabled => e.attr(ma.disabled).is_some(),
             Pseudo::Enabled => e.attr(ma.disabled).is_none(),
+            Pseudo::PlaceholderShown => n.state.contains(ElementState::PLACEHOLDER_SHOWN),
             Pseudo::FirstChild => !element_siblings(tree, node, false),
             Pseudo::LastChild => !element_siblings(tree, node, true),
             Pseudo::OnlyChild => !element_siblings(tree, node, false) && !element_siblings(tree, node, true),

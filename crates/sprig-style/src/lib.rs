@@ -44,12 +44,46 @@ hr { margin: 0.5em 0; border-top: 1px solid #c0c0c0 }
 canvas { display: block; width: 300px; height: 150px }
 svg, lottie { display: block; overflow: hidden }
 button {
-  display: flex; width: fit-content; align-items: center; justify-content: center;
+  display: flex; box-sizing: border-box; width: fit-content; align-items: center; justify-content: center;
   padding: 1px 6px; border: 1px solid #767676; border-radius: 3px; background-color: #efefef;
   font-size: 13.333px; cursor: default;
 }
 button:disabled { color: #6d6d6d; background-color: #f6f6f6; border-color: #c4c4c4 }
 a:focus-visible, button:focus-visible { outline: 2px solid #2f6fdf; outline-offset: 1px }
+input {
+  display: block; width: 150px; overflow: hidden; padding: 2px 3px; border: 1px solid #767676; border-radius: 2px;
+  background-color: #fff; color: #000; font-size: 13.333px; line-height: 1.2; cursor: text;
+}
+input:disabled { color: #6d6d6d; background-color: #f6f6f6; border-color: #c4c4c4 }
+input:focus { outline: 2px solid #2f6fdf; outline-offset: 0 }
+input:placeholder-shown sprig-text { color: #757575 }
+sprig-text { display: block; position: relative; white-space: pre; min-height: 1.2em }
+sprig-caret, sprig-selection {
+  position: absolute; left: 0; top: 0; bottom: 0; visibility: hidden; pointer-events: none;
+}
+sprig-caret { width: 1px; background-color: currentColor }
+sprig-selection { width: 0; background-color: rgba(47, 111, 223, 0.35) }
+sprig-caret.on, sprig-selection.on { visibility: visible }
+sprig-caret[data-user="2"] { background-color: #d93a3a } sprig-selection[data-user="2"] { background-color: rgba(217, 58, 58, 0.35) }
+sprig-caret[data-user="3"] { background-color: #2e9e4f } sprig-selection[data-user="3"] { background-color: rgba(46, 158, 79, 0.35) }
+sprig-caret[data-user="4"] { background-color: #d9a400 } sprig-selection[data-user="4"] { background-color: rgba(217, 164, 0, 0.35) }
+sprig-caret[data-user="5"] { background-color: #9b4dd6 } sprig-selection[data-user="5"] { background-color: rgba(155, 77, 214, 0.35) }
+sprig-caret[data-user="6"] { background-color: #e06a1b } sprig-selection[data-user="6"] { background-color: rgba(224, 106, 27, 0.35) }
+sprig-caret[data-user="7"] { background-color: #1aa3b3 } sprig-selection[data-user="7"] { background-color: rgba(26, 163, 179, 0.35) }
+sprig-caret[data-user="8"] { background-color: #d6458f } sprig-selection[data-user="8"] { background-color: rgba(214, 69, 143, 0.35) }
+sprig-keyboard {
+  display: flex; flex-direction: column; gap: 4px; position: absolute; left: 0; top: 0; padding: 6px;
+  border-radius: 6px; background-color: #26282c; color: #fff; font-size: 14px; line-height: 1.2; visibility: hidden;
+}
+sprig-keyboard.open { visibility: visible }
+sprig-keyrow { display: flex; gap: 4px; justify-content: center }
+sprig-key {
+  display: flex; align-items: center; justify-content: center; min-width: 30px; height: 32px; padding: 0 6px;
+  border-radius: 4px; background-color: #44474d; cursor: default;
+}
+sprig-key[data-key="space"] { width: 150px }
+sprig-key.on { background-color: #5b6270 }
+sprig-key:focus { background-color: #2f6fdf }
 "#;
 
 fn status_json(s: Status) -> String {

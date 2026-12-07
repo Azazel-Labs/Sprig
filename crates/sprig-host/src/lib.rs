@@ -8,14 +8,18 @@
 //! restyle of the elements involved and a rewrite of their GPU instances, not a new frame.
 //!
 //! Tab and Shift+Tab move the focus, the arrow keys move it by direction once something's focused (and scroll
-//! the page otherwise), and a click focuses what it lands on. Enter, or Space let go, activates the focused
-//! button or link; the window prints which.
+//! the page otherwise), and a click focuses what it lands on. Enter, Space let go or a click activates the
+//! focused button or link; the window prints which. Typing goes into the focused text field, with the arrow
+//! keys, Home, End, Backspace, Delete and Ctrl+A editing it; with [`Options::on_screen_keyboard`], Enter or a
+//! click on a field opens Sprig's on-screen keyboard instead. Escape leaves a field, or else closes the window.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use sprig_ui::{Damage, DisplayList, Document, Key as NavKey, KeyOutcome, NodeId, Severity, User, Viewport};
+use sprig_ui::{
+    Damage, DisplayList, Document, Key as NavKey, KeyOutcome, KeyboardMode, NodeId, Severity, User, Viewport,
+};
 use sprig_wgpu::{Renderer, block_on, wgpu};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -36,6 +40,8 @@ pub struct Options {
     pub size: (f32, f32),
     /// Look for font families among the installed fonts (see [`Document::set_system_fonts`]).
     pub system_fonts: bool,
+    /// Type into text fields on Sprig's on-screen keyboard (see [`KeyboardMode::OnScreen`]).
+    pub on_screen_keyboard: bool,
 }
 
 impl Default for Options {
@@ -43,14 +49,23 @@ impl Default for Options {
         Options {
             size: (1000.0, 750.0),
             system_fonts: false,
+            on_screen_keyboard: false,
         }
+    }
+}
+
+/// Sets a newly read document up as the options say.
+fn configure(doc: &mut Document, options: &Options) {
+    doc.set_system_fonts(options.system_fonts);
+    if options.on_screen_keyboard {
+        doc.set_keyboard_mode(User::FIRST, KeyboardMode::OnScreen);
     }
 }
 
 /// Opens `page` in a window and runs until it's closed.
 pub fn run(page: &Path, options: Options) -> Result<(), String> {
     let mut doc = Document::open(page).map_err(|e| format!("can't read {}: {e}", page.display()))?;
-    doc.set_system_fonts(options.system_fonts);
+    configure(&mut doc, &options);
     report(&doc, page, "opened");
     let mut app = App {
         page: page.to_path_buf(),
@@ -66,6 +81,7 @@ pub fn run(page: &Path, options: Options) -> Result<(), String> {
         cursor: None,
         hovered: None,
         pressed: false,
+        press_target: None,
         modifiers: ModifiersState::empty(),
         started: Instant::now(),
     };
@@ -138,6 +154,8 @@ struct App {
     hovered: Option<NodeId>,
     /// Whether the left button is down (`:active`).
     pressed: bool,
+    /// What the left button went down on, to activate if it comes up there too.
+    press_target: Option<NodeId>,
     /// The modifier keys held (Shift+Tab moves the focus back).
     modifiers: ModifiersState,
     /// When the page's animations started: when it was opened or last reloaded.
@@ -220,7 +238,7 @@ impl App {
         }
         match Document::open(&self.page) {
             Ok(mut doc) => {
-                doc.set_system_fonts(self.options.system_fonts);
+                configure(&mut doc, &self.options);
                 let errors = report(&doc, &self.page, "reloaded");
                 // Watch what the new version links to, so fixing an error is noticed too.
                 self.watched = watch_list(&self.page, &doc);
@@ -304,23 +322,75 @@ impl App {
         self.hovered = target;
     }
 
-    /// A key that moves the focus or acts on it, going down or up.
-    fn key(&mut self, key: NamedKey, down: bool) {
-        let key = match key {
-            NamedKey::Tab => NavKey::Tab,
-            NamedKey::Enter => NavKey::Enter,
-            NamedKey::Space => NavKey::Space,
-            NamedKey::ArrowUp => NavKey::Up,
-            NamedKey::ArrowDown => NavKey::Down,
-            NamedKey::ArrowLeft => NavKey::Left,
-            NamedKey::ArrowRight => NavKey::Right,
-            _ => return,
+    /// A key going down or up: one that moves the focus or acts on it, or edits the focused text field; or else
+    /// what it types, into the field.
+    fn key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
+        let down = event.state == Press::Pressed;
+        let ctrl = self.modifiers.control_key();
+        let key = match &event.logical_key {
+            Key::Named(named) => match named {
+                NamedKey::Tab => Some(NavKey::Tab),
+                NamedKey::Enter => Some(NavKey::Enter),
+                NamedKey::Space => Some(NavKey::Space),
+                NamedKey::ArrowUp => Some(NavKey::Up),
+                NamedKey::ArrowDown => Some(NavKey::Down),
+                NamedKey::ArrowLeft => Some(NavKey::Left),
+                NamedKey::ArrowRight => Some(NavKey::Right),
+                NamedKey::Backspace => Some(NavKey::Backspace),
+                NamedKey::Delete => Some(NavKey::Delete),
+                NamedKey::Home => Some(NavKey::Home),
+                NamedKey::End => Some(NavKey::End),
+                NamedKey::Escape => Some(NavKey::Escape),
+                _ => None,
+            },
+            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("a") => Some(NavKey::SelectAll),
+            _ => None,
         };
-        let outcome = if down {
-            self.doc.key_down(User::FIRST, key, self.modifiers.shift_key())
-        } else {
-            self.doc.key_up(User::FIRST, key)
+        let outcome = match key {
+            Some(k) if down => self.doc.key_down(User::FIRST, k, self.modifiers.shift_key()),
+            Some(k) => self.doc.key_up(User::FIRST, k),
+            None => KeyOutcome::Ignored,
         };
+        if down && outcome == KeyOutcome::Ignored {
+            if key == Some(NavKey::Escape) {
+                // Out of a field, or else out of the window.
+                if self.doc.editing(User::FIRST).is_none() {
+                    event_loop.exit();
+                    return;
+                }
+                self.doc.focus(User::FIRST, None, sprig_ui::FocusFrom::Keyboard);
+            } else if let Some(text) = event.text.as_ref().filter(|_| !ctrl)
+                && self.doc.insert_text(User::FIRST, text)
+                && let Some(n) = self.doc.editing(User::FIRST)
+            {
+                self.outcome(KeyOutcome::Edited(n));
+            }
+            if let Some(g) = &self.gfx {
+                g.window.request_redraw();
+            }
+        }
+        if let Some(key) = key {
+            self.outcome_of(key, down, outcome);
+        }
+    }
+
+    /// Prints what a key or click did that's the host's to act on.
+    fn outcome(&self, outcome: KeyOutcome) {
+        match outcome {
+            KeyOutcome::Activated(n) => println!("activated {}", self.doc.selector(n)),
+            KeyOutcome::Edited(n) => println!("edited {}: {:?}", self.doc.selector(n), self.doc.value(n).unwrap_or("")),
+            KeyOutcome::Submitted(n) => println!(
+                "submitted {}: {:?}",
+                self.doc.selector(n),
+                self.doc.value(n).unwrap_or("")
+            ),
+            _ => {}
+        }
+    }
+
+    /// Takes in what a key did: scrolls to what it focused, or scrolls the page with an arrow key nothing took.
+    fn outcome_of(&mut self, key: NavKey, down: bool, outcome: KeyOutcome) {
+        self.outcome(outcome);
         let Some(g) = &self.gfx else { return };
         let h = g.config.height as f32 / g.window.scale_factor() as f32;
         match outcome {
@@ -334,13 +404,12 @@ impl App {
                     }
                 }
             }
-            KeyOutcome::Activated(n) => println!("activated {}", self.doc.selector(n)),
             KeyOutcome::Ignored if down => match key {
                 NavKey::Up => self.scroll -= LINE,
                 NavKey::Down => self.scroll += LINE,
                 _ => return,
             },
-            KeyOutcome::Pressed | KeyOutcome::Ignored => {}
+            _ => {}
         }
         g.window.request_redraw();
         self.clamp_scroll();
@@ -420,25 +489,8 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        logical_key: Key::Named(NamedKey::Escape),
-                        state: Press::Pressed,
-                        ..
-                    },
-                ..
-            } => event_loop.exit(),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        logical_key: Key::Named(named),
-                        state,
-                        ..
-                    },
-                ..
-            } => self.key(named, state == Press::Pressed),
+            WindowEvent::KeyboardInput { event, .. } => self.key(&event, event_loop),
             WindowEvent::Resized(size) => {
                 if let Some(g) = &mut self.gfx {
                     g.config.width = size.width.max(1);
@@ -491,6 +543,13 @@ impl ApplicationHandler for App {
             } => {
                 self.pressed = state == Press::Pressed;
                 self.doc.set_pressed(User::FIRST, self.hovered.filter(|_| self.pressed));
+                // A click: let go over what it went down on.
+                if self.pressed {
+                    self.press_target = self.hovered;
+                } else if let Some(n) = self.press_target.take().filter(|&n| Some(n) == self.hovered) {
+                    let outcome = self.doc.activate(User::FIRST, n);
+                    self.outcome(outcome);
+                }
                 if let Some(g) = &self.gfx {
                     if self.pressed
                         && let Some((x, y)) = self.cursor

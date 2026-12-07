@@ -1,0 +1,987 @@
+//! Text fields, edited by each user apart. An `<input>` holds an anonymous `sprig-text` box with one text node,
+//! which shows its value (or its placeholder, or dots for a password), so typing goes through the plain-text
+//! path of [`Document::set_text`]. Each user editing a field has a caret and a selection of their own: small
+//! absolutely positioned `sprig-caret` and `sprig-selection` boxes in the text box, moved with translates once
+//! the text is laid out, so moving a caret restyles and lays out nothing. The text box itself is translated to
+//! keep the caret that moved last in view.
+//!
+//! A user can type on a keyboard the host has, or on Sprig's own on-screen keyboard: a `sprig-keyboard` of
+//! `sprig-key`s per user, placed by the field being edited, which the page styles with CSS like any other
+//! element. While a user's keyboard is open their focus moves through its keys alone, and nobody else's focus
+//! can reach them, so several players can type at once without the system keyboard taking everyone's input.
+
+use std::ops::Range;
+
+use sprig_dom::{Attr, Diagnostic, Element, ElementState, NodeId, NodeKind, Span, USERS};
+use sprig_layout::LayoutResult;
+
+use crate::focus::{FocusFrom, Key, KeyOutcome, User};
+use crate::{Damage, Document};
+
+const USER_COUNT: usize = USERS as usize;
+
+/// What a password field shows for each character.
+const DOT: char = '\u{2022}';
+
+/// The `type`s of an `input` that are text fields; the rest are planned.
+const TEXT_TYPES: &[&str] = &["text", "search", "email", "url", "tel", "number", "password"];
+
+/// How a user types into text fields: see [`Document::set_keyboard_mode`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyboardMode {
+    /// On a keyboard the host has: a physical one, or the system's on-screen keyboard, which the host shows
+    /// while [`Document::editing`] says the user is in a field. Text comes in through
+    /// [`Document::insert_text`], and Enter in a field submits it ([`KeyOutcome::Submitted`]).
+    #[default]
+    Host,
+    /// On Sprig's own on-screen keyboard, one per user: Enter (or a click) on a field opens it by the field,
+    /// the user's focus moves through its keys alone until it closes, and its keys type into the field. The
+    /// system keyboard, which takes every player's input away while it's up, isn't involved. The keyboard is
+    /// a `sprig-keyboard` element (with `data-user`) of `sprig-keyrow`s of `sprig-key`s (with `data-key`),
+    /// styled by the page's CSS.
+    OnScreen,
+}
+
+/// Where a user's caret and selection are in the field they're editing: see [`Document::selection`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    /// The `input` element.
+    pub field: NodeId,
+    /// Byte offsets in the field's value: where the selection started, and where the caret is (the same when
+    /// nothing is selected).
+    pub anchor: usize,
+    pub caret: usize,
+}
+
+impl Selection {
+    /// What's selected, as a byte range of the value; empty when nothing is.
+    pub fn range(&self) -> Range<usize> {
+        self.anchor.min(self.caret)..self.anchor.max(self.caret)
+    }
+}
+
+/// One user's caret and selection boxes in a field.
+#[derive(Clone, Copy, Debug)]
+struct Marks {
+    caret: NodeId,
+    selection: NodeId,
+}
+
+/// Where each editing user's caret and selection go in a field: the caret's x, and the selection's left and
+/// right, in pixels from the text box's left.
+type Places = [Option<(f32, f32, f32)>; USER_COUNT];
+
+/// An `input` element and the anonymous content that shows its value.
+#[derive(Debug)]
+struct Field {
+    node: NodeId,
+    /// Its `sprig-text` box, and the text node in it.
+    inner: NodeId,
+    text: NodeId,
+    value: String,
+    password: bool,
+    /// Made the first time each user edits it.
+    marks: [Option<Marks>; USER_COUNT],
+    /// How far its text box is translated left.
+    scroll: f32,
+    /// The user whose caret it keeps in view: the one who last moved theirs.
+    follow: Option<User>,
+}
+
+/// What an on-screen key does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    /// Types its letter (capitalized with Shift), or its symbol on the symbols page.
+    Char(char, char),
+    Shift,
+    Symbols,
+    Backspace,
+    Space,
+    Done,
+}
+
+/// The letters page's rows of characters, and the symbols page's, key for key.
+const LETTERS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"];
+const SYMBOLS: [&str; 4] = ["1234567890", "!@#$%^&*()", "-_=+;:'\"/", "<>\\|~`?"];
+
+#[derive(Debug)]
+struct OsKey {
+    node: NodeId,
+    /// Its text node, relabeled with Shift and the page.
+    label: NodeId,
+    action: Action,
+}
+
+/// One user's on-screen keyboard.
+#[derive(Debug)]
+struct Keyboard {
+    root: NodeId,
+    keys: Vec<OsKey>,
+    open: bool,
+    shift: bool,
+    symbols: bool,
+}
+
+impl Keyboard {
+    fn has(&self, node: NodeId) -> bool {
+        self.keys.iter().any(|k| k.node == node)
+    }
+
+    fn label(&self, action: Action) -> String {
+        match action {
+            Action::Char(_, s) if self.symbols => s.to_string(),
+            Action::Char(l, _) if self.shift => l.to_ascii_uppercase().to_string(),
+            Action::Char(l, _) => l.to_string(),
+            Action::Shift => "Shift".into(),
+            Action::Symbols => (if self.symbols { "abc" } else { "?123" }).into(),
+            Action::Backspace => "Back".into(),
+            Action::Space => "space".into(),
+            Action::Done => "Done".into(),
+        }
+    }
+}
+
+/// Every text field, and each user's editing and keyboard.
+#[derive(Debug, Default)]
+pub(crate) struct Fields {
+    list: Vec<Field>,
+    edits: [Option<Selection>; USER_COUNT],
+    modes: [KeyboardMode; USER_COUNT],
+    keyboards: [Option<Keyboard>; USER_COUNT],
+    /// What a field shows, spelled out here to keep its memory.
+    shown: String,
+}
+
+impl Fields {
+    /// Whether an update has carets or keyboards to place.
+    pub(crate) fn placing(&self) -> bool {
+        self.edits.iter().any(Option::is_some)
+    }
+}
+
+/// The char boundary before `at` in `s` (0 at the start), and after it (the end at the end).
+fn prev(s: &str, at: usize) -> usize {
+    s[..at].char_indices().next_back().map_or(0, |(i, _)| i)
+}
+
+fn next(s: &str, at: usize) -> usize {
+    s[at..].chars().next().map_or(at, |c| at + c.len_utf8())
+}
+
+/// `at`, moved back to a char boundary of `s` and into it.
+fn floor(s: &str, at: usize) -> usize {
+    let mut at = at.min(s.len());
+    while !s.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// Where byte `at` of a text box's text is laid out, in pixels from the box's padding edge, and where its text
+/// ends; both 0 when it has no text.
+fn text_x(layout: &LayoutResult, inner: NodeId, at: usize) -> (f32, f32) {
+    let Some(left) = layout.box_of(inner).map(|b| b.padding_box().x) else {
+        return (0.0, 0.0);
+    };
+    let Some(t) = layout.texts.iter().find(|t| t.owner == inner) else {
+        return (0.0, 0.0);
+    };
+    let p = &t.paragraph;
+    let (mut x, mut end) = (None, 0.0f32);
+    for line in &p.lines {
+        let shift = t.rect.x + t.shift(line) - left;
+        for g in &p.glyphs[line.glyphs.clone()] {
+            if x.is_none() && g.cluster >= at {
+                x = Some(g.x + shift);
+            }
+            end = end.max(g.x + shift + g.advance);
+        }
+    }
+    (x.unwrap_or(end), end)
+}
+
+/// The byte of a text box's text nearest `x` pixels from its padding edge, at a character's start or the end.
+fn text_at(layout: &LayoutResult, inner: NodeId, x: f32) -> usize {
+    let Some(left) = layout.box_of(inner).map(|b| b.padding_box().x) else {
+        return 0;
+    };
+    let Some(t) = layout.texts.iter().find(|t| t.owner == inner) else {
+        return 0;
+    };
+    let p = &t.paragraph;
+    for line in &p.lines {
+        let shift = t.rect.x + t.shift(line) - left;
+        for g in &p.glyphs[line.glyphs.clone()] {
+            if x < g.x + shift + 0.5 * g.advance {
+                return g.cluster;
+            }
+        }
+    }
+    t.content.text.len()
+}
+
+impl Document {
+    /// Gives each `input` element its anonymous content, when the page is read. An `input` whose `type` isn't
+    /// a text one is a warning, and a text field until that type is built.
+    pub(crate) fn find_fields(&mut self) {
+        let Some(tag) = self.atoms.get("input") else { return };
+        let inputs: Vec<NodeId> = self
+            .tree
+            .descendants(self.tree.root())
+            .filter(|&n| self.tree.element(n).is_some_and(|e| e.tag == tag))
+            .collect();
+        let type_name = self.atoms.intern("type");
+        for node in inputs {
+            if let Some(a) = self.tree.element(node).and_then(|e| e.attr(type_name))
+                && !TEXT_TYPES.iter().any(|t| a.value.eq_ignore_ascii_case(t))
+            {
+                let d = Diagnostic::warning(
+                    "planned-input-type",
+                    self.page,
+                    a.value_span,
+                    format!(
+                        "`type=\"{}\"` is planned; the input is a text field until then",
+                        a.value.as_str()
+                    ),
+                )
+                .with_help(format!("Sprig's inputs are text fields: {}", TEXT_TYPES.join(", ")));
+                self.parse_diagnostics.push(d);
+            }
+            let inner = self.new_element(node, "sprig-text", &[]);
+            let text = self.tree.create(NodeKind::Text("".into()), Span::default());
+            self.tree.append(inner, text);
+            let mut value = String::new();
+            push_clean(&mut value, self.attr(node, "value").unwrap_or(""), usize::MAX);
+            self.fields.list.push(Field {
+                node,
+                inner,
+                text,
+                value,
+                password: false,
+                marks: [None; USER_COUNT],
+                scroll: 0.0,
+                follow: None,
+            });
+            let i = self.fields.list.len() - 1;
+            self.read_type(i);
+            self.refresh(i);
+        }
+    }
+
+    /// Makes an element with attributes, appended to `parent`. The caller marks the tree restructured.
+    fn new_element(&mut self, parent: NodeId, tag: &str, attrs: &[(&str, &str)]) -> NodeId {
+        let mut e = Element::new(self.atoms.intern(tag));
+        for &(name, value) in attrs {
+            e.attrs.push(Attr {
+                name: self.atoms.intern(name),
+                value: value.into(),
+                value_span: Span::default(),
+            });
+        }
+        let node = self.tree.create(NodeKind::Element(e), Span::default());
+        self.tree.append(parent, node);
+        node
+    }
+
+    fn field_index(&self, node: NodeId) -> Option<usize> {
+        self.fields.list.iter().position(|f| f.node == node)
+    }
+
+    fn read_type(&mut self, i: usize) {
+        let node = self.fields.list[i].node;
+        self.fields.list[i].password = self
+            .attr(node, "type")
+            .is_some_and(|t| t.eq_ignore_ascii_case("password"));
+    }
+
+    /// Shows field `i`'s value, or its placeholder (`:placeholder-shown`) when the value is empty.
+    fn refresh(&mut self, i: usize) {
+        let mut shown = std::mem::take(&mut self.fields.shown);
+        shown.clear();
+        let f = &self.fields.list[i];
+        let (node, text) = (f.node, f.text);
+        let placeholder = f.value.is_empty().then(|| self.attr(node, "placeholder")).flatten();
+        let shows_placeholder = placeholder.is_some();
+        if let Some(p) = placeholder {
+            shown.push_str(p);
+        } else if f.password {
+            shown.extend(f.value.chars().map(|_| DOT));
+        } else {
+            shown.push_str(&f.value);
+        }
+        self.set_text(text, &shown);
+        self.fields.shown = shown;
+        self.set_state(node, ElementState::PLACEHOLDER_SHOWN, shows_placeholder);
+    }
+
+    /// Where byte `at` of field `f`'s value is in what it shows.
+    fn shown_at(f: &Field, at: usize) -> usize {
+        if f.value.is_empty() {
+            0
+        } else if f.password {
+            f.value[..at].chars().count() * DOT.len_utf8()
+        } else {
+            at
+        }
+    }
+
+    /// The byte of field `f`'s value at byte `at` of what it shows.
+    fn value_at(f: &Field, at: usize) -> usize {
+        if f.value.is_empty() {
+            0
+        } else if f.password {
+            let n = at / DOT.len_utf8();
+            f.value.char_indices().nth(n).map_or(f.value.len(), |(i, _)| i)
+        } else {
+            floor(&f.value, at)
+        }
+    }
+
+    /// Takes in a change to an attribute of a field.
+    pub(crate) fn field_attr_changed(&mut self, node: NodeId, name: &str) {
+        let Some(i) = self.field_index(node) else { return };
+        match name {
+            "value" => {
+                let v = self.attr(node, "value").unwrap_or("").to_owned();
+                self.set_value(node, &v);
+            }
+            "placeholder" => self.refresh(i),
+            "type" => {
+                self.read_type(i);
+                self.refresh(i);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `node` is a text field (an `input`).
+    pub fn is_text_field(&self, node: NodeId) -> bool {
+        self.field_index(node).is_some()
+    }
+
+    /// A text field's value, as typed.
+    pub fn value(&self, field: NodeId) -> Option<&str> {
+        self.fields
+            .list
+            .iter()
+            .find(|f| f.node == field)
+            .map(|f| f.value.as_str())
+    }
+
+    /// Replaces a text field's value, as a script would (control characters are left out, and `maxlength` isn't
+    /// applied), moving the caret of every user editing it to the end. Returns whether it changed.
+    pub fn set_value(&mut self, field: NodeId, value: &str) -> bool {
+        let Some(i) = self.field_index(field) else { return false };
+        let mut clean = String::with_capacity(value.len());
+        push_clean(&mut clean, value, usize::MAX);
+        if self.fields.list[i].value == clean {
+            return false;
+        }
+        let end = clean.len();
+        self.fields.list[i].value = clean;
+        for e in self.fields.edits.iter_mut().flatten().filter(|e| e.field == field) {
+            e.anchor = end;
+            e.caret = end;
+        }
+        self.refresh(i);
+        true
+    }
+
+    /// The field `user` is editing: the one they focused, kept while they type on their on-screen keyboard. A
+    /// host showing the system keyboard shows it while this is `Some`.
+    pub fn editing(&self, user: User) -> Option<NodeId> {
+        self.fields.edits[user.index()].map(|e| e.field)
+    }
+
+    /// `user`'s caret and selection in the field they're editing.
+    pub fn selection(&self, user: User) -> Option<Selection> {
+        self.fields.edits[user.index()]
+    }
+
+    /// The text `user` has selected, for a host's copy.
+    pub fn selected_text(&self, user: User) -> Option<&str> {
+        let e = self.fields.edits[user.index()]?;
+        let f = &self.fields.list[self.field_index(e.field)?];
+        let r = e.range();
+        (!r.is_empty() && !f.password).then(|| &f.value[r])
+    }
+
+    /// Moves `user`'s selection in the field they're editing: from byte `anchor` to the caret at byte `caret`
+    /// (each moved back to a character's start, and into the value). Returns whether it moved.
+    pub fn select(&mut self, user: User, anchor: usize, caret: usize) -> bool {
+        let Some(e) = self.fields.edits[user.index()] else {
+            return false;
+        };
+        let Some(i) = self.field_index(e.field) else {
+            return false;
+        };
+        let v = &self.fields.list[i].value;
+        let (anchor, caret) = (floor(v, anchor), floor(v, caret));
+        self.fields.list[i].follow = Some(user);
+        let new = Selection { anchor, caret, ..e };
+        self.fields.edits[user.index()] = Some(new);
+        new != e
+    }
+
+    /// Types `text` into the field `user` is editing, over their selection, as a keyboard's characters or a
+    /// paste would: control characters (line breaks among them) are left out, and no more than `maxlength`
+    /// characters are taken. Other users' carets in the field keep their place in the text. Returns whether the
+    /// value changed.
+    pub fn insert_text(&mut self, user: User, text: &str) -> bool {
+        let Some(e) = self.fields.edits[user.index()] else {
+            return false;
+        };
+        self.replace(user, e.range(), text)
+    }
+
+    /// Replaces bytes `at` of the value of the field `user` is editing with `text`; see
+    /// [`Document::insert_text`].
+    fn replace(&mut self, user: User, at: Range<usize>, text: &str) -> bool {
+        let Some(e) = self.fields.edits[user.index()] else {
+            return false;
+        };
+        let Some(i) = self.field_index(e.field) else {
+            return false;
+        };
+        let max = self
+            .attr(e.field, "maxlength")
+            .and_then(|m| m.trim().parse::<usize>().ok());
+        let mut shown = std::mem::take(&mut self.fields.shown);
+        shown.clear();
+        let f = &mut self.fields.list[i];
+        let room = max.map_or(usize::MAX, |m| {
+            m.saturating_sub(f.value.chars().count() - f.value[at.clone()].chars().count())
+        });
+        push_clean(&mut shown, text, room);
+        if at.is_empty() && shown.is_empty() {
+            self.fields.shown = shown;
+            return false;
+        }
+        f.value.replace_range(at.clone(), &shown);
+        f.follow = Some(user);
+        let end = at.start + shown.len();
+        let moved = |c: usize| {
+            if c >= at.end {
+                c - at.len() + shown.len()
+            } else {
+                c.min(at.start)
+            }
+        };
+        for (u, edit) in self.fields.edits.iter_mut().enumerate() {
+            let Some(o) = edit.as_mut().filter(|o| o.field == e.field) else {
+                continue;
+            };
+            if u == user.index() {
+                (o.anchor, o.caret) = (end, end);
+            } else {
+                (o.anchor, o.caret) = (moved(o.anchor), moved(o.caret));
+            }
+        }
+        self.fields.shown = shown;
+        self.refresh(i);
+        true
+    }
+
+    /// Takes in `user`'s focus moving to `to`: into a field it starts editing there, with the caret at the end;
+    /// out of one it stops, closing their on-screen keyboard. Into their own open keyboard, they go on editing.
+    pub(crate) fn focus_moved(&mut self, user: User, to: Option<NodeId>) {
+        let u = user.index();
+        let in_keyboard = |k: &Option<Keyboard>, n: NodeId| k.as_ref().is_some_and(|k| k.open && k.has(n));
+        if to.is_some_and(|n| in_keyboard(&self.fields.keyboards[u], n)) {
+            return;
+        }
+        let editing = self.editing(user);
+        if editing.is_some() && editing == to {
+            return;
+        }
+        self.show_keyboard(user, false);
+        if let Some(field) = editing {
+            self.fields.edits[u] = None;
+            if let Some(m) = self.field_index(field).and_then(|i| self.fields.list[i].marks[u]) {
+                self.set_class(m.caret, "on", false);
+                self.set_class(m.selection, "on", false);
+            }
+        }
+        let Some(i) = to.and_then(|n| self.field_index(n)) else {
+            return;
+        };
+        let (node, len) = (self.fields.list[i].node, self.fields.list[i].value.len());
+        self.fields.edits[u] = Some(Selection {
+            field: node,
+            anchor: len,
+            caret: len,
+        });
+        self.fields.list[i].follow = Some(user);
+        let marks = match self.fields.list[i].marks[u] {
+            Some(m) => m,
+            None => {
+                let n = user.number().to_string();
+                let inner = self.fields.list[i].inner;
+                let selection = self.new_element(inner, "sprig-selection", &[("data-user", &n)]);
+                let caret = self.new_element(inner, "sprig-caret", &[("data-user", &n)]);
+                self.restructured();
+                let m = Marks { caret, selection };
+                self.fields.list[i].marks[u] = Some(m);
+                m
+            }
+        };
+        self.set_class(marks.caret, "on", true);
+    }
+
+    /// Places the carets, selections and on-screen keyboards of the users editing fields, from the live frame's
+    /// layout. Returns whether any moved, for the update to repaint.
+    pub(crate) fn place_marks(&mut self) -> bool {
+        let mut moved = false;
+        for u in 0..USER_COUNT {
+            let Some(e) = self.fields.edits[u] else { continue };
+            // Each field once, with every user's marks in it.
+            if self.fields.edits[..u].iter().flatten().any(|o| o.field == e.field) {
+                continue;
+            }
+            if let Some(i) = self.field_index(e.field) {
+                moved |= self.place_field(i);
+            }
+        }
+        for u in 0..USER_COUNT {
+            moved |= self.place_keyboard(u);
+        }
+        moved
+    }
+
+    fn place_field(&mut self, i: usize) -> bool {
+        let Some((frame, _)) = self.current.as_ref() else {
+            return false;
+        };
+        let layout = &frame.layout;
+        let f = &self.fields.list[i];
+        let Some(width) = layout.box_of(f.node).map(|b| b.content_box().w) else {
+            return false;
+        };
+        let mut places: Places = [None; USER_COUNT];
+        let mut end = 0.0;
+        for (u, e) in self.fields.edits.iter().enumerate() {
+            let Some(e) = e.filter(|e| e.field == f.node) else {
+                continue;
+            };
+            let at = |b: usize| text_x(layout, f.inner, Self::shown_at(f, b));
+            let (caret, text_end) = at(e.caret);
+            let r = e.range();
+            let (x0, x1) = if r.is_empty() {
+                (caret, caret)
+            } else {
+                (at(r.start).0, at(r.end).0)
+            };
+            places[u] = Some((caret.round(), x0, x1));
+            end = text_end;
+        }
+        // The followed caret in view, with room for it at the end, and no further than the text needs.
+        let mut scroll = f.scroll;
+        if let Some((c, _, _)) = f.follow.and_then(|u| places[u.index()]) {
+            if c + 1.0 - scroll > width {
+                scroll = c + 1.0 - width;
+            }
+            if c < scroll {
+                scroll = c;
+            }
+        }
+        let scroll = scroll.min(end + 1.0 - width).max(0.0).round();
+        let inner = f.inner;
+        let marks = f.marks;
+        self.fields.list[i].scroll = scroll;
+        let mut moved = self.set_translate(inner, (scroll != 0.0).then_some((-scroll, 0.0)));
+        for (u, place) in places.iter().enumerate() {
+            let (Some((caret, x0, x1)), Some(m)) = (*place, marks[u]) else {
+                continue;
+            };
+            moved |= self.set_translate(m.caret, Some((caret, 0.0)));
+            let selected = x1 > x0;
+            if selected {
+                moved |= self.set_translate(m.selection, Some((x0, 0.0)));
+                let style = format!("width: {}px", x1 - x0);
+                moved |= self.set_attr(m.selection, "style", Some(&style));
+            }
+            moved |= self.set_class(m.selection, "on", selected);
+        }
+        moved
+    }
+
+    /// Places user `u`'s open keyboard below the field they're editing, or above it when it doesn't fit below,
+    /// within the page.
+    fn place_keyboard(&mut self, u: usize) -> bool {
+        let Some(k) = self.fields.keyboards[u].as_ref().filter(|k| k.open) else {
+            return false;
+        };
+        let root = k.root;
+        let Some(field) = self.fields.edits[u].map(|e| e.field) else {
+            return false;
+        };
+        let Some(at) = self.element_rect(field) else {
+            return false;
+        };
+        let Some((frame, _)) = self.current.as_ref() else {
+            return false;
+        };
+        let Some(r) = frame.layout.box_of(root).map(|b| b.rect) else {
+            return false;
+        };
+        let (page_w, page_h) = (
+            frame.layout.size.0.max(frame.viewport.width),
+            frame.layout.size.1.max(frame.viewport.height),
+        );
+        const GAP: f32 = 4.0;
+        let x = at.x.min(page_w - r.w).max(0.0);
+        let below = at.bottom() + GAP;
+        let y = if below + r.h > page_h && at.y - GAP - r.h >= 0.0 {
+            at.y - GAP - r.h
+        } else {
+            below
+        };
+        self.set_translate(root, Some((x.round(), y.round())))
+    }
+
+    /// Whether `user`'s keys can move their focus to `node`: while their on-screen keyboard is open, only to its
+    /// keys; otherwise not to any keyboard's.
+    pub(crate) fn reachable(&self, user: User, node: NodeId) -> bool {
+        match &self.fields.keyboards[user.index()] {
+            Some(k) if k.open => k.has(node),
+            _ => !self.fields.keyboards.iter().flatten().any(|k| k.has(node)),
+        }
+    }
+
+    /// Whether `user` may focus `node` at all: not another user's on-screen key.
+    pub(crate) fn may_focus(&self, user: User, node: NodeId) -> bool {
+        !self
+            .fields
+            .keyboards
+            .iter()
+            .enumerate()
+            .any(|(u, k)| u != user.index() && k.as_ref().is_some_and(|k| k.has(node)))
+    }
+
+    /// Chooses how `user` types into text fields: on the host's keyboard, or on Sprig's on-screen one. Leaving
+    /// the on-screen keyboard closes it.
+    pub fn set_keyboard_mode(&mut self, user: User, mode: KeyboardMode) {
+        self.fields.modes[user.index()] = mode;
+        if mode == KeyboardMode::Host {
+            self.close_keyboard(user);
+        }
+    }
+
+    /// How `user` types into text fields.
+    pub fn keyboard_mode(&self, user: User) -> KeyboardMode {
+        self.fields.modes[user.index()]
+    }
+
+    /// Whether `user`'s on-screen keyboard is open.
+    pub fn keyboard_open(&self, user: User) -> bool {
+        self.fields.keyboards[user.index()].as_ref().is_some_and(|k| k.open)
+    }
+
+    /// Opens `user`'s on-screen keyboard by the field they're editing, making it the first time, and moves their
+    /// focus to its first letter (with `focus_key`). Returns the key focused, or `None` when they aren't
+    /// editing a field.
+    pub fn open_keyboard(&mut self, user: User, focus_key: bool) -> Option<NodeId> {
+        self.editing(user)?;
+        if self.fields.keyboards[user.index()].is_none() {
+            self.make_keyboard(user)?;
+        }
+        self.show_keyboard(user, true);
+        let k = self.fields.keyboards[user.index()].as_ref()?;
+        let first = k.keys.iter().find(|k| matches!(k.action, Action::Char('q', _)))?.node;
+        if focus_key {
+            self.move_focus(user, Some(first), FocusFrom::Keyboard);
+        }
+        Some(first)
+    }
+
+    /// Closes `user`'s on-screen keyboard, moving their focus back to the field they're editing if it was on a
+    /// key. Returns whether it was open.
+    pub fn close_keyboard(&mut self, user: User) -> bool {
+        let Some(k) = self.fields.keyboards[user.index()].as_ref().filter(|k| k.open) else {
+            return false;
+        };
+        let on_key = self.focused(user).is_some_and(|n| k.has(n));
+        self.show_keyboard(user, false);
+        if on_key {
+            let field = self.editing(user);
+            self.move_focus(user, field, FocusFrom::Keyboard);
+        }
+        true
+    }
+
+    fn show_keyboard(&mut self, user: User, open: bool) {
+        let Some(k) = self.fields.keyboards[user.index()].as_mut() else {
+            return;
+        };
+        if k.open == open {
+            return;
+        }
+        k.open = open;
+        let root = k.root;
+        self.set_class(root, "open", open);
+    }
+
+    /// Makes `user`'s on-screen keyboard, closed, as the document element's last child.
+    fn make_keyboard(&mut self, user: User) -> Option<()> {
+        let html = self
+            .tree
+            .children(self.tree.root())
+            .find(|&n| self.tree.element(n).is_some())?;
+        let n = user.number().to_string();
+        let root = self.new_element(html, "sprig-keyboard", &[("data-user", &n)]);
+        let mut rows: Vec<Vec<Action>> = LETTERS
+            .iter()
+            .zip(SYMBOLS)
+            .map(|(l, s)| l.chars().zip(s.chars()).map(|(l, s)| Action::Char(l, s)).collect())
+            .collect();
+        rows[3].insert(0, Action::Shift);
+        rows[3].push(Action::Backspace);
+        rows.push(vec![
+            Action::Symbols,
+            Action::Char(',', ','),
+            Action::Space,
+            Action::Char('.', '.'),
+            Action::Done,
+        ]);
+        let mut k = Keyboard {
+            root,
+            keys: Vec::with_capacity(44),
+            open: false,
+            shift: false,
+            symbols: false,
+        };
+        for row in rows {
+            let r = self.new_element(root, "sprig-keyrow", &[]);
+            for action in row {
+                let name = match action {
+                    Action::Char(c, _) => c.to_string(),
+                    Action::Shift => "shift".into(),
+                    Action::Symbols => "symbols".into(),
+                    Action::Backspace => "backspace".into(),
+                    Action::Space => "space".into(),
+                    Action::Done => "done".into(),
+                };
+                let node = self.new_element(r, "sprig-key", &[("tabindex", "0"), ("data-key", &name)]);
+                let label = self
+                    .tree
+                    .create(NodeKind::Text(k.label(action).as_str().into()), Span::default());
+                self.tree.append(node, label);
+                k.keys.push(OsKey { node, label, action });
+            }
+        }
+        self.fields.keyboards[user.index()] = Some(k);
+        self.restructured();
+        Some(())
+    }
+
+    /// Relabels `user`'s keys for Shift and the page.
+    fn relabel(&mut self, user: User) {
+        let Some(k) = self.fields.keyboards[user.index()].take() else {
+            return;
+        };
+        for key in &k.keys {
+            self.set_text(key.label, &k.label(key.action));
+            if key.action == Action::Shift {
+                self.set_class(key.node, "on", k.shift);
+            }
+        }
+        self.fields.keyboards[user.index()] = Some(k);
+    }
+
+    /// What `user`'s on-screen key `node` does, when it's one and their keyboard is open.
+    fn os_key(&self, user: User, node: NodeId) -> Option<Action> {
+        let k = self.fields.keyboards[user.index()].as_ref().filter(|k| k.open)?;
+        k.keys.iter().find(|k| k.node == node).map(|k| k.action)
+    }
+
+    /// Presses one of `user`'s on-screen keys.
+    fn press_key(&mut self, user: User, action: Action) -> KeyOutcome {
+        let Some(field) = self.editing(user) else {
+            return KeyOutcome::Ignored;
+        };
+        let typed = |d: &mut Document, text: &str| {
+            if d.insert_text(user, text) {
+                KeyOutcome::Edited(field)
+            } else {
+                KeyOutcome::Pressed
+            }
+        };
+        let u = user.index();
+        match action {
+            Action::Char(l, s) => {
+                let Some(k) = self.fields.keyboards[u].as_mut() else {
+                    return KeyOutcome::Ignored;
+                };
+                let c = if k.symbols {
+                    s
+                } else if k.shift {
+                    l.to_ascii_uppercase()
+                } else {
+                    l
+                };
+                // Shift holds for one letter.
+                let was_shifted = std::mem::take(&mut k.shift);
+                let out = typed(self, c.encode_utf8(&mut [0; 4]));
+                if was_shifted {
+                    self.relabel(user);
+                }
+                out
+            }
+            Action::Space => typed(self, " "),
+            Action::Backspace => self.delete(user, true, field),
+            Action::Shift | Action::Symbols => {
+                let Some(k) = self.fields.keyboards[u].as_mut() else {
+                    return KeyOutcome::Ignored;
+                };
+                if action == Action::Shift {
+                    k.shift = !k.shift;
+                } else {
+                    k.symbols = !k.symbols;
+                    k.shift = false;
+                }
+                self.relabel(user);
+                KeyOutcome::Pressed
+            }
+            Action::Done => {
+                self.close_keyboard(user);
+                KeyOutcome::Focused(field)
+            }
+        }
+    }
+
+    /// Deletes `user`'s selection, or else the character before their caret (`back`) or after it.
+    fn delete(&mut self, user: User, back: bool, field: NodeId) -> KeyOutcome {
+        let Some(e) = self.selection(user) else {
+            return KeyOutcome::Ignored;
+        };
+        let Some(v) = self.value(e.field) else {
+            return KeyOutcome::Ignored;
+        };
+        let r = e.range();
+        let at = if !r.is_empty() {
+            r
+        } else if back {
+            prev(v, e.caret)..e.caret
+        } else {
+            e.caret..next(v, e.caret)
+        };
+        if self.replace(user, at, "") {
+            KeyOutcome::Edited(field)
+        } else {
+            KeyOutcome::Caret(field)
+        }
+    }
+
+    /// Activates element `node` for `user`, as a click on it does (from the element clicked, up to what it's
+    /// in): a button or link is activated for the host, and an on-screen key of the user's types. A host calls
+    /// this when a press of the user's pointer is let go over what it pressed.
+    pub fn activate(&mut self, user: User, node: NodeId) -> KeyOutcome {
+        let (a, button) = (self.atoms.get("a"), self.atoms.get("button"));
+        let href = self.atoms.get("href");
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if let Some(action) = self.os_key(user, n) {
+                return self.press_key(user, action);
+            }
+            if let Some(e) = self.tree.element(n) {
+                let tag = Some(e.tag);
+                if (tag == button || (tag == a && href.is_some_and(|h| e.attr(h).is_some()))) && self.is_focusable(n) {
+                    return KeyOutcome::Activated(n);
+                }
+            }
+            at = self.tree.node(n).parent();
+        }
+        KeyOutcome::Ignored
+    }
+
+    /// Takes a press of `user`'s pointer at a point on the field they just focused there: puts their caret at
+    /// the nearest character boundary, and opens their on-screen keyboard if they type on it.
+    pub(crate) fn pointer_in_field(&mut self, user: User, field: NodeId, x: f32) {
+        let Some(i) = self.field_index(field) else { return };
+        let inner = self.fields.list[i].inner;
+        let Some(rect) = self.element_rect(inner) else { return };
+        let Some((frame, _)) = self.current.as_ref() else {
+            return;
+        };
+        let f = &self.fields.list[i];
+        let shown = text_at(&frame.layout, inner, x - rect.x + f.scroll);
+        let at = Self::value_at(f, shown);
+        self.select(user, at, at);
+        if self.keyboard_mode(user) == KeyboardMode::OnScreen {
+            self.open_keyboard(user, false);
+        }
+    }
+
+    /// What a key of `user`'s does to the field they're editing or their on-screen keyboard, if anything.
+    pub(crate) fn field_key(&mut self, user: User, key: Key, shift: bool) -> Option<KeyOutcome> {
+        let focused = self.focused(user);
+        if let Some(action) = focused.and_then(|n| self.os_key(user, n)) {
+            match key {
+                Key::Enter | Key::Space => return Some(self.press_key(user, action)),
+                _ => {}
+            }
+        }
+        let e = self.selection(user)?;
+        let field = e.field;
+        if key == Key::Escape {
+            return self.close_keyboard(user).then_some(KeyOutcome::Focused(field));
+        }
+        let v = self.value(field)?;
+        let (len, r, on_field) = (v.len(), e.range(), focused == Some(field));
+        let to = |caret: usize| (if shift { e.anchor } else { caret }, caret);
+        let (anchor, caret) = match key {
+            Key::Left | Key::Right if on_field => {
+                let left = key == Key::Left;
+                to(match (shift, r.is_empty(), left) {
+                    (false, false, true) => r.start,
+                    (false, false, false) => r.end,
+                    (_, _, true) => prev(v, e.caret),
+                    (_, _, false) => next(v, e.caret),
+                })
+            }
+            Key::Home if on_field => to(0),
+            Key::End if on_field => to(len),
+            Key::SelectAll => (0, len),
+            Key::Backspace | Key::Delete => return Some(self.delete(user, key == Key::Backspace, field)),
+            Key::Enter if on_field => {
+                return Some(match self.keyboard_mode(user) {
+                    KeyboardMode::Host => KeyOutcome::Submitted(field),
+                    KeyboardMode::OnScreen => self
+                        .open_keyboard(user, true)
+                        .map_or(KeyOutcome::Ignored, KeyOutcome::Focused),
+                });
+            }
+            _ => return None,
+        };
+        self.select(user, anchor, caret);
+        Some(KeyOutcome::Caret(field))
+    }
+}
+
+/// Appends `text` to `out` without its control characters, and no more than `room` characters of it.
+fn push_clean(out: &mut String, text: &str, room: usize) {
+    out.extend(text.chars().filter(|c| !c.is_control()).take(room));
+}
+
+/// Two updates' damage as one.
+pub(crate) fn join(a: Damage, b: Damage) -> Damage {
+    match (a, b) {
+        (Damage::Full, _) | (_, Damage::Full) => Damage::Full,
+        (Damage::None, d) | (d, Damage::None) => d,
+        (Damage::Paint(mut a), Damage::Paint(b)) => {
+            a.extend(b);
+            a.sort_by_key(|r| r.start);
+            let mut out: Vec<Range<usize>> = Vec::with_capacity(a.len());
+            for r in a {
+                match out.last_mut() {
+                    Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+                    _ => out.push(r),
+                }
+            }
+            Damage::Paint(out)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

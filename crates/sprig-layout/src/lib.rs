@@ -2165,10 +2165,10 @@ fn same_nodes(a: &InlineText, b: &InlineText) -> bool {
         && a.spans.iter().map(|s| s.node).eq(b.spans.iter().map(|s| s.node))
 }
 
-/// Whether an element with style `s` is inline content: `display: inline` and not floated (a float is
-/// block-level whatever its display).
+/// Whether an element with style `s` is inline content: `display: inline`, not floated and not absolutely
+/// positioned (floating or positioning makes a box block-level whatever its display).
 fn joins_runs(s: &ComputedStyle) -> bool {
-    s.display == Display::Inline && s.float == Float::None
+    s.display == Display::Inline && s.float == Float::None && s.position != Position::Absolute
 }
 
 impl Builder<'_> {
@@ -3088,6 +3088,22 @@ mod tests {
         assert_eq!(p.by_id("a").rect, Rect::new(8.0, 8.0, 384.0, 20.0));
         assert_eq!(p.by_id("b").rect, Rect::new(8.0, 38.0, 384.0, 20.0));
         assert_eq!(p.result.size, (400.0, 300.0));
+    }
+
+    /// Positioning makes an inline box block-level: it's laid out where it says, beside text or alone.
+    #[test]
+    fn absolute_inline_boxes_are_laid_out() {
+        let p = page(
+            r#"<div id="t">text<span id="a"></span></div><div id="e"><span id="b"></span></div>"#,
+            "body { margin: 0 } div { position: relative; width: 100px }
+             span { position: absolute; left: 3px; top: 2px; width: 5px; height: 6px }",
+            fixed(400.0, 300.0),
+        );
+        let t = p.by_id("t").rect;
+        assert_eq!(p.by_id("a").rect, Rect::new(3.0, t.y + 2.0, 5.0, 6.0));
+        let e = p.by_id("e").rect;
+        assert_eq!(e.h, 0.0);
+        assert_eq!(p.by_id("b").rect, Rect::new(3.0, e.y + 2.0, 5.0, 6.0));
     }
 
     #[test]
