@@ -944,6 +944,9 @@ fn generate_item_list(
     node_inner_size: Size<Option<f32>>,
     items: &mut Vec<BlockItem>,
 ) {
+    // Room for every child at once: the filter below hides the count from `extend`, which would otherwise grow
+    // the list by doubling, up to twice the room it needs.
+    items.reserve(tree.child_count(node));
     let generated = tree
         .child_ids(node)
         .map(|child_node_id| (child_node_id, tree.get_block_child_style(child_node_id)))
