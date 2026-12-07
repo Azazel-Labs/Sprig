@@ -361,8 +361,10 @@ impl SharedFonts<'_> {
             return true;
         }
         // The general way, as the engine's, which also measures the pairs of characters the shortcut lacked.
-        let (Some(font), Some(builtin)) = (self.fonts.get(run.font.0 as usize), self.fonts.get(self.fallback.0 as usize))
-        else {
+        let (Some(font), Some(builtin)) = (
+            self.fonts.get(run.font.0 as usize),
+            self.fonts.get(self.fallback.0 as usize),
+        ) else {
             return false;
         };
         let spans = [Span {

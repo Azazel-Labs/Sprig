@@ -585,7 +585,13 @@ enum Laned {
     At(u32, u32),
 }
 
-/// The fewest changed texts [`Built::lane`] gives a thread of their own: enough to be worth waking it.
+/// The fewest changed texts [`Built::lane`] gives a thread of their own: enough to be worth waking it. Waking
+/// a pool's threads and waiting for the last costs about what laying out a thousand numbers does (measured on
+/// four-core runners), so a table of them stays on the calling thread. The tests split far fewer, to run the
+/// threads.
+#[cfg(not(test))]
+const LANE_RUN: usize = 2048;
+#[cfg(test)]
 const LANE_RUN: usize = 128;
 
 struct Built {
@@ -1063,7 +1069,8 @@ impl Built {
             lane.texts.resize_with(count, LaneText::default);
         }
         let texts_in = &mut lane.texts[..count];
-        let (fonts, workers) = engine.workers(jobs.threads());
+        // A worker for each thread the texts are split across, and one when they aren't.
+        let (fonts, workers) = engine.workers(jobs.threads().min(count / LANE_RUN).max(1));
         let (this, seen) = (&*self, &*last);
         let stop = AtomicBool::new(false);
         #[cfg(test)]
