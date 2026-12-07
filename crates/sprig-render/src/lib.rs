@@ -1721,6 +1721,7 @@ impl RenderCore {
                 // A glyph run with other glyphs draws other instances: they're written without comparing each.
                 changed: matches!(cmd, Cmd::Glyphs { .. }) && (stale || key != rec.key || at != rec.at),
                 recolored: false,
+                run_at: at,
             });
             if self.changing.len() < list.cmds.len() {
                 self.changing.resize(list.cmds.len(), false);
@@ -2069,6 +2070,8 @@ struct Patch {
     fits: bool,
     changed: bool,
     recolored: bool,
+    /// A glyph run's origin, rounded (see [`run_at`]).
+    run_at: [f32; 2],
 }
 
 /// Whether two records are the same, word for word.
@@ -2769,7 +2772,10 @@ impl Build {
                 let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
                 let face = atlas.face(*font, *size, [*skew, *blur]);
                 // As `snap_glyph_at`, with the origin rounded once.
-                let (rx, ry) = (round_px(origin[0]), round_px(origin[1]));
+                let [rx, ry] = match &self.patch {
+                    Some(p) => p.run_at,
+                    None => run_at(*origin),
+                };
                 // Written straight to their slots, glyphs the face has slots for already go through a loop of
                 // their own, its page table looked up once; the rest from the first it lacks go the long way.
                 let mut rest = glyphs;
