@@ -1159,14 +1159,9 @@ const DEAD_GLYPHS: usize = 1 << 14;
 /// Empties `cmds`, keeping the paths that nothing else holds in `paths`. Only a path's command is moved out;
 /// the rest are dropped where they are.
 fn recycle_paths(paths: &mut lottie::Scratch, cmds: &mut Vec<Cmd>) {
-    for c in cmds.iter_mut() {
-        if matches!(c, Cmd::Path { .. })
-            && let Cmd::Path { path, .. } = std::mem::replace(c, Cmd::PopClip)
-        {
-            paths.recycle(path);
-        }
+    for c in cmds.drain(..) {
+        paths.recycle_cmd(c);
     }
-    cmds.clear();
 }
 
 /// Where each box's and each text's commands are in a display list, so that a change to an element that

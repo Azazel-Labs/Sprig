@@ -151,7 +151,7 @@ impl Animation {
         }
         let by = [to_page[4], to_page[5]];
         for (i, (to, c)) in into.iter_mut().zip(cmds).enumerate() {
-            if place(to, c, by, &mut work.paths) {
+            if place(to, c, by, work) {
                 changed(i);
             }
         }
@@ -195,9 +195,7 @@ impl Animation {
                     }
                 }
                 for c in old.drain(..) {
-                    if let Cmd::Path { path, .. } = c {
-                        recycle(&mut scratch.work.paths, path);
-                    }
+                    recycle_cmd(&mut scratch.work, c);
                 }
                 scratch.spare_cmds = old;
                 scratch.drawn[k] = Drawn { id: self.id, key, cmds };
@@ -362,7 +360,7 @@ fn moved(c: &Cmd, [x, y]: [f32; 2]) -> Cmd {
 
 /// Makes `to` what [`moved`] makes of `c`, changing only what differs and keeping a path it held in `paths`
 /// when it holds another now; returns whether it changed.
-fn place(to: &mut Cmd, c: &Cmd, [x, y]: [f32; 2], paths: &mut Vec<Arc<Path>>) -> bool {
+fn place(to: &mut Cmd, c: &Cmd, [x, y]: [f32; 2], work: &mut Work) -> bool {
     let t = |t: &Transform| [t[0], t[1], t[2], t[3], t[4] + x, t[5] + y];
     match (to, c) {
         (
@@ -382,7 +380,7 @@ fn place(to: &mut Cmd, c: &Cmd, [x, y]: [f32; 2], paths: &mut Vec<Arc<Path>>) ->
             let pt = t(pt);
             let mut changed = false;
             if !Arc::ptr_eq(path, p) && **path != **p {
-                recycle(paths, std::mem::replace(path, Arc::clone(p)));
+                recycle(&mut work.paths, std::mem::replace(path, Arc::clone(p)));
                 changed = true;
             }
             if *transform != pt {
@@ -404,9 +402,7 @@ fn place(to: &mut Cmd, c: &Cmd, [x, y]: [f32; 2], paths: &mut Vec<Arc<Path>>) ->
             if *to == c {
                 return false;
             }
-            if let Cmd::Path { path, .. } = std::mem::replace(to, c) {
-                recycle(paths, path);
-            }
+            recycle_cmd(work, std::mem::replace(to, c));
             true
         }
     }
@@ -422,6 +418,8 @@ struct Work {
     values: Vec<f32>,
     offsets: Vec<f32>,
     paths: Vec<Arc<Path>>,
+    /// Spare mask lists, with the paths they held, to fill again with as many masks.
+    clips: Vec<Arc<[ClipPart]>>,
     /// Shapes flattened for trimming in earlier trims, the oldest replaced first: a trim animates over shapes
     /// that mostly don't change, and copies of an animation draw the same ones.
     flats: Vec<Flat>,
@@ -443,10 +441,42 @@ const FLATS: usize = 32;
 /// How many spare paths a [`Scratch`] keeps.
 const SPARE_PATHS: usize = 4096;
 
+/// How many spare mask lists a [`Scratch`] keeps.
+const SPARE_CLIPS: usize = 256;
+
 impl Scratch {
     /// Keeps `path` to fill again, if nothing else holds it.
     pub fn recycle(&mut self, path: Arc<Path>) {
         recycle(&mut self.work.paths, path);
+    }
+
+    /// Keeps what `c` holds to fill again: its path or its clip's parts, if nothing else holds them.
+    pub fn recycle_cmd(&mut self, c: Cmd) {
+        recycle_cmd(&mut self.work, c);
+    }
+}
+
+fn recycle_cmd(work: &mut Work, c: Cmd) {
+    match c {
+        Cmd::Path { path, .. } => recycle(&mut work.paths, path),
+        Cmd::PushClipPath(ClipPath { mut parts, .. }) => {
+            if work.clips.len() < SPARE_CLIPS && Arc::get_mut(&mut parts).is_some() {
+                work.clips.push(parts);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Makes `path` the one `build` draws, in its own memory if nothing else holds it.
+fn rebuild(path: &mut Arc<Path>, paths: &mut Vec<Arc<Path>>, build: impl FnOnce(&mut PathBuilder)) {
+    match Arc::get_mut(path) {
+        Some(p) => {
+            let mut b = PathBuilder::reuse(p);
+            build(&mut b);
+            b.finish_into(p);
+        }
+        None => *path = new_path(paths, build),
     }
 }
 
@@ -482,32 +512,47 @@ fn reuse<'a, 'b>(mut v: Vec<Paint<'a>>) -> Vec<Paint<'b>> {
 /// order, from nothing when the first adds and from everything (the composition's frame) otherwise.
 fn push_masks(masks: &[Mask], f: f32, world: &Transform, out: &mut Vec<Cmd>, sc: &mut Scratch) -> bool {
     let full = masks[0].op != ClipOp::Union;
-    let mut parts = Vec::with_capacity(masks.len() + 1);
-    if full || masks.iter().any(|m| m.inverted) {
-        // The frame, in the layer's coordinates. Under a first mask that adds, it only marks how far an inverted
-        // one reaches.
+    // The frame, in the layer's coordinates. Under a first mask that adds, it only marks how far an inverted one
+    // reaches.
+    let corners = if full || masks.iter().any(|m| m.inverted) {
         let Some(inv) = vector::invert(world) else {
             return false;
         };
-        let corners = sc.frame.map(|p| vector::apply(&inv, p));
-        let path = new_path(&mut sc.work.paths, |b| b.polyline(&corners, true));
-        parts.push(ClipPart {
-            alpha: if full { 1.0 } else { 0.0 },
-            ..ClipPart::new(path, FillRule::NonZero)
-        });
+        Some(sc.frame.map(|p| vector::apply(&inv, p)))
+    } else {
+        None
+    };
+    // A spare list of as many parts, whose paths are drawn again in their own memory, or a new one.
+    let n = masks.len() + usize::from(corners.is_some());
+    let mut parts = match sc
+        .work
+        .clips
+        .iter_mut()
+        .rposition(|p| p.len() == n && Arc::get_mut(p).is_some())
+    {
+        Some(k) => sc.work.clips.swap_remove(k),
+        None => (0..n)
+            .map(|_| ClipPart::new(Arc::default(), FillRule::NonZero))
+            .collect(),
+    };
+    let slots = Arc::make_mut(&mut parts);
+    let (first, rest) = slots.split_at_mut(n - masks.len());
+    if let (Some(corners), [part]) = (corners, first) {
+        rebuild(&mut part.path, &mut sc.work.paths, |b| b.polyline(&corners, true));
+        part.rule = FillRule::NonZero;
+        part.op = ClipOp::Union;
+        part.inverted = false;
+        part.alpha = if full { 1.0 } else { 0.0 };
     }
-    for m in masks {
-        let path = new_path(&mut sc.work.paths, |b| m.shape.build(f, false, b));
-        parts.push(ClipPart {
-            path,
-            rule: FillRule::NonZero,
-            op: m.op,
-            inverted: m.inverted,
-            alpha: (opt(&m.opacity, f, 100.0) / 100.0).clamp(0.0, 1.0),
-        });
+    for (part, m) in rest.iter_mut().zip(masks) {
+        rebuild(&mut part.path, &mut sc.work.paths, |b| m.shape.build(f, false, b));
+        part.rule = FillRule::NonZero;
+        part.op = m.op;
+        part.inverted = m.inverted;
+        part.alpha = (opt(&m.opacity, f, 100.0) / 100.0).clamp(0.0, 1.0);
     }
     out.push(Cmd::PushClipPath(ClipPath {
-        parts: parts.into(),
+        parts,
         transform: *world,
     }));
     true
