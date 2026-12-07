@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.32.1 — CPU redraws only what changed
+
+- `sprig_paint::cpu::Renderer` draws a page again only where it changed. It keeps the last frame, the glyph and path masks and the layer memory between frames. Given the command ranges an update changed, it draws again only the area where those commands were or now are, and leaves the rest of the frame as it was. The result is checked against a fresh draw, pixel for pixel.
+- The web playground uses it when the browser has no WebGPU, so a frame where little changes costs little. It also no longer copies the whole frame for each draw.
+
 ## 0.32.0 — Shared layer textures
 
 - Layers at the same depth share one texture. Composited layers (opacity, filters, masks) at the same nesting depth are packed side by side into one texture, and each texture is drawn in a single render pass, with a scissor rectangle and offset for each layer. The masks demo page went from 20 render passes to 2.
