@@ -64,7 +64,7 @@ struct PoolTexture {
     id: u64,
     /// The passes since one last drew into it: one idle for [`POOL_IDLE`] is let go of.
     idle: u32,
-    /// For what a mask masks, drawn into it: it and the mask's texture (by id, [`NO_MASK`] for none) bound
+    /// For what a mask masks, drawn into it: it and the mask's texture (by id) bound
     /// together, kept while the mask's texture stays the same.
     masked: Option<(u64, wgpu::BindGroup)>,
 }
@@ -77,8 +77,6 @@ const POOL_IDLE: u32 = 120;
 /// How many times a pass's room (in steps) a pooled texture may have and still be given it, so a small layer
 /// doesn't clear and keep a page-sized texture.
 const POOL_SLACK: u64 = 4;
-/// The mask id of what a mask masks without a mask texture.
-const NO_MASK: u64 = u64::MAX;
 
 /// The atlas texture.
 struct AtlasTexture {
@@ -230,6 +228,8 @@ pub struct Renderer {
     pool_ids: u64,
     /// By pass, the pool texture it draws into (none for the root, or a pass that draws nothing).
     pass_textures: Vec<Option<usize>>,
+    /// By layer target ([`RenderCore::targets`]), its pool texture.
+    target_textures: Vec<usize>,
 }
 
 impl Renderer {
@@ -388,6 +388,7 @@ impl Renderer {
             pool: Vec::new(),
             pool_ids: 0,
             pass_textures: Vec::new(),
+            target_textures: Vec::new(),
         }
     }
 
@@ -478,7 +479,7 @@ impl Renderer {
         self.core.clear_writes();
     }
 
-    /// Gives each pass that draws into a texture of its own one from the pool, sized to what it covers.
+    /// Gives each layer target a texture from the pool, and each pass the one it draws into.
     fn pass_textures(&mut self, device: &wgpu::Device) {
         // Only here, before any is given out, are textures let go of: the indices given out stay put.
         for t in &mut self.pool {
@@ -486,28 +487,36 @@ impl Renderer {
             t.in_use = false;
         }
         self.pool.retain(|t| t.idle < POOL_IDLE);
+        let mut targets = std::mem::take(&mut self.target_textures);
+        targets.clear();
+        for t in 0..self.core.targets().len() {
+            let size = self.core.targets()[t];
+            targets.push(self.pool_texture(device, size));
+        }
         let mut textures = std::mem::take(&mut self.pass_textures);
         textures.clear();
-        for i in 0..self.core.passes().len() {
-            let pass = &self.core.passes()[i];
-            let (composited, size) = (pass.composited, pass.size());
-            textures.push((i > 0 && composited).then(|| self.pool_texture(device, size)));
-        }
-        // What a mask masks samples its own texture and the mask's: bound together once, and again only when it
-        // draws with another mask texture.
+        textures.extend(self.core.passes().iter().enumerate().map(|(i, pass)| {
+            let t = pass.target.checked_sub(1).filter(|_| i > 0 && pass.composited);
+            t.map(|t| targets[t])
+        }));
+        self.target_textures = targets;
+        // What a mask masks samples its own texture and the mask's (often the same one, shared): bound together
+        // once, and again only when it draws with another mask texture. Without a mask, it's the texture's own
+        // binding.
         for p in 0..self.core.passes().len() {
             for i in 0..self.core.passes()[p].items.len() {
                 let PassItem::Masked(content, mask, _) = self.core.passes()[p].items[i] else {
                     continue;
                 };
                 let Some(t) = textures[content] else { continue };
-                let mask = mask.and_then(|m| textures[m]);
-                let id = mask.map_or(NO_MASK, |m| self.pool[m].id);
+                let Some(mask) = mask.and_then(|m| textures[m]) else {
+                    continue;
+                };
+                let id = self.pool[mask].id;
                 if self.pool[t].masked.as_ref().is_some_and(|(was, _)| *was == id) {
                     continue;
                 }
-                let view = mask.map_or(&self.empty_view, |m| &self.pool[m].view);
-                let bind = self.layer_bind(device, &self.pool[t].view, view);
+                let bind = self.layer_bind(device, &self.pool[t].view, &self.pool[mask].view);
                 self.pool[t].masked = Some((id, bind));
             }
         }
@@ -694,27 +703,24 @@ impl Renderer {
         }
         let instances = &self.buffers[Buffer::Instances as usize].buffer;
         let colors = &self.buffers[Buffer::Colors as usize].buffer;
-        // Children have higher indices than their parents, so drawing from the last pass to the first
-        // finishes every layer before the pass that composites it.
-        for (i, pass) in self.core.passes().iter().enumerate().rev() {
-            let (view, clear) = match self.pass_textures[i] {
-                Some(t) => (&self.pool[t].view, wgpu::Color::TRANSPARENT),
-                None if i > 0 => continue,
-                None => {
-                    let c = self.core.canvas();
-                    let clear = wgpu::Color {
-                        r: f64::from(c.r * c.a),
-                        g: f64::from(c.g * c.a),
-                        b: f64::from(c.b * c.a),
-                        a: f64::from(c.a),
-                    };
-                    (target, clear)
-                }
+        let canvas = self.core.canvas();
+        let canvas = wgpu::Color {
+            r: f64::from(canvas.r * canvas.a),
+            g: f64::from(canvas.g * canvas.a),
+            b: f64::from(canvas.b * canvas.a),
+            a: f64::from(canvas.a),
+        };
+        // Deeper layers' targets come later: drawing from the last to the first, then the frame, finishes every
+        // layer before the pass that composites it. A target is one render pass, whatever shares it.
+        for t in (0..=self.target_textures.len()).rev() {
+            let (view, clear, size) = match t.checked_sub(1) {
+                Some(k) => (
+                    &self.pool[self.target_textures[k]].view,
+                    wgpu::Color::TRANSPARENT,
+                    Some(self.core.targets()[k]),
+                ),
+                None => (target, canvas, None),
             };
-            let layer = self.pass_textures[i].map(|_| {
-                let (w, h) = pass.size();
-                (w.max(1), h.max(1))
-            });
             let begin = |encoder: &mut wgpu::CommandEncoder, load| {
                 let mut rp = encoder
                     .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -735,60 +741,102 @@ impl Renderer {
                     })
                     .forget_lifetime();
                 rp.set_pipeline(&self.pipeline);
-                // A layer draws into the top-left corner of a texture that may be bigger.
-                if let Some((w, h)) = layer {
-                    rp.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
-                    rp.set_scissor_rect(0, 0, w, h);
+                // A target draws into the top-left corner of a texture that may be bigger.
+                if let Some((w, h)) = size {
+                    rp.set_viewport(0.0, 0.0, w.max(1) as f32, h.max(1) as f32, 0.0, 1.0);
                 }
-                rp.set_bind_group(0, bind0, &[(i as u64 * GLOBALS_STRIDE) as u32]);
                 rp.set_bind_group(1, &self.no_layer, &[]);
                 rp.set_vertex_buffer(0, instances.slice(..));
                 rp.set_vertex_buffer(1, colors.slice(..));
                 rp
             };
-            let mut rp = Some(begin(encoder, wgpu::LoadOp::Clear(clear)));
-            for item in &pass.items {
-                match item {
-                    PassItem::Instances(range) => {
-                        let rp = rp.get_or_insert_with(|| begin(encoder, wgpu::LoadOp::Load));
-                        rp.draw(0..4, range.clone());
+            let mut rp: Option<wgpu::RenderPass<'static>> = None;
+            let mut load = wgpu::LoadOp::Clear(clear);
+            for (i, pass) in self.core.passes().iter().enumerate().rev() {
+                let drawn = if i == 0 {
+                    t == 0
+                } else {
+                    t > 0 && pass.composited && pass.target == t
+                };
+                if !drawn {
+                    continue;
+                }
+                // Each pass draws with its own uniforms, in its own rectangle of the target.
+                let scissor = (t > 0).then(|| {
+                    let (w, h) = pass.size();
+                    (pass.offset[0], pass.offset[1], w, h)
+                });
+                let enter = |rp: &mut wgpu::RenderPass<'static>| {
+                    rp.set_bind_group(0, bind0, &[(i as u64 * GLOBALS_STRIDE) as u32]);
+                    if let Some((x, y, w, h)) = scissor {
+                        rp.set_scissor_rect(x, y, w, h);
                     }
-                    PassItem::Layer(child, instance) => {
-                        let Some(t) = self.pass_textures[*child] else { continue };
-                        let rp = rp.get_or_insert_with(|| begin(encoder, wgpu::LoadOp::Load));
-                        rp.set_bind_group(1, &self.pool[t].bind_group, &[]);
-                        rp.draw(0..4, *instance..*instance + 1);
-                        rp.set_bind_group(1, &self.no_layer, &[]);
+                };
+                let mut open = |rp: &mut Option<wgpu::RenderPass<'static>>, encoder: &mut wgpu::CommandEncoder| {
+                    if rp.is_none() {
+                        let mut new = begin(encoder, load);
+                        load = wgpu::LoadOp::Load;
+                        enter(&mut new);
+                        *rp = Some(new);
                     }
-                    PassItem::Masked(content, _, instance) => {
-                        let Some((_, bind)) = self.pass_textures[*content].and_then(|t| self.pool[t].masked.as_ref())
-                        else {
-                            continue;
-                        };
-                        let rp = rp.get_or_insert_with(|| begin(encoder, wgpu::LoadOp::Load));
-                        rp.set_bind_group(1, bind, &[]);
-                        rp.draw(0..4, *instance..*instance + 1);
-                        rp.set_bind_group(1, &self.no_layer, &[]);
-                    }
-                    PassItem::Host(h) => {
-                        let Some(host) = host.as_mut() else { continue };
-                        let Some(place) = self.core.host_place(i, *h) else {
-                            continue;
-                        };
-                        // The host's passes go between Sprig's.
-                        drop(rp.take());
-                        host(
-                            &HostDraw {
-                                node: place.node,
-                                target: view,
-                                target_size: place.target_size,
-                                origin: place.origin,
-                                rect: place.rect,
-                                radii: place.radii,
-                                scissor: place.scissor,
-                            },
-                            encoder,
-                        );
+                };
+                match rp.as_mut() {
+                    Some(rp) => enter(rp),
+                    // The first opens the target, clearing it.
+                    None => open(&mut rp, encoder),
+                }
+                for item in &pass.items {
+                    match item {
+                        PassItem::Instances(range) => {
+                            open(&mut rp, encoder);
+                            let rp = rp.as_mut().expect("open");
+                            rp.draw(0..4, range.clone());
+                        }
+                        PassItem::Layer(child, instance) => {
+                            let Some(c) = self.pass_textures[*child] else { continue };
+                            open(&mut rp, encoder);
+                            let rp = rp.as_mut().expect("open");
+                            rp.set_bind_group(1, &self.pool[c].bind_group, &[]);
+                            rp.draw(0..4, *instance..*instance + 1);
+                            rp.set_bind_group(1, &self.no_layer, &[]);
+                        }
+                        PassItem::Masked(content, mask, instance) => {
+                            let Some(c) = self.pass_textures[*content] else {
+                                continue;
+                            };
+                            let bind = match mask.and_then(|m| self.pass_textures[m]) {
+                                Some(_) => match &self.pool[c].masked {
+                                    Some((_, bind)) => bind,
+                                    None => continue,
+                                },
+                                None => &self.pool[c].bind_group,
+                            };
+                            open(&mut rp, encoder);
+                            let rp = rp.as_mut().expect("open");
+                            rp.set_bind_group(1, bind, &[]);
+                            rp.draw(0..4, *instance..*instance + 1);
+                            rp.set_bind_group(1, &self.no_layer, &[]);
+                        }
+                        PassItem::Host(h) => {
+                            let Some(host) = host.as_mut() else { continue };
+                            let Some(place) = self.core.host_place(i, *h) else {
+                                continue;
+                            };
+                            // The host's passes go between Sprig's.
+                            drop(rp.take());
+                            host(
+                                &HostDraw {
+                                    node: place.node,
+                                    target: view,
+                                    target_size: place.target_size,
+                                    origin: place.origin,
+                                    rect: place.rect,
+                                    radii: place.radii,
+                                    scissor: place.scissor,
+                                },
+                                encoder,
+                            );
+                        }
                     }
                 }
             }

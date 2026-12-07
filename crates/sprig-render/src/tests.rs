@@ -219,3 +219,58 @@ fn a_core_that_forgot_its_glyphs_draws_another_document_as_a_fresh_core_does() {
     assert_eq!(atlas.size, fresh_atlas.size);
     assert!(atlas.texels == fresh_atlas.texels, "the atlas isn't a fresh core's");
 }
+
+#[test]
+fn layers_at_one_depth_share_a_texture_without_overlapping() {
+    let pass = |bounds: [i32; 4], items: Vec<PassItem>| Pass {
+        bounds,
+        items,
+        composited: true,
+        target: 0,
+        offset: [0; 2],
+    };
+    // The root composites two layers and a masked pair; the first layer composites another, which has a canvas.
+    let mut passes = vec![
+        pass(
+            [0, 0, 800, 600],
+            vec![
+                PassItem::Layer(1, 0),
+                PassItem::Layer(2, 1),
+                PassItem::Masked(4, Some(5), 2),
+            ],
+        ),
+        pass([10, 10, 210, 110], vec![PassItem::Layer(3, 3)]),
+        pass([300, 10, 360, 300], vec![PassItem::Instances(0..1)]),
+        pass([20, 20, 120, 60], vec![PassItem::Host(0)]),
+        pass([400, 10, 500, 90], vec![PassItem::Instances(0..1)]),
+        pass([400, 10, 500, 90], vec![PassItem::Instances(0..1)]),
+    ];
+    let (mut depths, mut order, mut targets) = (Vec::new(), Vec::new(), Vec::new());
+    place_passes(&mut passes, 512, &mut depths, &mut order, &mut targets);
+    assert_eq!(passes[0].target, 0, "the root draws into the frame");
+    let (shallow, deep) = (passes[1].target, passes[3].target);
+    assert!(
+        [2, 4, 5].iter().all(|&i| passes[i].target == shallow),
+        "one depth, one texture"
+    );
+    assert!(deep > shallow, "deeper ones come later");
+    assert_eq!(targets[deep - 1], passes[3].size(), "a canvas's pass has its own");
+    let rect = |p: &Pass| {
+        let (w, h) = p.size();
+        [p.offset[0], p.offset[1], p.offset[0] + w, p.offset[1] + h]
+    };
+    let shared: Vec<_> = [1, 2, 4, 5].iter().map(|&i| rect(&passes[i])).collect();
+    for (i, a) in shared.iter().enumerate() {
+        let size = targets[shallow - 1];
+        assert!(
+            a[2] <= size.0 && a[3] <= size.1,
+            "inside the texture: {a:?} in {size:?}"
+        );
+        for b in &shared[i + 1..] {
+            assert!(
+                a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1],
+                "{a:?} overlaps {b:?}"
+            );
+        }
+    }
+}

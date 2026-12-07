@@ -879,6 +879,50 @@ fn scrolled_frames_match_the_cpu_reference() {
     }
 }
 
+/// Layers in layers, and masks beside them: the layers at each depth share a texture, each in its own
+/// rectangle, and every one composites from where it is in it.
+#[test]
+fn layers_sharing_textures_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let html = r##"<html><head><style>
+        body { margin: 0; background: white; font-size: 13px }
+        .row { display: flex; gap: 6px; padding: 6px }
+        .fade { opacity: 0.7; padding: 6px; background: #36c; border-radius: 8px }
+        .fade .fade { opacity: 0.6; background: #c63 }
+        .fade .fade .fade { opacity: 0.5; background: #3a3 }
+        .masked { width: 70px; height: 50px; background: linear-gradient(90deg, #f0c, #0cf);
+                  mask-image: linear-gradient(180deg, black, transparent) }
+    </style></head><body>
+        <div class="row">
+            <div class="fade">A<div class="fade">B<div class="fade">C</div></div></div>
+            <div class="fade">D<div class="fade">E</div></div>
+            <div class="masked"></div><div class="masked"></div>
+            <div class="fade"><div class="masked"></div></div>
+        </div>
+        <div class="row"><div class="fade">F</div><div class="fade">G<div class="fade">H</div></div></div>
+    </body></html>"##;
+    let mut doc = Document::from_html("shared.html", html);
+    let viewport = Viewport {
+        width: 400.0,
+        height: 160.0,
+        auto_height: false,
+    };
+    compare("shared", &mut doc, &mut gpu, viewport, 1.0);
+    compare("shared", &mut doc, &mut gpu, viewport, 1.5);
+    let core = gpu.renderer.core();
+    assert!(
+        core.targets().len() >= 3,
+        "a texture for each depth: {:?}",
+        core.targets()
+    );
+    assert!(
+        core.passes().len() > core.targets().len() + 4,
+        "layers share textures: {} passes, {} targets",
+        core.passes().len(),
+        core.targets().len()
+    );
+}
+
 /// An animation's masks, new every frame, fill the atlas's path shelves until a patch can't place one: then
 /// they're let go of without the glyphs and the page's own paths, and what's drawn still matches, frame after
 /// frame, both sides of it.

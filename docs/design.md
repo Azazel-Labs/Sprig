@@ -266,6 +266,13 @@ layer's texture, so the layer's opacity applies to it too. Every texture the hos
 The CPU reference asks the host for an image of each canvas's pixels and draws it the same way, so host content
 is image-compared too.
 
+**Layers share textures.** Opacity layers, masks and what they mask draw into textures before they're composited,
+but not one each: the render core packs the layers at one depth (how many layers enclose them) into one texture, a
+rectangle each, and the backend draws all of them in one render pass, switching only the scissor and the uniforms
+between them. A page of a dozen masked animations costs two render passes, not two dozen, and the textures come
+from a pool that keeps them across frames. A layer with a canvas in it keeps a texture of its own, as the host
+drawing there may assume.
+
 **Vector drawing.** An `svg` is a box like a `canvas`: a block whose children aren't laid out. It's sized by
 CSS, then by its `width` and `height` attributes, with its `viewBox`'s aspect ratio filling in a missing side,
 and 300 by 150 with none of those. Its shapes paint in its content box, after its background and inside its clip

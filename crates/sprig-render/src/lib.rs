@@ -15,10 +15,12 @@
 //!    again);
 //! 2. copies [`RenderCore::atlas_writes`] and [`RenderCore::writes`] in order, then calls
 //!    [`RenderCore::clear_writes`];
-//! 3. after [`RenderCore::prepare`] (or a [`RenderCore::patch`] that returned `false`), gives every composited
-//!    pass but the first a texture of [`Pass::size`];
-//! 4. draws the passes from last to first ([`RenderCore::passes`]): children come after their parents, so a
-//!    layer is finished before the pass that composites it.
+//! 3. after [`RenderCore::prepare`] (or a [`RenderCore::patch`] that returned `false`), makes a texture of
+//!    each of [`RenderCore::targets`]' sizes, for the layer passes ([`Pass::target`]) to share;
+//! 4. draws the targets from last to first, then the frame: deeper layers' textures come later, so a layer is
+//!    finished before the pass that composites it. Each target is one render pass, cleared to transparent and
+//!    drawn with the viewport its size, in which each of its passes draws scissored to its own rectangle
+//!    ([`Pass::offset`], [`Pass::size`]) with its own uniforms.
 //!
 //! Writes wait until then, so a backend may make several calls first: each write names its range of the core's
 //! own copy, and is read when it's copied.
@@ -604,6 +606,12 @@ pub struct Pass {
     pub items: Vec<PassItem>,
     /// Whether anything draws this pass: false for a layer that turned out empty, which needs no texture.
     pub composited: bool,
+    /// The texture it draws into: 0 for the frame's (the root pass's), else a layer texture, of
+    /// [`RenderCore::targets`]`[target - 1]` in size.
+    pub target: usize,
+    /// Where its top-left corner is in its target, in pixels: the layers that share a texture each draw in a
+    /// rectangle of their own, of [`Pass::size`].
+    pub offset: [u32; 2],
 }
 
 impl Pass {
@@ -1166,6 +1174,11 @@ pub struct RenderCore {
     prepared: bool,
     atlas: Atlas,
     passes: Vec<Pass>,
+    /// The sizes of the layer passes' textures (see [`RenderCore::targets`]), and the depths and order
+    /// [`place_passes`] works in.
+    targets: Vec<(u32, u32)>,
+    depths: Vec<u32>,
+    order: Vec<usize>,
     hosts: Vec<HostSlot>,
     canvas: Color,
     /// The page size of the display list uploaded last.
@@ -1229,6 +1242,9 @@ impl RenderCore {
             prepared: false,
             atlas: Atlas::new(max_texture),
             passes: Vec::new(),
+            targets: Vec::new(),
+            depths: Vec::new(),
+            order: Vec::new(),
             hosts: Vec::new(),
             canvas: Color::WHITE,
             page: (0.0, 0.0),
@@ -1371,6 +1387,15 @@ impl RenderCore {
         &self.passes
     }
 
+    /// The sizes of the textures the layer passes draw into: [`Pass::target`] `t` is `targets()[t - 1]`. The
+    /// layers at one depth (how many layers enclose them) share one, each in its own rectangle, so a backend
+    /// draws all of them in one render pass; one a host draws in has its own. A deeper layer's texture comes
+    /// later, so drawing the textures from last to first, then the frame, finishes every layer before what
+    /// composites it.
+    pub fn targets(&self) -> &[(u32, u32)] {
+        &self.targets
+    }
+
     /// The color the root target is cleared to (straight alpha).
     pub fn canvas(&self) -> Color {
         self.canvas
@@ -1488,18 +1513,44 @@ impl RenderCore {
         // The transitions' records follow the cold records.
         self.track_at = colds.len() as u32;
         let track_bytes = self.make_track_records(list);
+        // The layers' textures, and where each layer is in its own: its composite reads it there.
+        let mut passes = passes;
+        let mut colds = colds;
+        place_passes(
+            &mut passes,
+            self.atlas.max,
+            &mut self.depths,
+            &mut self.order,
+            &mut self.targets,
+        );
+        for pass in &passes {
+            for item in &pass.items {
+                let (instance, content, mask) = match *item {
+                    PassItem::Layer(c, i) => (i, c, None),
+                    PassItem::Masked(c, m, i) => (i, c, m),
+                    PassItem::Host(_) | PassItem::Instances(_) => continue,
+                };
+                // A canvas's composite keeps its corners' radii there: its texture is its own, at no offset.
+                if hot[instance as usize].kind & KIND == HOST {
+                    continue;
+                }
+                let at = |k: usize| passes[k].offset.map(|v| v as f32);
+                let ([cx, cy], [mx, my]) = (at(content), mask.map_or([0.0; 2], at));
+                colds[hot[instance as usize].more as usize].radii = [cx, cy, mx, my];
+            }
+        }
         // Per-pass uniforms: the pass's size and origin, and where the transitions are.
         let mut globals = std::mem::take(&mut self.cpu_globals);
         globals.clear();
         globals.resize(passes.len() * GLOBALS_STRIDE as usize, 0);
         for (i, pass) in passes.iter().enumerate() {
-            let [x0, y0, x1, y1] = pass.bounds;
             let g = if i == 0 {
                 self.root_globals(list)
             } else {
+                let ((x, y), (w, h)) = frame_of(pass, &self.targets);
                 Globals {
-                    size: [(x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32],
-                    origin: [x0 as f32, y0 as f32],
+                    size: [w as f32, h as f32],
+                    origin: [x, y],
                     tracks: self.track_at,
                     pad: [0; 3],
                 }
@@ -2084,12 +2135,9 @@ impl RenderCore {
     /// The page pixel at the top-left corner of pass `i`'s target, and the target's size: the view for the root
     /// pass, if one was set.
     pub fn pass_frame(&self, i: usize) -> ((f32, f32), (u32, u32)) {
-        let [x0, y0, x1, y1] = self.passes[i].bounds;
+        let [_, _, x1, y1] = self.passes[i].bounds;
         if i > 0 {
-            return (
-                (x0 as f32, y0 as f32),
-                ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32),
-            );
+            return frame_of(&self.passes[i], &self.targets);
         }
         match self.view {
             Some((size, origin)) => (origin, (size.0.max(1), size.1.max(1))),
@@ -2276,6 +2324,8 @@ impl Build {
             bounds: page,
             items: Vec::new(),
             composited: true,
+            target: 0,
+            offset: [0; 2],
         });
         hosts.clear();
         records.clear();
@@ -3048,6 +3098,8 @@ impl Build {
                     bounds,
                     items: Vec::new(),
                     composited: false,
+                    target: 0,
+                    offset: [0; 2],
                 });
                 self.open.push((index, *opacity, [0.0; 4], self.records.len()));
             }
@@ -3115,6 +3167,8 @@ impl Build {
             bounds,
             items: vec![PassItem::Host(index)],
             composited: true,
+            target: 0,
+            offset: [0; 2],
         });
         self.hosts.push(HostSlot {
             node,
@@ -3159,6 +3213,8 @@ impl Build {
             bounds: bounds.unwrap_or([0; 4]),
             items: Vec::new(),
             composited: false,
+            target: 0,
+            offset: [0; 2],
         });
         self.open.push((index, 1.0, [0.0; 4], self.records.len()));
         index
@@ -3269,6 +3325,93 @@ impl Build {
             r.first = instance;
             r.count = 1;
         }
+    }
+}
+
+/// A layer pass's page pixel at its target's top-left corner, and its target's size.
+fn frame_of(pass: &Pass, targets: &[(u32, u32)]) -> ((f32, f32), (u32, u32)) {
+    let [x0, y0, ..] = pass.bounds;
+    let origin = (x0 as f32 - pass.offset[0] as f32, y0 as f32 - pass.offset[1] as f32);
+    match pass.target.checked_sub(1).and_then(|t| targets.get(t)) {
+        Some(&size) => (origin, size),
+        None => (origin, pass.size()),
+    }
+}
+
+/// Gives every composited pass but the root a texture and a place in it (see [`RenderCore::targets`]): those at
+/// one depth share textures, packed a shelf at a time, tallest first, into no more than `max` pixels each way.
+/// One with a canvas in it gets a texture of its own, as the host drawing in it may assume.
+fn place_passes(
+    passes: &mut [Pass],
+    max: u32,
+    depths: &mut Vec<u32>,
+    order: &mut Vec<usize>,
+    targets: &mut Vec<(u32, u32)>,
+) {
+    targets.clear();
+    depths.clear();
+    depths.resize(passes.len(), 0);
+    // Children come after their parents.
+    for p in 0..passes.len() {
+        let d = depths[p] + 1;
+        for item in &passes[p].items {
+            match *item {
+                PassItem::Layer(c, _) => depths[c] = d,
+                PassItem::Masked(c, m, _) => {
+                    depths[c] = d;
+                    if let Some(m) = m {
+                        depths[m] = d;
+                    }
+                }
+                PassItem::Host(_) | PassItem::Instances(_) => {}
+            }
+        }
+    }
+    for pass in passes.iter_mut() {
+        (pass.target, pass.offset) = (0, [0; 2]);
+    }
+    order.clear();
+    order.extend((1..passes.len()).filter(|&i| passes[i].composited));
+    order.sort_unstable_by_key(|&i| (depths[i], std::cmp::Reverse(passes[i].size().1), i));
+    let own = |p: &Pass| p.items.iter().any(|item| matches!(item, PassItem::Host(_)));
+    let mut at = 0;
+    while at < order.len() {
+        let depth = depths[order[at]];
+        let end = order[at..]
+            .iter()
+            .position(|&i| depths[i] != depth)
+            .map_or(order.len(), |n| at + n);
+        // About square: as wide as the widest, or as the root of their area.
+        let (mut widest, mut area) = (0, 0u64);
+        for &i in &order[at..end] {
+            if !own(&passes[i]) {
+                let (w, h) = passes[i].size();
+                widest = widest.max(w);
+                area += u64::from(w) * u64::from(h);
+            }
+        }
+        let width = ((area as f64).sqrt().ceil() as u32).max(widest).min(max);
+        let (mut shared, mut x, mut y, mut shelf) = (0, 0, 0, 0);
+        for &i in &order[at..end] {
+            let (w, h) = passes[i].size();
+            if own(&passes[i]) {
+                targets.push((w, h));
+                passes[i].target = targets.len();
+                continue;
+            }
+            if x > 0 && x + w > width {
+                (x, y, shelf) = (0, y + shelf, 0);
+            }
+            if shared == 0 || (y > 0 && y + h > max) {
+                targets.push((0, 0));
+                (shared, x, y, shelf) = (targets.len(), 0, 0, 0);
+            }
+            (passes[i].target, passes[i].offset) = (shared, [x, y]);
+            (x, shelf) = (x + w, shelf.max(h));
+            let size = &mut targets[shared - 1];
+            *size = (size.0.max(x), size.1.max(y + shelf));
+        }
+        at = end;
     }
 }
 
