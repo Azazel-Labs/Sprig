@@ -46,6 +46,25 @@ moves or repaints marks paint dirty. A frame runs only the stages with dirty nod
 The CPU owns the document: tree, styles and layout, which change only when something happens. The GPU owns what
 gets drawn, which changes every frame while anything moves. Nothing crosses back from the GPU to the CPU.
 
+### Threads
+
+The two sides run on threads of their own, as engines run their render thread apart from the game's. A
+`Document` (parse, style, layout, paint) is `Send`: it lives on whichever thread the host gives it, so the thread
+that runs the game loop and reads input need not lay out anything. The renderer is `Send` too and needs nothing of
+the document's while it works:
+
+- **Glyph outlines** come from a `GlyphSource`. The `TextEngine` is one; a `Glyphs` is another, holding the fonts'
+  data (shared, not copied) and the outlines it has loaded. Fonts are only ever added to an engine, so a renderer's
+  `Glyphs` keeps in step by taking the ones added since it last looked.
+- **Frames** cross as a `FrameDelta`: after an update, the commands it changed (a patch's ranges, or the whole list
+  when it was built again), their glyphs, the canvas, clock and transitions, and the fonts the engine gained, copied
+  out. The renderer's thread applies it to its `Mirror`, its own copy of the list and glyphs, then patches or
+  prepares from that. Neither thread waits on the other while it works; recording and applying cost what changed,
+  and a pair of deltas sent back and forth keeps its buffers, so a steady stream of frames allocates nothing.
+
+Deltas are applied in order, none skipped: a missing one would leave the copy wrong, so `Mirror::apply` checks the
+list's length and font count and panics on a gap rather than drawing something stale.
+
 ## Where each piece comes from
 
 | Piece | Source | How |
@@ -54,8 +73,8 @@ gets drawn, which changes every frame while anything moves. Nothing crosses back
 | Layout | [taffy](https://github.com/DioxusLabs/taffy) 0.16 (code) | Copied whole into `sprig-flow` (MIT, its notice kept): CSS block, flexbox and grid, tested against browsers, with its own layout cache. Sprig's own from there, cut to what Sprig lays out with, its lengths plain integers rather than tagged pointers, so it can be changed to pool its scratch and fit how Sprig caches. |
 | Shaping and glyphs | Glyphux | HarfRust shaping, bidi and line breaking through `glyphux-gpu`; MSDF glyphs from its atlas on the GPU. Sprig adds what UI text needs on top: caret, selection, ellipsis, a shaping cache, atlas pinning, and a small-size path for crisp body text. Fonts are the built-in Inter and what the host adds; with system fonts on, also the installed fonts, found by a scan of the platform's font directories that reads only each file's name, OS/2 and fvar tables, once per process, and loaded when a page first names them. A paragraph with a glyph its fonts lack is laid again with the platform's fallback fonts. |
 | Analytic antialiasing | rtvr (shapers) | The trapezoid-CDF coverage math, the Jacobian clamp and the rounded-rect, border and dash evaluators move into a UI-specific paint layer with compact instances, y-down coordinates, retained per-node instance ranges and a clip stack that intersects. rtvr itself is too heavy (256-byte instances, full re-record each frame) to use as-is. |
-| CPU reference renderer | rtvr, Speedline (method) | A CPU rasterizer that paints the display list exactly; GPU output is image-compared against it, and agents get deterministic PNGs from it. |
-| Animated vector content | Speedline | A `<scene src="card.pvs">` element: Speedline runs the scene's timelines, state graphs and bindings, and its prepared frames are drawn into the element's box. |
+| CPU reference renderer | rtvr, Speedline (the method, no code) | A CPU rasterizer that paints the display list exactly; GPU output is image-compared against it, and agents get deterministic PNGs from it. |
+| Animated vector content | Speedline (planned, M5; not a dependency yet) | A `<scene src="card.pvs">` element, parsed today but reported as planned: Speedline would run the scene's timelines, state graphs and bindings, and its prepared frames are drawn into the element's box. |
 
 ## The subset
 

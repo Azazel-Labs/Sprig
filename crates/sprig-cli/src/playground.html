@@ -158,6 +158,8 @@ for (const [name, html] of SAMPLES) {
 
 function load(name) {
   if (!original.has(name)) name = SAMPLES[0][0];
+  // A sample chosen afresh plays by itself again, if it animates.
+  paused = false;
   sample.value = name;
   store.set("sample", name);
   editor.set(store.get("edit:" + name) ?? original.get(name));
@@ -183,19 +185,35 @@ time.addEventListener("input", () => {
 
 // Playing: time runs with the clock, and each frame is drawn once the one before it is shown, so a slow drawing
 // skips ahead instead of falling behind.
-let playing = false, playFrom = 0, playStart = 0;
+// A page with an animation or transition running plays by itself, as a browser shows it, until it stops animating
+// (when it started by itself) or Pause is pressed.
+let playing = false, playFrom = 0, playStart = 0, paused = false, autoplaying = false;
 const playButton = $("play");
-function setPlaying(on) {
+// `kick` draws the first frame; a drawing that's just been shown goes on to the next frame by itself.
+function setPlaying(on, kick = true) {
   playing = on;
+  autoplaying = false;
   playButton.textContent = on ? "Pause" : "Play";
   playButton.setAttribute("aria-pressed", String(on));
   if (on) {
     playFrom = Math.max(0, Number(time.value) || 0);
     playStart = performance.now();
-    nextFrame();
+    if (kick) nextFrame();
   }
 }
-playButton.addEventListener("click", () => setPlaying(!playing));
+playButton.addEventListener("click", () => {
+  paused = playing;
+  setPlaying(!playing);
+});
+// Called as each drawing is shown, before it goes on to the next frame.
+function autoplay(animating) {
+  if (animating && !playing && !paused) {
+    setPlaying(true, false);
+    autoplaying = true;
+  } else if (!animating && playing && autoplaying) {
+    setPlaying(false);
+  }
+}
 // Called when the latest drawing is shown (or failed): while playing, draws the next frame at the clock's time.
 function nextFrame() {
   if (!playing) return;
@@ -391,6 +409,7 @@ function show(r, took) {
   }
   problems.replaceChildren(...items);
   editor.mark(r.diagnostics.filter((d) => d.file === sample.value));
+  autoplay(r.animating);
 }
 
 // The browser pane shows the markup as it is, but for fonts: the family names Sprig draws with its built-in Inter

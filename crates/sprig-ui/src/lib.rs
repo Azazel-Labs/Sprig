@@ -37,9 +37,9 @@ pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
 pub use sprig_paint::cpu::Image;
-pub use sprig_paint::{Cmd, DisplayList, RRect};
+pub use sprig_paint::{Cmd, DisplayList, FrameDelta, Mirror, RRect};
 pub use sprig_style::{ComputedStyle, Styles, spec_json};
-pub use sprig_text::{FaceInfo, TextEngine};
+pub use sprig_text::{FaceInfo, GlyphSource, Glyphs, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
 
 mod extent;
@@ -74,6 +74,8 @@ pub struct Document {
     sheet_info: Vec<SheetInfo>,
     index: Option<RuleIndex>,
     engine: TextEngine,
+    /// How many of the engine's fonts the last [`Document::record_delta`] passed on.
+    fonts_sent: usize,
     /// Linked style sheets not loaded yet (see [`Document::load_links`]).
     pending_links: Vec<StyleLink>,
     linked: Vec<PathBuf>,
@@ -298,6 +300,7 @@ impl Document {
             sheet_info,
             index: None,
             engine: TextEngine::new(),
+            fonts_sent: 0,
             pending_links: markup.style_links,
             linked: Vec::new(),
             current: None,
@@ -850,6 +853,31 @@ impl Document {
     /// The live frame, as of the last [`Document::update`].
     pub fn current(&self) -> Option<&Frame> {
         self.current.as_ref().map(|c| &c.0)
+    }
+
+    /// Records into `delta` what the update that returned `damage` changed in the live frame's display list,
+    /// [`scaled`](DisplayList::scaled) by `scale`, with the fonts the text engine gained: for a renderer on
+    /// another thread, which applies it to its [`Mirror`] and patches (or prepares) from that. Record every
+    /// update's delta, in order, and apply them all; [`Damage::None`] records the clock alone. When `scale`
+    /// differs from the last delta's, pass [`Damage::Full`]: every command is scaled anew.
+    ///
+    /// # Panics
+    ///
+    /// Before the first [`Document::update`].
+    pub fn record_delta(&mut self, damage: &Damage, scale: f32, delta: &mut FrameDelta) {
+        let frame = &self.current.as_ref().expect("a frame: record after an update").0;
+        let changed = match damage {
+            Damage::None => Some(&[][..]),
+            Damage::Paint(ranges) => Some(&ranges[..]),
+            Damage::Full => None,
+        };
+        delta.record(
+            &frame.display_list,
+            changed,
+            scale,
+            self.engine.glyph_fonts(),
+            &mut self.fonts_sent,
+        );
     }
 
     /// The live frame with the text engine, for a renderer to draw the frame's display list (rasterizing new

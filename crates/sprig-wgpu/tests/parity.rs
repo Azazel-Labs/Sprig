@@ -958,3 +958,85 @@ fn resized_frames_match_a_fresh_build() {
         check(&format!("resize-{i}"), &cpu, &moved, scale);
     }
 }
+
+/// The document on one thread, the renderer on another: each update's frame delta crosses over, the renderer's
+/// thread brings its copy of the list and its own glyph outlines in step, patches or prepares from them while the
+/// document's thread goes on to the next update, and draws what the CPU reference draws.
+#[test]
+fn a_renderer_thread_matches_the_cpu_reference() {
+    use std::sync::mpsc;
+
+    use sprig_ui::{FrameDelta, Mirror};
+
+    let Some(gpu) = gpu() else { return };
+    let html = r##"<html><head><style>
+        body { margin: 0; font-size: 14px; background: white }
+        .card { margin: 8px; padding: 12px; background: #eee; border: 2px solid #ccc; border-radius: 6px }
+        .card:hover { background: linear-gradient(90deg, #ddf, #fdd); border-color: #88f }
+        .heavy { font-weight: 800 }
+        .fade { transition: background-color 1s linear }
+    </style></head><body>
+        <div class="card fade" id="a"><p id="p">Hover me</p></div>
+        <div class="card" id="b">Second <b>card</b></div>
+    </body></html>"##;
+    let mut doc = Document::from_html("threads.html", html);
+    let viewport = Viewport {
+        width: 320.0,
+        height: 200.0,
+        auto_height: true,
+    };
+    let scale = 1.5;
+    let a = doc.element_by_id("a").unwrap();
+    let b = doc.element_by_id("b").unwrap();
+    let text = doc.tree().children(doc.element_by_id("p").unwrap()).next().unwrap();
+    type Step = (&'static str, Box<dyn Fn(&mut Document) + Send>);
+    let steps: Vec<Step> = vec![
+        ("first", Box::new(|_| {})),
+        ("hover", Box::new(move |d| d.set_hovered(User::FIRST, Some(b)))),
+        ("text", Box::new(move |d| _ = d.set_text(text, "Quickly jumping foxes"))),
+        ("heavy", Box::new(move |d| _ = d.set_class(a, "heavy", true))),
+        ("fade", Box::new(move |d| d.set_hovered(User::FIRST, Some(a)))),
+        ("tick", Box::new(move |d| d.set_time(0.5))),
+        ("shorter", Box::new(move |d| _ = d.set_text(text, "Fox"))),
+    ];
+    let (send, frames) = mpsc::sync_channel::<(&'static str, FrameDelta, Image)>(1);
+    let (give_back, spare) = mpsc::channel::<FrameDelta>();
+    for _ in 0..2 {
+        give_back.send(FrameDelta::new()).unwrap();
+    }
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            for (name, change) in steps {
+                change(&mut doc);
+                let damage = doc.update(viewport);
+                let mut delta = spare.recv().unwrap();
+                doc.record_delta(&damage, scale, &mut delta);
+                if let Damage::Paint(ranges) = damage {
+                    doc.give_back(ranges);
+                }
+                let frame = doc.current().unwrap().clone();
+                send.send((name, delta, doc.render(&frame, scale))).unwrap();
+            }
+        });
+        s.spawn(move || {
+            let Gpu {
+                device,
+                queue,
+                mut renderer,
+            } = gpu;
+            let mut mirror = Mirror::new();
+            for (name, delta, cpu) in frames {
+                mirror.apply(&delta);
+                let (list, glyphs) = (&mirror.list, &mut mirror.glyphs);
+                if delta.is_full() || !renderer.patch(&device, &queue, list, delta.ranges(), glyphs) {
+                    renderer.prepare(&device, &queue, list, glyphs);
+                }
+                renderer.set_time(delta.time());
+                let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+                let gpu_image = renderer.capture(&device, &queue, size);
+                check(&format!("thread-{name}"), &cpu, &gpu_image, scale);
+                _ = give_back.send(delta);
+            }
+        });
+    });
+}

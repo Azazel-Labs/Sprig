@@ -32,7 +32,7 @@ use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Spread, Stop, Tile};
 use sprig_style::transition::{AnimatedValue, Easing, StepPosition, Track};
 use sprig_style::values::Color;
-use sprig_text::{FontId, TextEngine};
+use sprig_text::{FontId, GlyphSource};
 
 pub use wgpu;
 
@@ -838,7 +838,7 @@ impl Atlas {
         &mut self,
         face: usize,
         queue: &wgpu::Queue,
-        engine: &mut TextEngine,
+        engine: &mut dyn GlyphSource,
         font: FontId,
         glyph: u32,
         size: f32,
@@ -871,7 +871,7 @@ impl Atlas {
     fn glyph(
         &mut self,
         queue: &wgpu::Queue,
-        engine: &mut TextEngine,
+        engine: &mut dyn GlyphSource,
         font: FontId,
         glyph: u32,
         size: f32,
@@ -1377,12 +1377,20 @@ impl Renderer {
     }
 
     /// Uploads a display list (in device pixels: see [`DisplayList::scaled`]) to draw with [`Renderer::render`].
-    /// Glyphs not drawn before are rasterized into the atlas with `engine`.
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, list: &DisplayList, engine: &mut TextEngine) {
+    /// Glyphs not drawn before are rasterized into the atlas from the outlines `engine` gives: the document's
+    /// [`TextEngine`](sprig_text::TextEngine), or a [`Glyphs`](sprig_text::Glyphs) of the renderer's own when it draws on
+    /// another thread.
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &DisplayList,
+        engine: &mut dyn GlyphSource,
+    ) {
         self.build(device, queue, list, engine);
     }
 
-    fn build(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, list: &DisplayList, engine: &mut TextEngine) {
+    fn build(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, list: &DisplayList, engine: &mut dyn GlyphSource) {
         if self.records.len() != list.cmds.len() {
             self.changing.clear();
         }
@@ -1563,7 +1571,7 @@ impl Renderer {
         queue: &wgpu::Queue,
         list: &DisplayList,
         ranges: &[Range<usize>],
-        engine: &mut TextEngine,
+        engine: &mut dyn GlyphSource,
     ) -> bool {
         let patched = self.try_patch(device, queue, list, ranges, engine);
         if !patched {
@@ -1578,7 +1586,7 @@ impl Renderer {
         queue: &wgpu::Queue,
         list: &DisplayList,
         ranges: &[Range<usize>],
-        engine: &mut TextEngine,
+        engine: &mut dyn GlyphSource,
     ) -> bool {
         if self.bind0.is_none() || self.records.len() != list.cmds.len() {
             return false;
@@ -2338,7 +2346,7 @@ impl Renderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         list: &DisplayList,
-        engine: &mut TextEngine,
+        engine: &mut dyn GlyphSource,
     ) -> Image {
         let saved = self.view.take();
         self.prepare(device, queue, list, engine);
@@ -2556,7 +2564,7 @@ impl Build {
         list: &DisplayList,
         atlas: &mut Atlas,
         queue: &wgpu::Queue,
-        engine: &mut TextEngine,
+        engine: &mut dyn GlyphSource,
         changing: &[bool],
         spare: Spare,
     ) -> Build {
@@ -3064,7 +3072,7 @@ impl Build {
         all_glyphs: &[GlyphPos],
         atlas: &mut Atlas,
         queue: &wgpu::Queue,
-        engine: &mut TextEngine,
+        engine: &mut dyn GlyphSource,
     ) {
         match cmd {
             Cmd::Fill { shape, paint } => {

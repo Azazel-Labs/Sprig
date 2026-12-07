@@ -19,12 +19,14 @@ use sprig_hash::{FastHasher, FastMap};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
-use glyphux_gpu::glyphux::Segment;
 use glyphux_gpu::paragraph::{self, ParagraphStyle, Paragraphs, Span};
 use glyphux_gpu::text::Align;
 use glyphux_gpu::{Shaper, ShapingFont};
 
+mod glyphs;
 mod system;
+
+pub use glyphs::{GlyphFont, GlyphSource, Glyphs};
 
 /// Inter 4.1, the built-in font: variable weight 100 to 900, optical size pinned at text size, subset to Latin,
 /// Greek, punctuation, currency, arrows, math, box drawing, shapes and symbols. SIL Open Font License
@@ -233,7 +235,8 @@ pub struct TextEngine {
     fonts: Vec<ShapingFont>,
     instances: FastMap<(usize, u16), FontId>,
     shaper: Shaper,
-    outlines: FastMap<(FontId, u32), Outline>,
+    /// Every font instance's outline source, in `fonts`' order, and the outlines loaded.
+    glyphs: Glyphs,
     builtin: usize,
     /// Shaped paragraphs, by a hash of their text, runs and line height.
     shaped: FastMap<u64, Shaped>,
@@ -462,7 +465,7 @@ impl TextEngine {
             fonts: Vec::new(),
             instances: FastMap::default(),
             shaper: Shaper::new(),
-            outlines: FastMap::default(),
+            glyphs: Glyphs::new(),
             builtin: 0,
             shaped: FastMap::default(),
             spare: VecDeque::new(),
@@ -740,9 +743,11 @@ impl TextEngine {
         let id = FontId(self.fonts.len() as u32);
         let f = &self.faces[face];
         let mut font = ShapingFont::new(id.0, f.data.clone(), f.index).expect("checked when added");
-        if f.info.variable_weight.is_some() {
-            font = font.with_variations(id.0, &[("wght", f32::from(weight))]);
+        let wght = f.info.variable_weight.map(|_| f32::from(weight));
+        if let Some(w) = wght {
+            font = font.with_variations(id.0, &[("wght", w)]);
         }
+        self.glyphs.push(GlyphFont::new(f.data.clone(), f.index, wght));
         self.fonts.push(font);
         self.instances.insert((face, weight), id);
         id
@@ -1279,32 +1284,26 @@ impl TextEngine {
 
     /// A glyph's outline, in em units with y up; empty for glyphs without one (spaces).
     pub fn outline(&mut self, font: FontId, glyph: u32) -> Outline {
-        if let Some(o) = self.outlines.get(&(font, glyph)) {
-            return o.clone();
-        }
-        let p = |v: glyphux_gpu::glyphux::Vec2| [v.x as f32, v.y as f32];
-        let contours: Vec<Vec<OutlineSegment>> = self.fonts[font.0 as usize]
-            .outline(glyph)
-            .map(|shape| {
-                shape
-                    .contours
-                    .iter()
-                    .map(|c| {
-                        c.edges
-                            .iter()
-                            .map(|e| match e.segment {
-                                Segment::Linear([a, b]) => OutlineSegment::Line([p(a), p(b)]),
-                                Segment::Quadratic([a, b, c]) => OutlineSegment::Quad([p(a), p(b), p(c)]),
-                                Segment::Cubic([a, b, c, d]) => OutlineSegment::Cubic([p(a), p(b), p(c), p(d)]),
-                            })
-                            .collect()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let o: Outline = contours.into();
-        self.outlines.insert((font, glyph), o.clone());
-        o
+        self.glyphs.outline(font, glyph)
+    }
+
+    /// Every font instance loaded so far, in [`FontId`] order, as outlines need them. Fonts are only ever added:
+    /// a [`Glyphs`] on another thread (a renderer's) keeps in step by adding the ones after those it has.
+    pub fn glyph_fonts(&self) -> &[GlyphFont] {
+        self.glyphs.fonts()
+    }
+
+    /// A [`Glyphs`] with every font loaded so far, for a renderer on another thread.
+    pub fn glyphs(&self) -> Glyphs {
+        let mut g = Glyphs::new();
+        g.add_fonts(self.glyph_fonts());
+        g
+    }
+}
+
+impl GlyphSource for TextEngine {
+    fn outline(&mut self, font: FontId, glyph: u32) -> Outline {
+        self.glyphs.outline(font, glyph)
     }
 }
 
@@ -1636,5 +1635,37 @@ mod tests {
         let g = p.glyphs[0];
         let o = e.outline(g.font, g.glyph);
         assert_eq!(o.len(), 2, "an o has an outer and an inner contour");
+    }
+
+    /// Glyphs of the engine's fonts, on another thread, outline what the engine outlines: at every weight (a
+    /// variable font's instances), and for fonts added after they were made, once passed on.
+    #[test]
+    fn glyphs_outline_what_the_engine_does() {
+        let mut e = TextEngine::new();
+        let text = "Wave";
+        let runs = run(&mut e, text, 16.0);
+        let regular = e.layout(text, &runs, &unwrapped()).glyphs.clone();
+        let mut glyphs = e.glyphs();
+        let heavy_font = e.instance(e.builtin, 900);
+        assert_eq!(
+            glyphs.fonts().len(),
+            e.glyph_fonts().len() - 1,
+            "the new weight isn't among them yet"
+        );
+        glyphs.add_fonts(&e.glyph_fonts()[glyphs.fonts().len()..]);
+        let want: Vec<Outline> = regular
+            .iter()
+            .flat_map(|g| [e.outline(g.font, g.glyph), e.outline(heavy_font, g.glyph)])
+            .collect();
+        let got: Vec<Outline> = std::thread::spawn(move || {
+            regular
+                .iter()
+                .flat_map(|g| [glyphs.outline(g.font, g.glyph), glyphs.outline(heavy_font, g.glyph)])
+                .collect()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(got, want);
+        assert_ne!(want[0], want[1], "the weights differ");
     }
 }

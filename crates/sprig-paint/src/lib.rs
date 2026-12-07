@@ -10,10 +10,12 @@
 
 mod clip;
 pub mod cpu;
+mod delta;
 pub mod lottie;
 mod svg;
 pub mod vector;
 
+pub use delta::{FrameDelta, Mirror};
 pub use sprig_dom::NodeId;
 
 use sprig_hash::FastMap;
@@ -502,6 +504,21 @@ pub struct DisplayList {
     /// or a border (its color), a layer (its opacity), a glyph run or a text decoration's fill (its color). A
     /// renderer draws such a command with the track's value at `time` in place of the color or opacity it has.
     pub animated: Vec<(u32, u32)>,
+}
+
+impl Default for DisplayList {
+    /// An empty white page of no size.
+    fn default() -> DisplayList {
+        DisplayList {
+            size: (0.0, 0.0),
+            canvas: Color::WHITE,
+            cmds: Vec::new(),
+            glyphs: Vec::new(),
+            time: 0.0,
+            tracks: Vec::new(),
+            animated: Vec::new(),
+        }
+    }
 }
 
 impl PartialEq for DisplayList {

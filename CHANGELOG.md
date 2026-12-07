@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.0 — Threads, and the playground plays animations
+
+- Threads: a document and its renderer can run on threads of their own, as a pipeline, so the thread that runs the game loop does no layout at all. After each update, `Document::record_delta` copies what changed into a `FrameDelta`: the commands the update changed, their glyphs, the clock and transitions, and the fonts the text engine gained. The renderer's thread applies it to its `Mirror`, its own copy of the list and glyphs, then patches or prepares from that. Neither thread waits on the other. Both sides cost what changed, not the page's size. Two deltas passed back and forth reuse their buffers, so a steady stream of frames allocates nothing. A skipped delta panics instead of drawing a stale frame.
+- Renderers take glyph outlines from any `GlyphSource`: the document's `TextEngine`, or a `Glyphs` of their own on another thread, which shares the fonts' data without copying it. `Renderer::prepare`, `Renderer::patch` and the CPU renderer used to need the document's `&mut TextEngine`, which kept rendering from overlapping the next update. Existing calls that pass the engine still compile.
+- `DisplayList` has a `Default`: an empty white page.
+- Playground: a page with an animation or transition running plays by itself, as a browser shows it. A one-shot animation stops at its end; Pause holds it until another sample is chosen. Render results say whether the page is `animating`.
+
 ## 0.24.0 — Text entry and on-screen keyboards
 
 - Text entry: `<input>` is a one-line text field with `value`, `placeholder`, `maxlength` and `type="password"`. `:placeholder-shown` matches while the placeholder shows. Other `type`s are a warning and act as text.

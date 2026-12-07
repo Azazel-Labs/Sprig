@@ -8,7 +8,7 @@
 use sprig_hash::FastMap;
 
 use sprig_style::values::Color;
-use sprig_text::{FontId, OutlineSegment, TextEngine};
+use sprig_text::{FontId, GlyphSource, OutlineSegment};
 
 use crate::vector::{self, FillRule, Path, PathStyle, Polylines, Transform, flatten, max_scale, signed_area, stroke};
 use crate::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Stop};
@@ -45,7 +45,7 @@ pub struct HostSlot {
 
 /// Renders a display list; its size is in device pixels (see [`DisplayList::scaled`]). Canvases show what's
 /// under them.
-pub fn render(list: &DisplayList, engine: &mut TextEngine) -> Image {
+pub fn render(list: &DisplayList, engine: &mut dyn GlyphSource) -> Image {
     render_with(list, engine, &mut |_| None)
 }
 
@@ -55,7 +55,7 @@ pub fn render(list: &DisplayList, engine: &mut TextEngine) -> Image {
 /// rounded clip, is masked by its corners and clips, as the GPU renderer composites it.
 pub fn render_with(
     list: &DisplayList,
-    engine: &mut TextEngine,
+    engine: &mut dyn GlyphSource,
     host: &mut dyn FnMut(&HostSlot) -> Option<Image>,
 ) -> Image {
     let w = list.size.0.ceil().max(1.0) as usize;
@@ -323,7 +323,7 @@ impl Raster {
     }
 
     /// Draws `cmd`, of a list whose glyphs are `glyphs`.
-    fn cmd(&mut self, cmd: &Cmd, glyphs: &[GlyphPos], engine: &mut TextEngine) {
+    fn cmd(&mut self, cmd: &Cmd, glyphs: &[GlyphPos], engine: &mut dyn GlyphSource) {
         if self.xf().scale <= 0.0 && !matches!(cmd, Cmd::PopTransform | Cmd::PushTransform(_)) {
             // A transform that flattens everything: nothing inside shows (clips and layers still pair up).
             match cmd {
@@ -715,7 +715,7 @@ impl Raster {
     #[allow(clippy::too_many_arguments)]
     fn glyph_run(
         &mut self,
-        engine: &mut TextEngine,
+        engine: &mut dyn GlyphSource,
         font: FontId,
         size: f32,
         color: Color,
@@ -1087,7 +1087,7 @@ pub fn blur_mask(mask: GlyphMask, sigma: f32) -> GlyphMask {
 }
 
 /// Fills a glyph outline at `size` pixels per em, sheared by `skew`, shifted right by `sub` quarter pixels.
-pub fn glyph_mask(engine: &mut TextEngine, font: FontId, glyph: u32, size: f32, skew: f32, sub: u8) -> GlyphMask {
+pub fn glyph_mask(engine: &mut dyn GlyphSource, font: FontId, glyph: u32, size: f32, skew: f32, sub: u8) -> GlyphMask {
     let sub = f32::from(sub) / 4.0;
     let outline = engine.outline(font, glyph);
     let tf = |p: [f32; 2]| [p[0] * size + skew * p[1] * size + sub, -p[1] * size];

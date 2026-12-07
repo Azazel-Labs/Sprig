@@ -501,6 +501,8 @@ struct Rendered {
     diagnostics: String,
     /// What the playground itself has to say about the render.
     notes: Vec<String>,
+    /// Whether an animation or transition is still running at the time drawn: the page plays by itself then.
+    animating: bool,
 }
 
 impl Rendered {
@@ -508,7 +510,7 @@ impl Rendered {
         let notes: Vec<String> = self.notes.iter().map(|n| json_string(n)).collect();
         format!(
             "{{\"png\":\"{}\",\"width\":{},\"height\":{},\"scale\":{},\"renderer\":\"{}\",\"layout_ms\":{:.3},\
-             \"draw_ms\":{:.3},\"encode_ms\":{:.3},\"notes\":[{}],\"diagnostics\":{}}}",
+             \"draw_ms\":{:.3},\"encode_ms\":{:.3},\"animating\":{},\"notes\":[{}],\"diagnostics\":{}}}",
             base64(&self.png),
             self.width,
             self.height,
@@ -517,6 +519,7 @@ impl Rendered {
             self.layout_ms,
             self.draw_ms,
             self.encode_ms,
+            self.animating,
             notes.join(","),
             self.diagnostics
         )
@@ -594,6 +597,7 @@ fn render(html: &str, params: &Params, gpu: Option<&mut Gpu>) -> Result<Rendered
         encode_ms: ms(start),
         diagnostics: doc.render_diagnostics_json(&diagnostics),
         notes,
+        animating: doc.is_animating(),
     })
 }
 

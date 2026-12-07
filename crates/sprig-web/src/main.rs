@@ -113,12 +113,13 @@ fn render(html: &str, params: &Params) -> (String, sprig_ui::Image) {
     let notes: Vec<String> = notes.iter().map(|n| samples::json_string(n)).collect();
     let json = format!(
         "{{\"width\":{},\"height\":{},\"scale\":{},\"renderer\":\"wasm\",\"layout_ms\":{:.3},\"draw_ms\":{:.3},\
-         \"notes\":[{}],\"diagnostics\":{}}}",
+         \"animating\":{},\"notes\":[{}],\"diagnostics\":{}}}",
         image.width,
         image.height,
         scale,
         layout_ms,
         draw_ms,
+        doc.is_animating(),
         notes.join(","),
         // On one line, as the JSON ends at the first: the list puts each diagnostic on its own, and strings in it
         // never hold a raw newline.

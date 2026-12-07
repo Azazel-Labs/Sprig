@@ -255,6 +255,33 @@ A rectangular canvas is drawn straight into the target; a rounded one, or one in
 layer, is drawn into a texture that Sprig composites with antialiased corners. See
 [`engine_canvas.rs`](crates/sprig-wgpu/examples/engine_canvas.rs).
 
+Any part can run on its own thread, as a pipeline: the `Document` (parsing, style, layout and paint) on one, the
+renderer on another, so the thread that runs your game loop does no layout at all. After each update the
+document's thread records a `FrameDelta`: the commands that changed and the fonts the text engine gained, copied out.
+The renderer's thread applies it to its `Mirror` (its own copy of the list and of the glyph outlines) and uploads
+what changed, while the document goes on to the next frame. Both sides cost what changed, not the page's size, and
+two deltas passed back and forth reuse their buffers:
+
+```rust
+// The document's thread:
+let damage = doc.update(viewport);
+let mut delta = spare.recv()?; // a delta the renderer is done with
+doc.record_delta(&damage, scale, &mut delta);
+frames.send(delta)?;
+
+// The renderer's thread:
+let delta = frames.recv()?;
+mirror.apply(&delta);
+if delta.is_full() || !renderer.patch(&device, &queue, &mirror.list, delta.ranges(), &mut mirror.glyphs) {
+    renderer.prepare(&device, &queue, &mirror.list, &mut mirror.glyphs);
+}
+renderer.set_time(delta.time());
+spare.send(delta)?;
+```
+
+`Document`, `DisplayList`, `Renderer` and the CPU renderer are all `Send`, and a renderer takes its glyph outlines
+from anything that is a `GlyphSource`: the document's `TextEngine` on one thread, a `Glyphs` of its own on another.
+
 | Crate | |
 |---|---|
 | `sprig-dom` | The node arena, the markup parser, diagnostics |
