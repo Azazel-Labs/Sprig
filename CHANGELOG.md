@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.30.0 — The playground on WebGPU
+
+- The published playground runs Sprig the way a game or an app does. It used to start from nothing for every frame: a new WebAssembly instance, the page parsed and laid out again, and every pixel drawn on the CPU, which cost around 200 ms. Now it keeps one page between frames and updates only what changed. A frame of a playing animation moves the clock and uploads only what it repainted, and Sprig's GPU renderer draws it with WebGPU. Where a browser has no WebGPU, the same kept page is drawn on the CPU.
+- `sprig-web` is now a wasm-bindgen module for `wasm32-unknown-unknown`, built with WebAssembly SIMD. `sprig playground --export DIR` expects `sprig_web.js` and `sprig_web_bg.wasm` beside its `index.html` (see the README).
+- Sprig's shader parenthesizes a comparison it mixed with `&`, which the browser's WebGPU rejected.
+- When the same texts change again, with nothing else changed since, layout reuses where it found them last time. A table of live numbers updates about 7% faster than in 0.29.0.
+- Changing text in one color now uploads only its instances. The colors are written only when one changed, which cuts the GPU bytes uploaded per frame by about 11%.
+- Releases attach no built copies: Sprig is used from source. A release checks its tag, then publishes the changelog section as the notes.
+
 ## 0.29.0 — Threads for big batches
 
 - An update can split a big batch of like work across threads. When thousands of texts change at once, each is checked and shaped on a worker, and the results are applied in order afterward, so the frame is the same however many threads made it. A worker is a shaper of its own on the engine's shared fonts, learning the pairs of characters it meets as the engine does. Text it can't lay out (text needing the platform's fonts, or running right to left) is left for the engine to lay out after.
