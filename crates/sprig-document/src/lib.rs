@@ -35,6 +35,7 @@ use std::sync::Arc;
 pub use field::{KeyboardMode, Selection};
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
+pub use sprig_jobs::{Jobs, Pool, Serial};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
 pub use sprig_paint::cpu::Image;
 pub use sprig_paint::{Cmd, DisplayList, FrameDelta, Mirror, RRect};
@@ -582,6 +583,14 @@ impl Document {
         if let Some((_, index)) = &mut self.current {
             index.give_back(ranges);
         }
+    }
+
+    /// What the document splits big batches of work across threads with (a thousand texts changing at once, a
+    /// first layout): rayon's global pool by default (feature `threads`), or your engine's own job system, or
+    /// [`Pool::serial`] to keep everything on the thread that updates the document. Small changes run on that
+    /// thread whatever this is.
+    pub fn set_jobs(&mut self, jobs: Pool) {
+        self.layouter.set_jobs(jobs);
     }
 
     /// The fonts and shaper, for a GPU renderer to rasterize glyphs with.

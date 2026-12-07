@@ -1,0 +1,20 @@
+[package]
+name = "sprig-jobs"
+description = "Sprig's jobs: work split across threads, on rayon or a host's own job system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# Splits work on rayon's global thread pool by default.
+rayon = ["dep:rayon"]
+
+[dependencies]
+smallvec.workspace = true
+rayon = { workspace = true, optional = true }
+
+[lints]
+workspace = true

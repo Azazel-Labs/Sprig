@@ -14,9 +14,13 @@ categories = ["gui", "game-development", "rendering"]
 name = "sprig"
 
 [features]
-# Nothing but the document and the CPU renderer by default: an engine with a renderer of its own (a console's, a
+# The document, the CPU renderer and threads by default: an engine with a renderer of its own (a console's, a
 # commercial engine's) compiles no GPU or windowing code.
-default = []
+default = ["threads"]
+# Big batches of work (a thousand texts changing at once, a first layout) split across rayon's global thread pool.
+# Without it, they run on the thread that updates the document, unless you give it a job system of your own
+# (`Document::set_jobs`).
+threads = ["sprig-jobs/rayon"]
 # The GPU renderer, on wgpu: `sprig::gpu`.
 wgpu = ["dep:sprig-wgpu"]
 # A window that shows a page and reloads it live: `sprig::window`. Draws with the GPU renderer.
@@ -24,6 +28,7 @@ window = ["wgpu", "dep:sprig-host"]
 
 [dependencies]
 sprig-document.workspace = true
+sprig-jobs.workspace = true
 sprig-dom.workspace = true
 sprig-style.workspace = true
 sprig-text.workspace = true

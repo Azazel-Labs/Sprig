@@ -21,8 +21,10 @@ has the plan, the subset and the milestones; read it before changing what Sprig 
 
 ## Code
 
-- The dependencies are glyphux-gpu, png, wgpu, bytemuck, winit (the host) and smallvec (`sprig-flow`'s grids). Ask
-  before adding another. `sprig-flow`, the box layout, is Sprig's own: it began as a copy of taffy and keeps
+- The dependencies are glyphux-gpu, png, wgpu, bytemuck, winit (the host), smallvec (`sprig-flow`'s grids) and rayon
+  (`sprig-jobs`' default pool, feature `threads`). Ask before adding another. Work split across threads goes through
+  `sprig_jobs::split`, and its results are applied in order, so the frame is the same on one thread or many: test
+  it on a pool of several threads against a fresh frame. `sprig-flow`, the box layout, is Sprig's own: it began as a copy of taffy and keeps
   taffy's MIT license and notice (`crates/sprig-flow/LICENSE`).
 - `crates/sprig-render/src/paint.wgsl` ports the coverage math of `crates/sprig-paint/src/cpu.rs`: change them
   together. `sprig-wgpu`'s parity test renders every example and a page of every item kind both ways and fails

@@ -41,6 +41,8 @@ pub use sprig_document::*;
 
 /// The node arena, the markup parser and diagnostics.
 pub use sprig_dom as dom;
+/// Work split across threads: [`Jobs`] for a job system of your own, [`Pool`] to give one to a [`Document`].
+pub use sprig_jobs as jobs;
 /// Block, flex and grid layout over computed styles.
 pub use sprig_layout as layout;
 /// Display lists, what changes them, frame deltas, and the CPU renderer ([`paint::cpu`]).

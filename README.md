@@ -190,6 +190,11 @@ With no features it compiles no GPU or windowing code, for an engine that draws 
 the display list (a short list of drawing commands, patched in place, with the ranges each change touched), or each
 frame's `FrameDelta` on its render thread.
 
+Its one default feature, `threads`, splits big batches of work in an update (a thousand texts changing at once)
+across rayon's global pool. An engine with a job system of its own implements `sprig::Jobs` over it (one method:
+run a batch and return when it's done) and gives it to the document with `doc.set_jobs(Pool::new(jobs))`;
+`Pool::serial()` keeps an update on its thread. `default-features = false` leaves rayon out.
+
 ```rust
 use sprig::{Document, Viewport};
 
@@ -331,6 +336,7 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-ui` | Sprig: the one crate to depend on, as `sprig` |
 | `sprig-dom` | The node arena, the markup parser, diagnostics |
 | `sprig-style` | CSS tokens, values, selectors, sheets and the cascade |
+| `sprig-jobs` | Work split across threads: rayon by default, or your engine's job system |
 | `sprig-text` | Fonts, shaping and paragraph layout through Glyphux |
 | `sprig-flow` | Box layout: CSS block, flexbox and grid, grown from taffy (MIT) |
 | `sprig-layout` | Styles and text into boxes, laid out by `sprig-flow` |

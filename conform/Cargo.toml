@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-sprig-ui.workspace = true
+sprig-ui = { workspace = true, features = ["threads"] }
 
 [lints]
 workspace = true

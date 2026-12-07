@@ -74,12 +74,22 @@ after presenting, so with two in flight the display's vsync paces the page and a
 A reload resets the render thread's mirror and the renderer's glyphs (`forget_glyphs`), because the new document's
 text engine numbers its fonts afresh.
 
+Within an update, a big batch of like work is split across threads too: a thousand numbers changing at once are
+each checked and shaped on a worker. A document splits with a `Pool` of `Jobs` (`sprig-jobs`): rayon's global
+pool by default (feature `threads`), an engine's own job system through the one-method `Jobs` trait, or the
+calling thread alone (`Pool::serial`). A batch runs as a few runs of at least a set size, each with a worker of
+its own (a text worker is a shaper on the engine's shared fonts), so small changes never leave the thread, and
+the results are applied in order afterward: the frame is the same however many threads made it. A job system only
+has to run a batch and return when it's done, so the work borrows the document and Sprig needs no `unsafe`. What a
+worker can't do (text that isn't printable ASCII in its run's font) it leaves for the engine to do after.
+
 ## Where each piece comes from
 
 | Piece | Source | How |
 |---|---|---|
 | Node tree, events, invalidation | slate-rs (ideas) | Re-implemented as a generational arena with dirty bits; slate-rs's `Reply` deferred effects and snapshot-then-route event handling carry over. Its `Rc<RefCell>` tree and compile-time `ui!` macro don't. |
 | Layout | [taffy](https://github.com/DioxusLabs/taffy) 0.16 (code) | Copied whole into `sprig-flow` (MIT, its notice kept): CSS block, flexbox and grid, tested against browsers, with its own layout cache. Sprig's own from there, cut to what Sprig lays out with, its lengths plain integers rather than tagged pointers, so it can be changed to pool its scratch and fit how Sprig caches. |
+| Threads | [rayon](https://github.com/rayon-rs/rayon) (dependency, feature `threads`) | The default `Jobs`: a batch's runs on rayon's global pool. Everything else about splitting work (how big a run is, which worker it gets, applying results in order) is Sprig's, so a host's own job system runs the same batches. |
 | Shaping and glyphs | Glyphux | HarfRust shaping, bidi and line breaking through `glyphux-gpu`; MSDF glyphs from its atlas on the GPU. Sprig adds what UI text needs on top: caret, selection, ellipsis, a shaping cache, atlas pinning, and a small-size path for crisp body text. Fonts are the built-in Inter and what the host adds; with system fonts on, also the installed fonts, found by a scan of the platform's font directories that reads only each file's name, OS/2 and fvar tables, once per process, and loaded when a page first names them. A paragraph with a glyph its fonts lack is laid again with the platform's fallback fonts. |
 | Analytic antialiasing | rtvr (shapers) | The trapezoid-CDF coverage math, the Jacobian clamp and the rounded-rect, border and dash evaluators move into a UI-specific paint layer with compact instances, y-down coordinates, retained per-node instance ranges and a clip stack that intersects. rtvr itself is too heavy (256-byte instances, full re-record each frame) to use as-is. |
 | CPU reference renderer | rtvr, Speedline (the method, no code) | A CPU rasterizer that paints the display list exactly; GPU output is image-compared against it, and agents get deterministic PNGs from it. |

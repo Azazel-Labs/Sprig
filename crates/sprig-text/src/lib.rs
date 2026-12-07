@@ -229,12 +229,103 @@ pub enum OutlineSegment {
 /// A glyph's closed contours.
 pub type Outline = Arc<[Vec<OutlineSegment>]>;
 
+/// Lays out a single run of printable ASCII on one line straight into `out`, when `run`'s font has every
+/// character: false otherwise, with `out` holding nothing to use.
+fn ascii_line(
+    fonts: &[ShapingFont],
+    shaper: &mut Shaper,
+    text: &str,
+    run: &TextRun,
+    line_height: Option<f32>,
+    out: &mut Paragraph,
+) -> bool {
+    // The built-in font is made the first time the general way lays out with it.
+    let Some(font) = fonts.get(run.font.0 as usize) else {
+        return false;
+    };
+    let line_spacing = match line_height {
+        Some(px) => {
+            let natural = font.metrics().line_height as f32 * run.size;
+            if natural > 0.0 { px / natural } else { 1.0 }
+        }
+        None => 1.0,
+    };
+    out.glyphs.clear();
+    let (id, size, style) = (run.font, run.size, run.style);
+    // Shaped straight into the glyphs, one a character, made room for at once (and none left on failure).
+    let laid = paragraph::ascii_line_into(
+        shaper,
+        text,
+        font,
+        size,
+        run.letter_spacing,
+        line_spacing,
+        &mut out.glyphs,
+        |glyph, x, y, advance, cluster| Glyph {
+            font: id,
+            glyph,
+            x,
+            y,
+            advance,
+            size,
+            style,
+            cluster,
+        },
+    );
+    let Some(line) = laid else { return false };
+    out.id = paragraph_id();
+    out.lines.clear();
+    out.lines.push(Line {
+        range: 0..text.len(),
+        glyphs: 0..out.glyphs.len(),
+        x: 0.0,
+        width: line.width,
+        top: 0.0,
+        baseline: line.baseline,
+        height: line.height,
+    });
+    out.content_width = line.width;
+    out.height = line.height;
+    true
+}
+
+/// A shaper of its own for a thread laying out text alongside others, on fonts they share (see
+/// [`TextEngine::workers`]).
+pub struct TextWorker {
+    shaper: Shaper,
+}
+
+/// An engine's fonts, shared by threads laying out text at once, each with a [`TextWorker`] (see
+/// [`TextEngine::workers`]).
+#[derive(Clone, Copy)]
+pub struct SharedFonts<'a> {
+    fonts: &'a [ShapingFont],
+}
+
+impl SharedFonts<'_> {
+    /// [`TextEngine::unwrapped_into`] on `worker`, for the usual label or number: a single run covering `text`,
+    /// printable ASCII that the run's font has every character of. False for anything else, with `out` holding
+    /// nothing to use: the engine lays that out itself.
+    pub fn ascii_unwrapped_into(
+        &self,
+        worker: &mut TextWorker,
+        text: &str,
+        run: &TextRun,
+        line_height: Option<f32>,
+        out: &mut Paragraph,
+    ) -> bool {
+        run.range == (0..text.len()) && ascii_line(self.fonts, &mut worker.shaper, text, run, line_height, out)
+    }
+}
+
 /// Fonts, a shaper and caches.
 pub struct TextEngine {
     faces: Vec<Face>,
     fonts: Vec<ShapingFont>,
     instances: FastMap<(usize, u16), FontId>,
     shaper: Shaper,
+    /// Shapers for laying out on other threads at once (see [`TextEngine::workers`]).
+    workers: Vec<TextWorker>,
     /// Every font instance's outline source, in `fonts`' order, and the outlines loaded.
     glyphs: Glyphs,
     builtin: usize,
@@ -465,6 +556,7 @@ impl TextEngine {
             fonts: Vec::new(),
             instances: FastMap::default(),
             shaper: Shaper::new(),
+            workers: Vec::new(),
             glyphs: Glyphs::new(),
             builtin: 0,
             shaped: FastMap::default(),
@@ -930,6 +1022,14 @@ impl TextEngine {
         !self.layout_uncached_into(text, runs, &params, out)
     }
 
+    /// The engine's fonts, to share, and `n` workers to lay out text on them at once, a thread to a worker.
+    pub fn workers(&mut self, n: usize) -> (SharedFonts<'_>, &mut [TextWorker]) {
+        while self.workers.len() < n {
+            self.workers.push(TextWorker { shaper: Shaper::new() });
+        }
+        (SharedFonts { fonts: &self.fonts }, &mut self.workers[..n])
+    }
+
     /// [`TextEngine::forget`] for a paragraph [`TextEngine::unwrapped`] gave, by its key, without looking at
     /// its text.
     pub fn forget_unwrapped(&mut self, key: u64, paragraph: &Arc<Paragraph>) {
@@ -1189,54 +1289,7 @@ impl TextEngine {
     /// [`TextEngine::layout_uncached_into`] would with no width. Returns false, with `out`'s lines as they were,
     /// when the text takes the general way.
     fn ascii_line(&mut self, text: &str, run: &TextRun, line_height: Option<f32>, out: &mut Paragraph) -> bool {
-        // The built-in font is made the first time the general way lays out with it.
-        let Some(font) = self.fonts.get(run.font.0 as usize) else {
-            return false;
-        };
-        let line_spacing = match line_height {
-            Some(px) => {
-                let natural = font.metrics().line_height as f32 * run.size;
-                if natural > 0.0 { px / natural } else { 1.0 }
-            }
-            None => 1.0,
-        };
-        out.glyphs.clear();
-        let (id, size, style) = (run.font, run.size, run.style);
-        // Shaped straight into the glyphs, one a character, made room for at once (and none left on failure).
-        let laid = paragraph::ascii_line_into(
-            &mut self.shaper,
-            text,
-            font,
-            size,
-            run.letter_spacing,
-            line_spacing,
-            &mut out.glyphs,
-            |glyph, x, y, advance, cluster| Glyph {
-                font: id,
-                glyph,
-                x,
-                y,
-                advance,
-                size,
-                style,
-                cluster,
-            },
-        );
-        let Some(line) = laid else { return false };
-        out.id = paragraph_id();
-        out.lines.clear();
-        out.lines.push(Line {
-            range: 0..text.len(),
-            glyphs: 0..out.glyphs.len(),
-            x: 0.0,
-            width: line.width,
-            top: 0.0,
-            baseline: line.baseline,
-            height: line.height,
-        });
-        out.content_width = line.width;
-        out.height = line.height;
-        true
+        ascii_line(&self.fonts, &mut self.shaper, text, run, line_height, out)
     }
 
     /// The narrowest the text can be set without breaking inside a word: its widest word.
