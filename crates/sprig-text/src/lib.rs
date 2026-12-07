@@ -181,6 +181,9 @@ pub struct Paragraph {
     /// Which laying out made it: a new one each time it's laid out (0 for none), and a copy's is its original's.
     /// Two paragraphs with the same id are the same, so what's drawn from one can be drawn again for the other.
     pub id: u64,
+    /// Whether every glyph is known to be in the first's font, size and style (it was laid out as one run of
+    /// ASCII): false says nothing either way.
+    pub one_style: bool,
 }
 
 /// Paragraphs are equal when they lay out the same, whichever laying out made them.
@@ -268,6 +271,7 @@ fn ascii_line(
     );
     let Some(line) = laid else { return false };
     out.id = paragraph_id();
+    out.one_style = true;
     out.lines.clear();
     out.lines.push(Line {
         range: 0..text.len(),
@@ -298,6 +302,7 @@ fn line_spacing(font: &ShapingFont, size: f32, line_height: Option<f32>) -> f32 
 /// runs right to left.
 fn fill_paragraph(laid: &Paragraphs, pick: impl Fn(usize, usize) -> FontId, out: &mut Paragraph) -> bool {
     out.id = paragraph_id();
+    out.one_style = false;
     out.glyphs.clear();
     out.glyphs.extend(laid.glyphs.iter().map(|g| Glyph {
         font: pick(g.fonts, g.font),
@@ -1481,6 +1486,38 @@ mod tests {
         );
         let min = e.min_content_width(text, &runs, None);
         assert!(min < one.content_width && min > 20.0);
+    }
+
+    /// A paragraph said to be in one font, size and style is, however it was laid out.
+    #[test]
+    fn paragraphs_said_to_be_one_style_are() {
+        let mut e = TextEngine::new();
+        let texts = ["12.34", "Hello wide world", "Two\nlines", "caf\u{e9} na\u{ef}ve", ""];
+        let mut said = 0;
+        // Twice: the built-in font is made the first time the general way lays out with it.
+        for text in texts.iter().chain(&texts) {
+            let runs = run(&mut e, text, 16.0);
+            let mut two = run(&mut e, text, 16.0);
+            two.extend(run(&mut e, text, 20.0));
+            let half = text.len() / 2;
+            (two[0].range, two[1].range) = (0..half, half..text.len());
+            for (runs, width) in [(&runs, None), (&runs, Some(40.0)), (&two, None)] {
+                let params = ParagraphParams { width, ..unwrapped() };
+                for p in [e.layout(text, runs, &params), e.layout_uncached(text, runs, &params).0] {
+                    if p.one_style && !text.is_empty() {
+                        said += 1;
+                        let first = &p.glyphs[0];
+                        assert!(
+                            p.glyphs
+                                .iter()
+                                .all(|g| (g.font, g.size, g.style) == (first.font, first.size, first.style)),
+                            "{text:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(said > 0, "plain ASCII on one line is one style");
     }
 
     /// Text set at its min-content width breaks between words only, and no word breaks; set any narrower, one

@@ -2220,9 +2220,10 @@ fn lane_text(
     if !text.content.spans.is_empty()
         || p.lines.len() > 1
         || first.style != style
-        || p.glyphs[1..]
-            .iter()
-            .any(|g| g.font != first.font || g.size != first.size || g.style != style)
+        || !p.one_style
+            && p.glyphs[1..]
+                .iter()
+                .any(|g| g.font != first.font || g.size != first.size || g.style != style)
     {
         return false;
     }
@@ -2248,12 +2249,11 @@ fn lane_text(
     };
     let mut same = *font == first.font && *size == first.size && *origin == now;
     if glyphs.len() == p.glyphs.len() {
+        // Written whether or not it's the same, without a branch on each: most change when any do.
         for (old, g) in all[glyphs.range()].iter_mut().zip(&p.glyphs) {
             let new = place(g);
-            if *old != new {
-                *old = new;
-                same = false;
-            }
+            same &= *old == new;
+            *old = new;
         }
     } else {
         index.dead += glyphs.len();

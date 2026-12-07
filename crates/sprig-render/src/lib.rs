@@ -469,8 +469,8 @@ const STALE_KEY: u64 = u64::MAX;
 /// `head`, widening `bounds` to hold it.
 #[inline(always)]
 fn bare_glyph((ox, oy): (f32, f32), slot: AtlasSlot, (clip, transform): (u32, u32), bounds: &mut Bounds) -> Hot {
-    let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
-    let (w, h) = (slot.w as f32, slot.h as f32);
+    let (x, y) = (ox + slot.x, oy + slot.y);
+    let (w, h) = (slot.w, slot.h);
     // Compared rather than `min` and `max`, which treat NaN as missing: one instruction each for what's never NaN.
     let lower = |a: f32, b: f32| if a < b { a } else { b };
     let upper = |a: f32, b: f32| if a > b { a } else { b };
@@ -485,7 +485,7 @@ fn bare_glyph((ox, oy): (f32, f32), slot: AtlasSlot, (clip, transform): (u32, u3
         kind: BARE_GLYPH,
         clip,
         transform,
-        more: slot.u | slot.v << 16,
+        more: slot.uv,
     }
 }
 
@@ -644,17 +644,28 @@ struct Pending {
     at: usize,
 }
 
-/// Where a glyph's mask is in the atlas.
+/// Where a glyph's mask is in the atlas, in the forms instances take it: worked out once when the mask is put in,
+/// rather than for every glyph drawn with it.
 #[derive(Clone, Copy)]
 struct AtlasSlot {
-    /// Top-left texel in the atlas.
-    u: u32,
-    v: u32,
-    /// The mask's offset from the snapped origin, and size.
-    x: i32,
-    y: i32,
-    w: u32,
-    h: u32,
+    /// Top-left texel in the atlas, x in the low half and y in the high (an instance's `more`).
+    uv: u32,
+    /// The mask's offset from the snapped origin, and size, in pixels.
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl AtlasSlot {
+    /// Its top-left texel.
+    fn u(&self) -> u32 {
+        self.uv & 0xffff
+    }
+
+    fn v(&self) -> u32 {
+        self.uv >> 16
+    }
 }
 
 /// A glyph mask's font, glyph, size, subpixel offset, skew and blur.
@@ -957,12 +968,11 @@ impl Atlas {
             .extend(mask.cov.iter().map(|&c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
         self.pending.push(Pending { x: u, y: v, w, h, at });
         Ok(Some(AtlasSlot {
-            u,
-            v,
-            x: mask.x,
-            y: mask.y,
-            w,
-            h,
+            uv: u | v << 16,
+            x: mask.x as f32,
+            y: mask.y as f32,
+            w: w as f32,
+            h: h as f32,
         }))
     }
 }
@@ -2270,8 +2280,8 @@ impl Build {
         let (ox, oy, sub) = snap_path(&c.transform);
         let (rect, radii) = match atlas.clip(c, sub) {
             Ok(Some(s)) => (
-                [ox + s.x as f32, oy + s.y as f32, s.w as f32, s.h as f32],
-                [s.u as f32, s.v as f32, 0.0, -1.0],
+                [ox + s.x, oy + s.y, s.w, s.h],
+                [s.u() as f32, s.v() as f32, 0.0, -1.0],
             ),
             Ok(None) => ([0.0; 4], [0.0; 4]),
             Err(()) => {
@@ -2818,9 +2828,8 @@ impl Build {
                     if direct.is_some() {
                         self.direct_glyph(&mut at, &mut bounds, (ox, oy), slot);
                     } else {
-                        let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
-                        let (w, h) = (slot.w as f32, slot.h as f32);
-                        self.push_glyph([x, y, w, h], slot.u, slot.v, color);
+                        let (x, y) = (ox + slot.x, oy + slot.y);
+                        self.push_glyph([x, y, slot.w, slot.h], slot.u(), slot.v(), color);
                     }
                 }
                 if let Some(from) = direct {
@@ -2853,12 +2862,12 @@ impl Build {
                         return;
                     }
                 };
-                let (x, y) = (ox + slot.x as f32, oy + slot.y as f32);
-                let (w, h) = (slot.w as f32, slot.h as f32);
+                let (x, y) = (ox + slot.x, oy + slot.y);
+                let (w, h) = (slot.w, slot.h);
                 let mut inst = Instance {
                     kind: GLYPH,
                     rect: [x, y, w, h],
-                    aux0: [slot.u as f32, slot.v as f32, 0.0, 0.0],
+                    aux0: [slot.u() as f32, slot.v() as f32, 0.0, 0.0],
                     ..Instance::default()
                 };
                 match brush {
