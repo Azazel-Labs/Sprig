@@ -1175,12 +1175,14 @@ impl RenderCore {
         self.capacity[buffer as usize]
     }
 
-    /// Makes room for `len` bytes in `buffer`, doubling past what it has.
+    /// Makes room for `len` bytes in `buffer`: at least twice what it had, so growing a little at a time costs
+    /// few new buffers, and an eighth more than `len`, not the next power of two, so a first build far past
+    /// the starting size doesn't make (and the backend clear) up to twice the memory it fills.
     fn fit(&mut self, buffer: Buffer, len: usize) {
         let needed = (len as u64).max(16);
         let capacity = &mut self.capacity[buffer as usize];
         if needed > *capacity {
-            *capacity = needed.next_power_of_two();
+            *capacity = (needed + needed / 8).next_multiple_of(256).max(*capacity * 2);
         }
     }
 
