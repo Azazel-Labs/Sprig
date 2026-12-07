@@ -446,7 +446,8 @@ struct CmdRecord {
     /// The transform it was drawn through. (A `PushTransform`'s own record is in `first`.)
     xform: u32,
     /// A glyph run's [`glyph_key`] and the pixel its origin snaps to: one with the same key draws the same
-    /// instances, but for their color, moved by as many pixels as its origin moved.
+    /// instances, but for their color, moved by as many pixels as its origin moved. [`STALE_KEY`] once a patch
+    /// gave it other glyphs.
     key: u64,
     at: [f32; 2],
     /// A glyph run's instances from `first` when it placed them all at once, built afresh (through no transform, or one that only moves), or
@@ -456,6 +457,11 @@ struct CmdRecord {
 
 /// [`CmdRecord::whole`] for any command but a glyph run placed whole.
 const NOT_WHOLE: u32 = u32::MAX;
+
+/// [`CmdRecord::key`] of a glyph run a patch gave other glyphs (text that changes, a counter or a clock): it's
+/// written whole the next time it's patched without hashing its glyphs to compare, as the text most likely
+/// changed again. No [`glyph_key`] is this.
+const STALE_KEY: u64 = u64::MAX;
 
 /// What a glyph run's instances are made from, besides its color and where it is: its font, size, skew and
 /// glyphs, placed from its origin (see [`snap_glyph_at`](sprig_paint::cpu::snap_glyph_at)).
@@ -538,7 +544,7 @@ fn glyph_key(font: FontId, size: f32, [skew, blur]: [f32; 2], glyphs: &[GlyphPos
         across.write_u32(g.y.to_bits());
     }
     h.write_u64(across.finish());
-    h.finish()
+    h.finish().min(STALE_KEY - 1)
 }
 
 const EVERYWHERE: Bounds = [-1e9, -1e9, 1e9, 1e9];
@@ -1664,6 +1670,7 @@ impl RenderCore {
             // Inside a mask clip that changed, it's culled against the clip's new bounds again.
             let mut key = 0;
             let mut at = [0.0; 2];
+            let stale = rec.key == STALE_KEY;
             if let Cmd::Glyphs {
                 font,
                 size,
@@ -1674,9 +1681,13 @@ impl RenderCore {
                 glyphs,
             } = cmd
             {
-                key = glyph_key(*font, *size, [*skew, *blur], list.run(*glyphs));
                 at = run_at(*origin);
-                if key == rec.key && at == rec.at && closes.is_none() {
+                key = if stale {
+                    STALE_KEY
+                } else {
+                    glyph_key(*font, *size, [*skew, *blur], list.run(*glyphs))
+                };
+                if !stale && key == rec.key && at == rec.at && closes.is_none() {
                     let color = pack(*color);
                     let range = rec.first as usize..(rec.first + rec.count) as usize;
                     // It may start or stop following a transition too (see `tag`).
@@ -1708,7 +1719,7 @@ impl RenderCore {
                 within: (rec.pass > 0).then(|| self.passes[rec.pass as usize].bounds.map(|v| v as f32)),
                 fits: true,
                 // A glyph run with other glyphs draws other instances: they're written without comparing each.
-                changed: matches!(cmd, Cmd::Glyphs { .. }) && (key != rec.key || at != rec.at),
+                changed: matches!(cmd, Cmd::Glyphs { .. }) && (stale || key != rec.key || at != rec.at),
                 recolored: false,
             });
             if self.changing.len() < list.cmds.len() {
@@ -1745,6 +1756,10 @@ impl RenderCore {
                 writes.push(rec.first..rec.first + rec.count);
             } else if rec.count > 0 && patch.recolored {
                 recolors.push(rec.first..rec.first + rec.count);
+            }
+            // A run given other glyphs is likely given others again (see [`STALE_KEY`]).
+            if matches!(cmd, Cmd::Glyphs { .. }) && key != rec.key {
+                key = STALE_KEY;
             }
             let r = &mut self.records[i];
             (r.key, r.at, r.whole) = (key, at, NOT_WHOLE);
