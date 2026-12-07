@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.32.0 — Shared layer textures
+
+- Layers at the same depth share one texture. Composited layers (opacity, filters, masks) at the same nesting depth are packed side by side into one texture, and each texture is drawn in a single render pass, with a scissor rectangle and offset for each layer. The masks demo page went from 20 render passes to 2.
+  - `RenderCore::targets` lists the shared textures' sizes, and each `Pass` gives the `target` it draws into and its `offset` there. A pass with a host canvas still gets a texture of its own.
+- A frame of a masked Bodymovin animation allocates less: 108 allocations per frame instead of 412.
+  - Animation masks reuse their part lists and paths from frame to frame, instead of building new ones each frame.
+  - The wgpu backend stages small atlas writes in the staging memory it keeps for buffer writes, instead of having the queue create a staging buffer for each write. Large writes, like the first frame's, still go straight to the queue, so the staging memory stays at its normal size.
+- `sprig_paint::lottie::Scratch::recycle_cmd` takes back the path or clip parts a command holds, for reuse.
+
 ## 0.31.0 — Less memory, and masks that don't stall
 
 - Memory is measured. `cargo run --release -- --memory` in `bench/` reports, per scene and library, the heap held at the end of the scene's frames and the most held at once. The bench workflow adds that table to its summary.
