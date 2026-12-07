@@ -140,7 +140,7 @@ pub struct Glyph {
     pub size: f32,
     pub style: u32,
     /// Byte offset of its cluster in the text.
-    pub cluster: usize,
+    pub cluster: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -433,7 +433,7 @@ pub fn widest_word(text: &str, p: &Paragraph) -> f32 {
     for line in &p.lines {
         let mut word = 0.0f32;
         for g in &p.glyphs[line.glyphs.clone()] {
-            if matches!(bytes.get(g.cluster), Some(b' ' | b'\t')) {
+            if matches!(bytes.get(g.cluster as usize), Some(b' ' | b'\t')) {
                 widest = widest.max(word);
                 word = 0.0;
             } else {
@@ -1166,7 +1166,7 @@ impl TextEngine {
             advance: g.advance,
             size: g.size,
             style: g.style,
-            cluster: g.cluster,
+            cluster: g.cluster as u32,
         }));
         out.lines.clear();
         out.lines.extend(laid.lines.iter().map(|l| Line {
@@ -1219,7 +1219,7 @@ impl TextEngine {
                 advance,
                 size,
                 style,
-                cluster: cluster as usize,
+                cluster,
             },
         );
         let Some(line) = laid else { return false };

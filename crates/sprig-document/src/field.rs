@@ -191,7 +191,7 @@ fn text_x(layout: &LayoutResult, inner: NodeId, at: usize) -> (f32, f32) {
     for line in &p.lines {
         let shift = t.rect.x + t.shift(line) - left;
         for g in &p.glyphs[line.glyphs.clone()] {
-            if x.is_none() && g.cluster >= at {
+            if x.is_none() && g.cluster as usize >= at {
                 x = Some(g.x + shift);
             }
             end = end.max(g.x + shift + g.advance);
@@ -213,7 +213,7 @@ fn text_at(layout: &LayoutResult, inner: NodeId, x: f32) -> usize {
         let shift = t.rect.x + t.shift(line) - left;
         for g in &p.glyphs[line.glyphs.clone()] {
             if x < g.x + shift + 0.5 * g.advance {
-                return g.cluster;
+                return g.cluster as usize;
             }
         }
     }

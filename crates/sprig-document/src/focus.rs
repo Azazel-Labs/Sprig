@@ -470,7 +470,7 @@ impl Document {
                         for line in &p.lines {
                             let shift = t.shift(line);
                             for g in &p.glyphs[line.glyphs.clone()] {
-                                if span.range.contains(&g.cluster) {
+                                if span.range.contains(&(g.cluster as usize)) {
                                     x0 = x0.min(t.rect.x + g.x + shift);
                                     x1 = x1.max(t.rect.x + g.x + shift + g.advance);
                                     y0 = y0.min(t.rect.y + line.top);

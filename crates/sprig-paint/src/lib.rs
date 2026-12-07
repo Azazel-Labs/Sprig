@@ -2430,7 +2430,7 @@ fn span_fragment(
     let mut x0 = f32::INFINITY;
     let mut x1 = f32::NEG_INFINITY;
     for g in &p.glyphs[line.glyphs.clone()] {
-        if span.range.contains(&g.cluster) {
+        if span.range.contains(&(g.cluster as usize)) {
             let x = g.x + shift;
             x0 = x0.min(x);
             x1 = x1.max(x + g.advance);
@@ -3316,7 +3316,7 @@ impl<'a> Builder<'a> {
         let font = p
             .glyphs
             .iter()
-            .find(|g| span.range.contains(&g.cluster))
+            .find(|g| span.range.contains(&(g.cluster as usize)))
             .map(|g| g.font);
         let (ascent, descent) = font.map_or((0.8, 0.2), |f| {
             let (a, d, _) = self.engine.metrics(f);
