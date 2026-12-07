@@ -13,7 +13,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use sprig_ui::{Document, Viewport};
+use sprig::{Document, Viewport};
 
 use crate::samples::{FILES, file, json_string, samples_json};
 
@@ -22,8 +22,8 @@ const PAGE: &str = include_str!("playground.html");
 const WORKER: &str = include_str!("playground-worker.js");
 /// The built-in font, for the browser's view of the markup, and its license.
 const FONTS: &[(&str, &[u8])] = &[
-    ("fonts/InterVariable.ttf", sprig_text::INTER),
-    ("fonts/InterVariable-Italic.ttf", sprig_text::INTER_ITALIC),
+    ("fonts/InterVariable.ttf", sprig::text::INTER),
+    ("fonts/InterVariable-Italic.ttf", sprig::text::INTER_ITALIC),
     (
         "fonts/Inter-OFL.txt",
         include_bytes!("../../sprig-text/fonts/Inter-OFL.txt"),
@@ -84,16 +84,16 @@ struct State {
 }
 
 struct Gpu {
-    device: sprig_wgpu::wgpu::Device,
-    queue: sprig_wgpu::wgpu::Queue,
+    device: sprig::gpu::wgpu::Device,
+    queue: sprig::gpu::wgpu::Queue,
     /// Kept from page to page, as `sprig view` keeps it across reloads: every page's fonts get the same ids.
-    renderer: sprig_wgpu::Renderer,
+    renderer: sprig::gpu::Renderer,
 }
 
 impl Gpu {
     fn new() -> Option<Gpu> {
-        let (device, queue) = sprig_wgpu::headless_device()?;
-        let renderer = sprig_wgpu::Renderer::new(&device, sprig_wgpu::wgpu::TextureFormat::Rgba8Unorm);
+        let (device, queue) = sprig::gpu::headless_device()?;
+        let renderer = sprig::gpu::Renderer::new(&device, sprig::gpu::wgpu::TextureFormat::Rgba8Unorm);
         Some(Gpu {
             device,
             queue,
@@ -135,7 +135,7 @@ fn open_browser(url: &str) -> std::io::Result<()> {
 /// The page, with the samples in it, talking to this server.
 fn page_html() -> String {
     PAGE.replace("/*SAMPLES*/[]", &samples_json())
-        .replace("/*SPEC*/null", &sprig_ui::spec_json())
+        .replace("/*SPEC*/null", &sprig::spec_json())
 }
 
 /// Writes the playground to `dir` as a static site that draws pages in the browser: `index.html`, its worker,
@@ -794,7 +794,7 @@ Host: 127.0.0.1:8642
         };
         let font = get("/fonts/InterVariable.ttf");
         assert_eq!((font.status, font.content_type), (200, "font/ttf"));
-        assert_eq!(font.body, sprig_text::INTER);
+        assert_eq!(font.body, sprig::text::INTER);
         assert_eq!(get("/dashboard.css").content_type, "text/css; charset=utf-8");
         assert_eq!(get("/fonts/missing.ttf").status, 404);
     }

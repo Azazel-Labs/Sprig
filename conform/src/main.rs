@@ -166,7 +166,7 @@ fn main() -> ExitCode {
     }
 
     if std::fs::create_dir_all(&report).is_ok() {
-        let spec = sprig_ui::spec_json();
+        let spec = sprig::spec_json();
         let json = sprig_conform::results_json(&cases, &results, &spec, env!("CARGO_PKG_VERSION"));
         // `</` can't appear in a script element's text.
         let page = format!(

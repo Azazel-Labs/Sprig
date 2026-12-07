@@ -9,7 +9,7 @@
 use std::io::{Read, Write};
 use std::time::Instant;
 
-use sprig_ui::{Document, Viewport};
+use sprig::{Document, Viewport};
 
 #[path = "../../sprig-cli/src/samples.rs"]
 #[allow(dead_code)]
@@ -69,7 +69,7 @@ struct Params {
 }
 
 /// Draws `html` as `params` asks: the JSON describing it, and the image.
-fn render(html: &str, params: &Params) -> (String, sprig_ui::Image) {
+fn render(html: &str, params: &Params) -> (String, sprig::Image) {
     let start = Instant::now();
     let mut doc = Document::from_html(&params.name, html);
     doc.load_links_with(|href| samples::file(href).map(|css| (href.to_string(), css.to_string())));

@@ -176,8 +176,21 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
 
 ## From Rust
 
+Sprig is one crate, `sprig-ui`, used as `sprig`:
+
+```toml
+[dependencies]
+sprig-ui = "0.25"                                     # the document and the CPU renderer
+# sprig-ui = { version = "0.25", features = ["wgpu"] }   # and the GPU renderer, on wgpu
+# sprig-ui = { version = "0.25", features = ["window"] } # and a live-reloading window
+```
+
+With no features it compiles no GPU or windowing code, for an engine that draws with a renderer of its own: it reads
+the display list (a short list of drawing commands, patched in place, with the ranges each change touched), or each
+frame's `FrameDelta` on its render thread.
+
 ```rust
-use sprig_ui::{Document, Viewport};
+use sprig::{Document, Viewport};
 
 let mut doc = Document::open("examples/dashboard.html")?;
 for d in doc.diagnostics() {
@@ -216,7 +229,7 @@ it scrolls, binding it to the item that came into view. Rows are as tall as the 
 ```rust
 // <div id="log" style="height: 400px; overflow-y: scroll"><div class="row"><b>time</b> <span>message</span></div></div>
 let log = doc.element_by_id("log").unwrap();
-let mut list = sprig_ui::VirtualList::new(&mut doc, log, entries.len())?; // after a first update
+let mut list = sprig::VirtualList::new(&mut doc, log, entries.len())?; // after a first update
 // Each frame, before update: bind the rows that show a different item.
 list.sync(&mut doc, |doc, row, i| {
     doc.set_text(row.texts[0], &entries[i].time);
@@ -229,7 +242,7 @@ let clicked = doc.hit_test(x, y).and_then(|n| list.item_at(&doc, n));
 On the GPU, with your own wgpu device and a non-sRGB target:
 
 ```rust
-let mut renderer = sprig_wgpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+let mut renderer = sprig::gpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
 renderer.prepare(&device, &queue, &frame.display_list.scaled(2.0), doc.engine_mut()); // when the page changed
 list.patch_scaled(&frame.display_list, &ranges, 2.0); // after Damage::Paint: only those commands, scaled
 renderer.patch(&device, &queue, &list, &ranges, engine); // then only their instances
@@ -282,8 +295,12 @@ spare.send(delta)?;
 `Document`, `DisplayList`, `Renderer` and the CPU renderer are all `Send`, and a renderer takes its glyph outlines
 from anything that is a `GlyphSource`: the document's `TextEngine` on one thread, a `Glyphs` of its own on another.
 
+Under `sprig-ui`, Sprig is a workspace of crates, one per stage. They're published so it can depend on them; depend
+on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`, `sprig::gpu`, ...).
+
 | Crate | |
 |---|---|
+| `sprig-ui` | Sprig: the one crate to depend on, as `sprig` |
 | `sprig-dom` | The node arena, the markup parser, diagnostics |
 | `sprig-style` | CSS tokens, values, selectors, sheets and the cascade |
 | `sprig-text` | Fonts, shaping and paragraph layout through Glyphux |
@@ -291,7 +308,7 @@ from anything that is a `GlyphSource`: the document's `TextEngine` on one thread
 | `sprig-layout` | Styles and text into boxes, laid out by `sprig-flow` |
 | `sprig-paint` | The display list and the CPU reference renderer |
 | `sprig-wgpu` | The GPU renderer, on wgpu (native and WebGPU) |
-| `sprig-ui` | `Document` and `Frame`: the whole pipeline |
+| `sprig-document` | `Document` and `Frame`: the whole pipeline |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 | `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |

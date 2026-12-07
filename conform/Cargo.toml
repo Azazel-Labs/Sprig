@@ -9,7 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-sprig-dom.workspace = true
 sprig-ui.workspace = true
 
 [lints]

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use sprig_ui::{Damage, Document, NodeId, User, Viewport, VirtualList};
+use sprig::{Damage, Document, NodeId, User, Viewport, VirtualList};
 use sprig_wgpu::{Renderer, wgpu};
 
 use crate::scenes::{
@@ -235,7 +235,7 @@ impl Sprig {
                 let scroller = elements(&doc, "div")[0];
                 let mut list = VirtualList::new(&mut doc, scroller, LONG_ROWS).expect("the list has a template");
                 let mut text = String::new();
-                let mut bind = move |doc: &mut Document, row: &sprig_ui::Row, k: usize| {
+                let mut bind = move |doc: &mut Document, row: &sprig::Row, k: usize| {
                     row_label_into(k, &mut text);
                     doc.set_text(row.texts[0], &text);
                     value_into(k, &mut text);

@@ -16,7 +16,7 @@ wgpu.workspace = true
 bytemuck.workspace = true
 
 [dev-dependencies]
-sprig-ui.workspace = true
+sprig-document.workspace = true
 png.workspace = true
 
 [lints]

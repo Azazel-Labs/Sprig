@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use sprig_ui::{Document, Severity, Viewport};
+use sprig::{Document, Severity, Viewport};
 
 mod playground;
 mod samples;
@@ -159,7 +159,7 @@ fn main() -> ExitCode {
 fn run(args: Args) -> Result<ExitCode, String> {
     match args.command.as_str() {
         "spec" => {
-            println!("{}", sprig_ui::spec_json());
+            println!("{}", sprig::spec_json());
             Ok(ExitCode::SUCCESS)
         }
         "--version" | "-V" | "version" => {
@@ -191,13 +191,13 @@ fn run(args: Args) -> Result<ExitCode, String> {
 {USAGE}"
                 )
             })?;
-            let mut options = sprig_host::Options::default();
+            let mut options = sprig::window::Options::default();
             if args.size_given {
                 options.size = (args.viewport.width, args.viewport.height);
             }
             options.system_fonts = args.system_fonts;
             options.on_screen_keyboard = args.on_screen_keyboard;
-            sprig_host::run(&page, options)?;
+            sprig::window::run(&page, options)?;
             Ok(ExitCode::SUCCESS)
         }
         "render" | "check" | "dump" => {
@@ -243,9 +243,9 @@ fn run(args: Args) -> Result<ExitCode, String> {
                 _ => {
                     eprint!("{}", doc.render_diagnostics(&diagnostics));
                     let image = if args.gpu {
-                        let (device, queue) = sprig_wgpu::headless_device().ok_or("no GPU adapter for --gpu")?;
+                        let (device, queue) = sprig::gpu::headless_device().ok_or("no GPU adapter for --gpu")?;
                         let mut renderer =
-                            sprig_wgpu::Renderer::new(&device, sprig_wgpu::wgpu::TextureFormat::Rgba8Unorm);
+                            sprig::gpu::Renderer::new(&device, sprig::gpu::wgpu::TextureFormat::Rgba8Unorm);
                         let list = frame.display_list.scaled(args.scale);
                         renderer.render_image(&device, &queue, &list, doc.engine_mut())
                     } else {

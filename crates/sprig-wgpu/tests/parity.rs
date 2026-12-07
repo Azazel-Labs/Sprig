@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sprig_ui::{Damage, Document, Image, User, Viewport};
+use sprig_document::{Damage, Document, Image, User, Viewport};
 use sprig_wgpu::{Renderer, headless_device, wgpu};
 
 /// Channel differences up to this are rounding: the GPU blends in 8 bits per draw, the CPU in `f32`.
@@ -474,7 +474,7 @@ fn every_item_kind_matches_the_cpu_reference() {
     let errors: Vec<_> = doc
         .diagnostics()
         .into_iter()
-        .filter(|d| d.severity == sprig_ui::Severity::Error)
+        .filter(|d| d.severity == sprig_document::Severity::Error)
         .collect();
     assert!(errors.is_empty(), "{}", doc.render_diagnostics(&errors));
     let viewport = Viewport {
@@ -594,7 +594,7 @@ fn transforms_match_the_cpu_reference() {
     let errors: Vec<_> = doc
         .diagnostics()
         .into_iter()
-        .filter(|d| d.severity == sprig_ui::Severity::Error)
+        .filter(|d| d.severity == sprig_document::Severity::Error)
         .collect();
     assert!(errors.is_empty(), "{}", doc.render_diagnostics(&errors));
     let viewport = Viewport {
@@ -966,7 +966,7 @@ fn resized_frames_match_a_fresh_build() {
 fn a_renderer_thread_matches_the_cpu_reference() {
     use std::sync::mpsc;
 
-    use sprig_ui::{FrameDelta, Mirror};
+    use sprig_document::{FrameDelta, Mirror};
 
     let Some(gpu) = gpu() else { return };
     let html = r##"<html><head><style>

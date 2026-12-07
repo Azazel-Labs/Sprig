@@ -3,7 +3,7 @@
 
 use std::sync::mpsc;
 
-use sprig_ui::{Damage, Document, FrameDelta, Image, Mirror, User, Viewport};
+use sprig_document::{Damage, Document, FrameDelta, Image, Mirror, User, Viewport};
 
 const PAGE: &str = r##"<html><head><style>
     body { margin: 0; font-size: 14px; background: white }

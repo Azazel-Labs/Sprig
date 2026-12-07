@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sprig_ui::{Document, FaceInfo, Frame, NodeId, Rect, Severity, Viewport};
+use sprig::{Document, FaceInfo, Frame, NodeId, Rect, Severity, Viewport};
 
 /// The variants of every page, in the order cases are named with: `<test>__<variant>`.
 pub const VARIANTS: [&str; 4] = ["border_box_ltr", "content_box_ltr", "border_box_rtl", "content_box_rtl"];
@@ -458,19 +458,23 @@ pub fn results_json(cases: &[Case], results: &[CaseResult], spec: &str, version:
     diags.dedup();
     let index: HashMap<&str, usize> = diags.iter().enumerate().map(|(i, d)| (*d, i)).collect();
     let mut out = String::new();
-    let _ = write!(out, "{{\"version\":{},\"variants\":[", sprig_dom::json::string(version));
+    let _ = write!(
+        out,
+        "{{\"version\":{},\"variants\":[",
+        sprig::dom::json::string(version)
+    );
     for (i, v) in VARIANTS.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        out.push_str(&sprig_dom::json::string(v));
+        out.push_str(&sprig::dom::json::string(v));
     }
     out.push_str("],\"diagnostics\":[");
     for (i, d) in diags.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        out.push_str(&sprig_dom::json::string(d));
+        out.push_str(&sprig::dom::json::string(d));
     }
     out.push_str("],\"cases\":[");
     for (i, (c, r)) in cases.iter().zip(results).enumerate() {
@@ -480,8 +484,8 @@ pub fn results_json(cases: &[Case], results: &[CaseResult], spec: &str, version:
         let _ = write!(
             out,
             "{{\"g\":{},\"t\":{},\"v\":{},\"o\":\"{}\",\"w\":{}",
-            sprig_dom::json::string(&c.group),
-            sprig_dom::json::string(&c.test),
+            sprig::dom::json::string(&c.group),
+            sprig::dom::json::string(&c.test),
             c.variant,
             r.outcome.name(),
             num(r.worst)
@@ -504,7 +508,7 @@ pub fn results_json(cases: &[Case], results: &[CaseResult], spec: &str, version:
                 a.write_json(&mut out);
             }
             if !r.note.is_empty() {
-                let _ = write!(out, ",\"n\":{}", sprig_dom::json::string(&r.note));
+                let _ = write!(out, ",\"n\":{}", sprig::dom::json::string(&r.note));
             }
         }
         out.push('}');

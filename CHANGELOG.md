@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.0 — One crate
+
+- Sprig is one crate from outside: depend on `sprig-ui` and write `use sprig::Document`. It re-exports every stage as a module (`sprig::dom`, `sprig::style`, `sprig::text`, `sprig::layout`, `sprig::paint`).
+- Features: `wgpu` adds the GPU renderer as `sprig::gpu`, and `window` adds the live-reloading window as `sprig::window`. With no features, no GPU or windowing code is compiled, for engines that draw with a renderer of their own from the display list or from frame deltas.
+- Breaking: the crate that held `Document` is now `sprig-document`, an internal part of Sprig. Code that used `sprig_ui::` uses `sprig::` instead.
+- The CLI, the web renderer, conformance and the bench now use `sprig-ui` alone, as any user would.
+- Docs: Speedline isn't a dependency. Only its testing method (a CPU reference that the GPU output is compared against) shaped Sprig, and `<scene>` is still planned.
+
 ## 0.25.0 — Threads, and the playground plays animations
 
 - Threads: a document and its renderer can run on threads of their own, as a pipeline, so the thread that runs the game loop does no layout at all. After each update, `Document::record_delta` copies what changed into a `FrameDelta`: the commands the update changed, their glyphs, the clock and transitions, and the fonts the text engine gained. The renderer's thread applies it to its `Mirror`, its own copy of the list and glyphs, then patches or prepares from that. Neither thread waits on the other. Both sides cost what changed, not the page's size. Two deltas passed back and forth reuse their buffers, so a steady stream of frames allocates nothing. A skipped delta panics instead of drawing a stale frame.

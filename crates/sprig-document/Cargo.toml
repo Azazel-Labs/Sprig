@@ -1,0 +1,18 @@
+[package]
+name = "sprig-document"
+description = "Part of Sprig, a fast UI system styled with HTML and CSS conventions: documents, frames and diagnostics. Depend on sprig-ui, which brings in all of Sprig."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+sprig-dom.workspace = true
+sprig-style.workspace = true
+sprig-text.workspace = true
+sprig-layout.workspace = true
+sprig-paint.workspace = true
+
+[lints]
+workspace = true

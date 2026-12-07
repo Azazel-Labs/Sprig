@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use sprig_ui::{
+use sprig_document::{
     Damage, DisplayList, Document, Key as NavKey, KeyOutcome, KeyboardMode, NodeId, Severity, User, Viewport,
 };
 use sprig_wgpu::{Renderer, block_on, wgpu};
@@ -358,7 +358,7 @@ impl App {
                     event_loop.exit();
                     return;
                 }
-                self.doc.focus(User::FIRST, None, sprig_ui::FocusFrom::Keyboard);
+                self.doc.focus(User::FIRST, None, sprig_document::FocusFrom::Keyboard);
             } else if let Some(text) = event.text.as_ref().filter(|_| !ctrl)
                 && self.doc.insert_text(User::FIRST, text)
                 && let Some(n) = self.doc.editing(User::FIRST)

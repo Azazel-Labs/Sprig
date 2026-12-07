@@ -1,18 +1,39 @@
 [package]
 name = "sprig-ui"
-description = "Sprig, a fast UI system styled with HTML and CSS conventions, built for agents to write: documents, frames and diagnostics"
+description = "Sprig, a fast UI system for games and apps, styled with HTML and CSS conventions and built for agents to write: the whole library in one crate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+keywords = ["ui", "gui", "gamedev", "css", "wgpu"]
+categories = ["gui", "game-development", "rendering"]
+
+[lib]
+# `use sprig::Document`: the crate is Sprig, whatever the package is called.
+name = "sprig"
+
+[features]
+# Nothing but the document and the CPU renderer by default: an engine with a renderer of its own (a console's, a
+# commercial engine's) compiles no GPU or windowing code.
+default = []
+# The GPU renderer, on wgpu: `sprig::gpu`.
+wgpu = ["dep:sprig-wgpu"]
+# A window that shows a page and reloads it live: `sprig::window`. Draws with the GPU renderer.
+window = ["wgpu", "dep:sprig-host"]
 
 [dependencies]
+sprig-document.workspace = true
 sprig-dom.workspace = true
 sprig-style.workspace = true
 sprig-text.workspace = true
 sprig-layout.workspace = true
 sprig-paint.workspace = true
+sprig-wgpu = { workspace = true, optional = true }
+sprig-host = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints]
 workspace = true

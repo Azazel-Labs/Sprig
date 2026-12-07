@@ -3,7 +3,7 @@
 //!
 //! `cargo run -p sprig-wgpu --example engine_canvas` writes `engine_canvas.png` to the current directory.
 
-use sprig_ui::{Document, Viewport};
+use sprig_document::{Document, Viewport};
 use sprig_wgpu::{Renderer, headless_device, wgpu};
 
 const PAGE: &str = r#"<html><head><style>
