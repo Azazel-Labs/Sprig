@@ -106,7 +106,7 @@ nodes.
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-auto-columns`, `grid-auto-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
 | Paint | `background` / `background-image` (any number of layers) / `background-color`, `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values), `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `conic-gradient()` (`from`, `at`, stops at angles or percentages), `repeating-conic-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `dotted`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
 | Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style`: `solid`, `double`, `dotted`, `dashed`, `wavy`), `text-shadow` |
-| Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` on properties that don't change layout: `opacity`, `transform`, colors, `box-shadow`, gradient stops, `border-radius` (see Animation) |
+| Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` (`-property`, `-duration`, `-delay`, `-timing-function`, `-behavior`) on `color`, `background-color`, `border-color` and `opacity`; later on the other properties that don't change layout: `transform`, `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
 
 Values: every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `cap`, `ic`, `lh`, `rlh`, `vw`, `vh`, `vmin`,
@@ -320,12 +320,33 @@ on the GPU, evaluated from the frame's time.
 **Tracks.** A transition or animation becomes one track per animated field: the field, the from and to values (or
 keyframes), the start time, duration, easing, iteration count, direction and fill mode. Starting a transition writes
 one track and points the record's field at it; the CPU doesn't touch it again until it ends. `cubic-bezier()` and
-the named easings are evaluated on the GPU by a few Newton steps, or from a small lookup table per curve. When the
-last track ends, the host stops redrawing.
+the named easings are evaluated on the GPU by solving the curve with a fixed 20 halvings, the same steps as the CPU
+evaluator, so the two agree to within rounding. When the last track ends, the host stops redrawing.
+
+**What's built.** Transitions of `color`, `background-color`, `border-color` (the four sides together) and
+`opacity`. When a restyle changes one of those on an element whose `transition-property` covers it, the document
+starts a track from the value before (or from where a running track is) to the new one, and paint ties it to the
+commands that draw the value: the box's solid background fill, its border, its opacity layer, and the glyph runs
+and decoration lines of its text and of descendants that inherit the color. `DisplayList` carries the tracks, the
+ties and the time. The GPU keeps each track as a 64-byte record after the cold records (WebGPU guarantees four
+storage buffers to a shader, and those are taken), and an instance names its track in the high 16 bits of its
+kind, so even a bare glyph can follow one. `Document::set_time` moves the clock with no restyle or paint, the host
+hands it to `Renderer::set_time`, and that writes four bytes. While a track runs, paint keeps drawing what it ties
+to, even at its transparent or fully opaque end: a box fading in from `opacity: 0` is painted and layered, and a
+background going to `transparent` is still a fill. A track ends when its time is up, when the property changes
+without a transition, when `transition-property` stops covering it, or when the element is no longer styled; the
+element then repaints once with its style's value. Reversing a running transition to where it started shortens it
+by how far it got (CSS's reversing shortening, from the eased progress), and a negative delay is shortened with it.
+
+Limits for now: a groove, ridge, inset or outset border changes color at once (its sides are shaded from the
+color); a `currentColor` border or background doesn't follow a color transition; a background drawn on the
+canvas (the root's or body's) changes at once; `linear()` easing with stops is a warning, and ignored. Instances can name up to
+65535 tracks; past that, what they draw takes its end value at once.
 
 **What can animate.** Only properties that don't change layout: `transform`, `opacity`, colors (background, border,
-text, shadow), shadow offset and blur, gradient stops and `border-radius`. `transition` on a layout property
-(`width`, `height`, `margin`, `padding`, `gap`, `font-size`, flex values) is a warning that points to `transform`.
+text, shadow), shadow offset and blur, gradient stops and `border-radius`. `transition` on any other property
+(`width`, `height`, `margin`, `padding`, `gap`, `font-size`, flex values), or one not built yet, is a warning
+naming what does transition, and the property changes at once.
 A later layout-animation mode can cover most of those with FLIP: lay out once at the end state, then animate a
 transform from the old box to the new one on the GPU. Text doesn't reflow during such an animation.
 
@@ -439,6 +460,9 @@ from a browser today:
   Enter activates the focused button or link, Space a button when it's let go (`:active` while it's down), and
   the host is told which (`KeyOutcome::Activated`): until the script protocol, what activation does is the
   host's. A focused element that stops being rendered keeps the focus until it moves.
+- **Transitions run on the GPU from the clock alone** (see Animation): `color`, `background-color`,
+  `border-color` and `opacity`, with every easing but `linear()`. `examples/menu.html` fades its buttons'
+  colors in `sprig view`.
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their
   backgrounds and borders line by line, but their padding, borders and margins don't move the text. `display:
   inline` on anything else makes it block-level.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.23.0 — Transitions on the GPU
+
+- CSS transitions: `transition` and its longhands `transition-property`, `-duration`, `-delay`, `-timing-function` and `-behavior`, on `color`, `background-color`, `border-color` and `opacity`. Easings are the named ones, `cubic-bezier()` and `steps()` with every step position. Text that inherits a transitioning color follows it.
+- Transitions run on the GPU from the clock. Starting one paints only what the change itself would have painted. After that, a frame where only time moved restyles, lays out and paints nothing, and the GPU renderer uploads four bytes (`Renderer::set_time`). The CPU renderer draws the same frames from `DisplayList::time`, and the two are image-compared along a transition.
+- A transition turned back halfway returns from where it is, as quickly as it came (CSS's reversing shortening). One also stops when its property changes without a transition, or when `transition-property` stops covering it. `Document::transitions` lists those running, and `is_animating` stays true while any runs, so `sprig view` keeps drawing until they end.
+- Naming a property Sprig doesn't transition yet in `transition-property` is a warning. That property changes at once. `linear()` easing with stops is a warning too, naming what to use instead, and the declaration is ignored.
+- `examples/menu.html` fades its buttons' and panel's colors.
+
 ## 0.22.1 — Play in the playground
 
 - The playground has a **Play** button: time runs with the clock from the **Time** box, so Lottie clips and CSS animations play. Each frame is drawn as soon as the one before it is shown, so a slow drawing skips frames rather than falling behind; typing a time while playing plays on from it, and a renderer that fails stops playback.

@@ -27,6 +27,7 @@ use sprig_style::computed::{
     BorderStyle, ClipPathValue, ComputedStyle, Decoration, DecorationStyle, MaskValue, Overflow, TextOverflow,
     Visibility,
 };
+use sprig_style::transition::{Animatable, Track};
 use sprig_style::values::{
     BG_ORIGIN, BgRepeat, BgSize, Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn,
 };
@@ -492,6 +493,15 @@ pub struct DisplayList {
     /// The glyphs of every [`Cmd::Glyphs`] run, each run's in a [`GlyphRun`] of them; after a [`patch`], some
     /// may be in none.
     pub glyphs: Vec<GlyphPos>,
+    /// The time it's drawn at, seconds on the document's clock: what its `tracks` are evaluated at. Moving it
+    /// animates them without building or patching the list again.
+    pub time: f64,
+    /// The running transitions, as [`Media::tracks`] had them when the list was built or patched.
+    pub tracks: Vec<Track>,
+    /// The commands the transitions change, in order, each with its track (in `tracks`): a background's fill
+    /// or a border (its color), a layer (its opacity), a glyph run or a text decoration's fill (its color). A
+    /// renderer draws such a command with the track's value at `time` in place of the color or opacity it has.
+    pub animated: Vec<(u32, u32)>,
 }
 
 impl PartialEq for DisplayList {
@@ -508,6 +518,9 @@ impl PartialEq for DisplayList {
         };
         self.size == other.size
             && self.canvas == other.canvas
+            && self.time == other.time
+            && self.tracks == other.tracks
+            && self.animated == other.animated
             && self.cmds.len() == other.cmds.len()
             && self.cmds.iter().zip(&other.cmds).all(same_cmd)
     }
@@ -527,6 +540,9 @@ impl DisplayList {
             canvas: self.canvas,
             cmds: self.cmds.iter().map(|c| c.scaled(s)).collect(),
             glyphs: self.glyphs.iter().map(|&g| scaled_glyph(g, s)).collect(),
+            time: self.time,
+            tracks: self.tracks.clone(),
+            animated: self.animated.clone(),
         }
     }
 
@@ -546,13 +562,17 @@ impl DisplayList {
         }
         self.canvas = from.canvas;
         self.size = (from.size.0 * s, from.size.1 * s);
+        self.time = from.time;
+        self.tracks.clone_from(&from.tracks);
+        self.animated.clone_from(&from.animated);
     }
 }
 
 impl DisplayList {
     /// The same page with every transform that only moves by whole pixels (a group's, a scroll container's)
     /// folded into what it draws: what's drawn, in the page's coordinates as far as each command can be, and
-    /// inside any other transform, in that one's. For reading where things are, as a renderer would draw them.
+    /// inside any other transform, in that one's. For reading where things are, as a renderer would draw them:
+    /// its commands are where they'd be drawn, its colors as built (no transition is tied to them).
     pub fn flattened(&self) -> DisplayList {
         let mut cmds = Vec::with_capacity(self.cmds.len());
         // How far what comes is moved, and for each open transform, whether it was folded and the move outside.
@@ -587,6 +607,9 @@ impl DisplayList {
             canvas: self.canvas,
             cmds,
             glyphs: self.glyphs.clone(),
+            time: self.time,
+            tracks: Vec::new(),
+            animated: Vec::new(),
         }
     }
 }
@@ -816,6 +839,10 @@ pub struct Media {
     pub scroll: FastMap<NodeId, (f32, f32)>,
     /// Boxes the host moves, `(x, y)`, by a translate before their `transform` (see [`element_transform`]).
     pub translate: FastMap<NodeId, (f32, f32)>,
+    /// The running transitions, in order of element and property, one at most for each: the renderers
+    /// evaluate them, and paint keeps what they change drawn (a box fading in from `opacity: 0`, a background
+    /// fading to transparent) while they run.
+    pub tracks: Vec<Track>,
 }
 
 /// What a `lottie` element plays: its animation, and whether it loops (its `loop` attribute isn't `false`).
@@ -837,6 +864,215 @@ impl Media {
     pub fn translate(&self, node: NodeId) -> Option<(f32, f32)> {
         self.translate.get(&node).copied()
     }
+
+    /// Where `node`'s transition of `p` is in `tracks`, if it has one running.
+    #[inline]
+    pub fn track(&self, node: NodeId, p: Animatable) -> Option<usize> {
+        if self.tracks.is_empty() {
+            return None;
+        }
+        self.tracks
+            .binary_search_by(|t| (t.node, t.property).cmp(&(node, p)))
+            .ok()
+    }
+
+    /// Whether `node` has a transition running.
+    #[inline]
+    pub fn animates(&self, node: NodeId) -> bool {
+        !self.tracks.is_empty() && {
+            let at = self.tracks.partition_point(|t| t.node < node);
+            self.tracks.get(at).is_some_and(|t| t.node == node)
+        }
+    }
+
+    /// Whether `node`'s opacity is transitioning: it's then painted, in a layer, whatever its opacity is.
+    #[inline]
+    fn fades(&self, node: NodeId) -> bool {
+        self.track(node, Animatable::Opacity).is_some()
+    }
+
+    /// The transition of `color` the text styled by `node` follows: `node`'s own, or that of the nearest
+    /// element it inherits its color from (through elements that don't set theirs).
+    fn color_track(&self, tree: &Tree, styles: &Styles, mut node: NodeId) -> Option<usize> {
+        if !self.tracks.iter().any(|t| t.property == Animatable::Color) {
+            return None;
+        }
+        loop {
+            if let Some(k) = self.track(node, Animatable::Color) {
+                return Some(k);
+            }
+            if styles.get(node)?.color_set {
+                return None;
+            }
+            node = tree.node(node).parent()?;
+        }
+    }
+}
+
+/// `cmd` as transition `track` draws it at `time`: its color or opacity the track's value then.
+pub fn animated(cmd: &Cmd, track: &Track, time: f64) -> Cmd {
+    use sprig_style::transition::AnimatedValue as V;
+    let mut c = cmd.clone();
+    match (&mut c, track.at(time)) {
+        (
+            Cmd::Fill {
+                paint: Paint::Solid(color),
+                ..
+            }
+            | Cmd::Glyphs { color, .. },
+            V::Colors(v),
+        ) => *color = v[0],
+        (Cmd::Border { colors, .. }, V::Colors(v)) => *colors = v,
+        (Cmd::PushLayer { opacity }, V::Opacity(o)) => *opacity = o,
+        _ => {}
+    }
+    c
+}
+
+/// Ties the running transitions of `media` to the commands they change ([`DisplayList::animated`]), after a
+/// build or a patch, adding to `changed` each command whose tie changed (a renderer uploads it again).
+fn attach_tracks(
+    list: &mut DisplayList,
+    index: &PaintIndex,
+    tree: &Tree,
+    styles: &Styles,
+    layout: &LayoutResult,
+    media: &Media,
+    changed: &mut Vec<usize>,
+) {
+    list.time = media.time;
+    if media.tracks.is_empty() && list.animated.is_empty() {
+        list.tracks.clear();
+        return;
+    }
+    list.tracks.clone_from(&media.tracks);
+    let mut now: Vec<(u32, u32)> = Vec::with_capacity(list.animated.len());
+    let cmds = &list.cmds;
+    let tie = |now: &mut Vec<(u32, u32)>, c: usize, k: usize| now.push((cmd_index(c), k as u32));
+    let texts_of = |node: NodeId| {
+        let at = index.node_texts.partition_point(|&(n, _)| n < node);
+        index.node_texts[at..]
+            .iter()
+            .take_while(move |&&(n, _)| n == node)
+            .map(|&(_, t)| t as usize)
+    };
+    for (k, t) in media.tracks.iter().enumerate() {
+        if t.property == Animatable::Color {
+            continue;
+        }
+        let Some(style) = styles.get(t.node) else { continue };
+        let bc = layout
+            .box_index(t.node)
+            .and_then(|i| index.boxes.get(i))
+            .filter(|bc| bc.painted);
+        if t.property == Animatable::Opacity {
+            if let Some(l) = bc.and_then(|bc| bc.layer()) {
+                tie(&mut now, l, k);
+            }
+            continue;
+        }
+        // A box's background and border are with its shadows; an inline element's, with its text.
+        let ranges = bc
+            .map(|bc| bc.decor.range())
+            .into_iter()
+            .chain(texts_of(t.node).filter_map(|i| index.texts.get(i).cloned()));
+        for r in ranges {
+            for c in r {
+                match (&cmds[c], t.property) {
+                    (
+                        Cmd::Fill {
+                            paint: Paint::Solid(color),
+                            ..
+                        },
+                        Animatable::BackgroundColor,
+                    ) if *color == style.background_color.resolve(style.color) => {
+                        tie(&mut now, c, k);
+                        break;
+                    }
+                    (Cmd::Border { .. }, Animatable::BorderColor) if plain_border(style) => tie(&mut now, c, k),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if media.tracks.iter().any(|t| t.property == Animatable::Color) {
+        for &(node, text) in &index.node_texts {
+            let Some(k) = media.color_track(tree, styles, node) else {
+                continue;
+            };
+            let (Some(range), Some(style)) = (index.texts.get(text as usize), styles.get(node)) else {
+                continue;
+            };
+            let glyph_cmds = || range.clone().filter(|&c| matches!(cmds[c], Cmd::Glyphs { .. }));
+            // The text's glyph runs are its drawn runs, in order, unless a shadow added runs of its own; then
+            // they're told by color, as are the lines through the text.
+            let runs = index
+                .run_ranges
+                .get(text as usize)
+                .filter(|r| **r != STALE_RUNS)
+                .map(|r| &index.text_runs[r.start as usize..r.end as usize]);
+            let drawn = |run: &&TextRun| matches!(run, TextRun::Glyphs { drawn: true, .. });
+            match runs.filter(|runs| runs.iter().filter(drawn).count() == glyph_cmds().count()) {
+                Some(runs) => {
+                    for (c, run) in glyph_cmds().zip(runs.iter().filter(drawn)) {
+                        if matches!(run, TextRun::Glyphs { node: n, .. } if *n == node) {
+                            tie(&mut now, c, k);
+                        }
+                    }
+                }
+                None => {
+                    for c in glyph_cmds() {
+                        if matches!(cmds[c], Cmd::Glyphs { color, blur, .. } if color == style.color && blur == 0.0) {
+                            tie(&mut now, c, k);
+                        }
+                    }
+                }
+            }
+            for c in range.clone() {
+                if matches!(&cmds[c], Cmd::Fill { paint: Paint::Solid(color), .. } if *color == style.color)
+                    && style.decorations != Default::default()
+                {
+                    tie(&mut now, c, k);
+                }
+            }
+        }
+    }
+    now.sort_unstable();
+    now.dedup_by_key(|e| e.0);
+    // The commands whose tie changed, from the two lists in order.
+    let (old, mut i, mut j) = (&list.animated, 0, 0);
+    while i < old.len() || j < now.len() {
+        match (old.get(i), now.get(j)) {
+            (Some(a), Some(b)) if a.0 == b.0 => {
+                if a.1 != b.1 {
+                    changed.push(a.0 as usize);
+                }
+                i += 1;
+                j += 1;
+            }
+            (Some(a), b) if b.is_none_or(|b| a.0 < b.0) => {
+                changed.push(a.0 as usize);
+                i += 1;
+            }
+            (_, Some(b)) => {
+                changed.push(b.0 as usize);
+                j += 1;
+            }
+            _ => break,
+        }
+    }
+    list.animated = now;
+}
+
+/// Whether a border's sides are drawn in their colors as they are, so a transition of them can be evaluated
+/// by mixing them: none is `groove`, `ridge`, `inset` or `outset`, which shade them.
+fn plain_border(style: &ComputedStyle) -> bool {
+    style.border_style.iter().all(|s| {
+        !matches!(
+            s,
+            BorderStyle::Groove | BorderStyle::Ridge | BorderStyle::Inset | BorderStyle::Outset
+        )
+    })
 }
 
 /// Whether a box is a scroll container: its content moves inside its padding box, through a transform of its
@@ -1390,6 +1626,9 @@ pub fn build_indexed(
         canvas: Color::WHITE,
         cmds: Vec::new(),
         glyphs: Vec::new(),
+        time: 0.0,
+        tracks: Vec::new(),
+        animated: Vec::new(),
     };
     let mut index = PaintIndex::default();
     rebuild(
@@ -1506,12 +1745,13 @@ pub fn rebuild(
     index.readers = b.readers;
     b.svg.retain(|_, p| p.seen == svg_gen);
     (index.svg, index.svg_gen) = (b.svg, svg_gen);
-    *list = DisplayList {
-        size: layout.size,
-        canvas,
-        cmds: b.cmds,
-        glyphs: b.glyphs,
-    };
+    list.size = layout.size;
+    list.canvas = canvas;
+    list.cmds = b.cmds;
+    list.glyphs = b.glyphs;
+    // A new list: every command's tie is new.
+    list.animated.clear();
+    attach_tracks(list, index, tree, styles, layout, media, &mut Vec::new());
 }
 
 /// Repaints in place the boxes of `nodes` and the text they style, and the texts at `texts` (indices into the
@@ -1571,7 +1811,23 @@ pub fn patch(
         space: NO_CMD,
     };
     let mut work = std::mem::take(&mut index.work);
-    let result = patch_with(&mut b, &mut work, list, index, nodes, redrawn, texts, canvas);
+    let mut result = patch_with(&mut b, &mut work, list, index, nodes, redrawn, texts, canvas);
+    if let Some(ranges) = &mut result {
+        let mut tied = Vec::new();
+        attach_tracks(list, index, tree, styles, layout, media, &mut tied);
+        if !tied.is_empty() {
+            ranges.extend(tied.into_iter().map(|c| c..c + 1));
+            ranges.sort_unstable_by_key(|r| r.start);
+            let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+            for r in ranges.drain(..) {
+                match merged.last_mut() {
+                    Some(m) if r.start <= m.end => m.end = m.end.max(r.end),
+                    _ => merged.push(r),
+                }
+            }
+            *ranges = merged;
+        }
+    }
     index.work = work;
     index.work.text_runs = std::mem::take(&mut b.text_runs);
     // Whatever happened, the builder's memory goes back for the next patch.
@@ -1670,7 +1926,8 @@ fn patch_with(
         let Some(i) = layout.box_index(node) else { continue };
         let bc = &index.boxes[i];
         let style = styles.get(node)?;
-        let (painted, layered) = (style.opacity > 0.0, style.opacity < 1.0);
+        let fades = b.media.fades(node);
+        let (painted, layered) = (style.opacity > 0.0 || fades, style.opacity < 1.0 || fades);
         if painted != bc.painted || (painted && layered != bc.layer().is_some()) {
             return None;
         }
@@ -2305,7 +2562,8 @@ impl<'a> Builder<'a> {
         let Some(style) = self.styles.get(layout.boxes[i].node) else {
             return;
         };
-        if style.opacity <= 0.0 {
+        let fades = self.media.fades(layout.boxes[i].node);
+        if style.opacity <= 0.0 && !fades {
             return;
         }
         let outer = self.local(&layout.boxes[i]);
@@ -2315,7 +2573,7 @@ impl<'a> Builder<'a> {
         if let Some(t) = transform {
             self.cmds.push(Cmd::PushTransform(t));
         }
-        let layer = style.opacity < 1.0;
+        let layer = style.opacity < 1.0 || fades;
         let layer_at = self.cmds.len();
         if layer {
             self.cmds.push(Cmd::PushLayer { opacity: style.opacity });
@@ -2562,7 +2820,9 @@ impl<'a> Builder<'a> {
         if style.visibility != Visibility::Visible {
             return true;
         }
-        !by_kind && (self.media.playing.is_empty() || !self.media.playing.contains_key(&node))
+        !by_kind
+            && (self.media.playing.is_empty() || !self.media.playing.contains_key(&node))
+            && !self.media.animates(node)
     }
 
     /// Whether `node`'s element is of a kind that draws in its content box: an svg or a canvas. (A lottie plays
@@ -2592,15 +2852,19 @@ impl<'a> Builder<'a> {
             return;
         }
         let outer = shape.outset(px(style.outline_offset, ctx) + width);
-        self.border(outer, [width; 4], [color; 4], [style.outline_style; 4]);
+        self.border(outer, [width; 4], [color; 4], [style.outline_style; 4], false);
     }
 
     /// A border inside `shape`, of `widths`, `colors` and `styles` per side (top, right, bottom, left): one ring,
     /// and a second inside it where a side is double (thirds, with a gap) or a groove or ridge (halves shaded
-    /// opposite ways). Nothing when no side shows.
-    fn border(&mut self, shape: RRect, widths: [f32; 4], colors: [Color; 4], styles: [BorderStyle; 4]) {
+    /// opposite ways). Nothing when no side shows, unless `always` (its colors are transitioning).
+    fn border(&mut self, shape: RRect, widths: [f32; 4], colors: [Color; 4], styles: [BorderStyle; 4], always: bool) {
         use BorderStyle::{Double, Groove, Ridge};
-        let shows = |w: [f32; 4], c: [Color; 4]| w.iter().zip(c).any(|(&w, c)| w > 0.0 && !c.is_transparent());
+        let shows = |w: [f32; 4], c: [Color; 4]| {
+            w.iter()
+                .zip(c)
+                .any(|(&w, c)| w > 0.0 && (always || !c.is_transparent()))
+        };
         let sides = [0, 1, 2, 3];
         let outer = map4(sides, |i| match styles[i] {
             Double => widths[i] / 3.0,
@@ -2675,7 +2939,8 @@ impl<'a> Builder<'a> {
             });
         }
         let bg = style.background_color.resolve(current);
-        if !bg.is_transparent() && self.propagated != Some(node) {
+        let bg_track = self.media.track(node, Animatable::BackgroundColor).is_some();
+        if (!bg.is_transparent() || bg_track) && self.propagated != Some(node) {
             self.cmds.push(Cmd::Fill {
                 shape,
                 paint: Paint::Solid(bg),
@@ -2709,7 +2974,8 @@ impl<'a> Builder<'a> {
         }
         if border.iter().any(|&w| w > 0.0) {
             let colors = map4(style.border_color, |c| c.resolve(current));
-            self.border(shape, border, colors, style.border_style);
+            let always = self.media.track(node, Animatable::BorderColor).is_some();
+            self.border(shape, border, colors, style.border_style, always);
         }
     }
 
@@ -3250,7 +3516,11 @@ impl<'a> Builder<'a> {
     /// The style a text's glyph run of style `style` is drawn in, if it's drawn: visible, and not transparent.
     fn run_style(&self, t: &TextLayout, style: u32) -> Option<&'a ComputedStyle> {
         let run = t.content.run_styles.get(style as usize)?;
-        self.styles.get(run.node).filter(|s| drawn_in(s))
+        self.styles.get(run.node).filter(|s| {
+            drawn_in(s)
+                || (s.visibility == Visibility::Visible
+                    && self.media.color_track(self.tree, self.styles, run.node).is_some())
+        })
     }
 
     /// Recolors text `i`, drawn as `old` (at `start` in the list) from the layout it has now, when its color is

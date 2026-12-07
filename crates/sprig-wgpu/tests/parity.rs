@@ -353,6 +353,81 @@ fn recolors_upload_only_colors() {
     }
 }
 
+/// Transitions the GPU draws from the time alone (a clock that moved uploads four bytes) match the CPU's at
+/// each point along them: colors, a border's sides, text inheriting a color, and a fading layer, on curves and in
+/// steps, before a delay is up, turned back halfway, and at their ends.
+#[test]
+fn transitions_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let html = r#"<html><head><style>body { margin: 0; background: white; font-size: 16px }
+        #d { width: 60px; height: 30px; margin: 4px; background: #36c; border: 4px solid #123;
+             color: #222; transition: background-color 1s, border-color 1s ease-in 0.25s, color 1s steps(4) }
+        #d.on { background: #c63; border-color: #c00 #0c0 #00c #cc0; color: #e33 }
+        #f { width: 40px; height: 20px; background: #393; opacity: 0.2; transition: opacity 0.5s linear }
+        #f.on { opacity: 1 }</style></head>
+        <body><div id="d"><span>Ab</span></div><div id="f"></div></body></html>"#;
+    let mut doc = Document::from_html("transitions.html", html);
+    let viewport = Viewport {
+        width: 120.0,
+        height: 90.0,
+        auto_height: false,
+    };
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let scale = 1.5;
+    let mut list = doc.current().unwrap().display_list.scaled(scale);
+    gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    let (d, f) = (doc.element_by_id("d").unwrap(), doc.element_by_id("f").unwrap());
+    // At each time, maybe the classes turned on or off first.
+    let steps: [(f64, Option<bool>); 9] = [
+        (0.0, Some(true)),
+        (0.2, None),
+        (0.4, None),
+        (0.5, Some(false)),
+        (0.7, None),
+        (0.9, None),
+        (1.3, None),
+        (1.8, None),
+        (2.5, None),
+    ];
+    let (mut clock_only, mut last): (usize, Option<Vec<u8>>) = (0, None);
+    for (time, turn) in steps {
+        doc.set_time(time);
+        if let Some(on) = turn {
+            doc.set_class(d, "on", on);
+            doc.set_class(f, "on", on);
+        }
+        let name = format!("transition-{time}");
+        match doc.update(viewport) {
+            Damage::None => {
+                gpu.renderer.set_time(doc.current().unwrap().display_list.time);
+                clock_only += 1;
+            }
+            Damage::Paint(ranges) => {
+                let frame = doc.current().unwrap();
+                list.patch_scaled(&frame.display_list, &ranges, scale);
+                gpu.renderer
+                    .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut());
+            }
+            Damage::Full => {
+                list = doc.current().unwrap().display_list.scaled(scale);
+                gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+            }
+        }
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, scale);
+        check(&name, &cpu, &gpu_image, scale);
+        // Each point along them draws something else (the last three, after they're over, the same).
+        if time < 1.5 {
+            assert!(last.as_ref() != Some(&gpu_image.pixels), "{name}: moved");
+        }
+        last = Some(gpu_image.pixels);
+    }
+    assert!(clock_only >= 4, "{clock_only} frames drawn from the clock alone");
+    assert!(!doc.is_animating(), "all over by the end");
+}
+
 /// Text that outgrows its room is uploaded again, with more room for it the next time, so it then grows in
 /// place, and still matches.
 #[test]

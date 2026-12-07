@@ -50,6 +50,7 @@ use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
 use sprig_paint::lottie::Animation;
 use sprig_paint::{Media, PaintIndex, Playing};
 use sprig_style::computed::{PointerEvents, Visibility};
+use sprig_style::transition::{Animatable, AnimatedValues, Track};
 use sprig_style::{CascadeInput, Feature, Origin, RestyleRoot, RuleIndex, StyleSheet, USER_AGENT_CSS, parse_sheet};
 
 /// A style sheet's name and the diagnostics parsing it produced.
@@ -404,6 +405,10 @@ impl Document {
             moved.then_some(n)
         });
         self.svgs_changed.extend(moved);
+        // Transitions run in the renderers, from the list's time: nothing is painted again for them.
+        if let Some((frame, _)) = &mut self.current {
+            frame.display_list.time = seconds;
+        }
     }
 
     /// The clock's time.
@@ -411,14 +416,20 @@ impl Document {
         self.media.time
     }
 
-    /// Whether an animation is still playing at the current time: one that loops, or hasn't reached its end. A
-    /// host keeps advancing the clock and drawing frames while it is.
+    /// Whether an animation is still playing at the current time: one that loops, or hasn't reached its end, or a
+    /// transition that hasn't. A host keeps advancing the clock and drawing frames while it is.
     pub fn is_animating(&self) -> bool {
         let time = self.media.time;
         self.media
             .playing
             .values()
             .any(|p| p.looping || time < p.animation.duration())
+            || !self.media.tracks.is_empty()
+    }
+
+    /// The running transitions, in order of element and property.
+    pub fn transitions(&self) -> &[Track] {
+        &self.media.tracks
     }
 
     /// Appends a copy of `template` and its subtree to `parent`. The next update runs the whole pipeline.
@@ -663,6 +674,18 @@ impl Document {
                 changes,
             );
         }
+        // Transitions start, change course or stop with the styles, and end with the clock; the boxes whose
+        // drawing that changes (painted or not, in a layer or not) are painted again.
+        let mut from = std::mem::take(&mut frame.styles.transition_from);
+        let transitioned = (!from.is_empty() || !self.media.tracks.is_empty())
+            && transition(
+                &mut self.media,
+                &frame.styles,
+                &mut from,
+                !changes.is_empty(),
+                translated,
+            );
+        frame.styles.transition_from = from;
         // A restyled box may clip what it didn't: what scrolled containers' content reaches is measured again.
         if !changes.is_empty() {
             self.extents.clear();
@@ -690,7 +713,7 @@ impl Document {
             }
         }
         // Moved boxes are repainted as restyled ones are.
-        let restyled = !changes.is_empty() || !svgs_changed.is_empty() || !translated.is_empty();
+        let restyled = !changes.is_empty() || !svgs_changed.is_empty() || !translated.is_empty() || transitioned;
         nodes.append(translated);
         let mut patchable = true;
         if relayout {
@@ -1462,6 +1485,83 @@ fn layout_moves(
     moved <= budget
 }
 
+/// Starts, turns and stops transitions after a restyle (`from`, each changed element's animatable values before
+/// it, taken), and ends those whose time is up, pushing to `repaint` the elements whose drawing that changes.
+/// `restyled` says whether styles changed, so tracks are checked against them. Returns whether any did.
+fn transition(
+    media: &mut Media,
+    styles: &Styles,
+    from: &mut Vec<(NodeId, AnimatedValues)>,
+    restyled: bool,
+    repaint: &mut Vec<NodeId>,
+) -> bool {
+    let time = media.time;
+    let before = repaint.len();
+    for (node, was) in from.drain(..) {
+        let Some(style) = styles.get(node) else { continue };
+        let now = AnimatedValues::of(style);
+        for p in Animatable::ALL {
+            let (a, b) = (was.get(p), now.get(p));
+            if a == b {
+                continue;
+            }
+            let running = media.track(node, p);
+            let timing = style.transitions.as_ref().and_then(|t| t.of(p));
+            let track = timing.and_then(|tm| {
+                let old = running.map(|k| media.tracks[k]);
+                // From where it is: a running transition's value now, or the value before.
+                let start = old.map_or(a, |t| t.at(time));
+                if start == b {
+                    return None;
+                }
+                // Going back to where a running transition started takes as long as it took to get here (CSS's
+                // reversing shortening).
+                let factor = match old {
+                    Some(t) if t.from == b && time >= t.start => t.progress(time).clamp(0.0, 1.0),
+                    _ => 1.0,
+                };
+                let delay = if tm.delay < 0.0 { tm.delay * factor } else { tm.delay };
+                Some(Track {
+                    node,
+                    property: p,
+                    from: start,
+                    to: b,
+                    start: time + f64::from(delay),
+                    duration: tm.duration * factor,
+                    easing: tm.easing,
+                })
+            });
+            match (running, track) {
+                (Some(k), Some(t)) => media.tracks[k] = t,
+                (None, Some(t)) => {
+                    let at = media.tracks.partition_point(|x| (x.node, x.property) < (node, p));
+                    media.tracks.insert(at, t);
+                }
+                (Some(k), None) => {
+                    media.tracks.remove(k);
+                }
+                (None, None) => continue,
+            }
+            repaint.push(node);
+        }
+    }
+    // Over, or no longer what the element's style says (its style changed without a transition of it, it no
+    // longer transitions the property, or it's no longer drawn): the style's value is drawn from now on.
+    media.tracks.retain(|t| {
+        let stays = time < t.end()
+            && (!restyled
+                || styles.get(t.node).is_some_and(|s| {
+                    AnimatedValues::of(s).get(t.property) == t.to
+                        && s.transitions.as_ref().is_some_and(|tr| tr.of(t.property).is_some())
+                }));
+        if !stays {
+            repaint.push(t.node);
+        }
+        stays
+    });
+    repaint.len() > before
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1532,6 +1632,68 @@ mod tests {
         let fresh = doc.frame(viewport()).display_list;
         assert_eq!(live, fresh, "after {damage:?}");
         damage
+    }
+
+    /// A transition runs in the renderer, from the list's time: moving the clock paints nothing. Every step of
+    /// one (starting, turning back, fading out, ending) draws as a fresh frame does.
+    #[test]
+    fn transitions_run_from_the_lists_time() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 14px; color: #000000 }
+            #a { width: 20px; height: 20px; background: #ff0000; transition: background-color 1s linear, opacity 1s linear, color 1s linear }
+            #a.on { background: #0000ff; color: #ffffff }
+            #a.gone { opacity: 0 }
+            #b { width: 20px; height: 10px; border: 4px solid transparent; transition: border-color 2s 0.5s linear }
+            #b.on { border-color: #00ff00 }
+        </style></head><body><div id="a">x<span>y</span><i style="color: #00ff00">z</i></div><div id="b"></div></body></html>"#;
+        let mut doc = Document::from_html("tr.html", html);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let (a, b) = (doc.element_by_id("a").unwrap(), doc.element_by_id("b").unwrap());
+        let pixel = |doc: &mut Document, x, y| {
+            let frame = doc.frame(viewport());
+            doc.render(&frame, 1.0).pixel(x, y)
+        };
+        let props = |doc: &Document| doc.transitions().iter().map(|t| t.property).collect::<Vec<_>>();
+        step(&mut doc, |d| _ = d.set_class(a, "on", true));
+        assert_eq!(props(&doc), [Animatable::Color, Animatable::BackgroundColor]);
+        // The background's fill, and the runs of x and y (z sets its own color).
+        let list = &doc.current().unwrap().display_list;
+        assert_eq!(list.animated.len(), 3, "{:?}", list.animated);
+        assert_eq!(pixel(&mut doc, 18, 18), [255, 0, 0, 255]);
+        assert_eq!(step(&mut doc, |d| d.set_time(0.5)), Damage::None);
+        let mid = pixel(&mut doc, 18, 18);
+        assert!(
+            mid[0].abs_diff(128) <= 1 && mid[2].abs_diff(128) <= 1 && mid[1] == 0,
+            "{mid:?}"
+        );
+        // Turning back halfway takes as long as it took to get there.
+        step(&mut doc, |d| _ = d.set_class(a, "on", false));
+        let bg = doc.transitions()[1];
+        assert_eq!((bg.duration, bg.start), (0.5, 0.5));
+        // Fading out keeps the box painted, in a layer, until the fade is over.
+        step(&mut doc, |d| _ = d.set_class(a, "gone", true));
+        step(&mut doc, |d| d.set_time(0.75));
+        assert!(pixel(&mut doc, 18, 18)[1] > 0);
+        step(&mut doc, |d| d.set_time(1.6));
+        assert!(doc.transitions().is_empty() && !doc.is_animating());
+        assert_eq!(pixel(&mut doc, 18, 18), [255, 255, 255, 255]);
+        // A delayed border, from transparent, from 2.1s: drawn while it runs.
+        step(&mut doc, |d| _ = d.set_class(b, "on", true));
+        step(&mut doc, |d| d.set_time(2.0));
+        assert_eq!(pixel(&mut doc, 1, 21), [255, 255, 255, 255]);
+        step(&mut doc, |d| d.set_time(3.1));
+        let half = pixel(&mut doc, 1, 21);
+        assert!(half[1] > 255 - 140 && half[0] < 140, "{half:?}");
+        step(&mut doc, |d| d.set_time(4.2));
+        assert!(doc.transitions().is_empty());
+        assert_eq!(pixel(&mut doc, 1, 21), [0, 255, 0, 255]);
+        // A change without a transition of it stops one at once.
+        step(&mut doc, |d| _ = d.set_class(a, "gone", false));
+        step(&mut doc, |d| _ = d.set_class(b, "on", false));
+        assert_eq!(props(&doc), [Animatable::Opacity, Animatable::BorderColor]);
+        step(&mut doc, |d| _ = d.set_attr(b, "style", Some("transition: none")));
+        assert_eq!(props(&doc), [Animatable::Opacity]);
     }
 
     /// Text only restyled is recolored from the runs and spans it drew from, kept current as it's laid out again

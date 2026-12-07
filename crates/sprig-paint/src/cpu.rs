@@ -73,7 +73,17 @@ pub fn render_with(
         glyphs: FastMap::default(),
         paths: FastMap::default(),
     };
-    for cmd in &list.cmds {
+    // A command a transition changes is drawn as it is at the list's time.
+    let mut tied = list.animated.iter().peekable();
+    for (i, cmd) in list.cmds.iter().enumerate() {
+        let now;
+        let cmd = match tied.next_if(|&&(c, _)| c as usize == i) {
+            Some(&(_, k)) => {
+                now = crate::animated(cmd, &list.tracks[k as usize], list.time);
+                &now
+            }
+            None => cmd,
+        };
         match cmd {
             Cmd::Host { node, shape } => r.host(*node, shape, host),
             _ => r.cmd(cmd, &list.glyphs, engine),

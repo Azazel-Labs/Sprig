@@ -509,8 +509,13 @@ pub struct ComputedStyle {
     pub clip_path: ClipPathValue,
     pub mask: MaskValue,
     pub mask_type: MaskType,
+    /// `transition-*`; `None` while they're all initial (nothing transitions).
+    pub transitions: Option<Arc<crate::transition::Transitions>>,
     // Text (inherited).
     pub color: Color,
+    /// Whether the element's own declarations set `color` to a color, rather than it being inherited: a
+    /// transition of an ancestor's color reaches the text of descendants that inherit it, as in CSS.
+    pub color_set: bool,
     pub font_family: Arc<[Arc<str>]>,
     /// Pixels.
     pub font_size: f32,
@@ -621,7 +626,9 @@ impl ComputedStyle {
             clip_path: ClipPathValue::None,
             mask: MaskValue::None,
             mask_type: MaskType::Luminance,
+            transitions: None,
             color: Color::BLACK,
+            color_set: false,
             font_family: Arc::from([Arc::from("sans-serif")]),
             font_size: 16.0,
             font_weight: 400,

@@ -11,6 +11,7 @@ pub mod props;
 pub mod selector;
 pub mod sheet;
 pub mod token;
+pub mod transition;
 pub mod values;
 
 pub use cascade::{CascadeInput, Feature, RestyleRoot, RuleIndex, StyleChange, Styles, compute, restyle, restyle_into};

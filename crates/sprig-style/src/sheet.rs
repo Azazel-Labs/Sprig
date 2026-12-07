@@ -366,6 +366,29 @@ fn declaration(
     } else {
         props::parse_onto(&name, value, decls)
     };
+    // A transition of a property Sprig doesn't animate is kept (the others in its list still run) and reported:
+    // the property changes at once.
+    for d in decls.iter() {
+        if let Decl::TransitionProperty(list) = d {
+            for p in list.iter() {
+                if let crate::transition::TransitionProperty::Other(n) = p {
+                    let value_span = Span {
+                        start: value[0].span.start,
+                        end: value.last().unwrap().span.end,
+                    };
+                    diags.push(
+                        Diagnostic::warning(
+                            "not-animated",
+                            source,
+                            at(value_span),
+                            format!("`{n}` doesn't transition in Sprig; it changes at once"),
+                        )
+                        .with_help("Sprig transitions color, background-color, border-color and opacity"),
+                    );
+                }
+            }
+        }
+    }
     match result {
         Ok(()) => out.extend(decls.drain(..).map(|decl| Declaration {
             decl,

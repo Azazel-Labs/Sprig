@@ -30,6 +30,7 @@ use sprig_paint::cpu::{
 };
 use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Spread, Stop, Tile};
+use sprig_style::transition::{AnimatedValue, Easing, StepPosition, Track};
 use sprig_style::values::Color;
 use sprig_text::{FontId, TextEngine};
 
@@ -51,6 +52,9 @@ const CONIC: u32 = 10;
 /// A glyph with nothing but its atlas corner (a text glyph, or a solid path's mask), in the instance buffer only:
 /// the shader draws it as a [`GLYPH`] (`BARE_GLYPH` in `paint.wgsl`).
 const BARE_GLYPH: u32 = 16;
+/// The bits of a [`Hot::kind`] that are the kind; above them is the transition the instance follows, if any (see
+/// [`tag`]).
+const KIND: u32 = 0xffff;
 /// A border's flag, after its four dashed sides': every side is the instance's color (`ONE_COLOR` in
 /// `paint.wgsl`), so recoloring it writes only that.
 const ONE_COLOR: u32 = 16;
@@ -132,7 +136,8 @@ impl Instance {
 
 /// What the shader reads of every instance from the instance buffer: 32 bytes. `more` is a glyph's atlas corner
 /// (u in the low 16 bits, v in the high) or, for any other kind, where the rest of it is in the cold records
-/// (record 0, all zeros, for an instance that draws nothing).
+/// (record 0, all zeros, for an instance that draws nothing). `kind` has the kind in its low 16 bits and the
+/// transition it follows in the high ones (see [`tag`]).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 struct Hot {
@@ -156,6 +161,74 @@ struct Cold {
     tracks: u32,
     flags: u32,
 }
+
+/// A running transition, as the shader evaluates it (`Track` in `paint.wgsl`): `head` is the easing's kind (0 a
+/// curve, 1 steps) with its step position in the next byte, the step count, and the start and duration (f32
+/// bits, seconds from [`Renderer::track_base`]); `ease` the curve; `from` and `to` its ends, four packed colors
+/// (a border's sides, or one color in the first) or an opacity's f32 bits. Record 0 holds the time, in `head[2]`.
+/// They follow the cold records, in their buffer, so they're the same size (WebGPU guarantees only four storage
+/// buffers to a shader).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct TrackRecord {
+    head: [u32; 4],
+    ease: [f32; 4],
+    from: [u32; 4],
+    to: [u32; 4],
+}
+
+impl TrackRecord {
+    fn of(t: &Track, base: f64) -> TrackRecord {
+        let value = |v: AnimatedValue| match v {
+            AnimatedValue::Colors(c) => c.map(pack),
+            AnimatedValue::Opacity(o) => [o.to_bits(), 0, 0, 0],
+        };
+        let (kind, steps, ease) = match t.easing {
+            Easing::CubicBezier(p) => (0, 0, p),
+            Easing::Steps(n, position) => {
+                let position = match position {
+                    StepPosition::Start => 0,
+                    StepPosition::End => 1,
+                    StepPosition::None => 2,
+                    StepPosition::Both => 3,
+                };
+                (1 | position << 8, n, [0.0; 4])
+            }
+        };
+        TrackRecord {
+            head: [kind, steps, ((t.start - base) as f32).to_bits(), t.duration.to_bits()],
+            ease,
+            from: value(t.from),
+            to: value(t.to),
+        }
+    }
+}
+
+/// The transition command `cmd` of `list` follows, as instances carry it: its index plus one, or 0 for none (and
+/// for any past the 65535th, which draw their end values).
+fn track_of(list: &DisplayList, cmd: usize) -> u32 {
+    if list.animated.is_empty() {
+        return 0;
+    }
+    match list.animated.binary_search_by_key(&(cmd as u32), |a| a.0) {
+        Ok(k) if list.animated[k].1 < KIND => list.animated[k].1 + 1,
+        _ => 0,
+    }
+}
+
+/// Sets the transition instances follow (see [`track_of`]) in their kind's high bits, and returns whether that
+/// changed any.
+fn tag(hot: &mut [Hot], track: u32) -> bool {
+    let mut changed = false;
+    for h in hot {
+        let kind = (h.kind & KIND) | track << 16;
+        changed |= kind != h.kind;
+        h.kind = kind;
+    }
+    changed
+}
+
+const _: () = assert!(size_of::<TrackRecord>() == size_of::<Cold>());
 
 const HOT_WORDS: usize = size_of::<Hot>() / 4;
 const COLD_WORDS: usize = size_of::<Cold>() / 4;
@@ -305,6 +378,9 @@ struct StopRecord {
 struct Globals {
     size: [f32; 2],
     origin: [f32; 2],
+    /// The cold record the transitions' records start from.
+    tracks: u32,
+    pad: [u32; 3],
 }
 
 /// Straight-alpha RGBA8, red in the low byte (WGSL's `unpack4x8unorm`). Each channel is rounded to the nearest
@@ -1105,6 +1181,14 @@ pub struct Renderer {
     /// The root target's size and the page pixel at its top-left corner, when set with
     /// [`Renderer::set_view`]; otherwise the target is the page's size, at the origin.
     view: Option<((u32, u32), (f32, f32))>,
+    /// The transitions uploaded, their records (in the cold records' buffer, after them, from record
+    /// `track_at`), the time they're drawn at, and the time their records count from (an f32 from there keeps its
+    /// precision however long the page has been open).
+    cpu_tracks: Vec<Track>,
+    track_at: u32,
+    track_records: Vec<TrackRecord>,
+    track_time: f64,
+    track_base: f64,
 }
 
 impl Renderer {
@@ -1284,6 +1368,11 @@ impl Renderer {
             patch_visit: Vec::new(),
             patch_clips: Vec::new(),
             view: None,
+            cpu_tracks: Vec::new(),
+            track_at: 0,
+            track_records: Vec::new(),
+            track_time: 0.0,
+            track_base: 0.0,
         }
     }
 
@@ -1372,7 +1461,10 @@ impl Renderer {
             }
         }
 
-        // Per-pass uniforms: the pass's size and origin.
+        // The transitions' records follow the cold records.
+        self.track_at = colds.len() as u32;
+        let track_bytes = self.make_track_records(list);
+        // Per-pass uniforms: the pass's size and origin, and where the transitions are.
         let mut globals = std::mem::take(&mut self.cpu_globals);
         globals.clear();
         globals.resize(passes.len() * GLOBALS_STRIDE as usize, 0);
@@ -1384,6 +1476,8 @@ impl Renderer {
                 Globals {
                     size: [(x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32],
                     origin: [x0 as f32, y0 as f32],
+                    tracks: self.track_at,
+                    pad: [0; 3],
                 }
             };
             let at = i * GLOBALS_STRIDE as usize;
@@ -1410,7 +1504,7 @@ impl Renderer {
         ];
         // The instances' and colors' buffers are bound per draw, not in the bind group.
         for (i, (buffer, data)) in buffers.into_iter().zip(writes).enumerate() {
-            let grew = buffer.fit(device, data.len());
+            let grew = buffer.fit(device, data.len() + if i == 2 { track_bytes } else { 0 });
             rebind |= grew && i >= 2;
         }
         self.uploads.write_all(&[
@@ -1422,16 +1516,22 @@ impl Renderer {
             (&self.xforms.buffer, writes[5]),
             (&self.globals.buffer, writes[6]),
         ]);
+        self.uploads.write(
+            &self.colds.buffer,
+            u64::from(self.track_at) * size_of::<Cold>() as u64,
+            bytemuck::cast_slice(&self.track_records),
+        );
         if rebind || grown || self.bind0.is_none() {
             self.bind(device);
         }
-        self.uploaded = (size_of_val(hot.as_slice())
-            + size_of_val(colors.as_slice())
-            + size_of_val(colds.as_slice())
-            + size_of_val(clips.as_slice())
-            + size_of_val(stops.as_slice())
-            + size_of_val(xforms.as_slice())
-            + globals.len()) as u64;
+        self.uploaded = track_bytes as u64
+            + (size_of_val(hot.as_slice())
+                + size_of_val(colors.as_slice())
+                + size_of_val(colds.as_slice())
+                + size_of_val(clips.as_slice())
+                + size_of_val(stops.as_slice())
+                + size_of_val(xforms.as_slice())
+                + globals.len()) as u64;
         self.passes = passes;
         self.hosts = hosts;
         self.canvas = list.canvas;
@@ -1481,6 +1581,13 @@ impl Renderer {
         engine: &mut TextEngine,
     ) -> bool {
         if self.bind0.is_none() || self.records.len() != list.cmds.len() {
+            return false;
+        }
+        // Other transitions are written over the old, after the cold records: more than the buffer has room for
+        // are uploaded with them.
+        let retrack = self.cpu_tracks != list.tracks;
+        let room = self.colds.capacity / size_of::<Cold>() as u64;
+        if retrack && u64::from(self.track_at) + 1 + list.tracks.len() as u64 > room {
             return false;
         }
         let mut colds_written = std::mem::take(&mut self.patch_colds);
@@ -1587,11 +1694,15 @@ impl Renderer {
                     continue;
                 }
                 Cmd::PushLayer { opacity } => {
-                    // The composite's opacity is in its cold record.
+                    // The composite's opacity is in its cold record, and the transition of it in its kind.
                     if rec.count == 1 {
-                        let more = b.hot[rec.first as usize].more;
+                        let at = rec.first as usize;
+                        let more = b.hot[at].more;
                         b.colds[more as usize].param = *opacity;
                         b.colds_written.push(more..more + 1);
+                        if tag(&mut b.hot[at..at + 1], track_of(list, i)) {
+                            writes.push(rec.first..rec.first + 1);
+                        }
                     }
                     continue;
                 }
@@ -1678,14 +1789,21 @@ impl Renderer {
                 if key == rec.key && at == rec.at && closes.is_none() {
                     let color = pack(*color);
                     let range = rec.first as usize..(rec.first + rec.count) as usize;
-                    let mut recolored = false;
-                    for (h, c) in b.hot[range.clone()].iter().zip(&mut b.colors[range]) {
-                        if h.kind == BARE_GLYPH && *c != color {
+                    // It may start or stop following a transition too (see `tag`).
+                    let track = track_of(list, i) << 16;
+                    let (mut recolored, mut retagged) = (false, false);
+                    for (h, c) in b.hot[range.clone()].iter_mut().zip(&mut b.colors[range]) {
+                        let kind = (h.kind & KIND) | track;
+                        retagged |= kind != h.kind;
+                        h.kind = kind;
+                        if kind & KIND == BARE_GLYPH && *c != color {
                             *c = color;
                             recolored = true;
                         }
                     }
-                    if recolored {
+                    if retagged {
+                        writes.push(rec.first..rec.first + rec.count);
+                    } else if recolored {
                         recolors.push(rec.first..rec.first + rec.count);
                     }
                     continue;
@@ -1718,6 +1836,12 @@ impl Renderer {
             // numbers) then make one copy, which costs less than a copy each without their room.
             let blank = Hot::default();
             let mut changed = patch.changed;
+            // What it drew follows its transition, if it has one (built afresh, it follows none; what it had on
+            // the GPU, compared with that, did or didn't).
+            let track = track_of(list, i);
+            if track != 0 {
+                changed |= tag(&mut b.hot[rec.first as usize..patch.at], track);
+            }
             if changed {
                 b.hot[patch.at..end].fill(blank);
             } else {
@@ -1861,6 +1985,17 @@ impl Renderer {
         {
             self.bind(device);
         }
+        if retrack {
+            let bytes = self.make_track_records(list);
+            self.uploads.write(
+                &self.colds.buffer,
+                u64::from(self.track_at) * size_of::<Cold>() as u64,
+                bytemuck::cast_slice(&self.track_records),
+            );
+            self.uploaded += bytes as u64;
+        } else {
+            self.set_time(list.time);
+        }
         self.canvas = list.canvas;
         // A page that grew or shrank: the root pass covers it, and is its size when no view was set.
         if list.size != self.page {
@@ -1878,6 +2013,37 @@ impl Renderer {
             }
         }
         true
+    }
+
+    /// Makes the records of `list`'s transitions, counting from its time, and returns their size in bytes: none
+    /// without transitions, which nothing then reads.
+    fn make_track_records(&mut self, list: &DisplayList) -> usize {
+        self.cpu_tracks.clone_from(&list.tracks);
+        self.track_base = list.time;
+        self.track_time = list.time;
+        self.track_records.clear();
+        if list.tracks.is_empty() {
+            return 0;
+        }
+        let base = list.time;
+        self.track_records.push(TrackRecord::default());
+        self.track_records
+            .extend(list.tracks.iter().map(|t| TrackRecord::of(t, base)));
+        size_of_val(self.track_records.as_slice())
+    }
+
+    /// Sets the time transitions are drawn at, in seconds on the document's clock ([`DisplayList::time`]): a
+    /// write of four bytes, with nothing else uploaded. A host calls it each frame a transition runs, when the
+    /// display list didn't change (prepare and patch take the time from the list).
+    pub fn set_time(&mut self, seconds: f64) {
+        if seconds == self.track_time || self.cpu_tracks.is_empty() {
+            self.track_time = seconds;
+            return;
+        }
+        self.track_time = seconds;
+        let time = ((seconds - self.track_base) as f32).to_bits();
+        let at = u64::from(self.track_at) * size_of::<Cold>() as u64 + 8;
+        self.uploads.write(&self.colds.buffer, at, bytemuck::bytes_of(&time));
     }
 
     /// Bytes the last [`Renderer::prepare`] or [`Renderer::patch`] wrote to GPU buffers (not counting glyphs
@@ -1934,6 +2100,8 @@ impl Renderer {
             let g = Globals {
                 size: [size.0.max(1) as f32, size.1.max(1) as f32],
                 origin: [origin.0, origin.1],
+                tracks: self.track_at,
+                pad: [0; 3],
             };
             self.uploads.write(&self.globals.buffer, 0, bytemuck::bytes_of(&g));
         }
@@ -1944,10 +2112,14 @@ impl Renderer {
             Some((size, origin)) => Globals {
                 size: [size.0.max(1) as f32, size.1.max(1) as f32],
                 origin: [origin.0, origin.1],
+                tracks: self.track_at,
+                pad: [0; 3],
             },
             None => Globals {
                 size: [list.size.0.ceil().max(1.0), list.size.1.ceil().max(1.0)],
                 origin: [0.0, 0.0],
+                tracks: self.track_at,
+                pad: [0; 3],
             },
         }
     }
@@ -2477,7 +2649,17 @@ impl Build {
             let first = b.hot.len() as u32;
             let (clip, xform) = (b.clip, b.xform);
             let pass = b.open.last().expect("the root pass is open").0 as u32;
+            // A layer's composite is drawn when it closes, and follows its `PushLayer`'s transition.
+            let owner = match cmd {
+                Cmd::PopLayer => b.open.last().map_or(i, |o| o.3),
+                _ => i,
+            };
             b.cmd(cmd, &list.glyphs, atlas, queue, engine);
+            let track = track_of(list, owner);
+            if track != 0 {
+                let end = b.hot.len();
+                tag(&mut b.hot[first as usize..end], track);
+            }
             // A `PopLayer`'s composite belongs to its `PushLayer` (see `pop_layer`).
             let (first, count) = match cmd {
                 Cmd::PopLayer | Cmd::PushLayer { .. } => (first, 0),
@@ -2630,7 +2812,7 @@ impl Build {
                 let old = self.hot[p.at];
                 if let Some(cold) = cold {
                     // The rest goes where the old instance's was; a bare glyph or a blank had none to reuse.
-                    if old.kind == BARE_GLYPH || old.more == 0 {
+                    if old.kind & KIND == BARE_GLYPH || old.more == 0 {
                         p.fits = false;
                         return;
                     }
@@ -2824,6 +3006,8 @@ impl Build {
             ];
             hot.clip = self.clip;
             hot.transform = self.xform;
+            // The transition it followed, if any, isn't necessarily this one's.
+            hot.kind &= KIND;
             self.hot.push(hot);
         }
         let end = self.hot.len();

@@ -23,7 +23,8 @@ renderer, and a GPU renderer on wgpu that draws the same pixels, checked against
 click, and scrolls scroll containers with the wheel. Tab and Shift+Tab move the focus, the arrow keys move it by
 direction (as a gamepad's d-pad would), Enter activates the focused button or link, and Space a button. A live document updates incrementally: a change restyles
 only what it reaches, layout keeps its tree and its shaped text between frames, and paint rewrites only the GPU
-instances of what changed or moved. Transitions, text entry and scripting come next; see [`docs/design.md`](docs/design.md)
+instances of what changed or moved. Transitions of colors and opacity run on the GPU from the clock alone. Text
+entry and scripting come next; see [`docs/design.md`](docs/design.md)
 for the plan and for what differs from a browser today. Rust 1.93 or later.
 
 ## The `sprig` command
@@ -78,9 +79,9 @@ card.css:5:3: warning[unsupported-property]: `table-layout` isn't supported and 
   5 |   table-layout: fixed;
     |   ^^^^^^^^^^^^
   help: tables aren't supported; use display: grid
-card.css:9:3: warning[planned-property]: `transition` is planned for M3 and ignored until then
-  9 |   transition: background 0.2s;
-    |   ^^^^^^^^^^
+card.css:9:3: warning[planned-property]: `animation` is planned for M3 and ignored until then
+  9 |   animation: pulse 2s infinite;
+    |   ^^^^^^^^^
 card.html: 1 error, 2 warnings
 ```
 
@@ -113,6 +114,12 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   everything inside by rewriting one GPU record. `Document::set_translate` moves a box from the host, before its
   own `transform`, without restyling or laying out anything: what places or animates many boxes every frame
   moves them this way.
+- **Transitions:** `transition` and its longhands (`-property`, `-duration`, `-delay`, `-timing-function` with
+  the named easings, `cubic-bezier()` and `steps()`, `-behavior`) on `color` (text that inherits it follows),
+  `background-color`, `border-color` and `opacity`. A transition that starts paints nothing more than the change
+  would have: the GPU draws every frame of it from the clock, and a frame where only time moved uploads four
+  bytes. One turned back halfway returns from where it is, as quickly as it came (CSS's reversing rules).
+  `transform` and the other properties come later; naming one in `transition-property` is a warning.
 - **Vector drawing:** inline `<svg>` with `path` (all of SVG's path data, arcs included), `rect`, `circle`,
   `ellipse`, `line`, `polyline`, `polygon` and `g`; `viewBox` and `preserveAspectRatio`; fills (nonzero and
   even-odd), strokes with every join and cap and dashes, `linearGradient` and `radialGradient` (focal points,

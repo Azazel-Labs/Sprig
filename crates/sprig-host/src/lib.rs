@@ -266,7 +266,11 @@ impl App {
         self.printed = frame.diagnostics.len();
         self.page_height = frame.layout.size.1;
         match (damage, &mut self.list) {
-            (Damage::None, Some((_, s))) if *s == scale => return,
+            // Running transitions move with the clock alone.
+            (Damage::None, Some((_, s))) if *s == scale => {
+                g.renderer.set_time(frame.display_list.time);
+                return;
+            }
             (Damage::Paint(ranges), Some((list, s))) if *s == scale => {
                 list.patch_scaled(&frame.display_list, &ranges, scale);
                 g.renderer

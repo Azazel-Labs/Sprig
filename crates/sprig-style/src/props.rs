@@ -7,6 +7,7 @@ use sprig_dom::Status;
 
 use crate::computed::*;
 use crate::token::{Tok, Token, lowercase};
+use crate::transition::{Animatable, Easing, StepPosition, TransitionProperty, Transitions};
 use crate::values::*;
 
 /// A property Sprig knows.
@@ -299,14 +300,22 @@ pub const PROPERTIES: &[PropSpec] = &[
         "svg",
         "auto | alphabetic | middle | central | hanging | text-top | text-bottom | ...",
     ),
-    // Planned.
-    later("z-index", "box", "auto | <integer>", "M3"),
-    later(
+    p(
         "transition",
         "motion",
-        "[<property> <duration> <easing>? <delay>?]#",
-        "M3",
+        "none | [<property>? || <duration> || <easing> || <delay>]#",
     ),
+    p("transition-property", "motion", "none | [all | <property>]#"),
+    p("transition-duration", "motion", "<time>#"),
+    p("transition-delay", "motion", "<time>#"),
+    p(
+        "transition-timing-function",
+        "motion",
+        "[linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier() | steps()]#",
+    ),
+    p("transition-behavior", "motion", "[normal | allow-discrete]#"),
+    // Planned.
+    later("z-index", "box", "auto | <integer>", "M3"),
     later("user-select", "interaction", "auto | none | text", "M3"),
     later(
         "animation",
@@ -449,6 +458,10 @@ pub enum Decl {
     BoxShadow(Arc<[Shadow]>),
     TextShadow(Arc<[Shadow]>),
     Opacity(f32),
+    TransitionProperty(Arc<[TransitionProperty]>),
+    TransitionDuration(Arc<[f32]>),
+    TransitionDelay(Arc<[f32]>),
+    TransitionTimingFunction(Arc<[Easing]>),
     Transform(Arc<[TransformFn]>),
     TransformOrigin(Length, Length),
     Color(ColorValue),
@@ -520,7 +533,7 @@ pub fn lookup(name: &str) -> Result<&'static PropSpec, DeclError> {
             reason: "vendor-prefixed properties aren't needed; use the unprefixed name",
         });
     }
-    if name.starts_with("animation") || name.starts_with("transition") || name.starts_with("transform-") {
+    if name.starts_with("animation") || name.starts_with("transform-") {
         return Err(DeclError::Planned { milestone: "M3" });
     }
     if name.starts_with("background-") {
@@ -1083,6 +1096,39 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             push(out, Decl::Opacity(v.clamp(0.0, 1.0)));
         }
         "color" => push(out, Decl::Color(i.color().ok_or(None)?)),
+        "transition-property" => {
+            let v = if i.eat_ident("none") {
+                Arc::from([])
+            } else {
+                comma_list(i, |i| match i.ident()? {
+                    s if s.eq_ignore_ascii_case("none") => None,
+                    s => transition_property(s),
+                })?
+            };
+            push(out, Decl::TransitionProperty(v));
+        }
+        "transition-duration" => push(
+            out,
+            Decl::TransitionDuration(comma_list(i, |i| time(i).filter(|t| *t >= 0.0))?),
+        ),
+        "transition-delay" => push(out, Decl::TransitionDelay(comma_list(i, time)?)),
+        "transition-timing-function" => push(out, Decl::TransitionTimingFunction(comma_list_err(i, easing)?)),
+        "transition-behavior" => {
+            // Only properties that change in steps behave differently, and Sprig transitions none of those.
+            comma_list(i, |i| match i.ident().map(lowercase).as_deref() {
+                Some("normal" | "allow-discrete") => Some(()),
+                _ => None,
+            })?;
+        }
+        "transition" => {
+            let t = transition_shorthand(i)?;
+            out.extend([
+                Decl::TransitionProperty(t.property),
+                Decl::TransitionDuration(t.duration),
+                Decl::TransitionDelay(t.delay),
+                Decl::TransitionTimingFunction(t.easing),
+            ]);
+        }
         "transform" => push(out, Decl::Transform(transform_list(i).ok_or(None)?)),
         "transform-origin" => {
             let axis = |i: &mut Input<'_, '_>| -> Option<(Length, Option<bool>)> {
@@ -1456,6 +1502,191 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
         _ => return Err(None),
     }
     Ok(())
+}
+
+/// A comma-separated list, none of it empty.
+fn comma_list<T>(
+    i: &mut Input<'_, '_>,
+    item: impl Fn(&mut Input<'_, '_>) -> Option<T>,
+) -> Result<Arc<[T]>, Option<DeclError>> {
+    comma_list_err(i, |i| item(i).ok_or(None))
+}
+
+/// [`comma_list`] with an item that can say why it's wrong.
+fn comma_list_err<T>(
+    i: &mut Input<'_, '_>,
+    item: impl Fn(&mut Input<'_, '_>) -> Result<T, Option<DeclError>>,
+) -> Result<Arc<[T]>, Option<DeclError>> {
+    if i.ends_in_comma() {
+        return Err(None);
+    }
+    let mut out = Vec::new();
+    while !i.at_end() {
+        let mut part = i.until_comma();
+        out.push(item(&mut part)?);
+        if !part.at_end() {
+            return Err(None);
+        }
+    }
+    if out.is_empty() {
+        return Err(None);
+    }
+    Ok(out.into())
+}
+
+/// A `<time>` in seconds: `s` or `ms` (a bare number isn't one, not even 0).
+fn time(i: &mut Input<'_, '_>) -> Option<f32> {
+    let Some(Tok::Dimension(v, unit)) = i.peek() else {
+        return None;
+    };
+    let v = match lowercase(unit).as_ref() {
+        "s" => v,
+        "ms" => v / 1000.0,
+        _ => return None,
+    };
+    i.next();
+    Some(v)
+}
+
+/// A `transition-property` name other than `none`: one Sprig animates, or one it doesn't (reported, see
+/// [`crate::sheet`]). The CSS-wide keywords aren't names.
+fn transition_property(name: &str) -> Option<TransitionProperty> {
+    let name = lowercase(name);
+    if matches!(
+        name.as_ref(),
+        "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+    ) {
+        return None;
+    }
+    Some(match name.as_ref() {
+        "all" => TransitionProperty::All,
+        n => match Animatable::from_name(n) {
+            Some(a) => TransitionProperty::One(a),
+            None => TransitionProperty::Other(Arc::from(n)),
+        },
+    })
+}
+
+/// An easing function.
+fn easing(i: &mut Input<'_, '_>) -> Result<Easing, Option<DeclError>> {
+    match i.peek().ok_or(None)? {
+        Tok::Ident(s) => {
+            let e = Easing::named(&lowercase(s)).ok_or(None)?;
+            i.next();
+            Ok(e)
+        }
+        Tok::Function(f) => {
+            let f = lowercase(f);
+            i.next();
+            let mut a = i.args().ok_or(None)?;
+            let e = match f.as_ref() {
+                "cubic-bezier" => {
+                    let mut v = [0.0; 4];
+                    for (k, slot) in v.iter_mut().enumerate() {
+                        if k > 0 && !a.eat(Tok::Comma) {
+                            return Err(None);
+                        }
+                        *slot = a.number().ok_or(None)?;
+                    }
+                    if !(0.0..=1.0).contains(&v[0]) || !(0.0..=1.0).contains(&v[2]) {
+                        return Err(None);
+                    }
+                    Easing::CubicBezier(v)
+                }
+                "steps" => {
+                    let n = a.number().ok_or(None)?;
+                    if n < 1.0 || n.fract() != 0.0 {
+                        return Err(None);
+                    }
+                    let position = if a.eat(Tok::Comma) {
+                        match a.ident().map(lowercase).as_deref() {
+                            Some("jump-start" | "start") => StepPosition::Start,
+                            Some("jump-end" | "end") => StepPosition::End,
+                            Some("jump-none") => StepPosition::None,
+                            Some("jump-both") => StepPosition::Both,
+                            _ => return Err(None),
+                        }
+                    } else {
+                        StepPosition::End
+                    };
+                    if position == StepPosition::None && n < 2.0 {
+                        return Err(None);
+                    }
+                    Easing::Steps(n as u32, position)
+                }
+                "linear" => {
+                    return Err(Some(DeclError::UnsupportedValue {
+                        reason: "linear() with stops isn't supported yet; use cubic-bezier() or steps()",
+                    }));
+                }
+                _ => return Err(None),
+            };
+            if !a.at_end() {
+                return Err(None);
+            }
+            Ok(e)
+        }
+        _ => Err(None),
+    }
+}
+
+/// The `transition` shorthand: per entry, a property (or `none`, alone), a duration, an easing and a delay, in
+/// any order, the first time the duration.
+fn transition_shorthand(i: &mut Input<'_, '_>) -> Result<Transitions, Option<DeclError>> {
+    let entries = comma_list_err(i, |i| {
+        let (mut property, mut times, mut ease, mut behavior) = (None, Vec::new(), None, false);
+        while !i.at_end() {
+            if let Some(t) = time(i) {
+                if times.len() == 2 {
+                    return Err(None);
+                }
+                times.push(t);
+                continue;
+            }
+            let is_easing = match i.peek() {
+                Some(Tok::Function(_)) => true,
+                Some(Tok::Ident(s)) => Easing::named(&lowercase(s)).is_some(),
+                _ => false,
+            };
+            if is_easing && ease.is_none() {
+                ease = Some(easing(i)?);
+                continue;
+            }
+            let name = i.ident().ok_or(None)?;
+            if !behavior && matches!(lowercase(name).as_ref(), "normal" | "allow-discrete") {
+                behavior = true;
+                continue;
+            }
+            if property.is_some() {
+                return Err(None);
+            }
+            property = Some(if name.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                Some(transition_property(name).ok_or(None)?)
+            });
+        }
+        let duration = times.first().copied().unwrap_or(0.0);
+        if duration < 0.0 {
+            return Err(None);
+        }
+        Ok((
+            property.unwrap_or(Some(TransitionProperty::All)),
+            duration,
+            times.get(1).copied().unwrap_or(0.0),
+            ease.unwrap_or(Easing::EASE),
+        ))
+    })?;
+    // `none` only on its own.
+    if entries.len() > 1 && entries.iter().any(|e| e.0.is_none()) {
+        return Err(None);
+    }
+    Ok(Transitions {
+        property: entries.iter().filter_map(|e| e.0.clone()).collect(),
+        duration: entries.iter().map(|e| e.1).collect(),
+        delay: entries.iter().map(|e| e.2).collect(),
+        easing: entries.iter().map(|e| e.3).collect(),
+    })
 }
 
 fn side(name: &str) -> usize {
@@ -1963,6 +2194,11 @@ pub fn uses_viewport(d: &Decl) -> bool {
 }
 
 /// Applies a declaration to `s`, whose parent's computed style is `parent`.
+/// The style's transitions, to set one of: made (from the initial ones) if it has none, and its own.
+fn transitions(s: &mut ComputedStyle) -> &mut Transitions {
+    Arc::make_mut(s.transitions.get_or_insert_with(|| Arc::new(Transitions::initial())))
+}
+
 pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root, viewport: (f32, f32)) {
     match d {
         Decl::Display(v) => s.display = *v,
@@ -2040,9 +2276,16 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
             };
         }
         Decl::Opacity(v) => s.opacity = *v,
+        Decl::TransitionProperty(v) => transitions(s).property = v.clone(),
+        Decl::TransitionDuration(v) => transitions(s).duration = v.clone(),
+        Decl::TransitionDelay(v) => transitions(s).delay = v.clone(),
+        Decl::TransitionTimingFunction(v) => transitions(s).easing = v.clone(),
         Decl::Transform(v) => s.transform = v.clone(),
         Decl::TransformOrigin(x, y) => s.transform_origin = (*x, *y),
-        Decl::Color(v) => s.color = v.resolve(parent.color),
+        Decl::Color(v) => {
+            s.color = v.resolve(parent.color);
+            s.color_set = matches!(v, ColorValue::Color(_));
+        }
         Decl::FontFamily(v) => s.font_family = v.clone(),
         Decl::FontSize(v) => {
             let base = parent.font_size;
@@ -2201,6 +2444,8 @@ mod tests {
                     "solid",
                     "1px solid red",
                     "center",
+                    "1s",
+                    "ease",
                 ],
             };
             assert!(
@@ -2959,7 +3204,7 @@ mod tests {
             Err(DeclError::Invalid { .. })
         ));
         assert_eq!(
-            parse_str("transition", "none"),
+            parse_str("animation", "none"),
             Err(DeclError::Planned { milestone: "M3" })
         );
         assert!(matches!(
@@ -2971,6 +3216,67 @@ mod tests {
         assert!(matches!(
             parse_str("-webkit-box-flex", "1"),
             Err(DeclError::Unsupported { .. })
+        ));
+    }
+
+    #[test]
+    fn transitions() {
+        use crate::transition::{Animatable as A, Easing as E, StepPosition as SP, TransitionProperty as TP};
+        let t = parse_str("transition", "opacity 200ms ease-in, background-color .5s 1s, 0.1s").unwrap();
+        assert_eq!(
+            t,
+            vec![
+                Decl::TransitionProperty(Arc::from([TP::One(A::Opacity), TP::One(A::BackgroundColor), TP::All])),
+                Decl::TransitionDuration(Arc::from([0.2, 0.5, 0.1])),
+                Decl::TransitionDelay(Arc::from([0.0, 1.0, 0.0])),
+                Decl::TransitionTimingFunction(Arc::from([E::EASE_IN, E::EASE, E::EASE])),
+            ]
+        );
+        assert_eq!(
+            parse_str("transition", "none").unwrap()[0],
+            Decl::TransitionProperty(Arc::from([]))
+        );
+        assert_eq!(
+            parse_str("transition", "1s steps(4, jump-start) border-top-color allow-discrete").unwrap()[3],
+            Decl::TransitionTimingFunction(Arc::from([E::Steps(4, SP::Start)]))
+        );
+        assert_eq!(
+            parse_str("transition-property", "width, color").unwrap(),
+            vec![Decl::TransitionProperty(Arc::from([
+                TP::Other("width".into()),
+                TP::One(A::Color)
+            ]))]
+        );
+        assert_eq!(
+            parse_str("transition-timing-function", "cubic-bezier(0.1, -0.5, 0.9, 1.5)").unwrap(),
+            vec![Decl::TransitionTimingFunction(Arc::from([E::CubicBezier([
+                0.1, -0.5, 0.9, 1.5
+            ])]))]
+        );
+        for (name, bad) in [
+            ("transition", "none, opacity 1s"),
+            ("transition", "opacity 1s 2s 3s"),
+            ("transition", "opacity color 1s"),
+            ("transition", "-1s"),
+            ("transition", "opacity 1s,"),
+            ("transition-duration", "0"),
+            ("transition-duration", "-1s"),
+            ("transition-delay", "1px"),
+            ("transition-property", "opacity, none"),
+            ("transition-property", "inherit"),
+            ("transition-timing-function", "cubic-bezier(1.5, 0, 1, 1)"),
+            ("transition-timing-function", "steps(0)"),
+            ("transition-timing-function", "steps(1, jump-none)"),
+            ("transition-timing-function", "bounce"),
+        ] {
+            assert!(
+                matches!(parse_str(name, bad), Err(DeclError::Invalid { .. })),
+                "{name}: {bad}"
+            );
+        }
+        assert!(matches!(
+            parse_str("transition-timing-function", "linear(0, 0.5 50%, 1)"),
+            Err(DeclError::UnsupportedValue { .. })
         ));
     }
 }

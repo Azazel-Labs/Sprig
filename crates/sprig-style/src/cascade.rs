@@ -120,6 +120,10 @@ pub struct Styles {
     /// Whether any computed value depends on the viewport's size (a font size or line height in `vw` or `vh`),
     /// so a resize must restyle.
     pub viewport_dependent: bool,
+    /// What restyles changed of elements that have transitions (before or after): each element and its
+    /// animatable values before, for the caller to start transitions from. Restyles add to it; the caller takes
+    /// them.
+    pub transition_from: Vec<(NodeId, crate::transition::AnimatedValues)>,
     /// Diagnostics already reported, so restyling doesn't report them again.
     seen: FastSet<(SourceId, u32, &'static str)>,
     /// What a restyle keeps for the next.
@@ -577,6 +581,22 @@ impl<'a> Cascader<'a> {
                 }
                 (None, _) => (false, true),
             };
+            // A change of an element with transitions starts them from what it was.
+            if !same
+                && changes.is_some()
+                && let Some(o) = old
+            {
+                let new = match &styled {
+                    Styled::Fresh(s, _) => s,
+                    Styled::Shared(id) => styles.style(*id),
+                };
+                let o = styles.style(o);
+                let from = (o.transitions.is_some() || new.transitions.is_some())
+                    .then(|| crate::transition::AnimatedValues::of(o));
+                if let Some(from) = from {
+                    styles.transition_from.push((node, from));
+                }
+            }
             // Children inherit from this element, so they're restyled when it changed; a subtree that was hidden
             // has no styles yet and is styled whole.
             let was_hidden = old.is_none_or(|o| styles.style(o).display == Display::None);

@@ -34,6 +34,8 @@ struct Globals {
     // The target's size in pixels, and the page pixel at its top-left corner.
     size: vec2<f32>,
     origin: vec2<f32>,
+    // The record in `colds` the transitions' records start from (see `track`).
+    tracks: u32,
 }
 
 struct Clip {
@@ -93,6 +95,17 @@ struct Cold {
     tail: vec4<u32>,
 }
 
+// A running transition (lib.rs `TrackRecord`): head is the easing's kind (0 a curve, 1 steps) | its step
+// position << 8, the step count, and the start and duration (f32 bits, seconds from the renderer's base); ease
+// the curve's x1, y1, x2, y2; a and b its ends, four colors (a border's sides; one color in x) or an
+// opacity (f32 bits, in x). Record 0 holds the time, in head.z. They follow the cold records, in their buffer.
+struct Track {
+    head: vec4<u32>,
+    ease: vec4<f32>,
+    a: vec4<u32>,
+    b: vec4<u32>,
+}
+
 struct Varyings {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) rect: vec4<f32>,
@@ -150,9 +163,83 @@ fn local(x: u32, c: vec2<f32>) -> vec2<f32> {
     return vec2(f.im.x * c.x + f.im.z * c.y + f.it.x, f.im.y * c.x + f.im.w * c.y + f.it.y);
 }
 
+// Transition record k.
+fn track(k: u32) -> Track {
+    let c = colds[g.tracks + k];
+    return Track(bitcast<vec4<u32>>(c.radii), c.aux0, c.aux1, c.tail);
+}
+
+fn bezier(a: f32, b: f32, s: f32) -> f32 {
+    let r = 1.0 - s;
+    return 3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s;
+}
+
+// How far along transition tr is at t of the way through (transition.rs `Easing::at`): a curve solved by the
+// same number of halvings, so the two agree to within rounding.
+fn ease(tr: Track, t0: f32) -> f32 {
+    let t = clamp(t0, 0.0, 1.0);
+    if (tr.head.x & 0xffu) == 1u {
+        let n = f32(max(tr.head.y, 1u));
+        let position = tr.head.x >> 8u;
+        var step = floor(t * n);
+        if position == 0u || position == 3u {
+            step += 1.0;
+        }
+        var jumps = n;
+        if position == 2u {
+            jumps = max(n - 1.0, 1.0);
+        } else if position == 3u {
+            jumps = n + 1.0;
+        }
+        return min(step, jumps) / jumps;
+    }
+    let p = tr.ease;
+    if (p.x == p.y && p.z == p.w) || t == 0.0 || t == 1.0 {
+        return t;
+    }
+    var lo = 0.0;
+    var hi = 1.0;
+    for (var k = 0u; k < 20u; k++) {
+        let mid = 0.5 * (lo + hi);
+        if bezier(p.x, p.z, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return bezier(p.y, p.w, 0.5 * (lo + hi));
+}
+
+// How far along transition tr is now (transition.rs `Track::progress`): 0 before it starts.
+fn progress(tr: Track) -> f32 {
+    let time = bitcast<f32>(track(0u).head.z);
+    let start = bitcast<f32>(tr.head.z);
+    let duration = bitcast<f32>(tr.head.w);
+    if time < start {
+        return 0.0;
+    }
+    var t = 1.0;
+    if duration > 0.0 {
+        t = (time - start) / duration;
+    }
+    return ease(tr, t);
+}
+
+// a to b, e of the way, premultiplied, each channel kept within 0 to 1 (transition.rs `mix_color`).
+fn mix_color(a: u32, b: u32, e: f32) -> u32 {
+    let pa = premul(a);
+    let m = clamp(pa + (premul(b) - pa) * e, vec4(0.0), vec4(1.0));
+    if m.a <= 0.0 {
+        return 0u;
+    }
+    return pack4x8unorm(vec4(min(m.rgb / m.a, vec3(1.0)), m.a));
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
-    var kind = inst.head.x;
+    // The kind, and the transition it follows (lib.rs `tag`): its record, or 0 for none.
+    var kind = inst.head.x & 0xffffu;
+    let follows = inst.head.x >> 16u;
     let more = inst.head.w;
     var rest: Cold;
     if kind == BARE_GLYPH {
@@ -183,6 +270,26 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
     out.aux1 = rest.aux1;
     out.head = vec4(inst.color, kind, inst.head.yz);
     out.tail = rest.tail;
+    // A transition sets what it changes, from the time (paint `animated`): a layer's opacity, a border's
+    // colors, or the color of anything else.
+    if follows != 0u {
+        let tr = track(follows);
+        let e = progress(tr);
+        if kind == LAYER {
+            let a = bitcast<f32>(tr.a.x);
+            out.tail.x = bitcast<u32>(clamp(a + (bitcast<f32>(tr.b.x) - a) * e, 0.0, 1.0));
+        } else if kind == BORDER {
+            out.aux1 = vec4(
+                mix_color(tr.a.x, tr.b.x, e),
+                mix_color(tr.a.y, tr.b.y, e),
+                mix_color(tr.a.z, tr.b.z, e),
+                mix_color(tr.a.w, tr.b.w, e),
+            );
+            out.tail.w &= ~ONE_COLOR;
+        } else {
+            out.head.x = mix_color(tr.a.x, tr.b.x, e);
+        }
+    }
     return out;
 }
 
