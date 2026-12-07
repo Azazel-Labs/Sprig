@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.31.0 — Less memory, and masks that don't stall
+
+- Memory is measured. `cargo run --release -- --memory` in `bench/` reports, per scene and library, the heap held at the end of the scene's frames and the most held at once. The bench workflow adds that table to its summary.
+- Sprig holds less. A dashboard of 1,500 cards holds 16.7 MB, down from 21.1 MB; a document of 10,000 rows holds 70.9 MB, down from 97.8 MB.
+  - Layout reserves a box per element, not per node.
+  - A parsed tree gives back the room its first guess made for end tags.
+  - The display list and the renderer's instance arrays size themselves from the last build, and give back what a first build's guess left unused.
+  - The text engine's cache keeps its shaped paragraphs in a dense list, not in the spare room of a hash map.
+  - Layout's box ids are 32-bit.
+  - Block layout reserves room for all of a block's items at once, rather than growing the list by doubling.
+  - Layout grows its per-block records as blocks need them, rather than reserving one for every other box.
+- Animations with masks no longer stall every second or so. A frame of a masked Bodymovin animation used to allocate about 700 KB; now it allocates about 70 KB, and its occasional spikes fell from 7.5 MB to about 10 KB.
+  - An animation's path masks have their own shelves in the glyph atlas. When the atlas fills, those masks are dropped and the glyphs stay, instead of the whole atlas being cleared and every glyph rasterized again.
+  - Path and clip masks are rasterized into buffers the renderer keeps, rather than into new ones for each mask.
+  - The wgpu backend reuses its layer textures for passes of any size up to their own, rather than only for an exact match. Each pass draws within its own corner of the texture, and textures unused for 120 frames are freed.
+  - The wgpu backend keeps each masked layer's bind group until its mask texture changes, rather than building it again every frame.
+- `sprig_paint::cpu::path_mask_with` and `clip_mask_with` rasterize into a `MaskScratch` that keeps its memory from mask to mask.
+- `Tree::elements` counts the live elements, and `Tree::shrink_to_fit` gives back unused node room. `sprig_paint::fit` trims a list's spare room.
+
 ## 0.30.1 — Live numbers pass the fastest
 
 - A table of live numbers updates about 7% faster than in 0.30.0. Text whose characters keep changing now holds its own content and paragraph in the layout and is changed in place, with no check of who else holds them. Paint skips checking each glyph's style for a paragraph laid out as one run. The renderer looks up a run's glyph page, and snaps its baseline, only when they change. Text origins are rounded without a branch.
