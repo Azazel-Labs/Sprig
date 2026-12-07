@@ -1069,9 +1069,42 @@ impl Built {
             lane.texts.resize_with(count, LaneText::default);
         }
         let texts_in = &mut lane.texts[..count];
-        // A worker for each thread the texts are split across, and one when they aren't.
-        let (fonts, workers) = engine.workers(jobs.threads().min(count / LANE_RUN).max(1));
-        let (this, seen) = (&*self, &*last);
+        let threads = jobs.threads().min(count / LANE_RUN);
+        if threads <= 1 {
+            // Too few to split: the engine lays each out itself, with nothing to share.
+            for (t, &n) in texts_in.iter_mut().zip(changed) {
+                t.at = self.lane_text(tree, styles, last, n, &mut t.paragraph, |text, run, lh, p| {
+                    Some(engine.unwrapped_into(text, std::slice::from_ref(run), lh, p))
+                });
+                if !matches!(t.at, Laned::At(..)) {
+                    return false;
+                }
+            }
+        } else if !self.lane_split(tree, styles, engine, changed, last, lane, jobs, threads) {
+            return false;
+        }
+        self.take_laned(tree, engine, changed, last, texts, lane);
+        true
+    }
+
+    /// [`Built::lane`]'s laying out of `changed` into `lane` on `threads` threads, each with a worker, and then
+    /// on the engine for those a worker left to it. False when one won't do.
+    #[allow(clippy::too_many_arguments)]
+    fn lane_split(
+        &self,
+        tree: &Tree,
+        styles: &Styles,
+        engine: &mut TextEngine,
+        changed: &[NodeId],
+        last: &LayoutResult,
+        lane: &mut Lane,
+        jobs: &dyn Jobs,
+        threads: usize,
+    ) -> bool {
+        let count = changed.len();
+        let texts_in = &mut lane.texts[..count];
+        let (fonts, workers) = engine.workers(threads);
+        let (this, seen) = (self, last);
         let stop = AtomicBool::new(false);
         #[cfg(test)]
         let declined = lane.declined;
@@ -1113,6 +1146,19 @@ impl Built {
                 }
             }
         }
+        true
+    }
+
+    /// Puts what [`Built::lane`] laid out of `changed` into `last`, in place, and its indices in `texts`.
+    fn take_laned(
+        &mut self,
+        tree: &Tree,
+        engine: &mut TextEngine,
+        changed: &[NodeId],
+        last: &mut LayoutResult,
+        texts: &mut Vec<usize>,
+        lane: &mut Lane,
+    ) {
         self.moved = false;
         self.restyled = false;
         self.dirty.clear();
@@ -1164,7 +1210,6 @@ impl Built {
                 Laned::At(l, _) => leaves[l as usize].node,
                 _ => unreachable!("laid out"),
             }));
-        true
     }
 
     /// Lays changed text `n` out for [`Built::lane`] into `p` with `shape` (which says whether it laid it out,
