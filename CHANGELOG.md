@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.0 — Threads for big batches
+
+- An update can split a big batch of like work across threads. When thousands of texts change at once, each is checked and shaped on a worker, and the results are applied in order afterward, so the frame is the same however many threads made it. A worker is a shaper of its own on the engine's shared fonts, learning the pairs of characters it meets as the engine does. Text it can't lay out (text needing the platform's fonts, or running right to left) is left for the engine to lay out after.
+- New crate `sprig-jobs`, in `sprig` as `sprig::jobs` (with `Jobs` and `Pool` at the top): the one-method `Jobs` trait (run a batch, return when it's done) and the `Pool` a document splits work with. Give a document your engine's job system with `doc.set_jobs(Pool::new(jobs))`, or keep updates on their thread with `Pool::serial()`. `jobs::Scoped(n)` runs a batch on scoped threads, for hosts with no pool and for tests. The default feature `threads` uses rayon's global pool; `default-features = false` leaves rayon out.
+- Waking a pool's threads costs about what laying out a thousand numbers does on four-core machines, so a batch is split into runs of at least 2048. A table of 1,000 live numbers stays on the calling thread and is as fast as before.
+- Bench: the start from nothing to the dashboard's first frame is now the "Startup" scene, held to a 33 ms budget (two frames at 60 Hz) rather than raced. The run prints whether each library is within it. Every other scene sets each library up before timing.
+
 ## 0.28.2 — Leaner glyphs, cheaper changing text
 
 - A laid out glyph is 32 bytes, down from 40: its cluster offset is kept as 32 bits (`Glyph::cluster` is a `u32`). Every paragraph's glyphs take a fifth less memory.
