@@ -52,8 +52,8 @@ struct Node {
     /// The widths it was given since what it measured was last dropped.
     widths: Widths,
     /// What it was last laid out with, for laying a box of a fixed size out again on its own (see
-    /// [`fixed_size`]).
-    input: Option<LayoutInput>,
+    /// [`fixed_size`]): its place in [`Boxes::inputs`], or `NONE`. Only boxes of a fixed size keep one.
+    input: u32,
 }
 
 /// Whether a box is as big and where it is whatever it holds: an absolutely positioned box whose width and
@@ -297,6 +297,10 @@ pub(crate) struct Boxes {
     /// Every block's [`Elastic`] record, those let go of listed in `free_elastics`.
     elastics: Vec<Elastic>,
     free_elastics: Vec<u32>,
+    /// What each box of a fixed size was last laid out with (see [`Node::input`]), those let go of listed in
+    /// `free_inputs`.
+    inputs: Vec<LayoutInput>,
+    free_inputs: Vec<u32>,
     /// Boxes still to go through, for [`Boxes::shift_widths`].
     walk: Vec<NodeId>,
     /// Counts [`Boxes::kept_answers_all`] calls, to mark the boxes each goes up through.
@@ -353,6 +357,8 @@ impl Default for Boxes {
             free: NONE,
             elastics: Vec::new(),
             free_elastics: Vec::new(),
+            inputs: Vec::new(),
+            free_inputs: Vec::new(),
             walk: Vec::new(),
             kept_call: 0,
             calcs: Vec::new(),
@@ -465,6 +471,8 @@ impl Boxes {
         self.asked.clear();
         self.elastics.clear();
         self.free_elastics.clear();
+        self.inputs.clear();
+        self.free_inputs.clear();
         self.relayout.clear();
         self.changed.clear();
         self.free = NONE;
@@ -564,7 +572,7 @@ impl Boxes {
                 n.watched = false;
                 n.kept = 0;
                 n.widths = Widths::None;
-                n.input = None;
+                n.input = NONE;
                 n.uniform = Uniform::No;
                 n
             }
@@ -586,7 +594,7 @@ impl Boxes {
                 watched: false,
                 kept: 0,
                 widths: Widths::None,
-                input: None,
+                input: NONE,
             },
         };
         self.nodes.push(node);
@@ -812,6 +820,27 @@ impl Boxes {
         }
     }
 
+    /// Keeps what box `n` was just laid out with if it's of a fixed size, to lay it out again on its own; lets
+    /// go of what it kept if not.
+    fn keep_input(&mut self, n: NodeId, input: LayoutInput) {
+        let i = index(n);
+        let kept = self.nodes[i].input;
+        if fixed_size(&self.styles[self.style_of[i] as usize]) {
+            if kept != NONE {
+                self.inputs[kept as usize] = input;
+            } else if let Some(k) = self.free_inputs.pop() {
+                self.inputs[k as usize] = input;
+                self.nodes[i].input = k;
+            } else {
+                self.nodes[i].input = self.inputs.len() as u32;
+                self.inputs.push(input);
+            }
+        } else if kept != NONE {
+            self.free_inputs.push(kept);
+            self.nodes[i].input = NONE;
+        }
+    }
+
     /// Forgets how box `i` stretches.
     fn unstretch(&mut self, i: usize) {
         let node = &mut self.nodes[i];
@@ -980,7 +1009,10 @@ impl Boxes {
             }
             let node = &mut self.nodes[i];
             node.widths = Widths::None;
-            node.input = None;
+            let input = std::mem::replace(&mut node.input, NONE);
+            if input != NONE {
+                self.free_inputs.push(input);
+            }
             let (at, len) = (node.at as usize, node.len as usize);
             walk.extend_from_slice(&self.kids[at..at + len]);
         }
@@ -1076,7 +1108,7 @@ impl Boxes {
                 break;
             }
             // `n` itself changed, maybe in how it's placed: only a box it's in can be laid out on its own.
-            if !first && node.input.is_some() && fixed_size(&self.styles[self.style_of[index(n)] as usize]) {
+            if !first && node.input != NONE && fixed_size(&self.styles[self.style_of[index(n)] as usize]) {
                 self.relayout.push(n);
                 break;
             }
@@ -1132,7 +1164,10 @@ impl Boxes {
         let mut relayout = std::mem::take(&mut view.boxes.relayout);
         let mut again = false;
         for &n in &relayout {
-            let Some(input) = view.node(n).input else { continue };
+            let input = match view.node(n).input {
+                NONE => continue,
+                i => view.boxes.inputs[i as usize],
+            };
             if view.boxes.caches[index(n)].get(&input).is_some() {
                 continue;
             }
@@ -1190,7 +1225,7 @@ where
             inputs.available_space.height = AvailableSpace::MaxContent;
         }
         if inputs.run_mode == RunMode::PerformLayout {
-            self.boxes.nodes[index(n)].input = Some(inputs);
+            self.boxes.keep_input(n, inputs);
         }
         // A leaf asked its width alone answers only that (see `Leaf::measure`), which sprig-flow's cache would give
         // for its size: it's answered afresh, as its records have it.
