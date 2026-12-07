@@ -7,12 +7,13 @@
 use crate::atom::Atom;
 use crate::diag::Span;
 use sprig_hash::{Few, SmallString};
+use std::num::NonZeroU32;
 
-/// A node's address in a [`Tree`].
+/// A node's address in a [`Tree`]. Never zero, so an `Option<NodeId>` takes no more room than one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId {
     index: u32,
-    generation: u32,
+    generation: NonZeroU32,
 }
 
 impl NodeId {
@@ -231,7 +232,7 @@ impl Node {
 
 #[derive(Clone, Debug)]
 struct Slot {
-    generation: u32,
+    generation: NonZeroU32,
     node: Option<Node>,
 }
 
@@ -265,7 +266,7 @@ impl Tree {
             free: Vec::new(),
             root: NodeId {
                 index: 0,
-                generation: 0,
+                generation: NonZeroU32::MIN,
             },
             len: 0,
             elements: 0,
@@ -328,12 +329,12 @@ impl Tree {
             }
         } else {
             self.slots.push(Slot {
-                generation: 0,
+                generation: NonZeroU32::MIN,
                 node: Some(node),
             });
             NodeId {
                 index: self.slots.len() as u32 - 1,
-                generation: 0,
+                generation: NonZeroU32::MIN,
             }
         }
     }
@@ -455,7 +456,7 @@ impl Tree {
             {
                 self.elements -= 1;
             }
-            slot.generation = slot.generation.wrapping_add(1);
+            slot.generation = slot.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
             self.free.push(n.index);
             self.len -= 1;
         }

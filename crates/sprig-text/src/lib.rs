@@ -409,8 +409,12 @@ pub struct TextEngine {
     /// Every font instance's outline source, in `fonts`' order, and the outlines loaded.
     glyphs: Glyphs,
     builtin: usize,
-    /// Shaped paragraphs, by a hash of their text, runs and line height.
-    shaped: FastMap<u64, Shaped>,
+    /// Shaped paragraphs, by a hash of their text, runs and line height: where each is in `entries`. (The map
+    /// keeps room for more than it holds, so it holds only an index.)
+    shaped: FastMap<u64, u32>,
+    entries: Vec<Shaped>,
+    /// The places in `entries` no paragraph has, to fill again.
+    free_entries: Vec<u32>,
     /// Entries [`TextEngine::trim`] dropped, oldest first, kept to fill again: their buffers, and their
     /// paragraphs once nothing else holds them (by the next pass, when the last layout is gone).
     spare: VecDeque<Shaped>,
@@ -640,6 +644,8 @@ impl TextEngine {
             glyphs: Glyphs::new(),
             builtin: 0,
             shaped: FastMap::default(),
+            entries: Vec::new(),
+            free_entries: Vec::new(),
             spare: VecDeque::new(),
             chosen: Vec::new(),
             ids: Vec::new(),
@@ -712,6 +718,8 @@ impl TextEngine {
         // What was chosen and shaped may change.
         self.chosen.clear();
         self.shaped.clear();
+        self.entries.clear();
+        self.free_entries.clear();
     }
 
     /// Whether installed fonts are used: see [`TextEngine::set_system_fonts`].
@@ -997,12 +1005,12 @@ impl TextEngine {
     /// `None` for paragraphs with right-to-left lines.
     fn cached(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> Option<&Arc<Paragraph>> {
         let key = self.shaped_entry(text, runs, params.line_height);
-        let entry = &self.shaped[&key];
+        let entry = self.at(key);
         let content_width = entry.unwrapped.as_ref()?.content_width;
         let width = match params.width {
             Some(w) if params.wrap && !fits_unbroken(w, content_width) => w,
             // It fits unbroken.
-            _ => return self.shaped[&key].unwrapped.as_ref(),
+            _ => return self.at(key).unwrapped.as_ref(),
         };
         let bits = width.to_bits();
         if !entry.wrapped.iter().any(|(b, _)| *b == bits) {
@@ -1025,11 +1033,7 @@ impl TextEngine {
             self.layout_uncached_into(text, runs, &start, Arc::get_mut(&mut p).expect("not shared"));
             self.entry(key).wrapped.push((bits, p));
         }
-        self.shaped[&key]
-            .wrapped
-            .iter()
-            .find(|(b, _)| *b == bits)
-            .map(|(_, p)| p)
+        self.at(key).wrapped.iter().find(|(b, _)| *b == bits).map(|(_, p)| p)
     }
 
     /// Drops a paragraph from the cache: it's laid out no more. (The next [`TextEngine::trim`] would, but a host
@@ -1037,10 +1041,8 @@ impl TextEngine {
     pub fn forget(&mut self, text: &str, runs: &[TextRun], line_height: Option<f32>) {
         let bits = line_height.map(f32::to_bits);
         let key = shaped_key(text, runs, bits);
-        if self.shaped.get(&key).is_some_and(|s| s.is(text, runs, bits))
-            && let Some(s) = self.shaped.remove(&key)
-        {
-            retire(&mut self.spare, &mut self.paragraphs, s);
+        if self.find(key).is_some_and(|s| s.is(text, runs, bits)) {
+            self.remove(key);
         }
     }
 
@@ -1058,7 +1060,7 @@ impl TextEngine {
             return None;
         }
         let key = self.shaped_entry(text, runs, line_height);
-        self.shaped[&key].unwrapped.clone().map(|p| (key, p))
+        self.at(key).unwrapped.clone().map(|p| (key, p))
     }
 
     /// [`TextEngine::unwrapped`]'s paragraph made afresh and kept out of the cache, for text that changes (a
@@ -1123,10 +1125,8 @@ impl TextEngine {
     /// its text.
     pub fn forget_unwrapped(&mut self, key: u64, paragraph: &Arc<Paragraph>) {
         let same = |s: &Shaped| s.unwrapped.as_ref().is_some_and(|u| Arc::ptr_eq(u, paragraph));
-        if self.shaped.get(&key).is_some_and(same)
-            && let Some(s) = self.shaped.remove(&key)
-        {
-            retire(&mut self.spare, &mut self.paragraphs, s);
+        if self.find(key).is_some_and(same) {
+            self.remove(key);
         }
     }
 
@@ -1147,17 +1147,36 @@ impl TextEngine {
 
     /// The cache entry [`TextEngine::shaped_entry`] made or found.
     fn entry(&mut self, key: u64) -> &mut Shaped {
-        self.shaped.get_mut(&key).expect("shaped")
+        &mut self.entries[self.shaped[&key] as usize]
+    }
+
+    /// [`TextEngine::entry`], to read.
+    fn at(&self, key: u64) -> &Shaped {
+        &self.entries[self.shaped[&key] as usize]
+    }
+
+    /// The cache entry under `key`, if there is one.
+    fn find(&self, key: u64) -> Option<&Shaped> {
+        self.shaped.get(&key).map(|&i| &self.entries[i as usize])
+    }
+
+    /// Drops the cache entry under `key`, keeping its buffers.
+    fn remove(&mut self, key: u64) {
+        if let Some(i) = self.shaped.remove(&key) {
+            self.free_entries.push(i);
+            let s = std::mem::take(&mut self.entries[i as usize]);
+            retire(&mut self.spare, &mut self.paragraphs, s);
+        }
     }
 
     /// The key of the cache entry for a paragraph, with its unwrapped layout, made if it's new.
     fn shaped_entry(&mut self, text: &str, runs: &[TextRun], line_height: Option<f32>) -> u64 {
         let bits = line_height.map(f32::to_bits);
         let key = shaped_key(text, runs, bits);
-        if let Some(s) = self.shaped.get_mut(&key)
-            && s.is(text, runs, bits)
+        if let Some(&i) = self.shaped.get(&key)
+            && self.entries[i as usize].is(text, runs, bits)
         {
-            s.used = true;
+            self.entries[i as usize].used = true;
             return key;
         }
         let params = ParagraphParams {
@@ -1197,8 +1216,25 @@ impl TextEngine {
         s.min_content = None;
         s.wrapped.clear();
         s.used = true;
-        if let Some(old) = self.shaped.insert(key, s) {
-            retire(&mut self.spare, &mut self.paragraphs, old);
+        match self.shaped.get(&key) {
+            // Another paragraph with the same key: this one takes its place.
+            Some(&i) => {
+                let old = std::mem::replace(&mut self.entries[i as usize], s);
+                retire(&mut self.spare, &mut self.paragraphs, old);
+            }
+            None => {
+                let i = match self.free_entries.pop() {
+                    Some(i) => {
+                        self.entries[i as usize] = s;
+                        i
+                    }
+                    None => {
+                        self.entries.push(s);
+                        self.entries.len() as u32 - 1
+                    }
+                };
+                self.shaped.insert(key, i);
+            }
         }
         key
     }
@@ -1206,6 +1242,7 @@ impl TextEngine {
     /// Makes room in the cache for `paragraphs` more, so a first layout of many doesn't grow it over and over.
     pub fn reserve(&mut self, paragraphs: usize) {
         self.shaped.reserve(paragraphs);
+        self.entries.reserve(paragraphs.saturating_sub(self.free_entries.len()));
     }
 
     /// Forgets the paragraphs not laid out (or measured) since the last call, unless their unwrapped layout is
@@ -1213,11 +1250,14 @@ impl TextEngine {
     /// paragraph each pass calls this after one, so the cache holds what's on the page.
     pub fn trim(&mut self) {
         let (spare, paragraphs) = (&mut self.spare, &mut self.paragraphs);
-        self.shaped.retain(|_, s| {
+        let (entries, free) = (&mut self.entries, &mut self.free_entries);
+        self.shaped.retain(|_, &mut i| {
+            let s = &mut entries[i as usize];
             let used = std::mem::take(&mut s.used);
             let held = s.unwrapped.as_ref().is_some_and(|p| Arc::strong_count(p) > 1);
             if !used && !held {
                 retire(spare, paragraphs, std::mem::take(s));
+                free.push(i);
             }
             used || held
         });
