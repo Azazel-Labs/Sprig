@@ -190,7 +190,7 @@ With no features it compiles no GPU or windowing code, for an engine that draws 
 the display list (a short list of drawing commands, patched in place, with the ranges each change touched), or each
 frame's `FrameDelta` on its render thread.
 
-Its one default feature, `threads`, splits big batches of work in an update (a thousand texts changing at once)
+Its one default feature, `threads`, splits big batches of work in an update (thousands of texts changing at once)
 across rayon's global pool. An engine with a job system of its own implements `sprig::Jobs` over it (one method:
 run a batch and return when it's done) and gives it to the document with `doc.set_jobs(Pool::new(jobs))`;
 `Pool::serial()` keeps an update on its thread. `default-features = false` leaves rayon out.

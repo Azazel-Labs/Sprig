@@ -74,14 +74,16 @@ after presenting, so with two in flight the display's vsync paces the page and a
 A reload resets the render thread's mirror and the renderer's glyphs (`forget_glyphs`), because the new document's
 text engine numbers its fonts afresh.
 
-Within an update, a big batch of like work is split across threads too: a thousand numbers changing at once are
+Within an update, a big batch of like work is split across threads too: thousands of texts changing at once are
 each checked and shaped on a worker. A document splits with a `Pool` of `Jobs` (`sprig-jobs`): rayon's global
 pool by default (feature `threads`), an engine's own job system through the one-method `Jobs` trait, or the
 calling thread alone (`Pool::serial`). A batch runs as a few runs of at least a set size, each with a worker of
 its own (a text worker is a shaper on the engine's shared fonts), so small changes never leave the thread, and
 the results are applied in order afterward: the frame is the same however many threads made it. A job system only
 has to run a batch and return when it's done, so the work borrows the document and Sprig needs no `unsafe`. What a
-worker can't do (text that isn't printable ASCII in its run's font) it leaves for the engine to do after.
+worker can't do (text that needs the platform's fonts, or runs right to left) it leaves for the engine to do after.
+Waking a pool's threads costs about what laying out a thousand numbers does, so a run is 2048 texts: a table of a
+thousand stays on the calling thread, which lays them out on the engine as before.
 
 ## Where each piece comes from
 
