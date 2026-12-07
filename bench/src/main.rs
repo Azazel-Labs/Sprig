@@ -188,7 +188,11 @@ fn main() {
     print!("{}", table(&results));
     // A start is held to a budget, not raced.
     for (_, library, s) in results.iter().filter(|(scene, ..)| *scene == Scene::Startup) {
-        let verdict = if s.median_us <= STARTUP_BUDGET_US { "within" } else { "OVER" };
+        let verdict = if s.median_us <= STARTUP_BUDGET_US {
+            "within"
+        } else {
+            "OVER"
+        };
         println!(
             "
 Startup, {}: {:.1} ms, {verdict} the {:.0} ms budget",
