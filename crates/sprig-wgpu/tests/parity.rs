@@ -879,6 +879,58 @@ fn scrolled_frames_match_the_cpu_reference() {
     }
 }
 
+/// An animation's masks, new every frame, fill the atlas's path shelves until a patch can't place one: then
+/// they're let go of without the glyphs and the page's own paths, and what's drawn still matches, frame after
+/// frame, both sides of it.
+#[test]
+fn animated_masks_that_fill_the_atlas_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let html = r##"<html><head><style>body { margin: 0; font-size: 14px; background: white }</style></head><body>
+        <p>Words drawn before the animation, kept when its masks go.</p>
+        <svg width="24" height="24"><path d="M2 2H22L12 22Z" fill="#c63"/></svg>
+        <svg width="300" height="300"><path id="m" d="M0 0H300L150 300Z" fill="#36c"/>
+            <defs><clipPath id="k"><path id="k1" d="M0 0H150V150Z"/><path id="k2" d="M300 300H150V150Z"/></clipPath>
+            </defs><rect width="300" height="300" fill="#3a3" fill-opacity="0.5" clip-path="url(#k)"/></svg>
+    </body></html>"##;
+    let mut doc = Document::from_html("atlas-fill.html", html);
+    let viewport = Viewport {
+        width: 320.0,
+        height: 400.0,
+        auto_height: false,
+    };
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let mut list = doc.current().unwrap().display_list.clone();
+    gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    let (m, k1, k2) = (
+        doc.element_by_id("m").unwrap(),
+        doc.element_by_id("k1").unwrap(),
+        doc.element_by_id("k2").unwrap(),
+    );
+    let mut rebuilt = 0;
+    for step in 1..=60 {
+        let x = 4 * step;
+        _ = doc.set_attr(m, "d", Some(&format!("M0 0H300L{x} 300Z")));
+        _ = doc.set_attr(k1, "d", Some(&format!("M0 0H{}V150Z", 150 + x / 2)));
+        _ = doc.set_attr(k2, "d", Some(&format!("M300 300H{}V150Z", 150 - x / 2)));
+        let Damage::Paint(ranges) = doc.update(viewport) else {
+            panic!("step {step}: expected a paint-only update")
+        };
+        list.patch_scaled(&doc.current().unwrap().display_list, &ranges, 1.0);
+        if !gpu
+            .renderer
+            .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut())
+        {
+            rebuilt += 1;
+        }
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, 1.0);
+        check(&format!("atlas-fill-{step}"), &cpu, &gpu_image, 1.0);
+    }
+    assert!(rebuilt > 0, "the masks never filled the atlas");
+}
+
 #[test]
 fn resized_frames_match_a_fresh_build() {
     let Some(mut gpu) = gpu() else { return };

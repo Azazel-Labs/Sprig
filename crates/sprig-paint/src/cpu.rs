@@ -150,7 +150,7 @@ pub fn mask_value(m: [f32; 4], luminance: bool, inverted: bool) -> f32 {
 
 /// A glyph's coverage, positioned relative to its origin: `cov` is `w` by `h`, row by row, and its top-left
 /// pixel is at (`x`, `y`) from the snapped origin (see [`snap_glyph`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct GlyphMask {
     pub x: i32,
     pub y: i32,
@@ -1282,40 +1282,54 @@ pub fn clip_key(clip: &ClipPath, sub: [u8; 2]) -> vector::MaskKey {
 /// A clip path's mask: its parts' coverage combined in order, over the union of their bounds, drawn through its
 /// transform's linear part shifted by `sub` quarter pixels, positioned as [`path_mask`]'s.
 pub fn clip_mask(clip: &ClipPath, sub: [u8; 2]) -> GlyphMask {
+    let mut scratch = MaskScratch::default();
+    clip_mask_with(clip, sub, &mut scratch);
+    scratch.mask
+}
+
+/// [`clip_mask`] in `scratch`, which holds the mask until the next.
+pub fn clip_mask_with<'a>(clip: &ClipPath, sub: [u8; 2], scratch: &'a mut MaskScratch) -> &'a GlyphMask {
     let t = &clip.transform;
-    let mut masks: Vec<GlyphMask> = clip
-        .parts
-        .iter()
-        .map(|p| path_mask(&p.path, t, &PathStyle::Fill(p.rule), sub))
-        .collect();
     let empty = |m: &GlyphMask| m.w == 0 || m.h == 0;
-    if let ([part], [m]) = (&clip.parts[..], &masks[..])
+    if let [part] = &clip.parts[..]
         && part.is_plain()
-        && !empty(m)
     {
-        return masks.pop().expect("one mask");
+        // The part's mask is the clip's, or nothing when it covers nothing.
+        path_mask_with(&part.path, t, &PathStyle::Fill(part.rule), sub, scratch);
+        if empty(&scratch.mask) {
+            scratch.mask.cov.clear();
+            (scratch.mask.x, scratch.mask.y, scratch.mask.w, scratch.mask.h) = (0, 0, 0, 0);
+        }
+        return &scratch.mask;
     }
+    // Each part's mask, swapped out of the one `path_mask_with` fills so that both keep their memory.
+    let n = clip.parts.len();
+    if scratch.parts.len() < n {
+        scratch.parts.resize_with(n, GlyphMask::default);
+    }
+    for (i, part) in clip.parts.iter().enumerate() {
+        path_mask_with(&part.path, t, &PathStyle::Fill(part.rule), sub, scratch);
+        std::mem::swap(&mut scratch.mask, &mut scratch.parts[i]);
+    }
+    let MaskScratch { parts, mask, .. } = scratch;
+    let masks = &parts[..n];
     let bounds = masks
         .iter()
         .filter(|m| !empty(m))
         .map(|m| (m.x, m.y, m.x + m.w as i32, m.y + m.h as i32))
         .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+    mask.cov.clear();
     let Some((x0, y0, x1, y1)) = bounds else {
-        return GlyphMask {
-            x: 0,
-            y: 0,
-            w: 0,
-            h: 0,
-            cov: Vec::new(),
-        };
+        (mask.x, mask.y, mask.w, mask.h) = (0, 0, 0, 0);
+        return mask;
     };
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
-    let mut cov = vec![0.0f32; w * h];
-    for (part, m) in clip.parts.iter().zip(&masks) {
+    mask.cov.resize(w * h, 0.0);
+    for (part, m) in clip.parts.iter().zip(masks) {
         let (dx, dy) = ((m.x - x0) as usize, (m.y - y0) as usize);
         for row in 0..h {
             let inside = row >= dy && row < dy + m.h;
-            for (col, c) in cov[row * w..][..w].iter_mut().enumerate() {
+            for (col, c) in mask.cov[row * w..][..w].iter_mut().enumerate() {
                 let v = if inside && col >= dx && col < dx + m.w {
                     m.cov[(row - dy) * m.w + col - dx]
                 } else {
@@ -1326,35 +1340,67 @@ pub fn clip_mask(clip: &ClipPath, sub: [u8; 2]) -> GlyphMask {
             }
         }
     }
-    GlyphMask {
-        x: x0,
-        y: y0,
-        w,
-        h,
-        cov,
-    }
+    (mask.x, mask.y, mask.w, mask.h) = (x0, y0, w, h);
+    mask
 }
 
 /// Fills or strokes `path` drawn through `t`'s linear part, shifted by `sub` quarter pixels, into a mask
 /// positioned relative to the origin [`snap_path`] gives.
 pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) -> GlyphMask {
+    let mut scratch = MaskScratch::default();
+    path_mask_with(path, t, style, sub, &mut scratch);
+    scratch.mask
+}
+
+/// What [`path_mask_with`] and [`clip_mask_with`] work in and leave their mask in, kept from mask to mask so that making one allocates
+/// nothing once they've grown to the biggest.
+#[derive(Debug, Default)]
+pub struct MaskScratch {
+    polys: Polylines,
+    lines: Polylines,
+    dashes: Polylines,
+    acc: Vec<f32>,
+    mask: GlyphMask,
+    /// A clip's parts' masks, for [`clip_mask_with`] to combine.
+    parts: Vec<GlyphMask>,
+}
+
+/// [`path_mask`] in `scratch`, which holds the mask until the next.
+pub fn path_mask_with<'a>(
+    path: &Path,
+    t: &Transform,
+    style: &PathStyle,
+    sub: [u8; 2],
+    scratch: &'a mut MaskScratch,
+) -> &'a GlyphMask {
+    let MaskScratch {
+        polys,
+        lines,
+        dashes,
+        acc,
+        mask,
+        ..
+    } = scratch;
     let t = [t[0], t[1], t[2], t[3], f32::from(sub[0]) / 4.0, f32::from(sub[1]) / 4.0];
     // Polygons to fill: every subpath of a fill (fills close them), the outlines of a stroke.
-    let mut polys = Polylines::default();
+    polys.clear();
     let rule = match style {
         PathStyle::Fill(rule) => {
-            flatten(path, &t, &t, &mut polys);
+            flatten(path, &t, &t, polys);
             *rule
         }
         PathStyle::Stroke(s) => {
-            let mut lines = Polylines::default();
-            flatten(path, &t, &vector::IDENTITY, &mut lines);
-            if let Some(d) = &s.dash {
-                let mut dashes = Polylines::default();
-                vector::dash(&lines, d, &mut dashes);
-                lines = dashes;
-            }
-            stroke(&lines, s, max_scale(&t), &mut polys);
+            lines.clear();
+            flatten(path, &t, &vector::IDENTITY, lines);
+            let lines = match &s.dash {
+                Some(d) => {
+                    dashes.clear();
+                    vector::dash(lines, d, dashes);
+                    &*dashes
+                }
+                None => &*lines,
+            };
+            stroke(lines, s, max_scale(&t), polys);
             // Turned the same way, so where the pieces overlap they add instead of cancelling.
             for i in 0..polys.len() {
                 let p = polys.get_mut(i);
@@ -1368,13 +1414,8 @@ pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) ->
             FillRule::NonZero
         }
     };
-    let empty = GlyphMask {
-        x: 0,
-        y: 0,
-        w: 0,
-        h: 0,
-        cov: Vec::new(),
-    };
+    mask.cov.clear();
+    (mask.x, mask.y, mask.w, mask.h) = (0, 0, 0, 0);
     let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     for p in polys.points() {
         x0 = x0.min(p[0]);
@@ -1383,14 +1424,15 @@ pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) ->
         y1 = y1.max(p[1]);
     }
     if !(x0 < x1 && y0 < y1) {
-        return empty;
+        return mask;
     }
     let (mx, my) = (x0.floor() as i32 - 1, y0.floor() as i32 - 1);
     let w = ((x1.ceil() as i32 - mx + 2) as usize).min(MAX_PATH_MASK);
     let h = ((y1.ceil() as i32 - my + 1) as usize).min(MAX_PATH_MASK);
     // Two spare columns, so what's cut off at the right still ends each row's sum within the row.
     let aw = w + 2;
-    let mut acc = vec![0.0f32; aw * h + 2];
+    acc.clear();
+    acc.resize(aw * h + 2, 0.0);
     let right = w as f32;
     for (poly, _) in polys.iter() {
         let n = poly.len();
@@ -1401,11 +1443,12 @@ pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) ->
             let (a, b) = (poly[i], poly[(i + 1) % n]);
             let a = [(a[0] - mx as f32).min(right), a[1] - my as f32];
             let b = [(b[0] - mx as f32).min(right), b[1] - my as f32];
-            accumulate_line(&mut acc, aw, h, a, b);
+            accumulate_line(acc, aw, h, a, b);
         }
     }
     let mut sum = 0.0;
-    let mut cov = Vec::with_capacity(w * h);
+    let cov = &mut mask.cov;
+    cov.reserve(w * h);
     for (i, &d) in acc[..aw * h].iter().enumerate() {
         sum += d;
         if i % aw < w {
@@ -1418,13 +1461,8 @@ pub fn path_mask(path: &Path, t: &Transform, style: &PathStyle, sub: [u8; 2]) ->
             });
         }
     }
-    GlyphMask {
-        x: mx,
-        y: my,
-        w,
-        h,
-        cov,
-    }
+    (mask.x, mask.y, mask.w, mask.h) = (mx, my, w, h);
+    mask
 }
 
 #[cfg(test)]

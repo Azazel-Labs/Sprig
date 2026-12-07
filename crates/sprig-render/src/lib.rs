@@ -46,8 +46,8 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use sprig_paint::cpu::{
-    GlyphMask, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, round_px, snap_glyph,
-    snap_glyph_x, snap_glyph_y, snap_path,
+    GlyphMask, MaskScratch, Xf, blur_mask, clip_key, clip_mask_with, glyph_mask, host_shape, path_mask_with, round_px,
+    snap_glyph, snap_glyph_x, snap_glyph_y, snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Spread, Stop, Tile, fit};
@@ -742,10 +742,21 @@ struct Atlas {
     /// for the same few masks in turn.
     recent_paths: [Option<(MaskKey, Option<AtlasSlot>)>; RECENT_PATHS],
     next_recent_path: usize,
-    /// The shelf being filled: its top, height, and the next free x.
+    /// The glyphs' shelf being filled, from the top down: its top, height, and the next free x.
     shelf_y: u32,
     shelf_h: u32,
     next_x: u32,
+    /// The paths' shelf being filled, from the bottom up: the rows the full ones below it take, its height, and
+    /// the next free x. Paths keep their own shelves so that an animation's masks, new every frame, can be let go
+    /// of without the glyphs' (see [`Atlas::clear_paths`]).
+    path_rows: u32,
+    path_h: u32,
+    path_x: u32,
+    /// Whether new paths' masks go on the glyphs' shelves, to stay: while a full build draws a page, rather than
+    /// a patch an animation's next frame (see [`RenderCore::build`]).
+    stable_paths: bool,
+    /// What rasterizing a path's or a clip's mask works in, kept: an animation asks for new ones every frame.
+    mask: MaskScratch,
     /// How many times it's been emptied: a slot found in one epoch is good until the next.
     epoch: u32,
 }
@@ -772,6 +783,11 @@ impl Atlas {
             shelf_y: 0,
             shelf_h: 0,
             next_x: 0,
+            path_rows: 0,
+            path_h: 0,
+            path_x: 0,
+            stable_paths: true,
+            mask: MaskScratch::default(),
             epoch: 0,
         }
     }
@@ -790,18 +806,42 @@ impl Atlas {
             dense,
             pending,
             pixels,
+            mask,
             ..
         } = std::mem::replace(self, Atlas::sized(size, self.max));
         // The maps keep their memory.
         (self.slots, self.paths, self.epoch, self.faces, self.dense) = (slots, paths, epoch, faces, dense);
-        (self.pending, self.pixels) = (pending, pixels);
+        (self.pending, self.pixels, self.mask) = (pending, pixels, mask);
         self.clear();
         true
     }
 
     /// How many rows its shelves fill.
     fn used(&self) -> u32 {
-        self.shelf_y + self.shelf_h
+        self.shelf_y + self.shelf_h + self.path_rows + self.path_h
+    }
+
+    /// The first row of the paths' shelves: the glyphs' go no lower.
+    fn paths_top(&self) -> u32 {
+        self.size - self.path_rows - self.path_h
+    }
+
+    /// Empties the paths' shelves alone, when there are any, keeping the glyphs: a new epoch, so what drew with
+    /// a path's mask looks it up again. Returns whether it did.
+    fn clear_paths(&mut self) -> bool {
+        if self.path_rows + self.path_h == 0 {
+            return false;
+        }
+        let top = self.paths_top();
+        self.epoch = self.epoch.wrapping_add(1);
+        // Their pixels stay in `pixels` until the next copy, unread.
+        self.pending.retain(|p| p.y < top);
+        self.paths.retain(|_, slot| slot.is_none_or(|slot| slot.uv >> 16 < top));
+        self.recent_paths = [None; RECENT_PATHS];
+        self.path_rows = 0;
+        self.path_h = 0;
+        self.path_x = 0;
+        true
     }
 
     /// Empties it. The masks waiting to be copied go too: nothing draws them any more.
@@ -818,25 +858,44 @@ impl Atlas {
         self.shelf_y = 0;
         self.shelf_h = 0;
         self.next_x = 0;
+        self.path_rows = 0;
+        self.path_h = 0;
+        self.path_x = 0;
     }
 
-    /// Places a `w` by `h` mask with a texel of padding, or `None` when the atlas is full.
-    fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+    /// Places a `w` by `h` mask with a texel of padding, or `None` when the atlas is full: a glyph's on the
+    /// shelves from the top, a path's on those from the bottom (unless [`Atlas::stable_paths`]).
+    fn allocate(&mut self, w: u32, h: u32, path: bool) -> Option<(u32, u32)> {
         let (pw, ph) = (w + 1, h + 1);
         if pw > self.size || ph > self.size {
             return None;
         }
-        if self.next_x + pw > self.size {
-            self.shelf_y += self.shelf_h;
-            self.shelf_h = 0;
-            self.next_x = 0;
+        if !path || self.stable_paths {
+            if self.next_x + pw > self.size {
+                self.shelf_y += self.shelf_h;
+                self.shelf_h = 0;
+                self.next_x = 0;
+            }
+            if self.shelf_y + ph > self.paths_top() {
+                return None;
+            }
+            let at = (self.next_x, self.shelf_y);
+            self.next_x += pw;
+            self.shelf_h = self.shelf_h.max(ph);
+            return Some(at);
         }
-        if self.shelf_y + ph > self.size {
+        if self.path_x + pw > self.size {
+            self.path_rows += self.path_h;
+            self.path_h = 0;
+            self.path_x = 0;
+        }
+        // A path's shelf grows upward, each mask against its bottom.
+        if self.path_rows + self.path_h.max(ph) > self.size - (self.shelf_y + self.shelf_h) {
             return None;
         }
-        let at = (self.next_x, self.shelf_y);
-        self.next_x += pw;
-        self.shelf_h = self.shelf_h.max(ph);
+        let at = (self.path_x, self.size - self.path_rows - ph);
+        self.path_x += pw;
+        self.path_h = self.path_h.max(ph);
         Some(at)
     }
 
@@ -923,7 +982,7 @@ impl Atlas {
             Some(slot) => *slot,
             None => {
                 let mask: GlyphMask = blur_mask(glyph_mask(engine, font, glyph, size, skew, sub), blur);
-                let slot = self.upload(&mask)?;
+                let slot = self.upload(&mask, false)?;
                 self.slots.insert(key, slot);
                 slot
             }
@@ -947,7 +1006,10 @@ impl Atlas {
         let slot = match self.paths.get(&key) {
             Some(&slot) => slot,
             None => {
-                let slot = self.upload(&path_mask(path, t, style, sub))?;
+                let mut scratch = std::mem::take(&mut self.mask);
+                let slot = self.upload(path_mask_with(path, t, style, sub, &mut scratch), true);
+                self.mask = scratch;
+                let slot = slot?;
                 self.paths.insert(key, slot);
                 slot
             }
@@ -963,18 +1025,21 @@ impl Atlas {
         if let Some(slot) = self.paths.get(&key) {
             return Ok(*slot);
         }
-        let slot = self.upload(&clip_mask(clip, sub))?;
+        let mut scratch = std::mem::take(&mut self.mask);
+        let slot = self.upload(clip_mask_with(clip, sub, &mut scratch), true);
+        self.mask = scratch;
+        let slot = slot?;
         self.paths.insert(key, slot);
         Ok(slot)
     }
 
     /// Puts a mask in the atlas: `None` if it covers nothing, `Err` when the atlas is full.
-    fn upload(&mut self, mask: &GlyphMask) -> Result<Option<AtlasSlot>, ()> {
+    fn upload(&mut self, mask: &GlyphMask, path: bool) -> Result<Option<AtlasSlot>, ()> {
         if mask.w == 0 || mask.h == 0 || mask.cov.iter().all(|&c| c <= 0.0) {
             return Ok(None);
         }
         let (w, h) = (mask.w as u32, mask.h as u32);
-        let (u, v) = self.allocate(w, h).ok_or(())?;
+        let (u, v) = self.allocate(w, h, path).ok_or(())?;
         let at = self.pixels.len();
         self.pixels
             .extend(mask.cov.iter().map(|&c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
@@ -1343,17 +1408,20 @@ impl RenderCore {
     /// outlines `engine` gives: the document's [`TextEngine`](sprig_text::TextEngine), or a
     /// [`Glyphs`](sprig_text::Glyphs) of the renderer's own when it draws on another thread.
     pub fn prepare(&mut self, list: &DisplayList, engine: &mut dyn GlyphSource) {
-        self.build(list, engine);
+        self.build(list, engine, true);
     }
 
     /// [`RenderCore::prepare`] as if no view was set, keeping the view for later: to draw the whole page once.
     pub fn prepare_page(&mut self, list: &DisplayList, engine: &mut dyn GlyphSource) {
         let saved = self.view.take();
-        self.build(list, engine);
+        self.build(list, engine, true);
         self.view = saved;
     }
 
-    fn build(&mut self, list: &DisplayList, engine: &mut dyn GlyphSource) {
+    /// `stable`: whether the paths' masks it makes for the first time are likely to stay (a page's), rather than be
+    /// let go of soon (an animation's next frame, for a patch that couldn't be made).
+    fn build(&mut self, list: &DisplayList, engine: &mut dyn GlyphSource, stable: bool) {
+        self.atlas.stable_paths = stable;
         // Every buffer is written whole: what was waiting is superseded.
         self.writes.clear();
         if self.records.len() != list.cmds.len() {
@@ -1379,15 +1447,24 @@ impl RenderCore {
             records: std::mem::take(&mut self.back_records),
         };
         let mut built = Build::run(list, &mut self.atlas, engine, &self.changing, spare);
+        // The atlas filled up: let the paths' masks go and put this list's back (an animation's are new every
+        // frame, and the glyphs' needn't be drawn again), then if that's not enough, start it again with only this
+        // list's masks, in a bigger one when they don't fit even then. What doesn't fit in the biggest the backend
+        // allows is left out.
+        if built.full && self.atlas.clear_paths() {
+            // The masks it makes again are an animation's frames: the page's paths are kept.
+            self.atlas.stable_paths = false;
+            built = Build::run(list, &mut self.atlas, engine, &self.changing, built.spare());
+        }
         if built.full {
-            // The atlas filled up: start it again with only this list's masks, in a bigger one when they don't fit
-            // even then. What doesn't fit in the biggest the backend allows is left out.
             self.atlas.clear();
+            self.atlas.stable_paths = true;
             built = Build::run(list, &mut self.atlas, engine, &self.changing, built.spare());
         }
         // One more than half full grows too, so the masks of the next frames of an animation fit beside these and
         // a patch doesn't have to start over.
         while (built.full || self.atlas.used() > self.atlas.size / 2) && self.atlas.grow() {
+            self.atlas.stable_paths = true;
             built = Build::run(list, &mut self.atlas, engine, &self.changing, built.spare());
         }
         let Build {
@@ -1493,7 +1570,7 @@ impl RenderCore {
     pub fn patch(&mut self, list: &DisplayList, ranges: &[Range<usize>], engine: &mut dyn GlyphSource) -> bool {
         let patched = self.try_patch(list, ranges, engine);
         if !patched {
-            self.build(list, engine);
+            self.build(list, engine, false);
         }
         patched
     }
@@ -1502,6 +1579,8 @@ impl RenderCore {
         if !self.prepared || self.records.len() != list.cmds.len() {
             return false;
         }
+        // What a patch draws for the first time is mostly an animation's next frame.
+        self.atlas.stable_paths = false;
         // Other transitions are written over the old, after the cold records: more than the buffer has room for
         // are uploaded with them.
         let retrack = self.cpu_tracks != list.tracks;
