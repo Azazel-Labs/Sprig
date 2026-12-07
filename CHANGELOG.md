@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.2 — Leaner glyphs, cheaper changing text
+
+- A laid out glyph is 32 bytes, down from 40: its cluster offset is kept as 32 bits (`Glyph::cluster` is a `u32`). Every paragraph's glyphs take a fifth less memory.
+- A glyph run whose text changed is written to the GPU whole the next time it changes, without hashing its glyphs to compare with what was there. A text that changes every frame, such as a counter or a clock, no longer pays for a comparison that always fails. A text that changed once and then only changes color has its instances rewritten rather than its colors alone.
+- A patched glyph run's origin is rounded once, not twice. With the two changes above, a resize of the dashboard is about 5% faster and a frame of 1,000 live numbers about 1% faster.
+
 ## 0.28.1 — Leaner layout boxes and GPU buffers
 
 - A cold start of the 1,500-card dashboard is 2.7% faster. Each layout box no longer carries a 56-byte copy of the input it was last laid out with. Only boxes of a fixed size keep one, in a side table, since they are the only ones laid out again on their own.
