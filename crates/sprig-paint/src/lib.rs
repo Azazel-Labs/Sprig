@@ -23,7 +23,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, Tree};
-use sprig_layout::{BoxLayout, InlineSpan, Item, LayoutResult, Rect, TextLayout};
+use sprig_layout::{BoxLayout, Held, InlineSpan, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{
     BorderStyle, ClipPathValue, ComputedStyle, Decoration, DecorationStyle, MaskValue, Overflow, TextOverflow,
@@ -1256,7 +1256,7 @@ impl PaintIndex {
     #[inline]
     pub fn text_moved(&self, old: &LayoutResult, new: &LayoutResult, t: usize) -> bool {
         let (a, b) = (&old.texts[t], &new.texts[t]);
-        if !Arc::ptr_eq(&a.paragraph, &b.paragraph) || TextKey::of(a) != TextKey::of(b) {
+        if !Held::ptr_eq(&a.paragraph, &b.paragraph) || TextKey::of(a) != TextKey::of(b) {
             return true;
         }
         let Some(&(space, cut)) = self.text_space.get(t) else {

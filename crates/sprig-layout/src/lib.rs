@@ -133,13 +133,106 @@ pub struct TextLayout {
     pub owner: NodeId,
     /// The leaf's box, in page coordinates; the paragraph's origin is its top left.
     pub rect: Rect,
-    /// Its text and styles, shared with the layout that keeps them between passes.
-    pub content: Arc<InlineText>,
-    /// Shared with the text engine's cache, so its lines may not be aligned yet: see [`TextLayout::shift`].
-    pub paragraph: Arc<Paragraph>,
+    /// Its text and styles, shared with the layout that keeps them between passes (or its own, while its text
+    /// keeps changing).
+    pub content: Held<InlineText>,
+    /// Shared with the text engine's cache (or its own, likewise), so its lines may not be aligned yet: see
+    /// [`TextLayout::shift`].
+    pub paragraph: Held<Paragraph>,
     /// The alignment still to apply to the paragraph's lines, and the width to align them in.
     pub align: sprig_text::TextAlign,
     pub align_width: f32,
+}
+
+/// What a [`TextLayout`] holds of its text: shared with others, or its own. Text whose characters keep changing
+/// (a counter, a clock) holds its own, changed in place without counting who else holds it each time.
+#[derive(Debug)]
+pub enum Held<T> {
+    Shared(Arc<T>),
+    Own(Box<T>),
+}
+
+impl<T> Held<T> {
+    /// Whether it's `other`, shared.
+    #[inline]
+    pub fn is(&self, other: &Arc<T>) -> bool {
+        matches!(self, Held::Shared(a) if Arc::ptr_eq(a, other))
+    }
+
+    /// Whether `a` and `b` are the same one.
+    #[inline]
+    pub fn ptr_eq(a: &Held<T>, b: &Held<T>) -> bool {
+        std::ptr::eq(a.as_ptr(), b.as_ptr())
+    }
+
+    /// Where what it holds is.
+    #[inline]
+    pub fn as_ptr(&self) -> *const T {
+        &**self
+    }
+}
+
+impl<T: Clone + Default> Held<T> {
+    /// What it holds, to change: made its own first, if it's shared, in a box from `boxes`, with the shared one
+    /// put in `arcs` for [`Held::share`] to fill again.
+    fn own(&mut self, boxes: &mut Vec<Box<T>>, arcs: &mut Vec<Arc<T>>) -> &mut T {
+        if let Held::Shared(a) = self {
+            let mut own = boxes.pop().unwrap_or_default();
+            (*own).clone_from(&**a);
+            if let Held::Shared(a) = std::mem::replace(self, Held::Own(own)) {
+                arcs.push(a);
+            }
+        }
+        match self {
+            Held::Own(own) => own,
+            Held::Shared(_) => unreachable!("made its own"),
+        }
+    }
+
+    /// It, shared: one of its own is copied into an `Arc` from `arcs` that nothing else holds (or a new one), and
+    /// its box put in `boxes` for [`Held::own`].
+    fn share(&mut self, boxes: &mut Vec<Box<T>>, arcs: &mut Vec<Arc<T>>) -> Arc<T> {
+        if let Held::Own(own) = self {
+            let mut shared = arcs.pop().unwrap_or_default();
+            match Arc::get_mut(&mut shared) {
+                Some(c) => c.clone_from(own),
+                None => shared = Arc::new((**own).clone()),
+            }
+            if let Held::Own(own) = std::mem::replace(self, Held::Shared(shared)) {
+                boxes.push(own);
+            }
+        }
+        match self {
+            Held::Shared(a) => a.clone(),
+            Held::Own(_) => unreachable!("shared"),
+        }
+    }
+}
+
+impl<T> std::ops::Deref for Held<T> {
+    type Target = T;
+    #[inline]
+    fn deref(&self) -> &T {
+        match self {
+            Held::Shared(a) => a,
+            Held::Own(b) => b,
+        }
+    }
+}
+
+impl<T: Clone> Clone for Held<T> {
+    fn clone(&self) -> Self {
+        match self {
+            Held::Shared(a) => Held::Shared(a.clone()),
+            Held::Own(b) => Held::Own(b.clone()),
+        }
+    }
+}
+
+impl<T> From<Arc<T>> for Held<T> {
+    fn from(a: Arc<T>) -> Self {
+        Held::Shared(a)
+    }
 }
 
 impl TextLayout {
@@ -558,6 +651,12 @@ struct Lane {
     texts: Vec<LaneText>,
     stale: Arc<InlineText>,
     left: Vec<(u32, u32)>,
+    /// The boxes its texts' contents were in before they were shared again, and the shared ones they were in
+    /// before they were their own, to hold them the next time (see [`Held::own`]). The boxes are what's kept:
+    /// each goes into a [`Held::Own`] as it is.
+    #[allow(clippy::vec_box)]
+    boxes: Vec<Box<InlineText>>,
+    arcs: Vec<Arc<InlineText>>,
     /// Has the threads' workers leave every text to the engine, as the tests have it.
     #[cfg(test)]
     declined: bool,
@@ -708,18 +807,24 @@ impl Layouter {
     /// Gives the leaves the lane left without their content (see [`Lane`]) theirs back from `last`, before
     /// anything reads them, and forgets the lane's [`Lane::plan`]: what's done next may change what it found.
     /// False when `last` isn't the layout they're in, so the tree must be built again.
-    fn settle(&mut self, last: Option<&LayoutResult>) -> bool {
-        self.lane.plan.clear();
-        if self.lane.left.is_empty() {
+    fn settle(&mut self, last: Option<&mut LayoutResult>) -> bool {
+        let lane = &mut self.lane;
+        lane.plan.clear();
+        if lane.left.is_empty() {
             return true;
         }
-        let (Some(b), Some(last)) = (&mut self.built, last.filter(|l| l.pass == self.pass)) else {
-            self.lane.left.clear();
+        let pass = self.pass;
+        let (Some(b), Some(last)) = (&mut self.built, last.filter(|l| l.pass == pass)) else {
+            // What held their contents goes with the layout that had them.
+            lane.left.clear();
+            lane.arcs.clear();
             return false;
         };
-        for (l, index) in self.lane.left.drain(..) {
+        for (l, index) in lane.left.drain(..) {
             let leaf = &mut b.leaves[l as usize];
-            leaf.content = last.texts[index as usize].content.clone();
+            leaf.content = last.texts[index as usize]
+                .content
+                .share(&mut lane.boxes, &mut lane.arcs);
             leaf.stale = false;
         }
         true
@@ -758,7 +863,7 @@ impl Layouter {
         {
             return None;
         }
-        let kept = self.settle(Some(last))
+        let kept = self.settle(Some(&mut *last))
             && match &mut self.built {
                 Some(built) => built.update(tree, atoms, styles, engine, viewport, changed),
                 None => false,
@@ -945,8 +1050,8 @@ impl Layouter {
         if fits {
             for (l, index, paragraph, align) in redo.drain(..) {
                 let t = &mut last.texts[index as usize];
-                t.content.clone_from(&b.leaves[l as usize].content);
-                t.paragraph = paragraph;
+                t.content = b.leaves[l as usize].content.clone().into();
+                t.paragraph = paragraph.into();
                 t.align = align;
                 texts.push(index as usize);
             }
@@ -1234,14 +1339,21 @@ impl Built {
                 t.align = leaf.align;
                 self.boxes.watch(leaf.node);
             }
-            let c = Arc::make_mut(&mut t.content);
+            let c = t.content.own(&mut lane.boxes, &mut lane.arcs);
             c.text.clear();
             c.text.push_small(text);
             c.runs[0].range = 0..text.len();
-            // Its paragraph, likewise.
-            match Arc::get_mut(&mut t.paragraph) {
-                Some(p) => std::mem::swap(p, &mut lane.texts[k].paragraph),
-                None => t.paragraph = Arc::new(std::mem::take(&mut lane.texts[k].paragraph)),
+            // Its paragraph, likewise: the lane lays out the next in the one it replaces, if nothing else holds it.
+            let laid = &mut lane.texts[k].paragraph;
+            match &mut t.paragraph {
+                Held::Own(p) => std::mem::swap(&mut **p, laid),
+                held => {
+                    if let Held::Shared(old) = std::mem::replace(held, Held::Own(Box::new(std::mem::take(laid))))
+                        && let Ok(old) = Arc::try_unwrap(old)
+                    {
+                        *laid = old;
+                    }
+                }
             }
             texts.push(index as usize);
             #[cfg(test)]
@@ -1326,7 +1438,7 @@ impl Built {
         // Its content as its layout has it: the leaf's own, or what it holds in its place.
         let before = last.texts.get(index as usize).filter(|t| t.owner == leaf.owner)?;
         let old = &before.content;
-        if (!leaf.stale && !Arc::ptr_eq(&leaf.content, old))
+        if (!leaf.stale && !old.is(&leaf.content))
             || leaf.run != (n, n)
             || leaf.place.is_some()
             || old.runs.len() != 1
@@ -2274,13 +2386,13 @@ impl Walk<'_> {
         let leaf = &self.leaves[leaf];
         if check {
             return old.owner == leaf.owner
-                && (Arc::ptr_eq(&old.content, &leaf.content) || same_nodes(&old.content, &leaf.content));
+                && (old.content.is(&leaf.content) || same_nodes(&old.content, &leaf.content));
         }
         // The new content and paragraph were made while the old were held, so they're elsewhere if they're new.
         let was = (
             old.rect,
-            Arc::as_ptr(&old.content),
-            Arc::as_ptr(&old.paragraph),
+            old.content.as_ptr(),
+            old.paragraph.as_ptr(),
             old.align,
             old.align_width,
         );
@@ -2288,8 +2400,8 @@ impl Walk<'_> {
         let new = &self.out.texts[t];
         let now = (
             new.rect,
-            Arc::as_ptr(&new.content),
-            Arc::as_ptr(&new.paragraph),
+            new.content.as_ptr(),
+            new.paragraph.as_ptr(),
             new.align,
             new.align_width,
         );
@@ -2353,10 +2465,10 @@ impl Walk<'_> {
         // where it is changes, and what it shares stays shared without counting it again.
         if let Some(old) = self.out.texts.get_mut(index)
             && old.owner == leaf.owner
-            && Arc::ptr_eq(&old.content, &leaf.content)
+            && old.content.is(&leaf.content)
             && leaf
                 .fitting(self.engine, Some(rect.w + 1e-3))
-                .is_some_and(|p| Arc::ptr_eq(p, &old.paragraph))
+                .is_some_and(|p| old.paragraph.is(p))
         {
             if fit {
                 rect.h = old.paragraph.height;
@@ -2379,8 +2491,8 @@ impl Walk<'_> {
         let t = TextLayout {
             owner: leaf.owner,
             rect,
-            content: leaf.content.clone(),
-            paragraph,
+            content: leaf.content.clone().into(),
+            paragraph: paragraph.into(),
             align,
             align_width: rect.w + 1e-3,
         };
@@ -4809,6 +4921,107 @@ mod tests {
                 assert_eq!(a.content.text, b.content.text, "{what}");
                 assert_eq!(a.content.runs, b.content.runs, "{what}");
                 assert_eq!(a.content.run_styles, b.content.run_styles, "{what}");
+            }
+        }
+    }
+
+    /// Text the lane keeps changing holds its own content and paragraph, changed in place; anything else done
+    /// shares the content with its leaf again (from boxes and shared contents the lane keeps, so going back and
+    /// forth makes none), and the lane takes it as its own again after. Each step is as laid out afresh.
+    #[test]
+    fn laned_texts_hold_their_own_and_share_again() {
+        let html =
+            r#"<div class="grid"><span id="a">1.00</span><span id="b">2.00</span><span id="c">label</span></div>"#;
+        let css = ".grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px }";
+        let vp = fixed(400.0, 300.0);
+        let (mut tree, atoms, styles) = styled(html, css, vp);
+        let text = |tree: &Tree, id: &str| {
+            let a = atoms.get(id).unwrap();
+            let el = tree
+                .descendants(tree.root())
+                .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                .unwrap();
+            tree.children(el).next().unwrap()
+        };
+        let (a, b, c) = (text(&tree, "a"), text(&tree, "b"), text(&tree, "c"));
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+        let (mut texts, mut moved) = (Vec::new(), Vec::new());
+        let index = |last: &LayoutResult, now: &str| last.texts.iter().position(|t| t.content.text == now).unwrap();
+        // Each step: the texts it changes, to what, and whether the lane takes them: `None` while it's measuring
+        // them again, and may or may not.
+        type Step<'a> = (&'a [(NodeId, &'a str)], Option<bool>);
+        let steps: [Step<'_>; 12] = [
+            (&[(a, "1.25"), (b, "2.25")], None),
+            (&[(a, "1.50"), (b, "2.50")], None),
+            (&[(a, "1.75"), (b, "2.75")], Some(true)),
+            (&[(a, "1.80"), (b, "2.80")], Some(true)),
+            // Not plain text: laid out the general way, the contents shared again first.
+            (&[(c, "two  spaces")], Some(false)),
+            (&[(a, "3.00"), (b, "4.00")], None),
+            (&[(a, "3.10"), (b, "4.10")], None),
+            (&[(a, "3.20"), (b, "4.20")], Some(true)),
+            (&[(c, "back  again")], Some(false)),
+            (&[(a, "5.00"), (b, "6.00")], None),
+            (&[(a, "5.10"), (b, "6.10")], None),
+            (&[(a, "5.20"), (b, "6.20")], Some(true)),
+        ];
+        for (k, (changes, laned)) in steps.into_iter().enumerate() {
+            for &(n, now) in changes {
+                let NodeKind::Text(s) = &mut tree.get_mut(n).unwrap().kind else {
+                    panic!("text")
+                };
+                s.set(now);
+            }
+            let ids: Vec<NodeId> = changes.iter().map(|c| c.0).collect();
+            let before = live.built.as_ref().unwrap().laned;
+            texts.clear();
+            let new = live.update(
+                &tree,
+                &atoms,
+                &styles,
+                &mut engine,
+                vp,
+                &ids,
+                &mut last,
+                &mut moved,
+                &mut texts,
+            );
+            if let Some(new) = new {
+                live.recycle(std::mem::replace(&mut last, new));
+            }
+            moved.clear();
+            let what = format!("step {k}");
+            let took = live.built.as_ref().unwrap().laned - before;
+            if let Some(laned) = laned {
+                assert_eq!(took, if laned { changes.len() } else { 0 }, "{what}");
+            }
+            if took > 0 {
+                for &(_, now) in changes {
+                    let t = &last.texts[index(&last, now)];
+                    assert!(matches!(t.content, Held::Own(_)), "{what}: own content");
+                    assert!(matches!(t.paragraph, Held::Own(_)), "{what}: own paragraph");
+                }
+            }
+            if laned == Some(false) {
+                // Every content its leaf's again.
+                let built = live.built.as_ref().unwrap();
+                for leaf in &built.leaves {
+                    if let Walked::Text { index, .. } = leaf.walked {
+                        assert!(!leaf.stale, "{what}");
+                        assert!(last.texts[index as usize].content.is(&leaf.content), "{what}: shared");
+                    }
+                }
+            }
+            // Going back and forth keeps two of each at most, made the first time.
+            assert!(live.lane.boxes.len() + live.lane.arcs.len() <= 2, "{what}");
+            let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp);
+            assert_same_layout(&last, &fresh, &what);
+            for (x, y) in last.texts.iter().zip(&fresh.texts) {
+                assert_eq!(x.content.text, y.content.text, "{what}");
+                assert_eq!(x.content.runs, y.content.runs, "{what}");
+                assert_eq!(x.paragraph.glyphs.len(), y.paragraph.glyphs.len(), "{what}");
             }
         }
     }

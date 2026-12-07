@@ -1521,7 +1521,7 @@ fn layout_moves(
         if a.owner != b.owner {
             return false;
         }
-        let same_content = Arc::ptr_eq(&a.content, &b.content);
+        let same_content = sprig_layout::Held::ptr_eq(&a.content, &b.content);
         if !same_content {
             let (a, b) = (&a.content, &b.content);
             if !a
