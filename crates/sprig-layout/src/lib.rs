@@ -564,6 +564,13 @@ struct Lane {
     /// How many texts the workers left to the engine.
     #[cfg(test)]
     retried: usize,
+    /// The texts the lane took last, in the order they came, when nothing has been done since: each one's
+    /// [`LaneText::place`] holds. Taking the same again, the lane finds nothing again, and leaves the leaves and
+    /// boxes as they are (as taking them left them). Anything else done empties it (see [`Layouter::settle`]).
+    plan: Vec<NodeId>,
+    /// How many texts it took with the plan.
+    #[cfg(test)]
+    planned: usize,
 }
 
 /// A changed text in [`Lane`].
@@ -571,6 +578,24 @@ struct Lane {
 struct LaneText {
     paragraph: Paragraph,
     at: Laned,
+    /// Where it goes, found when it was laid out.
+    place: Option<LanePlace>,
+}
+
+/// Where a changed text in [`Lane`] goes, and what it's laid out with and in: each as [`Built::lane_place`]
+/// found it.
+struct LanePlace {
+    /// Its leaf, and its index in the texts.
+    l: u32,
+    index: u32,
+    /// Its one run, to give its new characters.
+    run: TextRun,
+    line_height: f32,
+    wrap: bool,
+    /// What it lays out within, and the width it was laid out in and its height.
+    envelope: boxes::Envelope,
+    width: f32,
+    height: f32,
 }
 
 /// What [`Built::lane_text`] made of a changed text.
@@ -681,8 +706,10 @@ impl Layouter {
     }
 
     /// Gives the leaves the lane left without their content (see [`Lane`]) theirs back from `last`, before
-    /// anything reads them. False when `last` isn't the layout they're in, so the tree must be built again.
+    /// anything reads them, and forgets the lane's [`Lane::plan`]: what's done next may change what it found.
+    /// False when `last` isn't the layout they're in, so the tree must be built again.
     fn settle(&mut self, last: Option<&LayoutResult>) -> bool {
+        self.lane.plan.clear();
         if self.lane.left.is_empty() {
             return true;
         }
@@ -1047,6 +1074,9 @@ impl Built {
     /// within its [`Envelope`] as tall as it was, as [`Built::update`] then [`Layouter::retext`] would, writing
     /// each one's new paragraph and content in place in `last` and putting its index in `texts`. Each is laid out
     /// before anything changes: returns false, with everything as it was, when one won't do.
+    ///
+    /// The same texts changing again, with nothing else done since, go where they went: the lane keeps where
+    /// that was (see [`Lane::plan`]), and has only their new characters to lay out and check.
     #[allow(clippy::too_many_arguments)]
     fn lane(
         &mut self,
@@ -1063,6 +1093,10 @@ impl Built {
         if self.info.len() != tree.capacity() || self.root != styles.root || self.viewport != viewport {
             return false;
         }
+        let planned = !changed.is_empty() && lane.plan == changed;
+        if !planned {
+            lane.plan.clear();
+        }
         // Each laid out before anything changes, on several threads when there are many.
         let count = changed.len();
         if lane.texts.len() < count {
@@ -1073,17 +1107,21 @@ impl Built {
         if threads <= 1 {
             // Too few to split: the engine lays each out itself, with nothing to share.
             for (t, &n) in texts_in.iter_mut().zip(changed) {
-                t.at = self.lane_text(tree, styles, last, n, &mut t.paragraph, |text, run, lh, p| {
+                let at = self.lane_text(tree, styles, last, n, t, planned, |text, run, lh, p| {
                     Some(engine.unwrapped_into(text, std::slice::from_ref(run), lh, p))
                 });
-                if !matches!(t.at, Laned::At(..)) {
+                t.at = at;
+                if !matches!(at, Laned::At(..)) {
                     return false;
                 }
             }
-        } else if !self.lane_split(tree, styles, engine, changed, last, lane, jobs, threads) {
+        } else if !self.lane_split(tree, styles, engine, changed, last, lane, jobs, threads, planned) {
             return false;
         }
-        self.take_laned(tree, engine, changed, last, texts, lane);
+        self.take_laned(tree, engine, changed, last, texts, lane, planned);
+        if !planned {
+            lane.plan.extend_from_slice(changed);
+        }
         true
     }
 
@@ -1100,6 +1138,7 @@ impl Built {
         lane: &mut Lane,
         jobs: &dyn Jobs,
         threads: usize,
+        planned: bool,
     ) -> bool {
         let count = changed.len();
         let texts_in = &mut lane.texts[..count];
@@ -1115,15 +1154,17 @@ impl Built {
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                t.at = this.lane_text(
+                let at = this.lane_text(
                     tree,
                     styles,
                     seen,
                     changed[start + k],
-                    &mut t.paragraph,
+                    t,
+                    planned,
                     |text, run, lh, p| (!declined && fonts.unwrapped_into(w, text, run, lh, p)).then_some(true),
                 );
-                if t.at == Laned::No {
+                t.at = at;
+                if at == Laned::No {
                     stop.store(true, Ordering::Relaxed);
                     return;
                 }
@@ -1138,10 +1179,12 @@ impl Built {
                 {
                     lane.retried += 1;
                 }
-                t.at = self.lane_text(tree, styles, last, n, &mut t.paragraph, |text, run, lh, p| {
+                // Where it goes is known by now (a worker found it before leaving the text to the engine).
+                let at = self.lane_text(tree, styles, last, n, t, true, |text, run, lh, p| {
                     Some(engine.unwrapped_into(text, std::slice::from_ref(run), lh, p))
                 });
-                if !matches!(t.at, Laned::At(..)) {
+                t.at = at;
+                if !matches!(at, Laned::At(..)) {
                     return false;
                 }
             }
@@ -1149,7 +1192,9 @@ impl Built {
         true
     }
 
-    /// Puts what [`Built::lane`] laid out of `changed` into `last`, in place, and its indices in `texts`.
+    /// Puts what [`Built::lane`] laid out of `changed` into `last`, in place, and its indices in `texts`. What
+    /// was `planned` was taken the same way last time: its leaves and boxes are as that left them.
+    #[allow(clippy::too_many_arguments)]
     fn take_laned(
         &mut self,
         tree: &Tree,
@@ -1158,6 +1203,7 @@ impl Built {
         last: &mut LayoutResult,
         texts: &mut Vec<usize>,
         lane: &mut Lane,
+        planned: bool,
     ) {
         self.moved = false;
         self.restyled = false;
@@ -1169,32 +1215,34 @@ impl Built {
             let NodeKind::Text(text) = &tree.node(n).kind else {
                 unreachable!("a text")
             };
-            let leaf = &mut self.leaves[l as usize];
-            leaf.forget(engine);
             let t = &mut last.texts[index as usize];
-            // Its content, changed in place once the layout's is the only one that holds it.
-            if !leaf.stale {
-                leaf.content = lane.stale.clone();
-                leaf.stale = true;
-                lane.left.push((l, index));
+            if !planned {
+                let leaf = &mut self.leaves[l as usize];
+                leaf.forget(engine);
+                // Its content, changed in place once the layout's is the only one that holds it.
+                if !leaf.stale {
+                    leaf.content = lane.stale.clone();
+                    leaf.stale = true;
+                    lane.left.push((l, index));
+                }
+                leaf.min_content = None;
+                leaf.unwrapped = None;
+                leaf.fresh = true;
+                leaf.cached = false;
+                leaf.cache = [None; 4];
+                leaf.cache_next = 0;
+                t.align = leaf.align;
+                self.boxes.watch(leaf.node);
             }
             let c = Arc::make_mut(&mut t.content);
             c.text.clear();
             c.text.push_small(text);
             c.runs[0].range = 0..text.len();
-            leaf.min_content = None;
-            leaf.unwrapped = None;
-            leaf.fresh = true;
-            leaf.cached = false;
-            leaf.cache = [None; 4];
-            leaf.cache_next = 0;
             // Its paragraph, likewise.
             match Arc::get_mut(&mut t.paragraph) {
                 Some(p) => std::mem::swap(p, &mut lane.texts[k].paragraph),
                 None => t.paragraph = Arc::new(std::mem::take(&mut lane.texts[k].paragraph)),
             }
-            t.align = leaf.align;
-            self.boxes.watch(leaf.node);
             texts.push(index as usize);
             #[cfg(test)]
             {
@@ -1202,42 +1250,81 @@ impl Built {
                 self.enveloped += 1;
                 self.retexted += 1;
                 self.laned += 1;
+                lane.planned += usize::from(planned);
             }
         }
-        let leaves = &self.leaves;
-        self.boxes
-            .kept_answers_all(lane.texts[..changed.len()].iter().map(|t| match t.at {
-                Laned::At(l, _) => leaves[l as usize].node,
-                _ => unreachable!("laid out"),
-            }));
+        if !planned {
+            let leaves = &self.leaves;
+            self.boxes
+                .kept_answers_all(lane.texts[..changed.len()].iter().map(|t| match t.at {
+                    Laned::At(l, _) => leaves[l as usize].node,
+                    _ => unreachable!("laid out"),
+                }));
+        }
     }
 
-    /// Lays changed text `n` out for [`Built::lane`] into `p` with `shape` (which says whether it laid it out,
+    /// Lays changed text `n` out for [`Built::lane`] into `t` with `shape` (which says whether it laid it out,
     /// `None` to leave it to the engine), and finds where it goes, as [`Built::update`] then [`Layouter::retext`]
-    /// would put it.
+    /// would put it. Where it goes is `planned` when `t` has it already.
+    #[allow(clippy::too_many_arguments)]
     fn lane_text(
         &self,
         tree: &Tree,
         styles: &Styles,
         last: &LayoutResult,
         n: NodeId,
-        p: &mut Paragraph,
+        t: &mut LaneText,
+        planned: bool,
         shape: impl FnOnce(&str, &TextRun, Option<f32>, &mut Paragraph) -> Option<bool>,
     ) -> Laned {
-        let NodeKind::Text(t) = &tree.node(n).kind else {
+        let NodeKind::Text(s) = &tree.node(n).kind else {
             return Laned::No;
         };
-        let Some(l) = self.info.get(n.index()).and_then(|i| i.leaf) else {
+        if !plain_text(s.as_bytes()) {
+            return Laned::No;
+        }
+        if !planned {
+            match self.lane_place(styles, last, n) {
+                Some(place) => t.place = Some(place),
+                None => return Laned::No,
+            }
+        }
+        let (Some(place), p) = (&t.place, &mut t.paragraph) else {
             return Laned::No;
         };
+        let run = TextRun {
+            range: 0..s.len(),
+            ..place.run.clone()
+        };
+        match shape(s, &run, Some(place.line_height), p) {
+            Some(true) => {}
+            Some(false) => return Laned::No,
+            None => return Laned::Engine,
+        }
+        // As [`Built::neutral`] finds it within the envelope, then [`Leaf::paragraph`] where it was laid out.
+        let e = place.envelope;
+        let fits = |width: f32| !place.wrap || sprig_text::fits_unbroken(width, p.content_width);
+        if (e.width < f32::INFINITY && !fits(e.width))
+            || p.height != e.height
+            || e.column.is_some_and(|c| p.content_width > c)
+            || !fits(place.width + 1e-3)
+            || p.height != place.height
+        {
+            return Laned::No;
+        }
+        Laned::At(place.l, place.index)
+    }
+
+    /// Where changed text `n` goes for [`Built::lane`], and what it's laid out with: `None` when the lane won't do
+    /// for it whatever its characters.
+    fn lane_place(&self, styles: &Styles, last: &LayoutResult, n: NodeId) -> Option<LanePlace> {
+        let l = self.info.get(n.index()).and_then(|i| i.leaf)?;
         let leaf = &self.leaves[l as usize];
         let Walked::Text { index, rect } = leaf.walked else {
-            return Laned::No;
+            return None;
         };
         // Its content as its layout has it: the leaf's own, or what it holds in its place.
-        let Some(before) = last.texts.get(index as usize).filter(|t| t.owner == leaf.owner) else {
-            return Laned::No;
-        };
+        let before = last.texts.get(index as usize).filter(|t| t.owner == leaf.owner)?;
         let old = &before.content;
         if (!leaf.stale && !Arc::ptr_eq(&leaf.content, old))
             || leaf.run != (n, n)
@@ -1245,36 +1332,22 @@ impl Built {
             || old.runs.len() != 1
             || old.run_styles.len() != 1
             || !old.spans.is_empty()
-            || !plain_text(t.as_bytes())
             || styles
                 .get(old.run_styles[0].node)
                 .is_none_or(|s| s.text_transform != TextTransform::None)
         {
-            return Laned::No;
+            return None;
         }
-        let Some(e) = self.boxes.envelope(leaf.node) else {
-            return Laned::No;
-        };
-        let run = TextRun {
-            range: 0..t.len(),
-            ..old.runs[0].clone()
-        };
-        match shape(t, &run, Some(leaf.line_height), p) {
-            Some(true) => {}
-            Some(false) => return Laned::No,
-            None => return Laned::Engine,
-        }
-        // As [`Built::neutral`] finds it within the envelope, then [`Leaf::paragraph`] where it was laid out.
-        let fits = |width: f32| !leaf.wrap || sprig_text::fits_unbroken(width, p.content_width);
-        if (e.width < f32::INFINITY && !fits(e.width))
-            || p.height != e.height
-            || e.column.is_some_and(|c| p.content_width > c)
-            || !fits(rect.w + 1e-3)
-            || p.height != before.paragraph.height
-        {
-            return Laned::No;
-        }
-        Laned::At(l, index)
+        Some(LanePlace {
+            l,
+            index,
+            run: old.runs[0].clone(),
+            line_height: leaf.line_height,
+            wrap: leaf.wrap,
+            envelope: self.boxes.envelope(leaf.node)?,
+            width: rect.w,
+            height: before.paragraph.height,
+        })
     }
 
     /// Takes in `changed` in place. Returns false if it can't, and everything must be built again.
@@ -4311,6 +4384,7 @@ mod tests {
             ("{}.45", 12, 12),
         ];
         let mut changed = nodes.clone();
+        let mut was_laned = 0;
         for (f, (pattern, cells, laned)) in frames.into_iter().enumerate() {
             changed.truncate(cells);
             changed.extend_from_slice(&nodes[changed.len()..cells]);
@@ -4321,6 +4395,7 @@ mod tests {
                 s.set(&pattern.replace("{}", &i.to_string()));
             }
             let before = live.built.as_ref().unwrap().laned;
+            let planned = live.lane.planned;
             texts.clear();
             let new = live.update(
                 &tree,
@@ -4335,6 +4410,14 @@ mod tests {
             );
             let what = format!("frame {f}: {pattern:?}");
             assert_eq!(live.built.as_ref().unwrap().laned - before, laned, "{what}");
+            // Taken as the frame before took the same, the lane finds nothing again.
+            let again = if laned > 0 && was_laned == changed.len() {
+                laned
+            } else {
+                0
+            };
+            assert_eq!(live.lane.planned - planned, again, "{what}");
+            was_laned = laned;
             if laned > 0 {
                 assert!(new.is_none(), "{what}");
                 assert_eq!(texts.len(), changed.len(), "{what}");
@@ -4368,6 +4451,136 @@ mod tests {
         for (a, b) in whole.texts.iter().zip(&fresh.texts) {
             assert_eq!(a.content.text, b.content.text, "laid out whole");
         }
+    }
+
+    /// The same texts changing frame after frame are taken by the lane where it found them the frame before,
+    /// and lay out as a fresh layout does, with restyles, resizes, other texts changing and a text leaving the
+    /// lane between them: each makes the lane find where its texts go again.
+    #[test]
+    fn lane_plans_hold_only_while_nothing_else_changes() {
+        let mut html = String::from(r#"<div class="grid">"#);
+        for i in 0..12 {
+            html.push_str(&format!(r#"<span id="n{i}">{i}.00</span>"#));
+        }
+        html.push_str("</div>");
+        let css = ".grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px } span { text-align: right }";
+        let vp = fixed(400.0, 300.0);
+        let (mut tree, atoms, plain) = styled(&html, css, vp);
+        // The same page styled otherwise: its first number padded, and every number spaced out.
+        let css2 = format!("{css} #n0 {{ padding-left: 6px }} span {{ letter-spacing: 1px }}");
+        let (_, _, padded) = styled(&html, &css2, vp);
+        let els: Vec<NodeId> = (0..12)
+            .map(|i| {
+                let a = atoms.get(&format!("n{i}")).unwrap();
+                tree.descendants(tree.root())
+                    .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+                    .unwrap()
+            })
+            .collect();
+        let nodes: Vec<NodeId> = els.iter().map(|&el| tree.children(el).next().unwrap()).collect();
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &plain, &mut engine, vp, None);
+        let (mut texts, mut moved) = (Vec::new(), Vec::new());
+        enum Step {
+            /// The first so many numbers change, to `{}.` and these digits.
+            Numbers(usize, &'static str),
+            /// The first number's element is restyled, padded or not.
+            Restyle(bool),
+            /// Laid out at another width, then this one again.
+            Resize(f32),
+        }
+        use Step::*;
+        let steps = [
+            Numbers(12, "25"),
+            Numbers(12, "50"),
+            Numbers(12, "75"),
+            Numbers(12, "80"),
+            Numbers(12, "85"),
+            Numbers(6, "90"),
+            Numbers(6, "95"),
+            Numbers(6, "10"),
+            Numbers(12, "15"),
+            Numbers(12, "20"),
+            Numbers(12, "30"),
+            Restyle(true),
+            Numbers(12, "35"),
+            Numbers(12, "40"),
+            Numbers(12, "45"),
+            Numbers(12, "55"),
+            Resize(250.0),
+            Numbers(12, "60"),
+            Numbers(12, "65"),
+            Numbers(12, "70"),
+            Numbers(12, "71"),
+            // One too long for its cell: none is taken.
+            Numbers(1, "00 far too long for one cell of the grid"),
+            Numbers(12, "72"),
+            Numbers(12, "73"),
+            Numbers(12, "74"),
+            Numbers(12, "76"),
+            Restyle(false),
+            Numbers(12, "77"),
+            Numbers(12, "78"),
+            Numbers(12, "79"),
+            Numbers(12, "81"),
+        ];
+        let (mut styles, mut was) = (&plain, Vec::<NodeId>::new());
+        for (f, step) in steps.into_iter().enumerate() {
+            let what = format!("step {f}");
+            let (laned, planned) = (live.built.as_ref().unwrap().laned, live.lane.planned);
+            let changed: Vec<NodeId> = match step {
+                Numbers(cells, digits) => {
+                    for (i, &t) in nodes[..cells].iter().enumerate() {
+                        let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+                            panic!("text")
+                        };
+                        s.set(&format!("{i}.{digits}"));
+                    }
+                    nodes[..cells].to_vec()
+                }
+                Restyle(padded_now) => {
+                    styles = if padded_now { &padded } else { &plain };
+                    els.clone()
+                }
+                Resize(w) => {
+                    let other = live.layout(&tree, &atoms, styles, &mut engine, fixed(w, 300.0), Some(&[]));
+                    let fresh = layout(&tree, &atoms, styles, &mut TextEngine::new(), fixed(w, 300.0));
+                    assert_same_layout(&other, &fresh, &what);
+                    live.recycle(std::mem::replace(&mut last, other));
+                    was.clear();
+                    Vec::new()
+                }
+            };
+            texts.clear();
+            if let Some(new) = live.update(
+                &tree,
+                &atoms,
+                styles,
+                &mut engine,
+                vp,
+                &changed,
+                &mut last,
+                &mut moved,
+                &mut texts,
+            ) {
+                live.recycle(std::mem::replace(&mut last, new));
+            }
+            moved.clear();
+            let laned = live.built.as_ref().unwrap().laned - laned;
+            let planned = live.lane.planned - planned;
+            // Where the texts go is known only when the step before took the same and nothing else was done.
+            assert!(laned == 0 || laned == changed.len(), "{what}");
+            assert_eq!(planned, if laned > 0 && was == changed { laned } else { 0 }, "{what}");
+            was = if laned > 0 { changed } else { Vec::new() };
+            let fresh = layout(&tree, &atoms, styles, &mut TextEngine::new(), vp);
+            assert_same_layout(&last, &fresh, &what);
+            for (a, b) in last.texts.iter().zip(&fresh.texts) {
+                assert_eq!(a.content.text, b.content.text, "{what}");
+                assert_eq!(a.content.runs, b.content.runs, "{what}");
+            }
+        }
+        assert!(live.lane.planned >= 12 * 6, "planned {}", live.lane.planned);
     }
 
     /// Cards whose values the lane takes, longer than they were, are then resized as a fresh layout has them,
@@ -4474,6 +4687,7 @@ mod tests {
             (&|i| format!("{i}.2"), false, false),
             (&|i| format!("{i}.3"), false, true),
         ];
+        let mut was_laned = false;
         for (k, (number, declined, laned)) in rounds.into_iter().enumerate() {
             for (i, &t) in spans.iter().enumerate() {
                 let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
@@ -4483,7 +4697,7 @@ mod tests {
             }
             live.lane.declined = declined;
             let before = live.built.as_ref().map_or(0, |b| b.laned);
-            let retried = live.lane.retried;
+            let (retried, planned) = (live.lane.retried, live.lane.planned);
             texts.clear();
             let new = live.update(
                 &tree,
@@ -4502,6 +4716,10 @@ mod tests {
             // The workers lay every number out themselves, their shapers learning as the engine's does.
             let left = if laned && declined { numbers } else { 0 };
             assert_eq!(live.lane.retried - retried, left, "{what}");
+            // Taken as the round before took them, where each goes is known.
+            let again = if laned && was_laned { numbers } else { 0 };
+            assert_eq!(live.lane.planned - planned, again, "{what}");
+            was_laned = laned;
             if let Some(new) = new {
                 live.recycle(std::mem::replace(&mut last, new));
             }
