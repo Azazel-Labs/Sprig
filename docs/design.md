@@ -460,8 +460,9 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 - `sprig playground`: a local page with an editor beside Sprig's drawing, redrawn as you type, for people
   trying the subset by hand (its completions and hovers come from `sprig spec`, so it offers only what Sprig
   supports), with the browser's drawing of the same markup beside it to compare. The same page
-  is published on GitHub Pages, drawing with `sprig-web` (the CPU renderer built for `wasm32-wasip1`) in a
-  worker, along with the conformance report.
+  is published on GitHub Pages, drawing with `sprig-web` (built for `wasm32-unknown-unknown` with wasm-bindgen:
+  one page kept between frames, drawn by the GPU renderer with WebGPU, or on the CPU where the browser has
+  none), along with the conformance report.
 
 ## Milestones
 

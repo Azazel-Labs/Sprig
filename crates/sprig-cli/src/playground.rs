@@ -18,8 +18,6 @@ use sprig::{Document, Viewport};
 use crate::samples::{FILES, file, json_string, samples_json};
 
 const PAGE: &str = include_str!("playground.html");
-/// What runs `sprig-web.wasm` for the exported page.
-const WORKER: &str = include_str!("playground-worker.js");
 /// The built-in font, for the browser's view of the markup, and its license.
 const FONTS: &[(&str, &[u8])] = &[
     ("fonts/InterVariable.ttf", sprig::text::INTER),
@@ -138,19 +136,16 @@ fn page_html() -> String {
         .replace("/*SPEC*/null", &sprig::spec_json())
 }
 
-/// Writes the playground to `dir` as a static site that draws pages in the browser: `index.html`, its worker,
-/// the font, and the files pages link to. It needs `sprig-web.wasm`, `sprig-web` built for `wasm32-wasip1`, put
-/// beside them.
+/// Writes the playground to `dir` as a static site that draws pages in the browser: `index.html`, the font, and
+/// the files pages link to. It needs `sprig_web.js` and `sprig_web_bg.wasm` beside them: `sprig-web` built for
+/// `wasm32-unknown-unknown`, then wrapped by `wasm-bindgen --target web`.
 pub fn export(dir: &std::path::Path) -> Result<(), String> {
     let page = page_html();
     let backend = "/*BACKEND*/\"server\"";
     if !page.contains(backend) {
         return Err("the playground page has no backend to set (a bug)".into());
     }
-    let mut files: Vec<(&str, Vec<u8>)> = vec![
-        ("index.html", page.replace(backend, "\"wasm\"").into_bytes()),
-        ("worker.js", WORKER.as_bytes().to_vec()),
-    ];
+    let mut files: Vec<(&str, Vec<u8>)> = vec![("index.html", page.replace(backend, "\"wasm\"").into_bytes())];
     files.extend(FONTS.iter().map(|(name, bytes)| (*name, bytes.to_vec())));
     files.extend(FILES.iter().map(|(name, text)| (*name, text.as_bytes().to_vec())));
     for (name, bytes) in files {
@@ -161,7 +156,7 @@ pub fn export(dir: &std::path::Path) -> Result<(), String> {
         std::fs::write(&path, bytes).map_err(|e| format!("can't write {}: {e}", path.display()))?;
     }
     eprintln!(
-        "wrote the playground to {}: put sprig-web.wasm beside its index.html",
+        "wrote the playground to {}: put sprig_web.js and sprig_web_bg.wasm beside its index.html",
         dir.display()
     );
     Ok(())
@@ -807,7 +802,6 @@ Host: 127.0.0.1:8642
         assert!(index.contains("const BACKEND = \"wasm\";"));
         assert!(!index.contains("/*SAMPLES*/"));
         for name in [
-            "worker.js",
             "fonts/InterVariable.ttf",
             "fonts/Inter-OFL.txt",
             "dashboard.css",

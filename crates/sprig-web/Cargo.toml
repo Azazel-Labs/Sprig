@@ -1,6 +1,6 @@
 [package]
 name = "sprig-web"
-description = "The playground's renderer built for the web: draws a page on the CPU as a WASI command"
+description = "The playground's renderer for the web: one page kept between frames, drawn with WebGPU where the browser has it"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,13 +8,17 @@ rust-version.workspace = true
 repository.workspace = true
 publish = false
 
+[lib]
+# A module for wasm-bindgen to wrap (`cdylib`), and a library for the tests.
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
-sprig-ui.workspace = true
+sprig-ui = { workspace = true, features = ["wgpu"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["console", "HtmlCanvasElement", "Performance", "Window"] }
 
 [lints]
 workspace = true
-
-[[bin]]
-name = "sprig-web"
-path = "src/main.rs"
-doc = false

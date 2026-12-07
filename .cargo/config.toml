@@ -1,0 +1,3 @@
+# The playground's web build (sprig-web) uses WebAssembly's 128-bit SIMD, which every current browser has.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

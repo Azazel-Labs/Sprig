@@ -463,7 +463,7 @@ fn tiled(aux1: vec4<u32>, param: f32, lc: vec2<f32>) -> vec3<f32> {
     let s = vec2(bitcast<f32>(aux1.w), param);
     let d = lc - o;
     let r = vec2((aux1.x & TILE_X) != 0u, (aux1.x & TILE_Y) != 0u);
-    let inside = all(r | (d >= vec2(0.0) & d < s));
+    let inside = all(r | ((d >= vec2(0.0)) & (d < s)));
     return vec3(select(lc, o + d - s * floor(d / s), r), select(0.0, 1.0, inside));
 }
 

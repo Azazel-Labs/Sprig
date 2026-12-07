@@ -1,0 +1,89 @@
+use super::*;
+
+/// Each sample loaded, then brought up to date frame after frame as its clock runs, has the frame a fresh
+/// page has at that time.
+#[test]
+fn every_sample_updates_as_drawn_afresh() {
+    for (name, html) in samples::SAMPLES {
+        let mut page = Page::new(name, html);
+        for time in [0.0, 0.25, 0.5, 1.0, 1.75] {
+            page.update(320.0, 200.0, time);
+            let mut fresh = Page::new(name, html);
+            fresh.update(320.0, 200.0, time);
+            let (live, fresh) = (page.doc.current().unwrap(), fresh.doc.current().unwrap());
+            assert_eq!(live.display_list, fresh.display_list, "{name} at {time}");
+        }
+        let json = page.diagnostics_json();
+        assert!(!json.contains('\n'), "{name}");
+        assert!(!json.contains("\"severity\":\"error\""), "{name}: {json}");
+    }
+}
+
+#[test]
+fn a_page_with_problems_answers_on_one_line() {
+    let mut page = Page::new("typo.html", "<body style=\"justify-\n<p>one</p><p>two</p>");
+    page.update(200.0, 100.0, 0.0);
+    let canvas = Canvas::new(200.0, (200.0, 100.0), 100.0, 1.0, CPU_MAX_SIDE);
+    let json = drawn_json(&canvas, "wasm", 1.0, 2.0, &page);
+    assert!(json.starts_with("{\"width\":200,\"height\":100,"), "{json}");
+    assert!(!json.contains('\n'), "{json}");
+    assert!(json.contains("\"severity\":\"error\""), "{json}");
+}
+
+#[test]
+fn canvases_fill_the_pane_and_keep_within_the_largest_side() {
+    // A short page fills the pane.
+    let c = Canvas::new(300.0, (300.0, 50.0), 200.0, 2.0, 4096);
+    assert_eq!((c.width, c.height, c.scale), (600, 400, 2.0));
+    assert!(c.notes.is_empty());
+    // A tall one is cut off, and said to be.
+    let c = Canvas::new(300.0, (300.0, 5000.0), 200.0, 2.0, 4096);
+    assert_eq!((c.width, c.height), (600, 4096));
+    assert_eq!(c.notes.len(), 1);
+    // A wide one is drawn at a smaller scale.
+    let c = Canvas::new(3000.0, (3000.0, 100.0), 100.0, 2.0, 4096);
+    assert_eq!(c.width, 4096);
+    assert!(c.scale < 2.0);
+}
+
+#[test]
+fn cpu_drawings_are_the_canvas_size() {
+    for (name, html) in samples::SAMPLES {
+        let mut page = Page::new(name, html);
+        page.update(320.0, 200.0, 0.5);
+        let size = page.doc.current().unwrap().layout.size;
+        let canvas = Canvas::new(320.0, size, 200.0, 1.0, CPU_MAX_SIDE);
+        let image = draw_on_cpu(&mut page, &canvas).unwrap();
+        assert_eq!((image.width, image.height), (canvas.width, canvas.height), "{name}");
+        assert_eq!(image.pixels.len(), (image.width * image.height * 4) as usize, "{name}");
+    }
+}
+
+/// What the screen keeps on the GPU, uploaded frame after frame as each sample's clock runs (the changed
+/// commands patched in), draws what a screen that uploads the whole frame afresh does.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn screens_patched_frame_after_frame_draw_as_uploaded_afresh() {
+    let Some((device, queue)) = sprig::gpu::headless_device() else {
+        eprintln!("no GPU: skipped");
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    for (name, html) in samples::SAMPLES {
+        let mut page = Page::new(name, html);
+        let mut screen = Screen::new(&device, format);
+        for time in [0.0, 0.1, 0.2, 0.4, 0.8, 1.5] {
+            let damage = page.update(320.0, 200.0, time);
+            let size = page.doc.current().unwrap().layout.size;
+            let canvas = Canvas::new(320.0, size, 200.0, 1.0, 2048);
+            screen.upload(&device, &queue, &mut page, damage, canvas.scale);
+            let live = screen.renderer.capture(&device, &queue, (canvas.width, canvas.height));
+            let mut fresh_page = Page::new(name, html);
+            fresh_page.update(320.0, 200.0, time);
+            let mut fresh = Screen::new(&device, format);
+            fresh.upload(&device, &queue, &mut fresh_page, Damage::Full, canvas.scale);
+            let want = fresh.renderer.capture(&device, &queue, (canvas.width, canvas.height));
+            assert!(live.pixels == want.pixels, "{name} at {time}");
+        }
+    }
+}

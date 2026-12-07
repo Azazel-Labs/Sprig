@@ -66,11 +66,13 @@ the like) stand for Inter there too, so the two differ by what each engine does,
 Tick **System fonts** to have both draw with the fonts installed on your machine instead.
 
 `sprig playground --export DIR` writes the same page as a static site that draws in the browser instead: put
-`sprig-web.wasm` beside its `index.html`, built with
-`cargo build --release -p sprig-web --target wasm32-wasip1`. That's the
+`sprig_web.js` and `sprig_web_bg.wasm` beside its `index.html`, built with
+`cargo build --release -p sprig-web --target wasm32-unknown-unknown` and then
+`wasm-bindgen --target web --out-dir DIR target/wasm32-unknown-unknown/release/sprig_web.wasm`. That's the
 [published playground](https://azazel-labs.github.io/Sprig/), which [`pages.yml`](.github/workflows/pages.yml)
-builds and deploys on every push to main. `sprig-web` is a plain WASI command (arguments in, the page on stdin,
-JSON and RGBA out), run by a small shim in a worker, so it needs no bindings and no unsafe code.
+builds and deploys on every push to main. It runs Sprig as a game or an app would: one page kept between frames
+and brought up to date with what changed, drawn by the GPU renderer with WebGPU where the browser has it (on the
+CPU where not).
 
 `check` is made for the edit loop:
 

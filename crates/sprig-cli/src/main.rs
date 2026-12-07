@@ -39,7 +39,7 @@ spec     prints the supported HTML and CSS subset as JSON
 --one-thread  run the page and draw it on the window's thread, rather than each on a thread of its own
 --port   the playground's port on 127.0.0.1; 0 picks a free one (default 8642)
 --no-open  don't open the playground in a browser
---export   write the playground as a static site to DIR instead, drawing in the browser with sprig-web.wasm
+--export   write the playground as a static site to DIR instead, drawing in the browser with sprig-web
 ";
 
 struct Args {

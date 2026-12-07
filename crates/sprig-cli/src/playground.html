@@ -130,7 +130,7 @@ const SAMPLES = /*SAMPLES*/[];
 const SPEC = /*SPEC*/null;
 // The editor, from a CDN; without it (offline, say) the page keeps its plain text box.
 const MONACO = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs";
-// "server": `sprig playground` draws pages on this machine. "wasm": Sprig draws them in this page, in a worker.
+// "server": `sprig playground` draws pages on this machine. "wasm": Sprig draws them in this page.
 const BACKEND = /*BACKEND*/"server";
 const $ = (id) => document.getElementById(id);
 const code = $("code"), view = $("view"), problems = $("problems"), status = $("status");
@@ -341,50 +341,63 @@ async function drawOnServer() {
   }
 }
 
-// The worker draws one page at a time; edits made meanwhile are drawn, latest first, once it's free.
-let worker = null, drawing = false, again = false, onDone = null;
-const canvas = document.createElement("canvas");
-canvas.setAttribute("aria-label", "The page as Sprig draws it");
-function drawInWorker() {
-  if (drawing) { again = true; return; }
-  if (!worker) {
-    worker = new Worker("worker.js");
-    worker.onmessage = (e) => onDone(e.data);
-    worker.onerror = (e) => {
-      e.preventDefault();
-      worker.terminate();
-      worker = null;
-      onDone({ error: "the renderer failed: " + (e.message || "it couldn't load") });
-    };
+// Sprig runs in this page as it would in a game or an app: one page kept between frames, brought up to date with
+// what changed (a frame of an animation moves the clock), and drawn with WebGPU where the browser has it, on the
+// CPU where not. Loading the module is the only wait.
+let sprig = null, loading = null, loaded = "";
+const gpuCanvas = document.createElement("canvas"), cpuCanvas = document.createElement("canvas");
+for (const c of [gpuCanvas, cpuCanvas]) c.setAttribute("aria-label", "The page as Sprig draws it");
+function drawInPage() {
+  if (!sprig) {
+    status.classList.add("busy");
+    loading ??= import("./sprig_web.js")
+      .then(async (m) => {
+        await m.default();
+        sprig = await m.playground(gpuCanvas);
+        drawInPage();
+      })
+      .catch((e) => {
+        loading = null;
+        status.classList.remove("busy");
+        fail("the renderer couldn't load: " + (e && e.message || e));
+      });
+    return;
   }
-  drawing = true;
-  again = false;
-  status.classList.add("busy");
-  status.classList.remove("failed");
   const req = request();
   drawnSize = sizeKey(req);
+  // A new page, or new markup, is parsed again; the clock and the pane's size only update what they change.
+  const key = req.name + "\0" + req.html;
+  if (key !== loaded) {
+    sprig.load(req.name, req.html);
+    loaded = key;
+  }
   const started = performance.now();
-  onDone = (m) => {
-    drawing = false;
+  let r;
+  try {
+    r = JSON.parse(sprig.draw(req.width, req.height, req.scale, req.time));
+  } catch (e) {
     status.classList.remove("busy");
-    if (m.error) fail(m.error);
-    else {
-      const r = m.result;
-      // One canvas, drawn over each time; resized only when the drawing's size changes, as resizing clears it.
-      if (canvas.width !== r.width) canvas.width = r.width;
-      if (canvas.height !== r.height) canvas.height = r.height;
-      fit(canvas, r, req);
-      if (r.width && r.height) canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(m.pixels), r.width, r.height), 0, 0);
-      if (canvas.parentNode !== view) view.replaceChildren(canvas);
-      show(r, `in this page ${(performance.now() - started).toFixed(0)} ms`);
-    }
-    if (again) drawInWorker();
-    else nextFrame();
-  };
-  worker.postMessage(req);
+    fail(String(e && e.message || e));
+    return;
+  }
+  status.classList.remove("busy", "failed");
+  let canvas = gpuCanvas;
+  if (r.renderer !== "webgpu") {
+    canvas = cpuCanvas;
+    // One canvas, drawn over each time; resized only when the drawing's size changes, as resizing clears it.
+    if (canvas.width !== r.width) canvas.width = r.width;
+    if (canvas.height !== r.height) canvas.height = r.height;
+    const px = sprig.pixels();
+    if (r.width && r.height) canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(px.buffer, px.byteOffset, px.length), r.width, r.height), 0, 0);
+  }
+  fit(canvas, r, req);
+  if (canvas.parentNode !== view) view.replaceChildren(canvas);
+  show(r, `in this page ${(performance.now() - started).toFixed(1)} ms`);
+  if (r.renderer !== "webgpu") status.title += ` (on the CPU: ${sprig.cpu_reason()})`;
+  nextFrame();
 }
 
-const draw = BACKEND === "wasm" ? drawInWorker : drawOnServer;
+const draw = BACKEND === "wasm" ? drawInPage : drawOnServer;
 
 function fail(message) {
   // A renderer that fails fails every frame; stop rather than retry each one.
@@ -394,7 +407,7 @@ function fail(message) {
 }
 
 function show(r, took) {
-  const renderer = r.renderer === "wasm" ? "WebAssembly (CPU)" : r.renderer.toUpperCase();
+  const renderer = r.renderer === "wasm" ? "WebAssembly (CPU)" : r.renderer === "webgpu" ? "WebGPU" : r.renderer.toUpperCase();
   status.textContent =
     `${renderer} · layout ${r.layout_ms.toFixed(1)} ms · draw ${r.draw_ms.toFixed(1)} ms` +
     ` · ${r.width}×${r.height} · ${took}`;

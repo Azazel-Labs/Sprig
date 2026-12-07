@@ -52,6 +52,10 @@ png = "0.18"
 wgpu = "30.0.1"
 bytemuck = { version = "1.25", features = ["derive"] }
 winit = "0.30"
+# The playground's web build (sprig-web), at the versions wgpu uses.
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = "0.3.107"
 
 [profile.release]
 codegen-units = 1

@@ -1,8 +1,8 @@
 name: Pages
 
 # Publishes the playground on GitHub Pages: the samples to edit, drawn by Sprig in the browser (sprig-web built
-# for wasm32-wasip1, run in a worker) beside the browser's own drawing of the same markup, and the conformance
-# report at conform/.
+# for wasm32-unknown-unknown and wrapped by wasm-bindgen: one page kept between frames, drawn with WebGPU where
+# the browser has it) beside the browser's own drawing of the same markup, and the conformance report at conform/.
 
 on:
   push:
@@ -28,14 +28,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install && rustup target add wasm32-wasip1
+      - run: rustup toolchain install && rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      # The version Cargo.lock has: the tool and the crate must match.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
       - name: Build the renderer as WebAssembly
-        run: cargo build --release --locked -p sprig-web --target wasm32-wasip1
+        run: cargo build --release --locked -p sprig-web --target wasm32-unknown-unknown
       - name: Export the playground
         run: |
           cargo run --locked -p sprig-cli -- playground --export site
-          cp target/wasm32-wasip1/release/sprig-web.wasm site/
+          wasm-bindgen --target web --no-typescript --out-dir site target/wasm32-unknown-unknown/release/sprig_web.wasm
       - name: Write the conformance report
         run: cargo run --release --locked -p sprig-conform -- --report site/conform
       - uses: actions/upload-pages-artifact@v5
