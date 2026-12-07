@@ -16,8 +16,12 @@ pub enum Scene {
     Restyle,
     /// The dashboard's window changing width every frame.
     Resize,
-    /// From nothing to the dashboard's first frame: parsing, fonts, layout, everything.
-    ColdStart,
+    /// The dashboard's first frame, with what a library makes once for an app made beforehand: Dear ImGui's and
+    /// egui's contexts with their fonts loaded, Sprig's renderer and the page parsed into a document.
+    FirstFrame,
+    /// From nothing to the dashboard's first frame: parsing, fonts, layout, everything. An app starts once, so
+    /// this is held to [`STARTUP_BUDGET_US`] rather than raced.
+    Startup,
     /// A grid of animated spinners (a turning arc that grows and shrinks, and a pulsing dot), a frame of time
     /// apart.
     Spinners,
@@ -34,7 +38,8 @@ pub const SCENES: &[Scene] = &[
     Scene::LiveNumbers,
     Scene::Restyle,
     Scene::Resize,
-    Scene::ColdStart,
+    Scene::FirstFrame,
+    Scene::Startup,
     Scene::Spinners,
     Scene::Scrolling,
     Scene::LongList,
@@ -48,7 +53,8 @@ impl Scene {
             Scene::LiveNumbers => "live-numbers",
             Scene::Restyle => "restyle",
             Scene::Resize => "resize",
-            Scene::ColdStart => "cold-start",
+            Scene::FirstFrame => "first-frame",
+            Scene::Startup => "startup",
             Scene::Spinners => "spinners",
             Scene::Scrolling => "scrolling",
             Scene::LongList => "long-list",
@@ -62,7 +68,8 @@ impl Scene {
             Scene::LiveNumbers => "Live numbers",
             Scene::Restyle => "Restyle",
             Scene::Resize => "Resize",
-            Scene::ColdStart => "Cold start",
+            Scene::FirstFrame => "First frame",
+            Scene::Startup => "Startup",
             Scene::Spinners => "Spinners",
             Scene::Scrolling => "Scrolling",
             Scene::LongList => "Long list",
@@ -71,11 +78,14 @@ impl Scene {
 
     pub fn frames(self) -> Frames {
         match self {
-            Scene::ColdStart => Frames { warmup: 2, timed: 20 },
+            Scene::FirstFrame | Scene::Startup => Frames { warmup: 2, timed: 20 },
             _ => Frames { warmup: 30, timed: 300 },
         }
     }
 }
+
+/// The longest a start from nothing to the first frame may take: two frames at 60 Hz.
+pub const STARTUP_BUDGET_US: f64 = 33_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Library {

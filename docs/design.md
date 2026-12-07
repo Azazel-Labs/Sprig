@@ -425,7 +425,10 @@ frame, bytes uploaded and allocations:
 - **Live numbers:** a table of 1,000 numbers that all change every frame (immediate mode's best case).
 - **Restyle:** swapping the theme's custom properties on the whole tree.
 - **Resize:** a window resize that relayouts everything.
-- **Cold start:** from source files to the first frame on screen.
+- **First frame:** the first frame of a page, with what an app makes once (fonts, renderer, the page loaded) made
+  beforehand.
+- **Startup:** from source files to the first frame on screen, held to a 33 ms budget (two frames at 60 Hz)
+  rather than raced.
 - **Spinners:** 100 animated loading spinners, a Lottie animation in Sprig and drawn by hand in the others.
 
 The results go in the README once the repository is public, losses included, and a regression beyond the runners' noise fails CI.

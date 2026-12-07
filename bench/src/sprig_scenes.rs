@@ -101,7 +101,38 @@ impl Sprig {
         };
         let gpu = &mut self.gpu;
         match scene {
-            Scene::ColdStart => {
+            Scene::FirstFrame => {
+                // Each start's page parsed and renderer made beforehand, as an app has them before it shows the
+                // page: what's timed is the first update (style, layout, paint) and upload.
+                let html = dashboard_html();
+                let mut docs: Vec<Document> = (0..frames.warmup + frames.timed)
+                    .map(|_| Document::from_html("dashboard.html", &html))
+                    .collect();
+                let mut fresh: Vec<Renderer> = gpu
+                    .as_ref()
+                    .map(|g| (0..frames.warmup + frames.timed).map(|_| g.renderer()).collect())
+                    .unwrap_or_default();
+                let mut used = Vec::with_capacity(fresh.len());
+                let mut done = Vec::with_capacity(docs.len());
+                let stats = measure_with(
+                    frames,
+                    |_| {
+                        let mut doc = docs.pop().expect("a document for every frame");
+                        if let (Some(g), Some(r)) = (gpu.as_mut(), fresh.pop()) {
+                            used.push(std::mem::replace(&mut g.renderer, r));
+                        }
+                        let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
+                        let bytes = upload(gpu, &mut doc, damage);
+                        done.push(doc);
+                        bytes
+                    },
+                    &mut submit,
+                );
+                drop(used);
+                drop(done);
+                stats
+            }
+            Scene::Startup => {
                 // A new renderer for every start, so glyphs are rasterized again, made beforehand and let go of
                 // afterward: compiling shaders and destroying pipelines are the GPU backend's cost, which the other
                 // libraries' numbers don't include either.

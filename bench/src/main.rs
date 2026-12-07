@@ -21,7 +21,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use scenes::{Library, SCENES, Scene};
+use scenes::{Library, SCENES, STARTUP_BUDGET_US, Scene};
 
 /// Counts heap allocations, to report them per frame.
 struct Counting;
@@ -186,6 +186,17 @@ fn main() {
         return;
     }
     print!("{}", table(&results));
+    // A start is held to a budget, not raced.
+    for (_, library, s) in results.iter().filter(|(scene, ..)| *scene == Scene::Startup) {
+        let verdict = if s.median_us <= STARTUP_BUDGET_US { "within" } else { "OVER" };
+        println!(
+            "
+Startup, {}: {:.1} ms, {verdict} the {:.0} ms budget",
+            library.title(),
+            s.median_us / 1000.0,
+            STARTUP_BUDGET_US / 1000.0
+        );
+    }
     if let Some(path) = json {
         std::fs::write(&path, to_json(&results)).expect("the JSON file is written");
     }

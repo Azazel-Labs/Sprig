@@ -368,8 +368,9 @@ passing; `--bless` lists the ones that pass now.
 ## Benchmarks
 
 [`bench/`](bench/README.md) builds the same scenes in Sprig, Dear ImGui and egui (an idle dashboard, hover, live
-numbers, a theme switch, a resize, a cold start and a grid of animated spinners) and measures each frame's CPU time, with its upload to the GPU
-done the same way for every library, its allocations and the bytes it hands the GPU. The numbers come from CI runners and go here once the repository is public, losses included.
+numbers, a theme switch, a resize, a first frame and a grid of animated spinners) and measures each frame's CPU time, with its upload to the GPU
+done the same way for every library, its allocations and the bytes it hands the GPU. A start from nothing is held to a
+33 ms budget for its first frame rather than raced: an app starts once, and every frame after counts. The numbers come from CI runners and go here once the repository is public, losses included.
 
 ## License
 
