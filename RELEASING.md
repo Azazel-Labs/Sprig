@@ -20,14 +20,10 @@ version then. A version behind the newest tag fails the workflow rather than rel
 
 ## What a release has
 
-The [Release workflow](https://github.com/Azazel-Labs/Sprig/actions/workflows/release.yml) builds, for Linux
-(x86_64), Windows (x86_64) and macOS (Apple silicon), an archive with the `sprig` command, the example pages,
-README.md, CHANGELOG.md and LICENSE.
-
-It publishes them together as the GitHub release, with a `SHA256SUMS` file, and that version's CHANGELOG.md
-section as the notes. It refuses a tag whose version doesn't match Cargo.toml or has no CHANGELOG.md section. To
-retry, use **Actions → Release → Run workflow** with the existing tag: it finishes a draft release but won't touch
-one that's already published, so a fix needs a new version.
+The [Release workflow](https://github.com/Azazel-Labs/Sprig/actions/workflows/release.yml) checks that the tag's
+version matches Cargo.toml and has a CHANGELOG.md section, then publishes the GitHub release with that section as
+the notes. No built copies are attached: Sprig is used from source. To retry, use **Actions → Release → Run
+workflow** with the existing tag; a version already released isn't touched, so a fix needs a new version.
 
 ## crates.io
 

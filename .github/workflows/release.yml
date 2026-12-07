@@ -1,7 +1,7 @@
 name: Release
 
-# Builds the `sprig` command for Linux, Windows and macOS and publishes the archives as the GitHub release of a
-# vX.Y.Z tag, with that version's CHANGELOG.md section as the notes. Auto release calls this after tagging (the usual
+# Publishes the GitHub release of a vX.Y.Z tag, once it matches Cargo.toml, with that version's CHANGELOG.md
+# section as the notes. No built copies are attached: Sprig is used from source. Auto release calls this after tagging (the usual
 # path); run it by hand (Actions → Release → Run workflow) with an existing tag to retry. Nothing goes to crates.io yet.
 on:
   workflow_dispatch:
@@ -49,65 +49,8 @@ jobs:
             echo "::error::CHANGELOG.md has no '## $version' section."; exit 1
           fi
 
-  build:
-    needs: check
-    name: Package ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: refs/tags/${{ inputs.tag }}
-          persist-credentials: false
-      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
-      - name: Build sprig
-        env:
-          TARGET: ${{ matrix.target }}
-        run: cargo build --release --locked --target "$TARGET" -p sprig-cli
-      - name: Package
-        env:
-          TARGET: ${{ matrix.target }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          name="sprig-$TAG-$TARGET"
-          out="target/$TARGET/release"
-          mkdir -p "dist/$name"
-          cp -r README.md CHANGELOG.md LICENSE examples "dist/$name/"
-          case "$TARGET" in
-            *windows*)
-              cp "$out/sprig.exe" "dist/$name/"
-              (cd dist && 7z a -tzip -bso0 "$name.zip" "$name" && sha256sum "$name.zip" > "$name.zip.sha256") ;;
-            *darwin*)
-              cp "$out/sprig" "dist/$name/"
-              (cd dist && tar -czf "$name.tar.gz" "$name" && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256") ;;
-            *)
-              cp "$out/sprig" "dist/$name/"
-              (cd dist && tar -czf "$name.tar.gz" "$name" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256") ;;
-          esac
-          rm -rf "dist/$name"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: sprig-${{ matrix.target }}
-          path: dist/*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-
   publish:
-    needs: build
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -117,12 +60,7 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: sprig-*
-          path: dist
-          merge-multiple: true
-      - name: Publish every platform together
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -134,16 +72,9 @@ jobs:
             /^## / { if (found) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { found = 1; next } }
             found { print }
           ' CHANGELOG.md > notes.md
-          cd dist
-          test "$(find . -name '*.sha256' | wc -l)" -eq 3
-          cat ./*.sha256 > SHA256SUMS
-          sha256sum --check SHA256SUMS
-          if gh release view "$TAG" --json isDraft --jq '.isDraft' > draft.txt; then
-            test "$(cat draft.txt)" = true || { echo "::error::$TAG is already published; a fix needs a new version."; exit 1; }
-          else
-            gh release create "$TAG" --verify-tag --draft --title "Sprig $TAG" --notes-file ../notes.md
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::$TAG is already released; a fix needs a new version."; exit 1
           fi
-          gh release upload "$TAG" ./*.zip ./*.tar.gz SHA256SUMS --clobber
           prerelease=false
           if [[ "$TAG" == *-* ]]; then prerelease=true; fi
-          gh release edit "$TAG" --draft=false --prerelease="$prerelease"
+          gh release create "$TAG" --verify-tag --title "Sprig $TAG" --notes-file notes.md --prerelease="$prerelease"
