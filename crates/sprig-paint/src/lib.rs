@@ -1326,11 +1326,31 @@ impl PaintIndex {
     }
 }
 
+/// A command range a patch replaces, and where its replacement starts in the builder's commands: indices as
+/// `u32`s, half the room of `usize`s, in a list as long as the commands a restyle changes.
+#[derive(Clone, Copy, Debug)]
+struct Edit {
+    start: u32,
+    end: u32,
+    from: u32,
+}
+
+impl Edit {
+    #[inline]
+    fn new(range: Range<usize>, from: usize) -> Edit {
+        Edit {
+            start: range.start as u32,
+            end: range.end as u32,
+            from: from as u32,
+        }
+    }
+}
+
 /// The lists [`patch`] fills: the edits it makes (the range of the list each replaces, and where its commands
 /// start in the builder's), the texts it redraws, and the commands that changed.
 #[derive(Clone, Debug, Default)]
 struct PatchWork {
-    edits: Vec<(Range<usize>, usize)>,
+    edits: Vec<Edit>,
     /// The texts to repaint, and whether each was laid out again.
     texts: Vec<(u32, bool)>,
     /// Glyph runs recolored in place: the command, and its new color.
@@ -2010,11 +2030,11 @@ fn patch_with(
             return None;
         }
         if let (Some(at), Some(t)) = (bc.transform(), transform) {
-            edits.push((at..at + 1, b.cmds.len()));
+            edits.push(Edit::new(at..at + 1, b.cmds.len()));
             b.cmds.push(Cmd::PushTransform(t));
         }
         if let Some(l) = bc.layer() {
-            edits.push((l..l + 1, b.cmds.len()));
+            edits.push(Edit::new(l..l + 1, b.cmds.len()));
             b.cmds.push(Cmd::PushLayer { opacity: style.opacity });
         }
         // Clips aren't patched (on the GPU, everything inside refers to them): one that changed is a rebuild.
@@ -2034,7 +2054,7 @@ fn patch_with(
         }
         match bc.scroll() {
             Some(at) if scrolls(style) => {
-                edits.push((at..at + 1, b.cmds.len()));
+                edits.push(Edit::new(at..at + 1, b.cmds.len()));
                 b.cmds.push(scroll_transform(b.media.scroll_offset(node)));
             }
             None if !scrolls(style) => {}
@@ -2046,7 +2066,7 @@ fn patch_with(
         match bc.mask() {
             None if !masked => {}
             Some(r) if masked && b.cmds.len() - at == r.len() && list.cmds.get(r.start) == b.cmds.get(at) => {
-                edits.push((r.clone(), at));
+                edits.push(Edit::new(r.clone(), at));
             }
             _ => return None,
         }
@@ -2060,7 +2080,7 @@ fn patch_with(
             // Restyled where it was (a theme), its transform is as it was. (A group's is only ever a move.)
             let (x, y) = (o.0 - b.origin.0, o.1 - b.origin.1);
             if !matches!(list.cmds.get(at), Some(Cmd::PushTransform([.., tx, ty])) if *tx == x && *ty == y) {
-                edits.push((at..at + 1, b.cmds.len()));
+                edits.push(Edit::new(at..at + 1, b.cmds.len()));
                 b.cmds.push(group_transform(o, b.origin));
             }
             b.origin = o;
@@ -2071,19 +2091,19 @@ fn patch_with(
         if b.cmds.len() - at != bc.decor.len() {
             return None;
         }
-        edits.push((bc.decor.range(), at));
+        edits.push(Edit::new(bc.decor.range(), at));
         let at = b.cmds.len();
         b.content(&inner, style);
         if b.cmds.len() - at != bc.content.len() {
             return None;
         }
-        edits.push((bc.content.range(), at));
+        edits.push(Edit::new(bc.content.range(), at));
         let at = b.cmds.len();
         b.box_outline(&inner, style);
         if b.cmds.len() - at != bc.outline.len() {
             return None;
         }
-        edits.push((bc.outline.range(), at));
+        edits.push(Edit::new(bc.outline.range(), at));
         // Restyled, it may draw something somewhere else (a lottie that started), or nothing anywhere now. One
         // that draws something here, or opens something, isn't.
         let drew = bc.decor.len() + bc.content.len() + bc.outline.len() > 0;
@@ -2111,7 +2131,7 @@ fn patch_with(
         if b.cmds.len() - at != bc.content.len() {
             return None;
         }
-        edits.push((bc.content.range(), at));
+        edits.push(Edit::new(bc.content.range(), at));
     }
     // A text laid out again, and restyled too, is laid out again.
     texts.sort_unstable_by_key(|&(t, laid_out)| (t, !laid_out));
@@ -2153,12 +2173,13 @@ fn patch_with(
         } else if let Some(r) = index.run_ranges.get_mut(t as usize) {
             *r = STALE_RUNS;
         }
-        edits.push((range, at));
+        edits.push(Edit::new(range, at));
     }
     list.canvas = canvas;
     list.size = layout.size;
-    for (range, from) in edits.drain(..) {
-        for (k, at) in range.enumerate() {
+    for Edit { start, end, from } in edits.drain(..) {
+        let from = from as usize;
+        for (k, at) in (start as usize..end as usize).enumerate() {
             if let Cmd::Glyphs {
                 font,
                 size,
