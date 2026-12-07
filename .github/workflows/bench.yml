@@ -50,6 +50,18 @@ jobs:
             echo
             cat "$RUNNER_TEMP/bench.md"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Measure the memory each holds
+        working-directory: bench
+        run: |
+          cargo run --release --locked -- --memory | tee "$RUNNER_TEMP/memory.md"
+          {
+            echo
+            echo "## Memory each library holds"
+            echo
+            echo "Heap bytes live at the end of each scene's frames, and the most at once, past what was live before it."
+            echo
+            grep '^|' "$RUNNER_TEMP/memory.md"
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: bench

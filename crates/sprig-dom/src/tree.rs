@@ -242,6 +242,8 @@ pub struct Tree {
     free: Vec<u32>,
     root: NodeId,
     len: usize,
+    /// How many of the live nodes are elements.
+    elements: usize,
 }
 
 impl Default for Tree {
@@ -266,6 +268,7 @@ impl Tree {
                 generation: 0,
             },
             len: 0,
+            elements: 0,
         };
         t.root = t.create(NodeKind::Document, Span::default());
         t
@@ -285,6 +288,16 @@ impl Tree {
         self.len == 0
     }
 
+    /// Gives back the room made for nodes past those it has.
+    pub fn shrink_to_fit(&mut self) {
+        self.slots.shrink_to_fit();
+    }
+
+    /// Live elements: what per-element tables need room for.
+    pub fn elements(&self) -> usize {
+        self.elements
+    }
+
     /// One past the highest slot index in use: the length per-node side tables need.
     pub fn capacity(&self) -> usize {
         self.slots.len()
@@ -292,6 +305,7 @@ impl Tree {
 
     /// A detached node; [`Tree::append`] puts it in the tree.
     pub fn create(&mut self, kind: NodeKind, span: Span) -> NodeId {
+        self.elements += matches!(kind, NodeKind::Element(_)) as usize;
         let node = Node {
             kind,
             span,
@@ -434,7 +448,13 @@ impl Tree {
         while let Some(n) = stack.pop() {
             stack.extend(self.children(n));
             let slot = &mut self.slots[n.index as usize];
-            slot.node = None;
+            if let Some(Node {
+                kind: NodeKind::Element(_),
+                ..
+            }) = slot.node.take()
+            {
+                self.elements -= 1;
+            }
             slot.generation = slot.generation.wrapping_add(1);
             self.free.push(n.index);
             self.len -= 1;

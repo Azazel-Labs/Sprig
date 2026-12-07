@@ -15,6 +15,41 @@ use crate::scenes::{
 use crate::upload::{self, Vertex};
 use crate::{Frames, Stats, measure, measure_cold};
 
+/// Has Dear ImGui allocate through this program's allocator (it uses `malloc` otherwise), so its allocations
+/// and what it holds are counted as the other libraries' are. Each block keeps its size in front of it.
+pub fn route_allocations() {
+    use std::alloc::Layout;
+    use std::ffi::c_void;
+    const HEADER: usize = 16;
+    unsafe extern "C" fn alloc(size: usize, _: *mut c_void) -> *mut c_void {
+        let Ok(layout) = Layout::from_size_align(size + HEADER, HEADER) else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: the layout isn't empty; the size is written in the header it has room for.
+        unsafe {
+            let p = std::alloc::alloc(layout);
+            if p.is_null() {
+                return std::ptr::null_mut();
+            }
+            p.cast::<usize>().write(size);
+            p.add(HEADER).cast()
+        }
+    }
+    unsafe extern "C" fn free(ptr: *mut c_void, _: *mut c_void) {
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: `ptr` came from `alloc`, which put its size in the header before it.
+        unsafe {
+            let p = ptr.cast::<u8>().sub(HEADER);
+            let size = p.cast::<usize>().read();
+            std::alloc::dealloc(p, Layout::from_size_align_unchecked(size + HEADER, HEADER));
+        }
+    }
+    // SAFETY: set before any context is made, so nothing allocated one way is freed the other.
+    unsafe { dear_imgui_rs::sys::igSetAllocatorFunctions(Some(alloc), Some(free), std::ptr::null_mut()) };
+}
+
 fn context(size: [f32; 2]) -> Context {
     let mut ctx = Context::create();
     let _ = ctx.set_ini_filename(None::<String>);

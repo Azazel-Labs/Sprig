@@ -17,7 +17,9 @@ use crate::{Frames, Stats, measure_with};
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    renderer: Renderer,
+    /// Made for each scene and let go of after, so what a scene holds includes it, as the other libraries'
+    /// contexts are made in each.
+    renderer: Option<Renderer>,
     /// The frame's command encoder, which the uploads are recorded into.
     encoder: Rc<RefCell<Option<wgpu::CommandEncoder>>>,
 }
@@ -43,22 +45,22 @@ fn viewport(width: f32, height: f32) -> Viewport {
 /// Uploads what an update changed, if there's a GPU, and returns the bytes written.
 fn upload(gpu: &mut Option<Gpu>, doc: &mut Document, damage: Damage) -> u64 {
     let Some(g) = gpu else { return 0 };
+    let Some(renderer) = g.renderer.as_mut() else { return 0 };
     let Some((frame, engine)) = doc.current_with_engine() else {
         return 0;
     };
     match damage {
         Damage::None => return 0,
         Damage::Paint(ranges) => {
-            g.renderer
-                .patch(&g.device, &g.queue, &frame.display_list, &ranges, engine);
+            renderer.patch(&g.device, &g.queue, &frame.display_list, &ranges, engine);
             doc.give_back(ranges);
         }
-        Damage::Full => g.renderer.prepare(&g.device, &g.queue, &frame.display_list, engine),
+        Damage::Full => renderer.prepare(&g.device, &g.queue, &frame.display_list, engine),
     }
     let mut encoder = g.encoder.borrow_mut();
     let encoder = encoder.get_or_insert_with(|| g.device.create_command_encoder(&Default::default()));
-    g.renderer.record_uploads(encoder);
-    g.renderer.uploaded()
+    renderer.record_uploads(encoder);
+    renderer.uploaded()
 }
 
 /// The elements of a document whose selector starts with `tag`.
@@ -72,19 +74,27 @@ fn elements(doc: &Document, tag: &str) -> Vec<NodeId> {
 impl Sprig {
     pub fn new(gpu: Option<(wgpu::Device, wgpu::Queue)>) -> Sprig {
         Sprig {
-            gpu: gpu.map(|(device, queue)| {
-                let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
-                Gpu {
-                    device,
-                    queue,
-                    renderer,
-                    encoder: Rc::default(),
-                }
+            gpu: gpu.map(|(device, queue)| Gpu {
+                device,
+                queue,
+                renderer: None,
+                encoder: Rc::default(),
             }),
         }
     }
 
     pub fn run(&mut self, scene: Scene, frames: Frames) -> Stats {
+        if let Some(g) = &mut self.gpu {
+            g.renderer = Some(g.renderer());
+        }
+        let stats = self.scene(scene, frames);
+        if let Some(g) = &mut self.gpu {
+            g.renderer = None;
+        }
+        stats
+    }
+
+    fn scene(&mut self, scene: Scene, frames: Frames) -> Stats {
         // The host submits the frame and starts the next.
         let host = self
             .gpu
@@ -117,7 +127,7 @@ impl Sprig {
                         let mut doc = Document::from_html("dashboard.html", &html);
                         let damage = doc.update(viewport(WIDTH, DASHBOARD_HEIGHT));
                         if let (Some(g), Some(r)) = (gpu.as_mut(), fresh.pop()) {
-                            used.push(std::mem::replace(&mut g.renderer, r));
+                            used.push(g.renderer.replace(r));
                         }
                         upload(gpu, &mut doc, damage)
                     },

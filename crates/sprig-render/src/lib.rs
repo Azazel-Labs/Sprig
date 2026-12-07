@@ -50,7 +50,7 @@ use sprig_paint::cpu::{
     snap_glyph_x, snap_glyph_y, snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
-use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Spread, Stop, Tile};
+use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Spread, Stop, Tile, fit};
 use sprig_style::transition::{AnimatedValue, Easing, StepPosition, Track};
 use sprig_style::values::Color;
 use sprig_text::{FontId, GlyphSource};
@@ -1469,9 +1469,10 @@ impl RenderCore {
         self.canvas = list.canvas;
         self.page = list.size;
         self.prepared_stops = stops.len();
-        self.cpu_hot = hot;
-        self.cpu_colors = colors;
-        self.cpu_colds = colds;
+        (self.cpu_hot, self.cpu_colors, self.cpu_colds) = (hot, colors, colds);
+        fit(&mut self.cpu_hot);
+        fit(&mut self.cpu_colors);
+        fit(&mut self.cpu_colds);
         self.cpu_clips = clips;
         self.cpu_stops = stops;
         self.cpu_xforms = xforms;
@@ -2153,15 +2154,23 @@ impl Build {
             mut hosts,
             mut records,
         } = spare;
-        // Room for an instance or two per command and one per glyph, with a quarter more to grow into: made once,
-        // not grown into by copying. What isn't used is never touched, so costs no memory.
-        let instances = 2 * list.cmds.len() + list.glyphs.len() + list.glyphs.len().div_ceil(4);
+        // Room for about as many instances as the last build drew, or for a first, an instance or two per command
+        // and one per glyph with a quarter more to grow into: made once, not grown into by copying, and what a first
+        // build leaves unused given back after (see [`fit`]). Cold records likewise, at most one per command.
+        let instances = match prev.hot.len() {
+            0 => 2 * list.cmds.len() + list.glyphs.len() + list.glyphs.len().div_ceil(4),
+            drawn => drawn + drawn / 8,
+        };
         hot.clear();
         hot.reserve(instances);
         colors.clear();
         colors.reserve(instances);
+        let cold = match colds.len() {
+            0 => list.cmds.len() + 1,
+            made => (made + made / 8).min(list.cmds.len() + 1),
+        };
         colds.clear();
-        colds.reserve(list.cmds.len() + 1);
+        colds.reserve(cold);
         colds.push(Cold::default());
         clips.clear();
         clips.push(ClipRecord {

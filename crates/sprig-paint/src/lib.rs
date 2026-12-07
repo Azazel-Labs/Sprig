@@ -1675,9 +1675,15 @@ pub fn rebuild(
     let mut prev = std::mem::take(&mut index_now.prev);
     let mut cmds = std::mem::replace(&mut prev.cmds, std::mem::take(&mut list.cmds));
     cmds.clear();
-    // Up to about two commands per box (its background and border, or a group's push and pop) and one per text:
-    // room made once, not grown into by copying. What isn't used is never touched, so costs no memory.
-    cmds.reserve(2 * layout.boxes.len() + layout.texts.len());
+    // About as many commands as the last build made, or for a first, up to about two per box (its background and
+    // border, or a group's push and pop) and one per text: room made once, not grown into by copying, and what a
+    // first build leaves unused given back after (see [`fit`]).
+    let made = prev.cmds.len();
+    cmds.reserve(if made > 0 {
+        made + made / 8
+    } else {
+        2 * layout.boxes.len() + layout.texts.len()
+    });
     let mut glyphs = std::mem::replace(&mut prev.glyphs, std::mem::take(&mut list.glyphs));
     glyphs.clear();
     // About as many glyphs as the last build drew, or for a first, as many as the texts have.
@@ -1766,6 +1772,7 @@ pub fn rebuild(
     list.canvas = canvas;
     list.cmds = b.cmds;
     list.glyphs = b.glyphs;
+    fit(&mut list.cmds);
     // A new list: every command's tie is new.
     list.animated.clear();
     attach_tracks(list, index, tree, styles, layout, media, &mut Vec::new());
@@ -3698,6 +3705,15 @@ fn radii(style: &ComputedStyle, rect: Rect, ctx: &LengthCtx) -> [f32; 4] {
 /// `a.map(f)` for the four sides or corners of a box, built in place: an array's `map` is a loop the compiler
 /// leaves as a call of its own, on paths that run for every box.
 #[inline]
+/// Gives back the room of a list well past what it holds (a first build's guess, or a list that shrank), keeping an
+/// eighth more to grow into. A list that keeps its length keeps its room.
+pub fn fit<T>(v: &mut Vec<T>) {
+    let room = v.len() + v.len() / 8 + 16;
+    if v.capacity() > room + room / 4 {
+        v.shrink_to(room);
+    }
+}
+
 fn map4<T: Copy, U>(a: [T; 4], mut f: impl FnMut(T) -> U) -> [U; 4] {
     [f(a[0]), f(a[1]), f(a[2]), f(a[3])]
 }

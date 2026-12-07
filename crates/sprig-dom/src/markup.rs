@@ -405,6 +405,8 @@ pub fn parse(source: SourceId, text: &str, atoms: &mut Atoms) -> Markup {
         attributes: Vec::new(),
     };
     p.run();
+    // The guess counts end tags too: what it made room for past the page's nodes is given back.
+    p.tree.shrink_to_fit();
     Markup {
         tree: p.tree,
         style_blocks: p.out_styles,

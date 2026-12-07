@@ -1109,12 +1109,13 @@ impl Built {
         info.clear();
         info.resize(tree.capacity(), NodeInfo::default());
         // At most a box per element and one for the document; text joins the box it's in.
-        boxes.reserve(tree.len() + 1);
-        // A first build expects at most about a leaf per two nodes (a text and its element): room made once rather
-        // than grown into, and the text engine's for as many paragraphs.
+        boxes.reserve(tree.elements() + 1);
+        // A first build expects at most about a leaf per text (most elements hold one text or none): room made once
+        // rather than grown into, and the text engine's for as many paragraphs.
         if leaves.capacity() == 0 {
-            leaves.reserve(tree.len() / 2);
-            engine.reserve(tree.len() / 2);
+            let texts = tree.len().saturating_sub(tree.elements() + 1);
+            leaves.reserve(texts);
+            engine.reserve(texts);
         }
         // The document node is the initial containing block.
         let doc = boxes.leaf(doc_style(viewport), Kind::Document);
