@@ -54,13 +54,31 @@ pub struct HostDraw<'a> {
     pub scissor: [u32; 4],
 }
 
-/// A layer texture, reused across frames.
+/// A layer texture, reused across frames by any pass it's big enough for: a pass draws into its top-left corner.
 struct PoolTexture {
     size: (u32, u32),
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     in_use: bool,
+    /// Which texture it is, for the masks' bindings that name it.
+    id: u64,
+    /// The passes since one last drew into it: one idle for [`POOL_IDLE`] is let go of.
+    idle: u32,
+    /// For what a mask masks, drawn into it: it and the mask's texture (by id, [`NO_MASK`] for none) bound
+    /// together, kept while the mask's texture stays the same.
+    masked: Option<(u64, wgpu::BindGroup)>,
 }
+
+/// Layer textures are made in steps of this many pixels a side, so a layer whose size changes a little each frame
+/// (an animated mask's) draws into the same texture.
+const POOL_STEP: u32 = 64;
+/// The passes a layer texture is kept through unused, so a layer that shows every other frame or so keeps one.
+const POOL_IDLE: u32 = 120;
+/// How many times a pass's room (in steps) a pooled texture may have and still be given it, so a small layer
+/// doesn't clear and keep a page-sized texture.
+const POOL_SLACK: u64 = 4;
+/// The mask id of what a mask masks without a mask texture.
+const NO_MASK: u64 = u64::MAX;
 
 /// The atlas texture.
 struct AtlasTexture {
@@ -208,10 +226,10 @@ pub struct Renderer {
     empty_view: wgpu::TextureView,
     atlas: AtlasTexture,
     pool: Vec<PoolTexture>,
+    /// The id the next pool texture gets.
+    pool_ids: u64,
     /// By pass, the pool texture it draws into (none for the root, or a pass that draws nothing).
     pass_textures: Vec<Option<usize>>,
-    /// By pass, for what a mask masks: its texture and the mask's, bound together for the composite.
-    pass_binds: Vec<Option<wgpu::BindGroup>>,
 }
 
 impl Renderer {
@@ -368,8 +386,8 @@ impl Renderer {
             no_layer,
             empty_view,
             pool: Vec::new(),
+            pool_ids: 0,
             pass_textures: Vec::new(),
-            pass_binds: Vec::new(),
         }
     }
 
@@ -462,9 +480,12 @@ impl Renderer {
 
     /// Gives each pass that draws into a texture of its own one from the pool, sized to what it covers.
     fn pass_textures(&mut self, device: &wgpu::Device) {
+        // Only here, before any is given out, are textures let go of: the indices given out stay put.
         for t in &mut self.pool {
+            t.idle = if t.in_use { 0 } else { t.idle + 1 };
             t.in_use = false;
         }
+        self.pool.retain(|t| t.idle < POOL_IDLE);
         let mut textures = std::mem::take(&mut self.pass_textures);
         textures.clear();
         for i in 0..self.core.passes().len() {
@@ -472,20 +493,22 @@ impl Renderer {
             let (composited, size) = (pass.composited, pass.size());
             textures.push((i > 0 && composited).then(|| self.pool_texture(device, size)));
         }
-        // What a mask masks samples its own texture and the mask's.
-        self.pass_binds.clear();
-        self.pass_binds.resize_with(textures.len(), || None);
-        for pass in self.core.passes() {
-            for item in &pass.items {
-                let &PassItem::Masked(content, mask, _) = item else {
+        // What a mask masks samples its own texture and the mask's: bound together once, and again only when it
+        // draws with another mask texture.
+        for p in 0..self.core.passes().len() {
+            for i in 0..self.core.passes()[p].items.len() {
+                let PassItem::Masked(content, mask, _) = self.core.passes()[p].items[i] else {
                     continue;
                 };
                 let Some(t) = textures[content] else { continue };
-                let mask = match mask.and_then(|m| textures[m]) {
-                    Some(m) => &self.pool[m].view,
-                    None => &self.empty_view,
-                };
-                self.pass_binds[content] = Some(self.layer_bind(device, &self.pool[t].view, mask));
+                let mask = mask.and_then(|m| textures[m]);
+                let id = mask.map_or(NO_MASK, |m| self.pool[m].id);
+                if self.pool[t].masked.as_ref().is_some_and(|(was, _)| *was == id) {
+                    continue;
+                }
+                let view = mask.map_or(&self.empty_view, |m| &self.pool[m].view);
+                let bind = self.layer_bind(device, &self.pool[t].view, view);
+                self.pool[t].masked = Some((id, bind));
             }
         }
         self.pass_textures = textures;
@@ -580,13 +603,24 @@ impl Renderer {
         })
     }
 
+    /// An unused pool texture at least `size`, the smallest there is (within [`POOL_SLACK`]), or a new one a
+    /// step bigger on each side.
     fn pool_texture(&mut self, device: &wgpu::Device, size: (u32, u32)) -> usize {
-        if let Some(i) = self.pool.iter().position(|t| !t.in_use && t.size == size) {
+        let step = |n: u32| n.max(1).div_ceil(POOL_STEP) * POOL_STEP;
+        let room = |s: (u32, u32)| u64::from(s.0) * u64::from(s.1);
+        let size = (step(size.0), step(size.1));
+        let fits = self
+            .pool
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.in_use && t.size.0 >= size.0 && t.size.1 >= size.1)
+            .filter(|(_, t)| room(t.size) <= POOL_SLACK * room(size))
+            .min_by_key(|(_, t)| room(t.size))
+            .map(|(i, _)| i);
+        if let Some(i) = fits {
             self.pool[i].in_use = true;
             return i;
         }
-        // Textures nothing used this frame make room for the new one.
-        self.pool.retain(|t| t.in_use);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sprig layer"),
             size: wgpu::Extent3d {
@@ -606,11 +640,15 @@ impl Renderer {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = self.layer_bind(device, &view, &self.empty_view);
+        self.pool_ids += 1;
         self.pool.push(PoolTexture {
             size,
             view,
             bind_group,
             in_use: true,
+            id: self.pool_ids,
+            idle: 0,
+            masked: None,
         });
         self.pool.len() - 1
     }
@@ -673,6 +711,10 @@ impl Renderer {
                     (target, clear)
                 }
             };
+            let layer = self.pass_textures[i].map(|_| {
+                let (w, h) = pass.size();
+                (w.max(1), h.max(1))
+            });
             let begin = |encoder: &mut wgpu::CommandEncoder, load| {
                 let mut rp = encoder
                     .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -693,6 +735,11 @@ impl Renderer {
                     })
                     .forget_lifetime();
                 rp.set_pipeline(&self.pipeline);
+                // A layer draws into the top-left corner of a texture that may be bigger.
+                if let Some((w, h)) = layer {
+                    rp.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
+                    rp.set_scissor_rect(0, 0, w, h);
+                }
                 rp.set_bind_group(0, bind0, &[(i as u64 * GLOBALS_STRIDE) as u32]);
                 rp.set_bind_group(1, &self.no_layer, &[]);
                 rp.set_vertex_buffer(0, instances.slice(..));
@@ -714,7 +761,8 @@ impl Renderer {
                         rp.set_bind_group(1, &self.no_layer, &[]);
                     }
                     PassItem::Masked(content, _, instance) => {
-                        let Some(bind) = &self.pass_binds[*content] else {
+                        let Some((_, bind)) = self.pass_textures[*content].and_then(|t| self.pool[t].masked.as_ref())
+                        else {
                             continue;
                         };
                         let rp = rp.get_or_insert_with(|| begin(encoder, wgpu::LoadOp::Load));
