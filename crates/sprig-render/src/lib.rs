@@ -46,7 +46,8 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use sprig_paint::cpu::{
-    GlyphMask, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, round_px, snap_glyph, snap_path,
+    GlyphMask, Xf, blur_mask, clip_key, clip_mask, glyph_mask, host_shape, path_mask, round_px, snap_glyph,
+    snap_glyph_x, snap_glyph_y, snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Spread, Stop, Tile};
@@ -495,7 +496,8 @@ fn bare_glyph((ox, oy): (f32, f32), slot: AtlasSlot, (clip, transform): (u32, u3
 /// how many glyphs it took and how many records it wrote.
 ///
 /// A loop of its own, away from [`Build::cmd`]'s many locals, so what it carries from glyph to glyph stays in
-/// registers.
+/// registers. A run's glyphs are mostly on one page of the table and one baseline: the page is looked up, and the
+/// baseline snapped, again only when a glyph's differs from the one before.
 #[inline(never)]
 fn known_glyphs(
     glyphs: &[GlyphPos],
@@ -508,11 +510,18 @@ fn known_glyphs(
     let mut b = *bounds;
     let mut wrote = 0;
     let mut taken = 0;
+    let (mut at, mut page) = (usize::MAX, &NO_PAGE);
+    let (mut y, mut oy) = (None, 0.0);
     for g in glyphs {
-        let (sx, sy, sub) = snap_glyph(g.x, g.y);
-        let Some(Some(page)) = pages.get(g.glyph as usize / DENSE) else {
-            break;
-        };
+        let p = g.glyph as usize / DENSE;
+        if p != at {
+            let Some(Some(dense)) = pages.get(p) else { break };
+            (at, page) = (p, &**dense);
+        }
+        if y != Some(g.y.to_bits()) {
+            (y, oy) = (Some(g.y.to_bits()), snap_glyph_y(g.y) + ry);
+        }
+        let (sx, sub) = snap_glyph_x(g.x);
         let Some(known) = page[g.glyph as usize % DENSE * 4 + usize::from(sub & 3)] else {
             break;
         };
@@ -521,7 +530,7 @@ fn known_glyphs(
             continue;
         };
         let Some(record) = out.get_mut(wrote) else { break };
-        *record = bare_glyph((sx + rx, sy + ry), slot, head, &mut b);
+        *record = bare_glyph((sx + rx, oy), slot, head, &mut b);
         wrote += 1;
         taken += 1;
     }
@@ -682,6 +691,9 @@ const DENSE: usize = 128;
 
 /// A page of a face's slots by glyph id and subpixel offset: `None` until the glyph is looked up.
 type Dense = Box<[Option<Option<AtlasSlot>>; DENSE * 4]>;
+
+/// A page with no slots, for [`known_glyphs`] to start from.
+static NO_PAGE: [Option<Option<AtlasSlot>>; DENSE * 4] = [None; DENSE * 4];
 
 /// A face's pages, by glyph id / [`DENSE`], made when a run first draws a glyph in them: a page's text uses a
 /// few pages of its fonts' glyphs, wherever the font puts them.

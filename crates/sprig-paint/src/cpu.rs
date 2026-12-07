@@ -163,10 +163,23 @@ pub struct GlyphMask {
 /// offset (0 to 3) to rasterize it at. Every renderer snaps glyphs the same way, so their pixels agree.
 #[inline]
 pub fn snap_glyph(x: f32, y: f32) -> (f32, f32, u8) {
+    let (sx, sub) = snap_glyph_x(x);
+    (sx, snap_glyph_y(y), sub)
+}
+
+/// [`snap_glyph`] across: the whole-pixel x and the quarter-pixel offset.
+#[inline]
+pub fn snap_glyph_x(x: f32) -> (f32, u8) {
     // The nearest quarter pixel, counted in quarters: its whole pixels and the quarters past them. Scaling by 4
     // and adding a half are exact for any page coordinate (under 2^21).
     let quarters = floor_i32(x * 4.0 + 0.5);
-    ((quarters >> 2) as f32, floor_px(y + 0.5), (quarters & 3) as u8)
+    ((quarters >> 2) as f32, (quarters & 3) as u8)
+}
+
+/// [`snap_glyph`] down: the whole-pixel y, the nearest.
+#[inline]
+pub fn snap_glyph_y(y: f32) -> f32 {
+    floor_px(y + 0.5)
 }
 
 /// `floor_px(x) as i32`, with one conversion rather than two.
