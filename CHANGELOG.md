@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.1 — Live numbers pass the fastest
+
+- A table of live numbers updates about 7% faster than in 0.30.0. Text whose characters keep changing now holds its own content and paragraph in the layout and is changed in place, with no check of who else holds them. Paint skips checking each glyph's style for a paragraph laid out as one run. The renderer looks up a run's glyph page, and snaps its baseline, only when they change. Text origins are rounded without a branch.
+- `TextLayout::content` and `TextLayout::paragraph` are now `Held<T>`: shared (`Held::Shared(Arc<T>)`) or the layout's own (`Held::Own(Box<T>)`). Both deref to the value as before. Compare them with `Held::ptr_eq`, or with `Held::is` against an `Arc`.
+- `Paragraph::one_style` says whether every glyph is known to share the first glyph's font, size and style.
+
 ## 0.30.0 — The playground on WebGPU
 
 - The published playground runs Sprig the way a game or an app does. It used to start from nothing for every frame: a new WebAssembly instance, the page parsed and laid out again, and every pixel drawn on the CPU, which cost around 200 ms. Now it keeps one page between frames and updates only what changed. A frame of a playing animation moves the clock and uploads only what it repainted, and Sprig's GPU renderer draws it with WebGPU. Where a browser has no WebGPU, the same kept page is drawn on the CPU.
