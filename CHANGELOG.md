@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.33.0 — Smaller display lists
+
+- Display list commands are 88 bytes instead of 120, so every page's list takes about a quarter less memory. The dashboard scenes hold 3 to 4% less memory in all, and the 10,000-row list 2.5% less. Restyling and resizing the dashboard are about 2.5% faster.
+  - `Cmd::Border` keeps its four colors as `Rgba8`, straight-alpha RGBA8, the form the GPU renderer already drew them in. The CPU renderer now draws borders in exactly the colors the GPU does.
+  - A stroke's dash pattern is shared: `Stroke::dash` is an `Option<Arc<Dash>>`, so `Stroke` and `PathStyle` are no longer `Copy`. An animation whose dash lengths don't change makes its pattern once and shares it across every frame.
+- `sprig_paint::Rgba8` packs and unpacks a color as the GPU draws it.
+
 ## 0.32.1 — CPU redraws only what changed
 
 - `sprig_paint::cpu::Renderer` draws a page again only where it changed. It keeps the last frame, the glyph and path masks and the layer memory between frames. Given the command ranges an update changed, it draws again only the area where those commands were or now are, and leaves the rest of the frame as it was. The result is checked against a fresh draw, pixel for pixel.
