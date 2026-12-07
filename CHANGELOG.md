@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.33.1 — Smaller patch work
+
+- A restyle that changes most of a page holds less: a patch keeps the list of edits it makes in half the room, 380 KB less on the dashboard.
+
 ## 0.33.0 — Smaller display lists
 
 - Display list commands are 88 bytes instead of 120, so every page's list takes about a quarter less memory. The dashboard scenes hold 3 to 4% less memory in all, and the 10,000-row list 2.5% less. Restyling and resizing the dashboard are about 2.5% faster.
