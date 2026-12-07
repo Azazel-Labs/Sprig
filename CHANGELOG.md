@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.1 — Leaner layout boxes and GPU buffers
+
+- A cold start of the 1,500-card dashboard is 2.7% faster. Each layout box no longer carries a 56-byte copy of the input it was last laid out with. Only boxes of a fixed size keep one, in a side table, since they are the only ones laid out again on their own.
+- GPU buffers that outgrow their room are made an eighth bigger than what the build fills, or twice their old size if that's more. Before, they were rounded up to the next power of two. A first build far past the starting size no longer makes, and clears, up to twice the memory it uses: the dashboard's instance buffer is 1.4 MB, down from 2 MB.
+
 ## 0.28.0 — The window as a pipeline of threads
 
 - The window runs as a pipeline of three threads, as an engine runs: `sprig view` and `sprig::window` take the system's events on the window's thread, run the page (input, hit tests, styles, layout, the display list) on a second, and upload and present on a third. A long restyle or layout no longer holds up the window's events, and the GPU's work no longer holds up the next frame. `Options::threads` (on by default) or `sprig view --one-thread` turns it off.
