@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-cli"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "png",
  "sprig-ui",
@@ -1715,14 +1715,14 @@ dependencies = [
 
 [[package]]
 name = "sprig-conform"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "sprig-ui",
 ]
 
 [[package]]
 name = "sprig-document"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "sprig-dom",
  "sprig-layout",
@@ -1733,25 +1733,25 @@ dependencies = [
 
 [[package]]
 name = "sprig-dom"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "sprig-hash",
 ]
 
 [[package]]
 name = "sprig-flow"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "smallvec",
 ]
 
 [[package]]
 name = "sprig-hash"
-version = "0.26.0"
+version = "0.27.0"
 
 [[package]]
 name = "sprig-host"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "sprig-document",
  "sprig-wgpu",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-layout"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "sprig-dom",
  "sprig-flow",
@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-paint"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1780,8 +1780,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprig-render"
+version = "0.27.0"
+dependencies = [
+ "bytemuck",
+ "sprig-document",
+ "sprig-hash",
+ "sprig-paint",
+ "sprig-style",
+ "sprig-text",
+]
+
+[[package]]
 name = "sprig-style"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1789,7 +1801,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-text"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "glyphux-gpu",
  "sprig-hash",
@@ -1797,13 +1809,14 @@ dependencies = [
 
 [[package]]
 name = "sprig-ui"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "sprig-document",
  "sprig-dom",
  "sprig-host",
  "sprig-layout",
  "sprig-paint",
+ "sprig-render",
  "sprig-style",
  "sprig-text",
  "sprig-wgpu",
@@ -1811,21 +1824,20 @@ dependencies = [
 
 [[package]]
 name = "sprig-web"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "sprig-ui",
 ]
 
 [[package]]
 name = "sprig-wgpu"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "bytemuck",
  "png",
  "sprig-document",
- "sprig-hash",
  "sprig-paint",
- "sprig-style",
+ "sprig-render",
  "sprig-text",
  "wgpu",
 ]

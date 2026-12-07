@@ -8,9 +8,8 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
-sprig-hash.workspace = true
 sprig-paint.workspace = true
-sprig-style.workspace = true
+sprig-render.workspace = true
 sprig-text.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true

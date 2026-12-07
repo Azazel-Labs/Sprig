@@ -190,6 +190,14 @@ isn't planned. The Milestones list where the rest land.
 What Sprig draws lives on the GPU between frames, the way a GPU-driven renderer keeps a game scene resident. The
 CPU sends changes; the GPU does the per-frame work.
 
+**Core and backends.** Everything but the GPU calls is in `sprig-render`, which knows no GPU API: it builds and
+patches the records, packs the atlas (its coverage waits in memory, as rectangles), plans the passes and their
+textures, and lists every write as a byte range of its own copy of a buffer, with the room each buffer needs. A
+backend owns the buffers, the textures and one pipeline: it grows what the core says to, copies the writes, and
+replays the passes. `sprig-wgpu` is that backend on wgpu; an engine's renderer (a console's, Unreal's) is another,
+on the same records and the same WGSL shader, translated. A write names a range rather than carrying bytes, so the
+core copies nothing extra, and a backend may make several calls before it copies.
+
 **What's resident:** instance records (one per fill, border, shadow or glyph run, each compact and fixed-size),
 transforms (one per node that has or animates a transform, with its parent's index), clips, animation tracks,
 gradient stops, and the Glyphux glyph atlas. A record refers to its transform and clip by index, and any animatable

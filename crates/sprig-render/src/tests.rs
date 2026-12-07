@@ -1,0 +1,151 @@
+//! What a backend would have: the core's writes, replayed into plain memory, against the core's own records.
+
+use super::*;
+use sprig_document::{Damage, Document, User, Viewport};
+
+/// A backend's buffers, in memory.
+#[derive(Default)]
+struct Replay {
+    buffers: [Vec<u8>; 7],
+}
+
+impl Replay {
+    /// Does what a backend does: grows what the core says to (a new buffer starts empty), then copies.
+    fn apply(&mut self, core: &mut RenderCore, step: &str) {
+        for b in Buffer::ALL {
+            let capacity = core.capacity(b) as usize;
+            let buffer = &mut self.buffers[b as usize];
+            if buffer.len() < capacity {
+                *buffer = vec![0; capacity];
+            }
+        }
+        for w in core.writes() {
+            let buffer = &mut self.buffers[w.buffer as usize];
+            let at = w.offset as usize;
+            assert!(
+                at + w.data.len() <= buffer.len(),
+                "{step}: a write past {:?}'s room",
+                w.buffer
+            );
+            assert!(
+                at.is_multiple_of(4) && w.data.len().is_multiple_of(4),
+                "{step}: an unaligned write"
+            );
+            buffer[at..at + w.data.len()].copy_from_slice(w.data);
+        }
+        core.clear_writes();
+        self.check(core, step);
+    }
+
+    /// Every buffer holds what the core says it does.
+    fn check(&self, core: &RenderCore, step: &str) {
+        let same = |b: Buffer, at: usize, want: &[u8]| {
+            let have = &self.buffers[b as usize][at..at + want.len()];
+            if have != want {
+                let first = have.iter().zip(want).position(|(a, b)| a != b).unwrap();
+                panic!("{step}: {b:?} differs from byte {} on", at + first);
+            }
+        };
+        same(Buffer::Instances, 0, bytemuck::cast_slice(&core.cpu_hot));
+        same(Buffer::Colors, 0, bytemuck::cast_slice(&core.cpu_colors));
+        same(Buffer::Colds, 0, bytemuck::cast_slice(&core.cpu_colds));
+        same(Buffer::Clips, 0, bytemuck::cast_slice(&core.cpu_clips));
+        same(Buffer::Stops, 0, bytemuck::cast_slice(&core.cpu_stops));
+        same(Buffer::Xforms, 0, bytemuck::cast_slice(&core.cpu_xforms));
+        same(Buffer::Globals, 0, &core.cpu_globals);
+        if let Some((first, rest)) = core.track_records.split_first() {
+            // The first record holds the time it was last drawn at.
+            let mut first = *first;
+            first.head[2] = ((core.track_time - core.track_base) as f32).to_bits();
+            let at = core.track_at as usize * size_of::<Cold>();
+            same(Buffer::Colds, at, bytemuck::bytes_of(&first));
+            same(Buffer::Colds, at + size_of::<TrackRecord>(), bytemuck::cast_slice(rest));
+        }
+    }
+}
+
+const PAGE: &str = r##"<html><head><style>
+    body { margin: 0; font-size: 14px; background: white }
+    .card { margin: 8px; padding: 12px; background: #eee; border-radius: 6px }
+    .card:hover { background: #ddf }
+    .dark { color: white; background: #223 }
+    .grow { padding: 30px }
+    .fade { transition: background-color 1s linear, opacity 1s linear; opacity: 0.8 }
+    .fade:hover { opacity: 0.5 }
+    #t { transform: rotate(3deg) }
+    #t:hover { transform: rotate(6deg) translate(4px, 2px) }
+    #c { width: 60px; height: 18px; overflow: hidden; border-radius: 9px }
+    svg { color: #36c }
+    svg:hover { color: #c63 }
+</style></head><body>
+    <svg id="i" width="24" height="24"><path id="ip" d="M4 4H20V20H4Z" fill="currentColor"/>
+        <defs><linearGradient id="g"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="#fff"/>
+        </linearGradient></defs><rect x="6" y="6" width="12" height="12" fill="url(#g)"/></svg>
+    <div id="t"><span>Tilted</span></div>
+    <div id="c"><span>Clipped text here</span></div>
+    <div class="card fade" id="b"><p>Faded <b>card</b></p></div>
+    <div class="card" id="a"><p id="p">Hover me</p></div>
+</body></html>"##;
+
+#[test]
+fn replayed_writes_are_the_cores_records() {
+    let viewport = Viewport {
+        width: 320.0,
+        height: 240.0,
+        auto_height: true,
+    };
+    let scale = 1.5;
+    let mut doc = Document::from_html("core.html", PAGE);
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let mut list = doc.current().unwrap().display_list.scaled(scale);
+    let mut core = RenderCore::new(8192);
+    let mut replay = Replay::default();
+    core.prepare(&list, doc.engine_mut());
+    replay.apply(&mut core, "first");
+    let a = doc.element_by_id("a").unwrap();
+    let b = doc.element_by_id("b").unwrap();
+    let tilt = doc.element_by_id("t").unwrap();
+    let icon = doc.element_by_id("i").unwrap();
+    let icon_path = doc.element_by_id("ip").unwrap();
+    let text = doc.tree().children(doc.element_by_id("p").unwrap()).next().unwrap();
+    type Step = (&'static str, Box<dyn Fn(&mut Document)>);
+    let steps: Vec<Step> = vec![
+        ("tilt", Box::new(move |d| d.set_hovered(User::FIRST, Some(tilt)))),
+        ("svg", Box::new(move |d| d.set_hovered(User::FIRST, Some(icon)))),
+        (
+            "svg-path",
+            Box::new(move |d| _ = d.set_attr(icon_path, "d", Some("M4 12L12 4L20 12L12 20Z"))),
+        ),
+        ("hover-a", Box::new(move |d| d.set_hovered(User::FIRST, Some(a)))),
+        ("dark", Box::new(move |d| _ = d.set_class(a, "dark", true))),
+        ("light", Box::new(move |d| _ = d.set_class(a, "dark", false))),
+        ("longer", Box::new(move |d| _ = d.set_text(text, "Hover me, quickly!"))),
+        ("shorter", Box::new(move |d| _ = d.set_text(text, "Hi"))),
+        ("fade", Box::new(move |d| d.set_hovered(User::FIRST, Some(b)))),
+        ("tick", Box::new(|d| d.set_time(0.25))),
+        ("tick-again", Box::new(|d| d.set_time(0.5))),
+        ("grow", Box::new(move |d| _ = d.set_class(a, "grow", true))),
+        ("leave", Box::new(move |d| d.set_hovered(User::FIRST, None))),
+        ("done", Box::new(|d| d.set_time(2.0))),
+    ];
+    let mut patched = 0;
+    for (name, change) in steps {
+        change(&mut doc);
+        match doc.update(viewport) {
+            Damage::None => core.set_time(doc.current().unwrap().display_list.time),
+            Damage::Paint(ranges) => {
+                list.patch_scaled(&doc.current().unwrap().display_list, &ranges, scale);
+                patched += usize::from(core.patch(&list, &ranges, doc.engine_mut()));
+            }
+            Damage::Full => {
+                list = doc.current().unwrap().display_list.scaled(scale);
+                core.prepare(&list, doc.engine_mut());
+            }
+        }
+        replay.apply(&mut core, name);
+        // The view moves with a write of the root's uniforms alone.
+        core.set_view((400, 300), (0.0, 10.0));
+        replay.apply(&mut core, name);
+    }
+    assert!(patched >= 6, "{patched} patched");
+}

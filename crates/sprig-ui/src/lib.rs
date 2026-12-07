@@ -11,8 +11,12 @@
 //!   against.
 //! - [`gpu`] (feature `wgpu`) draws it with your wgpu device, into your target, with your own passes (a game view,
 //!   a forward-rendered model) wherever the page has a `<canvas>`, and the page's UI drawn over them.
-//! - A renderer of your own reads the [`DisplayList`]: a short list of drawing commands, patched in place, with the
-//!   ranges a change touched.
+//! - [`render`] gives a renderer of your own (an engine's, a console's, Unreal's) the GPU renderer's draw data
+//!   with no GPU API attached: buffers written as byte ranges, atlas coverage as rectangles, passes, and one
+//!   shader in WGSL. Your backend owns the buffers and textures and replays the passes; [`gpu`] is that backend on
+//!   wgpu.
+//! - Or read the [`DisplayList`] yourself: a short list of drawing commands, patched in place, with the ranges a
+//!   change touched.
 //! - [`window`] (feature `window`) opens a window that shows a page and reloads it live as its files change.
 //!
 //! Any part runs on a thread of its own: a [`Document`] on one, a renderer on another, kept in step by the
@@ -30,7 +34,7 @@
 //!
 //! The modules below are the stages under the document, for what it doesn't wrap: [`dom`] (the node arena and the
 //! markup parser), [`style`] (CSS and the cascade), [`layout`], [`text`] (fonts, shaping, glyph outlines) and
-//! [`paint`] (display lists and the CPU renderer).
+//! [`paint`] (display lists and the CPU renderer). [`render`] is the GPU renderer's core, under every backend.
 
 pub use sprig_document::*;
 
@@ -40,6 +44,9 @@ pub use sprig_dom as dom;
 pub use sprig_layout as layout;
 /// Display lists, what changes them, frame deltas, and the CPU renderer ([`paint::cpu`]).
 pub use sprig_paint as paint;
+/// The GPU renderer's core, for any GPU API: a display list's draw data (instance buffers, atlas coverage, passes)
+/// and the shader that draws it, for a backend to copy and replay.
+pub use sprig_render as render;
 /// CSS tokens, values, selectors, style sheets and the cascade.
 pub use sprig_style as style;
 /// Fonts, shaping, paragraph layout and glyph outlines.

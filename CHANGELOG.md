@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.27.0 — A render core for any GPU API
+
+- New: `sprig::render`, the GPU renderer's core, with no GPU API attached. A `RenderCore` builds and patches a display list's draw data: instance records, atlas coverage, passes and one WGSL shader (`sprig::render::SHADER`). An engine with a renderer of its own (a console's, Unreal's, a custom Vulkan or D3D12 one) owns seven buffers, an R8 atlas and a texture per layer. After each call it grows what the core says to, copies the listed writes, and replays the passes. The crate docs give every binding.
+- Writes are byte ranges of the core's own copy of each buffer, so nothing is copied twice. Glyph and path coverage waits in one pooled arena instead of a new allocation per mask.
+- `sprig::gpu` (wgpu) is now a thin backend over the core, under 900 lines, and the model for writing your own. Its API is unchanged; `Renderer::core` exposes the draw data it draws.
+- The wgpu backend stages all of a frame's writes in one piece of staging memory, patches included (they used one slice per write before).
+- A new test replays every write the core lists into plain memory after each kind of change (hover, recolor, text, transforms, transitions, page growth, view moves) and checks that it matches the core's records. It needs no GPU, so a patch that forgets a write fails on any machine.
+
 ## 0.26.0 — One crate
 
 - Sprig is one crate from outside: depend on `sprig-ui` and write `use sprig::Document`. It re-exports every stage as a module (`sprig::dom`, `sprig::style`, `sprig::text`, `sprig::layout`, `sprig::paint`).

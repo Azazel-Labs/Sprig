@@ -295,6 +295,30 @@ spare.send(delta)?;
 `Document`, `DisplayList`, `Renderer` and the CPU renderer are all `Send`, and a renderer takes its glyph outlines
 from anything that is a `GlyphSource`: the document's `TextEngine` on one thread, a `Glyphs` of its own on another.
 
+An engine with a renderer of its own (a console's, Unreal's, a custom one on Vulkan or D3D12) draws Sprig with
+`sprig::render`, the core under the wgpu renderer, with no GPU API attached. A `RenderCore` turns display lists
+into draw data and patches it as they change; a backend owns seven buffers, an atlas texture and a texture per
+layer, and after each call copies what the core lists, then replays its passes with one pipeline:
+
+```rust
+let mut core = sprig::render::RenderCore::new(max_texture_size);
+core.prepare(&list, &mut glyphs); // or core.patch(&list, ranges, &mut glyphs)
+for b in sprig::render::Buffer::ALL {
+    my_gpu.ensure_buffer(b, core.capacity(b)); // a buffer that grows is written whole after
+}
+my_gpu.ensure_atlas(core.atlas_size()); // R8, square
+for w in core.atlas_writes() { my_gpu.copy_to_atlas(w.x, w.y, w.width, w.height, w.pixels); }
+for w in core.writes() { my_gpu.copy_to_buffer(w.buffer, w.offset, w.data); }
+core.clear_writes();
+for (i, pass) in core.passes().iter().enumerate().rev() {
+    // Pass 0 is your target; each other pass draws into a texture of pass.size(), then is composited.
+    my_gpu.replay(i, pass);
+}
+```
+
+The shader is `sprig::render::SHADER`, in WGSL (naga or Tint translate it for other APIs), and the crate docs list
+its bindings. The wgpu renderer is under 900 lines over the core: the model for a backend of your own.
+
 Under `sprig-ui`, Sprig is a workspace of crates, one per stage. They're published so it can depend on them; depend
 on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`, `sprig::gpu`, ...).
 
@@ -307,7 +331,8 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-flow` | Box layout: CSS block, flexbox and grid, grown from taffy (MIT) |
 | `sprig-layout` | Styles and text into boxes, laid out by `sprig-flow` |
 | `sprig-paint` | The display list and the CPU reference renderer |
-| `sprig-wgpu` | The GPU renderer, on wgpu (native and WebGPU) |
+| `sprig-render` | The GPU renderer's core: draw data and one shader, for any GPU API |
+| `sprig-wgpu` | The GPU renderer on wgpu (native and WebGPU): a thin backend over `sprig-render` |
 | `sprig-document` | `Document` and `Frame`: the whole pipeline |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |

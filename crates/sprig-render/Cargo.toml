@@ -1,0 +1,21 @@
+[package]
+name = "sprig-render"
+description = "Sprig's render core: a display list's draw data (instances, atlas, passes, one WGSL shader) for any GPU API; depend on sprig-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+sprig-hash.workspace = true
+sprig-paint.workspace = true
+sprig-style.workspace = true
+sprig-text.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+sprig-document.workspace = true
+
+[lints]
+workspace = true

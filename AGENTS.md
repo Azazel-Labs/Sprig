@@ -24,7 +24,7 @@ has the plan, the subset and the milestones; read it before changing what Sprig 
 - The dependencies are glyphux-gpu, png, wgpu, bytemuck, winit (the host) and smallvec (`sprig-flow`'s grids). Ask
   before adding another. `sprig-flow`, the box layout, is Sprig's own: it began as a copy of taffy and keeps
   taffy's MIT license and notice (`crates/sprig-flow/LICENSE`).
-- `crates/sprig-wgpu/src/paint.wgsl` ports the coverage math of `crates/sprig-paint/src/cpu.rs`: change them
+- `crates/sprig-render/src/paint.wgsl` ports the coverage math of `crates/sprig-paint/src/cpu.rs`: change them
   together. `sprig-wgpu`'s parity test renders every example and a page of every item kind both ways and fails
   when they differ by more than rounding (`SPRIG_PARITY_IMAGES=1` keeps the images).
 - The workspace lints forbid `unsafe`.
@@ -32,7 +32,11 @@ has the plan, the subset and the milestones; read it before changing what Sprig 
   reachable through it, and features (`wgpu`, `window`) add the GPU renderer and the window. The CLI, the web
   renderer, conformance and the bench depend on `sprig-ui` alone, as a user would; only the core's own crates (the
   host, the renderer's tests) use `sprig-document` directly. With no features, nothing GPU- or window-specific is
-  compiled: engines with renderers of their own read the display list or frame deltas.
+  compiled: engines with renderers of their own read the display list or frame deltas, or draw the render core.
+- **The GPU renderer is a core and backends.** `sprig-render` holds everything that doesn't call a GPU API: records,
+  builds and patches, atlas packing, passes, the shader. `sprig-wgpu` only grows buffers and textures, copies the
+  core's writes and replays its passes. New GPU work goes in the core unless it is a GPU call, so every backend
+  gets it; nothing in `sprig-render` may name wgpu.
 - **Incremental paths match a fresh frame.** `sprig-document`'s tests apply changes to a live document and compare
   `Document::update`'s frame with `Document::frame`'s after each one; the GPU parity test does the same for
   patched instances. A new mutation, cache or in-place update gets the same kind of test.

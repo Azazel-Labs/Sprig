@@ -29,6 +29,7 @@ sprig-style.workspace = true
 sprig-text.workspace = true
 sprig-layout.workspace = true
 sprig-paint.workspace = true
+sprig-render.workspace = true
 sprig-wgpu = { workspace = true, optional = true }
 sprig-host = { workspace = true, optional = true }
 
