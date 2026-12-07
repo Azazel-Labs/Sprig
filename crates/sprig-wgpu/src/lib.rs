@@ -146,6 +146,20 @@ impl GpuBuffer {
 struct Uploads {
     belt: wgpu::util::StagingBelt,
     copies: Vec<Copy>,
+    texels: Vec<TexelCopy>,
+}
+
+/// A staged atlas write: rows `row` bytes apart from `at` in a staging buffer to a `width` by `height` region
+/// of `texture` at (`x`, `y`).
+struct TexelCopy {
+    from: wgpu::Buffer,
+    at: u64,
+    row: u32,
+    texture: wgpu::Texture,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
 }
 
 /// A staged write: `size` bytes from `at` in a staging buffer to `offset` in buffer `to`.
@@ -165,7 +179,50 @@ impl Uploads {
         Uploads {
             belt: wgpu::util::StagingBelt::new(device.clone(), Self::CHUNK),
             copies: Vec::new(),
+            texels: Vec::new(),
         }
+    }
+
+    /// Stages the core's atlas writes into `texture`, in one piece of staging memory with each row padded to
+    /// the copy alignment; returns false, staging nothing, when that outgrows a chunk (a first frame's or a
+    /// grown atlas's), which the caller writes to the queue instead: staging keeps what it grows to. Writes
+    /// staged and not yet recorded keep later ones staged too, so that none lands before an earlier one.
+    fn write_atlas(&mut self, core: &RenderCore, texture: &wgpu::Texture) -> bool {
+        let pad = |w: u32| w.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let total: u64 = core
+            .atlas_writes()
+            .map(|w| u64::from(pad(w.width)) * u64::from(w.height))
+            .sum();
+        if total > Self::CHUNK && self.texels.is_empty() {
+            return false;
+        }
+        let Some(size) = wgpu::BufferSize::new(total) else {
+            return true;
+        };
+        let align =
+            wgpu::BufferSize::new(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)).unwrap_or(wgpu::BufferSize::MIN);
+        let slice = self.belt.allocate(size, align);
+        let (from, start) = (slice.buffer().clone(), slice.offset());
+        let mut view = slice.get_mapped_range_mut().expect("staging is mapped");
+        let mut at = 0;
+        for w in core.atlas_writes() {
+            let (width, row) = (w.width as usize, pad(w.width) as usize);
+            for (y, src) in w.pixels.chunks_exact(width.max(1)).take(w.height as usize).enumerate() {
+                view.slice(at + y * row..at + y * row + width).copy_from_slice(src);
+            }
+            self.texels.push(TexelCopy {
+                from: from.clone(),
+                at: start + at as u64,
+                row: row as u32,
+                texture: texture.clone(),
+                x: w.x,
+                y: w.y,
+                width: w.width,
+                height: w.height,
+            });
+            at += row * w.height as usize;
+        }
+        true
     }
 
     /// Stages the core's buffer writes, all in one piece of staging memory: one staging buffer for a frame
@@ -195,11 +252,34 @@ impl Uploads {
     /// Records the copies staged into `encoder`; their memory comes back once it's submitted and the GPU is
     /// done with it.
     fn record(&mut self, encoder: &mut wgpu::CommandEncoder, buffers: &[GpuBuffer; 7]) {
-        if self.copies.is_empty() {
+        if self.copies.is_empty() && self.texels.is_empty() {
             return;
         }
         for c in self.copies.drain(..) {
             encoder.copy_buffer_to_buffer(&c.from, c.at, &buffers[c.to as usize].buffer, c.offset, c.size);
+        }
+        for c in self.texels.drain(..) {
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &c.from,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: c.at,
+                        bytes_per_row: Some(c.row),
+                        rows_per_image: Some(c.height),
+                    },
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &c.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: c.x, y: c.y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: c.width,
+                    height: c.height,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
         self.belt.finish_and_recall_on_submit(encoder);
     }
@@ -439,7 +519,9 @@ impl Renderer {
             self.atlas = AtlasTexture::new(device, self.core.atlas_size());
             rebind = true;
         }
-        for w in self.core.atlas_writes() {
+        // Small writes go with the buffers' through staging kept from frame to frame; big ones to the queue.
+        let staged = self.uploads.write_atlas(&self.core, &self.atlas.texture);
+        for w in self.core.atlas_writes().filter(|_| !staged) {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.atlas.texture,
