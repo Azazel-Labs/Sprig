@@ -2151,7 +2151,7 @@ mod tests {
                         widths,
                         colors,
                         dash,
-                    } if *colors == [color; 4] => Some((i, *outer, *widths, *dash)),
+                    } if *colors == [sprig_paint::Rgba8::pack(color); 4] => Some((i, *outer, *widths, *dash)),
                     _ => None,
                 })
                 .collect()
@@ -2360,7 +2360,7 @@ mod tests {
                     Cmd::Border {
                         outer, widths, colors, ..
                     } if outer.rect.y < r.y + r.h && outer.rect.y + outer.rect.h > r.y => {
-                        Some((outer.rect, *widths, *colors))
+                        Some((outer.rect, *widths, colors.map(sprig_paint::Rgba8::color)))
                     }
                     _ => None,
                 })

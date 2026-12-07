@@ -12,7 +12,7 @@ use sprig_text::{FontId, GlyphSource, OutlineSegment};
 use std::ops::Range;
 
 use crate::vector::{self, FillRule, Path, PathStyle, Polylines, Transform, flatten, max_scale, signed_area, stroke};
-use crate::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Stop};
+use crate::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Rgba8, Stop};
 
 /// An image in straight-alpha RGBA8, rows top to bottom.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -628,7 +628,7 @@ impl Raster {
                 widths,
                 colors,
                 dash,
-            } => self.border(outer, *widths, *colors, *dash),
+            } => self.border(outer, *widths, colors.map(Rgba8::color), *dash),
             Cmd::Shadow {
                 shape,
                 color,

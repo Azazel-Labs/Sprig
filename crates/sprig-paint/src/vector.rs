@@ -5,6 +5,7 @@
 //! as SVG stretches it.
 
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 pub type Point = [f32; 2];
 
@@ -660,14 +661,14 @@ pub enum LineJoin {
 }
 
 /// How a path is stroked, in its own units.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
     pub width: f32,
     pub cap: LineCap,
     pub join: LineJoin,
     pub miter_limit: f32,
-    /// `None` for a solid stroke.
-    pub dash: Option<Dash>,
+    /// `None` for a solid stroke. Shared, as most strokes have none and a command keeps its size down.
+    pub dash: Option<Arc<Dash>>,
 }
 
 impl Default for Stroke {
@@ -816,7 +817,7 @@ fn lerp(a: Point, b: Point, t: f32) -> Point {
 }
 
 /// Whether a path is filled or stroked.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PathStyle {
     Fill(FillRule),
     Stroke(Stroke),
@@ -826,10 +827,10 @@ impl PathStyle {
     /// A hash of the style, for keying cached masks.
     pub fn key(&self) -> u64 {
         let mut h = Fnv::new();
-        match *self {
+        match self {
             PathStyle::Fill(rule) => {
                 h.u32(0);
-                h.u32(rule as u32);
+                h.u32(*rule as u32);
             }
             PathStyle::Stroke(s) => {
                 h.u32(1);
@@ -837,7 +838,7 @@ impl PathStyle {
                 h.u32(s.cap as u32);
                 h.u32(s.join as u32);
                 h.f32(s.miter_limit);
-                if let Some(d) = s.dash {
+                if let Some(d) = &s.dash {
                     for &v in d.lengths() {
                         h.f32(v);
                     }

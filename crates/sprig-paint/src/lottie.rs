@@ -340,7 +340,7 @@ fn moved(c: &Cmd, [x, y]: [f32; 2]) -> Cmd {
         } => Cmd::Path {
             path: Arc::clone(path),
             transform: t(transform),
-            style: *style,
+            style: style.clone(),
             // A gradient is in the path's own coordinates, which don't move.
             brush: brush.clone(),
         },
@@ -388,7 +388,7 @@ fn place(to: &mut Cmd, c: &Cmd, [x, y]: [f32; 2], work: &mut Work) -> bool {
                 changed = true;
             }
             if style != ps {
-                *style = *ps;
+                style.clone_from(ps);
                 changed = true;
             }
             if brush != pb {
@@ -1339,6 +1339,8 @@ struct Line {
     miter: f32,
     /// Dash, gap and offset lengths in turn, as the file lists them.
     dash: Vec<(DashPart, Prop)>,
+    /// The pattern, made once, when none of its lengths is animated: every frame shares it.
+    still_dash: Option<Option<Arc<Dash>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1350,7 +1352,7 @@ enum DashPart {
 
 impl Line {
     fn parse(v: &Value, w: &mut Warnings) -> Line {
-        Line {
+        let mut line = Line {
             w: Prop::parse(v.at("w"), w),
             cap: match v.at("lc").as_f64() {
                 Some(2.0) => LineCap::Round,
@@ -1377,10 +1379,29 @@ impl Line {
                     Some((part, Prop::parse(d.at("v"), w)?))
                 })
                 .collect(),
+            still_dash: None,
+        };
+        if line.dash.iter().all(|(_, p)| !matches!(p, Prop::Keys(_))) {
+            line.still_dash = Some(line.dash_at(0.0).map(Arc::new));
         }
+        line
     }
 
     fn at(&self, f: f32) -> Stroke {
+        Stroke {
+            width: opt(&self.w, f, 1.0),
+            cap: self.cap,
+            join: self.join,
+            miter_limit: self.miter,
+            dash: match &self.still_dash {
+                Some(d) => d.clone(),
+                None => self.dash_at(f).map(Arc::new),
+            },
+        }
+    }
+
+    /// The dash pattern at frame `f`.
+    fn dash_at(&self, f: f32) -> Option<Dash> {
         let mut lengths = [0.0; vector::MAX_DASHES];
         let (mut n, mut offset) = (0, 0.0);
         for (part, p) in &self.dash {
@@ -1393,13 +1414,7 @@ impl Line {
                 _ => {}
             }
         }
-        Stroke {
-            width: opt(&self.w, f, 1.0),
-            cap: self.cap,
-            join: self.join,
-            miter_limit: self.miter,
-            dash: if n == 0 { None } else { Dash::new(&lengths[..n], offset) },
-        }
+        if n == 0 { None } else { Dash::new(&lengths[..n], offset) }
     }
 }
 
@@ -1838,7 +1853,7 @@ fn paint(p: &Paint<'_>, geoms: &[Geom], f: f32, world: &Transform, out: &mut Vec
     {
         return recycle(&mut w.paths, path);
     }
-    if let PathStyle::Stroke(s) = style
+    if let PathStyle::Stroke(s) = &style
         && (s.width.is_nan() || s.width <= 0.0)
     {
         return recycle(&mut w.paths, path);

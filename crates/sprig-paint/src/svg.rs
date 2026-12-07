@@ -1093,7 +1093,7 @@ impl Builder<'_> {
                     for (d, &l) in lengths.iter_mut().zip(svg.stroke_dasharray.iter()) {
                         *d = user(l);
                     }
-                    Dash::new(&lengths[..n], user(svg.stroke_dashoffset))
+                    Dash::new(&lengths[..n], user(svg.stroke_dashoffset)).map(Arc::new)
                 },
             };
             self.cmds.push(Cmd::Path {

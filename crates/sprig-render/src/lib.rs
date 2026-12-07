@@ -52,7 +52,9 @@ use sprig_paint::cpu::{
     snap_glyph, snap_glyph_x, snap_glyph_y, snap_path,
 };
 use sprig_paint::vector::{self, MaskKey};
-use sprig_paint::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Spread, Stop, Tile, fit};
+use sprig_paint::{
+    Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Rgba8, Spread, Stop, Tile, fit,
+};
 use sprig_style::transition::{AnimatedValue, Easing, StepPosition, Track};
 use sprig_style::values::Color;
 use sprig_text::{FontId, GlyphSource};
@@ -412,15 +414,10 @@ struct Globals {
     pad: [u32; 3],
 }
 
-/// Straight-alpha RGBA8, red in the low byte (WGSL's `unpack4x8unorm`). Each channel is rounded to the nearest
-/// 255th (half to even) by adding 2^23, which leaves the rounded value in the low bits of the float: no cast, so
-/// the four channels stay side by side in one register. A NaN is taken as 0.
+/// Straight-alpha RGBA8, red in the low byte (WGSL's `unpack4x8unorm`), as [`Rgba8::pack`] rounds it.
 #[inline]
-#[expect(clippy::manual_clamp, reason = "`clamp` keeps a NaN, `max` makes it 0")]
 fn pack(c: Color) -> u32 {
-    // Each channel by hand: an array's `map` goes through machinery the optimizer doesn't always see through.
-    let byte = |v: f32| (v.max(0.0).min(1.0) * 255.0 + 8_388_608.0).to_bits() & 0xff;
-    byte(c.r) | (byte(c.g) << 8) | (byte(c.b) << 16) | (byte(c.a) << 24)
+    Rgba8::pack(c).0
 }
 
 /// A run's origin, rounded to the pixel its glyphs snap from.
@@ -2838,7 +2835,7 @@ impl Build {
                     Dash::Dashed => f | (1 << i),
                     Dash::Dotted => f | (DOTTED << i),
                 });
-                let (mut color, mut aux1) = (0, [pack(colors[0]), pack(colors[1]), pack(colors[2]), pack(colors[3])]);
+                let (mut color, mut aux1) = (0, colors.map(|c| c.0));
                 if aux1.iter().all(|&c| c == aux1[0]) {
                     (color, aux1) = (aux1[0], [0; 4]);
                     flags |= ONE_COLOR;

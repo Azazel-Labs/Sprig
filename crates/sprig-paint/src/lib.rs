@@ -243,6 +243,54 @@ pub enum Dash {
     Dotted,
 }
 
+/// A color as straight-alpha RGBA8, red in the low byte (WGSL's `unpack4x8unorm`): what the GPU renderer
+/// draws every color with, and how a [`Cmd::Border`] keeps its four, a quarter of the room of [`Color`]s.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Rgba8(pub u32);
+
+impl Rgba8 {
+    /// `c` with each channel rounded to the nearest 255th (half to even) by adding 2^23, which leaves the
+    /// rounded value in the low bits of the float: no cast, so the four channels stay side by side in one
+    /// register. A NaN is taken as 0.
+    #[inline]
+    #[expect(clippy::manual_clamp, reason = "`clamp` keeps a NaN, `max` makes it 0")]
+    pub fn pack(c: Color) -> Rgba8 {
+        // Each channel by hand: an array's `map` goes through machinery the optimizer doesn't always see through.
+        let byte = |v: f32| (v.max(0.0).min(1.0) * 255.0 + 8_388_608.0).to_bits() & 0xff;
+        Rgba8(byte(c.r) | (byte(c.g) << 8) | (byte(c.b) << 16) | (byte(c.a) << 24))
+    }
+
+    /// Four colors packed.
+    #[inline]
+    pub fn pack4(c: [Color; 4]) -> [Rgba8; 4] {
+        [
+            Rgba8::pack(c[0]),
+            Rgba8::pack(c[1]),
+            Rgba8::pack(c[2]),
+            Rgba8::pack(c[3]),
+        ]
+    }
+
+    /// The color, each channel a 255th.
+    #[inline]
+    pub fn color(self) -> Color {
+        let ch = |shift: u32| ((self.0 >> shift) & 0xff) as f32 / 255.0;
+        Color {
+            r: ch(0),
+            g: ch(8),
+            b: ch(16),
+            a: ch(24),
+        }
+    }
+
+    /// Whether it's wholly transparent.
+    #[inline]
+    pub fn is_transparent(self) -> bool {
+        self.0 >> 24 == 0
+    }
+}
+
 /// What a fill is painted with.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
@@ -409,11 +457,12 @@ pub enum Cmd {
         shape: RRect,
         paint: Paint,
     },
-    /// The ring between `outer` and `outer` inset by `widths`, each side in its own color and dashes.
+    /// The ring between `outer` and `outer` inset by `widths`, each side in its own color and dashes. Its colors
+    /// are kept as the GPU draws them, in 255ths.
     Border {
         outer: RRect,
         widths: [f32; 4],
-        colors: [Color; 4],
+        colors: [Rgba8; 4],
         dash: [Dash; 4],
     },
     /// An outer box shadow: `shape` blurred by a gaussian of `sigma`, not drawn inside `clip_out`.
@@ -825,7 +874,7 @@ impl Cmd {
             } => Cmd::Path {
                 path: path.clone(),
                 transform: transform.map(|v| v * s),
-                style: *style,
+                style: style.clone(),
                 // A gradient is in the path's own coordinates, which don't scale.
                 brush: brush.clone(),
             },
@@ -939,7 +988,7 @@ pub fn animated(cmd: &Cmd, track: &Track, time: f64) -> Cmd {
             | Cmd::Glyphs { color, .. },
             V::Colors(v),
         ) => *color = v[0],
-        (Cmd::Border { colors, .. }, V::Colors(v)) => *colors = v,
+        (Cmd::Border { colors, .. }, V::Colors(v)) => *colors = Rgba8::pack4(v),
         (Cmd::PushLayer { opacity }, V::Opacity(o)) => *opacity = o,
         _ => {}
     }
@@ -2895,7 +2944,7 @@ impl<'a> Builder<'a> {
             self.cmds.push(Cmd::Border {
                 outer: shape,
                 widths: outer,
-                colors: outer_colors,
+                colors: Rgba8::pack4(outer_colors),
                 dash: map4(styles, |s| match s {
                     BorderStyle::Dashed => Dash::Dashed,
                     BorderStyle::Dotted => Dash::Dotted,
@@ -2925,7 +2974,7 @@ impl<'a> Builder<'a> {
             self.cmds.push(Cmd::Border {
                 outer: shape.inset(inset),
                 widths: inner,
-                colors: inner_colors,
+                colors: Rgba8::pack4(inner_colors),
                 dash: [Dash::Solid; 4],
             });
         }
@@ -3697,9 +3746,6 @@ fn radii(style: &ComputedStyle, rect: Rect, ctx: &LengthCtx) -> [f32; 4] {
     map4(r, |v| v * f)
 }
 
-/// `a.map(f)` for the four sides or corners of a box, built in place: an array's `map` is a loop the compiler
-/// leaves as a call of its own, on paths that run for every box.
-#[inline]
 /// Gives back the room of a list well past what it holds (a first build's guess, or a list that shrank), keeping an
 /// eighth more to grow into. A list that keeps its length keeps its room.
 pub fn fit<T>(v: &mut Vec<T>) {
@@ -3709,6 +3755,9 @@ pub fn fit<T>(v: &mut Vec<T>) {
     }
 }
 
+/// `a.map(f)` for the four sides or corners of a box, built in place: an array's `map` is a loop the compiler
+/// leaves as a call of its own, on paths that run for every box.
+#[inline]
 fn map4<T: Copy, U>(a: [T; 4], mut f: impl FnMut(T) -> U) -> [U; 4] {
     [f(a[0]), f(a[1]), f(a[2]), f(a[3])]
 }
