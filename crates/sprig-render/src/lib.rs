@@ -1704,7 +1704,8 @@ impl RenderCore {
                     }
                     if retagged {
                         writes.push(rec.first..rec.first + rec.count);
-                    } else if recolored {
+                    }
+                    if recolored {
                         recolors.push(rec.first..rec.first + rec.count);
                     }
                     continue;
@@ -1752,10 +1753,12 @@ impl RenderCore {
                     *h = blank;
                 }
             }
-            // What draws the same is left as it is on the GPU; what's only another color has its colors written.
+            // What draws the same is left as it is on the GPU, and colors that are the same likewise: text that
+            // changes in one color has only its instances written.
             if rec.count > 0 && changed {
                 writes.push(rec.first..rec.first + rec.count);
-            } else if rec.count > 0 && patch.recolored {
+            }
+            if rec.count > 0 && patch.recolored {
                 recolors.push(rec.first..rec.first + rec.count);
             }
             // A run given other glyphs is likely given others again (see [`STALE_KEY`]).
@@ -1832,8 +1835,6 @@ impl RenderCore {
         // The records kept here are what the GPU has: writing a few unchanged ones between two runs of changed
         // ones costs less than another copy (a resize moves a little of everything).
         merge_ranges(&mut writes, HOT_GAP);
-        // Instances written whole have their colors written too.
-        recolors.extend_from_slice(&writes);
         merge_ranges(&mut recolors, COLOR_GAP);
         merge_ranges(&mut colds_written, COLD_GAP);
         self.uploaded = clips_written as u64;
@@ -2061,7 +2062,7 @@ struct Spare {
 
 /// The instances a patched command is drawn into, in place: `at` up to `end`, which it doesn't `fit` when it
 /// draws more, or (in a pass with a texture of its own) outside `within`, that texture's bounds. Whether one of
-/// them `changed` from what it was, or only `recolored`.
+/// them `changed` from what it was, and whether one's color did (`recolored`): each is written only if it did.
 #[derive(Clone, Copy, Default)]
 struct Patch {
     at: usize,
@@ -2378,12 +2379,11 @@ impl Build {
                         self.colds_written.push(old.more..old.more + 1);
                     }
                 }
-                if !p.changed {
-                    if !same_words(hot_words(&old), hot_words(&hot)) {
-                        p.changed = true;
-                    } else if self.colors[p.at] != color {
-                        p.recolored = true;
-                    }
+                if !p.changed && !same_words(hot_words(&old), hot_words(&hot)) {
+                    p.changed = true;
+                }
+                if self.colors[p.at] != color {
+                    p.recolored = true;
                 }
                 self.hot[p.at] = hot;
                 self.colors[p.at] = color;
@@ -2448,7 +2448,11 @@ impl Build {
             let inside =
                 |[x0, y0, x1, y1]: [f32; 4]| bounds[0] >= x0 && bounds[1] >= y0 && bounds[2] <= x1 && bounds[3] <= y1;
             if whole && p.within.is_none_or(inside) {
-                self.colors[start..end].fill(color);
+                let colors = &mut self.colors[start..end];
+                if colors.iter().any(|&c| c != color) {
+                    colors.fill(color);
+                    p.recolored = true;
+                }
                 p.at = end;
                 return true;
             }
