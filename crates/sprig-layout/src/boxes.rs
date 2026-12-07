@@ -494,8 +494,8 @@ impl Boxes {
         self.caches.reserve(more);
         self.layouts.reserve(more);
         self.kids.reserve(n.saturating_sub(self.kids.len()));
-        // About half the boxes are blocks, each with an elastic record.
-        self.elastics.reserve((n / 2).saturating_sub(self.elastics.len()));
+        // Not the elastic records: how many blocks keep one varies too much with the page (a long list of rows
+        // keeps none), so they're grown into, once, and kept with the rest.
     }
 
     /// Keeps the math functions of the element at DOM index `owner` that its sprig-flow style refers to by [`kept`]
