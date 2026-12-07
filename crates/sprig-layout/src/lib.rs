@@ -561,6 +561,9 @@ struct Lane {
     /// Has the threads' workers leave every text to the engine, as the tests have it.
     #[cfg(test)]
     declined: bool,
+    /// How many texts the workers left to the engine.
+    #[cfg(test)]
+    retried: usize,
 }
 
 /// A changed text in [`Lane`].
@@ -1078,7 +1081,7 @@ impl Built {
                     seen,
                     changed[start + k],
                     &mut t.paragraph,
-                    |text, run, lh, p| (!declined && fonts.ascii_unwrapped_into(w, text, run, lh, p)).then_some(true),
+                    |text, run, lh, p| (!declined && fonts.unwrapped_into(w, text, run, lh, p)).then_some(true),
                 );
                 if t.at == Laned::No {
                     stop.store(true, Ordering::Relaxed);
@@ -1091,6 +1094,10 @@ impl Built {
         }
         for (t, &n) in lane.texts[..count].iter_mut().zip(changed) {
             if t.at == Laned::Engine {
+                #[cfg(test)]
+                {
+                    lane.retried += 1;
+                }
                 t.at = self.lane_text(tree, styles, last, n, &mut t.paragraph, |text, run, lh, p| {
                     Some(engine.unwrapped_into(text, std::slice::from_ref(run), lh, p))
                 });
@@ -4373,23 +4380,6 @@ mod tests {
     /// Text whose characters alone change, in a leaf of that one text node, takes them without its run being read
     /// again, and lays out as a fresh layout does; text a white-space rule would change, or a leaf of more than
     /// one node, is read again as before.
-    /// Runs each task on a thread of its own, as a host's job system might.
-    struct Threads(usize);
-
-    impl Jobs for Threads {
-        fn threads(&self) -> usize {
-            self.0
-        }
-
-        fn run(&self, count: usize, task: &(dyn Fn(usize) + Sync)) {
-            std::thread::scope(|s| {
-                for i in 0..count {
-                    s.spawn(move || task(i));
-                }
-            });
-        }
-    }
-
     #[test]
     fn many_texts_lay_out_on_threads_as_on_one() {
         let numbers = 700;
@@ -4405,7 +4395,7 @@ mod tests {
         assert_eq!(spans.len(), numbers);
         let mut engine = TextEngine::new();
         let mut live = Layouter::default();
-        live.set_jobs(Pool::new(Threads(4)));
+        live.set_jobs(Pool::new(sprig_jobs::Scoped(4)));
         let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
         let (mut texts, mut moved) = (Vec::new(), Vec::new());
         // Each round: what every number becomes, whether the workers leave them to the engine, and whether the
@@ -4441,6 +4431,7 @@ mod tests {
             }
             live.lane.declined = declined;
             let before = live.built.as_ref().map_or(0, |b| b.laned);
+            let retried = live.lane.retried;
             texts.clear();
             let new = live.update(
                 &tree,
@@ -4456,6 +4447,9 @@ mod tests {
             let what = format!("round {k}");
             let taken = live.built.as_ref().map_or(0, |b| b.laned).saturating_sub(before);
             assert_eq!(taken, if laned { numbers } else { 0 }, "{what}");
+            // The workers lay every number out themselves, their shapers learning as the engine's does.
+            let left = if laned && declined { numbers } else { 0 };
+            assert_eq!(live.lane.retried - retried, left, "{what}");
             if let Some(new) = new {
                 live.recycle(std::mem::replace(&mut last, new));
             }

@@ -39,6 +39,25 @@ impl Jobs for Serial {
     }
 }
 
+/// Each task on a thread of its own, started for the batch and joined before [`Jobs::run`] returns: for a host
+/// with no pool to give, and for tests, where it runs tasks truly side by side.
+#[derive(Clone, Copy, Debug)]
+pub struct Scoped(pub usize);
+
+impl Jobs for Scoped {
+    fn threads(&self) -> usize {
+        self.0
+    }
+
+    fn run(&self, count: usize, task: &(dyn Fn(usize) + Sync)) {
+        std::thread::scope(|s| {
+            for i in 0..count {
+                s.spawn(move || task(i));
+            }
+        });
+    }
+}
+
 /// Tasks on rayon's global thread pool.
 #[cfg(feature = "rayon")]
 #[derive(Clone, Copy, Debug, Default)]
@@ -146,23 +165,6 @@ pub fn split<T: Send, W: Send>(
 mod tests {
     use super::*;
 
-    /// Runs each task on a thread of its own, as a host's job system might.
-    struct Threads(usize);
-
-    impl Jobs for Threads {
-        fn threads(&self) -> usize {
-            self.0
-        }
-
-        fn run(&self, count: usize, task: &(dyn Fn(usize) + Sync)) {
-            std::thread::scope(|s| {
-                for i in 0..count {
-                    s.spawn(move || task(i));
-                }
-            });
-        }
-    }
-
     fn doubled(jobs: &dyn Jobs, len: usize, least: usize, workers: usize) -> (Vec<usize>, Vec<usize>, usize) {
         let mut items: Vec<usize> = (0..len).collect();
         let mut seen = vec![0; workers];
@@ -179,7 +181,7 @@ mod tests {
     #[test]
     fn every_item_once_in_its_place() {
         let pool = Pool::default();
-        for jobs in [&Serial as &dyn Jobs, &Threads(4), &Threads(3), &*pool] {
+        for jobs in [&Serial as &dyn Jobs, &Scoped(4), &Scoped(3), &*pool] {
             for (len, least, workers) in [(0, 8, 4), (5, 8, 4), (100, 8, 4), (101, 1, 3), (64, 16, 8), (7, 1, 1)] {
                 let (items, seen, runs) = doubled(jobs, len, least, workers);
                 assert_eq!(items, (0..len).map(|i| i * 2).collect::<Vec<_>>());
@@ -194,7 +196,7 @@ mod tests {
     fn few_items_stay_on_the_calling_thread() {
         let caller = std::thread::current().id();
         let mut items = [0u8; 10];
-        let runs = split(&Threads(4), &mut items, &mut [(); 4], 8, |_, _, _| {
+        let runs = split(&Scoped(4), &mut items, &mut [(); 4], 8, |_, _, _| {
             assert_eq!(std::thread::current().id(), caller);
         });
         assert_eq!(runs, 1);
@@ -204,7 +206,7 @@ mod tests {
     #[should_panic]
     fn a_task_that_panics_panics_the_caller() {
         let mut items = [0u8; 64];
-        split(&Threads(4), &mut items, &mut [(); 4], 1, |_, start, _| {
+        split(&Scoped(4), &mut items, &mut [(); 4], 1, |_, start, _| {
             assert!(start != 0, "a task");
         });
     }

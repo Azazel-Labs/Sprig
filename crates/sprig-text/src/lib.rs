@@ -243,13 +243,7 @@ fn ascii_line(
     let Some(font) = fonts.get(run.font.0 as usize) else {
         return false;
     };
-    let line_spacing = match line_height {
-        Some(px) => {
-            let natural = font.metrics().line_height as f32 * run.size;
-            if natural > 0.0 { px / natural } else { 1.0 }
-        }
-        None => 1.0,
-    };
+    let line_spacing = line_spacing(font, run.size, line_height);
     out.glyphs.clear();
     let (id, size, style) = (run.font, run.size, run.style);
     // Shaped straight into the glyphs, one a character, made room for at once (and none left on failure).
@@ -289,10 +283,52 @@ fn ascii_line(
     true
 }
 
+/// How far apart lines are, as a share of `font`'s own spacing at `size`: one for a line height left to the font.
+fn line_spacing(font: &ShapingFont, size: f32, line_height: Option<f32>) -> f32 {
+    match line_height {
+        Some(px) => {
+            let natural = font.metrics().line_height as f32 * size;
+            if natural > 0.0 { px / natural } else { 1.0 }
+        }
+        None => 1.0,
+    }
+}
+
+/// Sets `out` to what `laid` laid out, each glyph's font by `pick(list, place in it)`. Returns whether a line
+/// runs right to left.
+fn fill_paragraph(laid: &Paragraphs, pick: impl Fn(usize, usize) -> FontId, out: &mut Paragraph) -> bool {
+    out.id = paragraph_id();
+    out.glyphs.clear();
+    out.glyphs.extend(laid.glyphs.iter().map(|g| Glyph {
+        font: pick(g.fonts, g.font),
+        glyph: g.glyph,
+        x: g.x,
+        y: g.y,
+        advance: g.advance,
+        size: g.size,
+        style: g.style,
+        cluster: g.cluster as u32,
+    }));
+    out.lines.clear();
+    out.lines.extend(laid.lines.iter().map(|l| Line {
+        range: l.range.clone(),
+        glyphs: l.glyphs.clone(),
+        x: l.x,
+        width: l.width,
+        top: l.top,
+        baseline: l.baseline,
+        height: l.height,
+    }));
+    out.content_width = out.lines.iter().map(|l| l.width).fold(0.0, f32::max);
+    out.height = laid.height;
+    laid.lines.iter().any(|l| l.rtl)
+}
+
 /// A shaper of its own for a thread laying out text alongside others, on fonts they share (see
 /// [`TextEngine::workers`]).
 pub struct TextWorker {
     shaper: Shaper,
+    laid: Paragraphs,
 }
 
 /// An engine's fonts, shared by threads laying out text at once, each with a [`TextWorker`] (see
@@ -300,13 +336,17 @@ pub struct TextWorker {
 #[derive(Clone, Copy)]
 pub struct SharedFonts<'a> {
     fonts: &'a [ShapingFont],
+    /// The built-in font: every run's fallback.
+    fallback: FontId,
+    /// Whether characters no font of a run has are looked for in the platform's fonts, which the engine does.
+    system_fonts: bool,
 }
 
 impl SharedFonts<'_> {
-    /// [`TextEngine::unwrapped_into`] on `worker`, for the usual label or number: a single run covering `text`,
-    /// printable ASCII that the run's font has every character of. False for anything else, with `out` holding
-    /// nothing to use: the engine lays that out itself.
-    pub fn ascii_unwrapped_into(
+    /// [`TextEngine::unwrapped_into`] on `worker`, for a single run covering `text`. False, with `out` holding
+    /// nothing to use, for text the engine lays out itself: with characters neither the run's font nor the
+    /// built-in has, when it looks for them in the platform's fonts, or with right-to-left lines.
+    pub fn unwrapped_into(
         &self,
         worker: &mut TextWorker,
         text: &str,
@@ -314,7 +354,40 @@ impl SharedFonts<'_> {
         line_height: Option<f32>,
         out: &mut Paragraph,
     ) -> bool {
-        run.range == (0..text.len()) && ascii_line(self.fonts, &mut worker.shaper, text, run, line_height, out)
+        if run.range != (0..text.len()) {
+            return false;
+        }
+        if ascii_line(self.fonts, &mut worker.shaper, text, run, line_height, out) {
+            return true;
+        }
+        // The general way, as the engine's, which also measures the pairs of characters the shortcut lacked.
+        let (Some(font), Some(builtin)) = (self.fonts.get(run.font.0 as usize), self.fonts.get(self.fallback.0 as usize))
+        else {
+            return false;
+        };
+        let spans = [Span {
+            range: run.range.clone(),
+            fonts: 0,
+            size: run.size,
+            style: run.style,
+            letter_spacing: run.letter_spacing,
+        }];
+        let pair = [font, builtin];
+        let list = &pair[..if run.font == self.fallback { 1 } else { 2 }];
+        let style = ParagraphStyle {
+            width: None,
+            wrap: false,
+            align: Align::Start,
+            line_spacing: line_spacing(font, run.size, line_height),
+            base_rtl: None,
+        };
+        let has = |f: &ShapingFont, c| f.has_glyph(c);
+        paragraph::layout_into(&mut worker.shaper, text, &spans, &[list], &style, has, &mut worker.laid);
+        if self.system_fonts && worker.laid.glyphs.iter().any(|g| g.glyph == 0) {
+            return false;
+        }
+        let (font, fallback) = (run.font, self.fallback);
+        !fill_paragraph(&worker.laid, |_, i| if i == 0 { font } else { fallback }, out)
     }
 }
 
@@ -1024,10 +1097,19 @@ impl TextEngine {
 
     /// The engine's fonts, to share, and `n` workers to lay out text on them at once, a thread to a worker.
     pub fn workers(&mut self, n: usize) -> (SharedFonts<'_>, &mut [TextWorker]) {
+        let fallback = self.instance(self.builtin, 400);
         while self.workers.len() < n {
-            self.workers.push(TextWorker { shaper: Shaper::new() });
+            self.workers.push(TextWorker {
+                shaper: Shaper::new(),
+                laid: Paragraphs::default(),
+            });
         }
-        (SharedFonts { fonts: &self.fonts }, &mut self.workers[..n])
+        let fonts = SharedFonts {
+            fonts: &self.fonts,
+            fallback,
+            system_fonts: self.system_fonts,
+        };
+        (fonts, &mut self.workers[..n])
     }
 
     /// [`TextEngine::forget`] for a paragraph [`TextEngine::unwrapped`] gave, by its key, without looking at
@@ -1177,14 +1259,7 @@ impl TextEngine {
         }
         let fallback = self.instance(self.builtin, 400);
 
-        let first = &self.fonts[runs[0].font.0 as usize];
-        let line_spacing = match params.line_height {
-            Some(px) => {
-                let natural = first.metrics().line_height as f32 * runs[0].size;
-                if natural > 0.0 { px / natural } else { 1.0 }
-            }
-            None => 1.0,
-        };
+        let line_spacing = line_spacing(&self.fonts[runs[0].font.0 as usize], runs[0].size, params.line_height);
         let style = ParagraphStyle {
             width: params.width,
             wrap: params.wrap,
@@ -1255,32 +1330,7 @@ impl TextEngine {
                 i => extra[i - 1 - builtin_at],
             }
         };
-        let laid = &self.laid;
-        out.id = paragraph_id();
-        out.glyphs.clear();
-        out.glyphs.extend(laid.glyphs.iter().map(|g| Glyph {
-            font: pick(g.fonts, g.font),
-            glyph: g.glyph,
-            x: g.x,
-            y: g.y,
-            advance: g.advance,
-            size: g.size,
-            style: g.style,
-            cluster: g.cluster as u32,
-        }));
-        out.lines.clear();
-        out.lines.extend(laid.lines.iter().map(|l| Line {
-            range: l.range.clone(),
-            glyphs: l.glyphs.clone(),
-            x: l.x,
-            width: l.width,
-            top: l.top,
-            baseline: l.baseline,
-            height: l.height,
-        }));
-        out.content_width = out.lines.iter().map(|l| l.width).fold(0.0, f32::max);
-        out.height = laid.height;
-        let rtl = laid.lines.iter().any(|l| l.rtl);
+        let rtl = fill_paragraph(&self.laid, pick, out);
         (self.ids, self.spans) = (ids, spans);
         rtl
     }
