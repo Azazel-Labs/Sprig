@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.0 — The window as a pipeline of threads
+
+- The window runs as a pipeline of three threads, as an engine runs: `sprig view` and `sprig::window` take the system's events on the window's thread, run the page (input, hit tests, styles, layout, the display list) on a second, and upload and present on a third. A long restyle or layout no longer holds up the window's events, and the GPU's work no longer holds up the next frame. `Options::threads` (on by default) or `sprig view --one-thread` turns it off.
+- The page's thread sends a frame delta only when something changed, an animation plays, or the system asks for the window again. The render thread hands deltas back after presenting, so the display's vsync paces the page: with two in flight, a busy page never gets more than one frame ahead.
+- New: `RenderCore::forget_glyphs` and `Renderer::forget_glyphs` empty the glyph atlas for a display list from another text engine, whose font numbers may name other fonts. The window calls it when it reloads a page.
+- The window's input handling is one `Page` type driven by both modes, and is tested without a GPU or a window: input in, frame deltas out, checked against a document of the test's own.
+
 ## 0.27.0 — A render core for any GPU API
 
 - New: `sprig::render`, the GPU renderer's core, with no GPU API attached. A `RenderCore` builds and patches a display list's draw data: instance records, atlas coverage, passes and one WGSL shader (`sprig::render::SHADER`). An engine with a renderer of its own (a console's, Unreal's, a custom Vulkan or D3D12 one) owns seven buffers, an R8 atlas and a texture per layer. After each call it grows what the core says to, copies the listed writes, and replays the passes. The crate docs give every binding.

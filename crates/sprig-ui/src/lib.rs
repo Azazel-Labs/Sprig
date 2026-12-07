@@ -17,7 +17,8 @@
 //!   wgpu.
 //! - Or read the [`DisplayList`] yourself: a short list of drawing commands, patched in place, with the ranges a
 //!   change touched.
-//! - [`window`] (feature `window`) opens a window that shows a page and reloads it live as its files change.
+//! - [`window`] (feature `window`) opens a window that shows a page and reloads it live as its files change, with
+//!   the page and the GPU each on a thread of their own.
 //!
 //! Any part runs on a thread of its own: a [`Document`] on one, a renderer on another, kept in step by the
 //! [`FrameDelta`] each update records ([`Document::record_delta`]) and the renderer's [`Mirror`] applies.

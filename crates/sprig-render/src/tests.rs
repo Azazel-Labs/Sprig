@@ -149,3 +149,73 @@ fn replayed_writes_are_the_cores_records() {
     }
     assert!(patched >= 6, "{patched} patched");
 }
+
+/// The atlas as a backend's texture holds it: the core's atlas writes, replayed.
+#[derive(Default)]
+struct AtlasReplay {
+    size: u32,
+    texels: Vec<u8>,
+}
+
+impl AtlasReplay {
+    /// Copies the atlas writes waiting, leaving them for the buffer replay to clear.
+    fn apply(&mut self, core: &RenderCore) {
+        if self.size != core.atlas_size() {
+            self.size = core.atlas_size();
+            self.texels = vec![0; (self.size * self.size) as usize];
+        }
+        for w in core.atlas_writes() {
+            for row in 0..w.height {
+                let at = ((w.y + row) * self.size + w.x) as usize;
+                let from = (row * w.width) as usize;
+                self.texels[at..at + w.width as usize].copy_from_slice(&w.pixels[from..from + w.width as usize]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_core_that_forgot_its_glyphs_draws_another_document_as_a_fresh_core_does() {
+    // Two pages through one core, each with a text engine of its own: once the core forgot the first page's
+    // glyphs, it draws the second as a core that never saw the first does.
+    let first =
+        r#"<html><body style="margin:0"><p style="font-weight:800">Heavy words</p><p>Plain words</p></body></html>"#;
+    let second =
+        r#"<html><body style="margin:0"><p>Plain words</p><p style="font-weight:800">Heavy words</p></body></html>"#;
+    let viewport = Viewport {
+        width: 240.0,
+        height: 120.0,
+        auto_height: true,
+    };
+    let frame = |html: &str| {
+        let mut doc = Document::from_html("forget.html", html);
+        doc.update(viewport);
+        doc
+    };
+    let mut used = RenderCore::new(4096);
+    let (mut replay, mut atlas) = (Replay::default(), AtlasReplay::default());
+    let mut a = frame(first);
+    let list = a.current().unwrap().display_list.clone();
+    used.prepare(&list, a.engine_mut());
+    atlas.apply(&used);
+    used.forget_glyphs();
+    assert!(!used.is_prepared(), "nothing to draw until the next prepare");
+    // What the second page writes, over a texture of its own: the first page's texels it leaves alone are in no
+    // slot it draws from.
+    atlas = AtlasReplay::default();
+    let mut b = frame(second);
+    let list = b.current().unwrap().display_list.clone();
+    used.prepare(&list, b.engine_mut());
+    atlas.apply(&used);
+    replay.apply(&mut used, "forgot");
+
+    let mut fresh = RenderCore::new(4096);
+    let mut fresh_atlas = AtlasReplay::default();
+    let mut b = frame(second);
+    fresh.prepare(&list, b.engine_mut());
+    fresh_atlas.apply(&fresh);
+    let hot = |core: &RenderCore| bytemuck::cast_slice::<Hot, u8>(&core.cpu_hot).to_vec();
+    assert!(hot(&used) == hot(&fresh), "the instances aren't a fresh core's");
+    assert_eq!(atlas.size, fresh_atlas.size);
+    assert!(atlas.texels == fresh_atlas.texels, "the atlas isn't a fresh core's");
+}

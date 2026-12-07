@@ -24,7 +24,8 @@ click, and scrolls scroll containers with the wheel. Tab and Shift+Tab move the 
 direction (as a gamepad's d-pad would), Enter activates the focused button or link, and Space a button. Text
 fields take typing from each user apart, each with their own caret and selection, from the machine's keyboard or
 from Sprig's own on-screen keyboard (`--on-screen-keyboard`), which opens for one player without pausing anyone
-else's input. A live document updates incrementally: a change restyles
+else's input. The window runs as an engine does, on three threads: one takes the system's events, one runs the
+page, one draws (`--one-thread` puts them all on one). A live document updates incrementally: a change restyles
 only what it reaches, layout keeps its tree and its shaped text between frames, and paint rewrites only the GPU
 instances of what changed or moved. Transitions of colors and opacity run on the GPU from the clock alone.
 Scripting comes next; see [`docs/design.md`](docs/design.md)
@@ -294,6 +295,9 @@ spare.send(delta)?;
 
 `Document`, `DisplayList`, `Renderer` and the CPU renderer are all `Send`, and a renderer takes its glyph outlines
 from anything that is a `GlyphSource`: the document's `TextEngine` on one thread, a `Glyphs` of its own on another.
+`sprig::window` (behind `sprig view`) is this pipeline, working: the window's thread passes input to the page's
+thread, which sends a delta to the render thread whenever something changed or an animation plays. Deltas come back
+only after a present, so the page records frames as fast as the display shows them and no faster.
 
 An engine with a renderer of its own (a console's, Unreal's, a custom one on Vulkan or D3D12) draws Sprig with
 `sprig::render`, the core under the wgpu renderer, with no GPU API attached. A `RenderCore` turns display lists

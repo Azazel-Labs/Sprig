@@ -1907,6 +1907,15 @@ impl RenderCore {
         }
     }
 
+    /// Forgets the glyphs and paths the atlas holds, for a display list whose fonts aren't the last one's: a new
+    /// document's text engine numbers its fonts afresh, in the order its page loads them, so a font number may
+    /// name another font now. Until
+    /// the next [`RenderCore::prepare`] there's nothing to draw, and a patch prepares instead.
+    pub fn forget_glyphs(&mut self) {
+        self.atlas.clear();
+        self.prepared = false;
+    }
+
     /// Bytes the last [`RenderCore::prepare`] or [`RenderCore::patch`] wrote to buffers (not counting glyphs
     /// added to the atlas).
     pub fn uploaded(&self) -> u64 {

@@ -65,6 +65,15 @@ the document's while it works:
 Deltas are applied in order, none skipped: a missing one would leave the copy wrong, so `Mirror::apply` checks the
 list's length and font count and panics on a gap rather than drawing something stale.
 
+`sprig view` runs this way by default, as a pipeline of three threads. The window's thread only takes the
+system's events and sends them on as input. The page's thread owns the document: it applies input (hit tests,
+focus, typing, scrolling), watches the page's files, updates and records a delta when something changed. It sends
+nothing when nothing did, unless the system asks for the window again. The render thread applies deltas, uploads
+and presents. If deltas queue up behind a slow present, it takes them all in and draws once. It hands deltas back
+after presenting, so with two in flight the display's vsync paces the page and a fast page can't starve the present.
+A reload resets the render thread's mirror and the renderer's glyphs (`forget_glyphs`), because the new document's
+text engine numbers its fonts afresh.
+
 ## Where each piece comes from
 
 | Piece | Source | How |

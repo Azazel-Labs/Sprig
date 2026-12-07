@@ -13,7 +13,7 @@ sprig: render, check and inspect Sprig pages
 
 usage:
   sprig render <page.html> [-o out.png] [--size WxH|Wxauto] [--scale N] [--time S] [--gpu] [--system-fonts]
-  sprig view   <page.html> [--size WxH] [--system-fonts] [--on-screen-keyboard]
+  sprig view   <page.html> [--size WxH] [--system-fonts] [--on-screen-keyboard] [--one-thread]
   sprig check  <page.html> [--json] [--size WxH|Wxauto] [--system-fonts]
   sprig dump   <page.html> [--json] [--size WxH|Wxauto] [--system-fonts]
   sprig playground [--port N] [--no-open] [--export DIR]
@@ -36,6 +36,7 @@ spec     prints the supported HTML and CSS subset as JSON
          page the same way, with the built-in Inter
 --on-screen-keyboard  type into text fields on Sprig's own on-screen keyboard, opened by Enter or a click
          on a field, instead of this machine's keyboard
+--one-thread  run the page and draw it on the window's thread, rather than each on a thread of its own
 --port   the playground's port on 127.0.0.1; 0 picks a free one (default 8642)
 --no-open  don't open the playground in a browser
 --export   write the playground as a static site to DIR instead, drawing in the browser with sprig-web.wasm
@@ -56,6 +57,7 @@ struct Args {
     export: Option<PathBuf>,
     system_fonts: bool,
     on_screen_keyboard: bool,
+    one_thread: bool,
 }
 
 fn parse_size(s: &str) -> Option<Viewport> {
@@ -94,6 +96,7 @@ fn parse_args() -> Result<Args, String> {
         export: None,
         system_fonts: false,
         on_screen_keyboard: false,
+        one_thread: false,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -131,6 +134,7 @@ fn parse_args() -> Result<Args, String> {
             "--gpu" => args.gpu = true,
             "--system-fonts" => args.system_fonts = true,
             "--on-screen-keyboard" => args.on_screen_keyboard = true,
+            "--one-thread" => args.one_thread = true,
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`\n\n{USAGE}")),
             _ if args.page.is_none() => args.page = Some(a.into()),
             _ => return Err(format!("unexpected argument `{a}`\n\n{USAGE}")),
@@ -197,6 +201,7 @@ fn run(args: Args) -> Result<ExitCode, String> {
             }
             options.system_fonts = args.system_fonts;
             options.on_screen_keyboard = args.on_screen_keyboard;
+            options.threads = !args.one_thread;
             sprig::window::run(&page, options)?;
             Ok(ExitCode::SUCCESS)
         }

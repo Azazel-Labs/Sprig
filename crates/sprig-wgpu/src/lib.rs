@@ -499,6 +499,12 @@ impl Renderer {
         self.flush();
     }
 
+    /// Forgets the glyphs and paths the atlas holds, for a display list whose fonts aren't the last one's (see
+    /// [`RenderCore::forget_glyphs`]): after a host reads its page again, say.
+    pub fn forget_glyphs(&mut self) {
+        self.core.forget_glyphs();
+    }
+
     /// Bytes the last [`Renderer::prepare`] or [`Renderer::patch`] wrote to GPU buffers (not counting glyphs
     /// added to the atlas).
     pub fn uploaded(&self) -> u64 {
