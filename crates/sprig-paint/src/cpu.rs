@@ -9,12 +9,13 @@ use sprig_hash::FastMap;
 
 use sprig_style::values::Color;
 use sprig_text::{FontId, GlyphSource, OutlineSegment};
+use std::ops::Range;
 
 use crate::vector::{self, FillRule, Path, PathStyle, Polylines, Transform, flatten, max_scale, signed_area, stroke};
 use crate::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Stop};
 
 /// An image in straight-alpha RGBA8, rows top to bottom.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -58,21 +59,9 @@ pub fn render_with(
     engine: &mut dyn GlyphSource,
     host: &mut dyn FnMut(&HostSlot) -> Option<Image>,
 ) -> Image {
-    let w = list.size.0.ceil().max(1.0) as usize;
-    let h = list.size.1.ceil().max(1.0) as usize;
-    let mut r = Raster {
-        w,
-        h,
-        layers: vec![Layer {
-            px: vec![premul(list.canvas); w * h],
-            opacity: 1.0,
-            mask: LayerMask::None,
-        }],
-        clips: Vec::new(),
-        xfs: vec![Xf::IDENTITY],
-        glyphs: FastMap::default(),
-        paths: FastMap::default(),
-    };
+    let (w, h) = list_size(list);
+    let mut r = Raster::default();
+    r.start(w, h, list.canvas, Region::all(w, h));
     // A command a transition changes is drawn as it is at the list's time.
     let mut tied = list.animated.iter().peekable();
     for (i, cmd) in list.cmds.iter().enumerate() {
@@ -89,21 +78,185 @@ pub fn render_with(
             _ => r.cmd(cmd, &list.glyphs, engine),
         }
     }
-    while r.layers.len() > 1 {
-        r.pop_layer();
-    }
-    let px = &r.layers[0].px;
-    let mut pixels = Vec::with_capacity(w * h * 4);
-    for p in px {
-        let a = p[3].clamp(0.0, 1.0);
-        let un = |c: f32| if a > 0.0 { (c / a).clamp(0.0, 1.0) } else { 0.0 };
-        pixels.extend_from_slice(&[to8(un(p[0])), to8(un(p[1])), to8(un(p[2])), to8(a)]);
-    }
-    Image {
+    r.finish();
+    let mut image = Image {
         width: w as u32,
         height: h as u32,
-        pixels,
+        pixels: vec![0; w * h * 4],
+    };
+    r.store(&mut image, Region::all(w, h));
+    image
+}
+
+/// A list's size in whole device pixels, at least one each way.
+fn list_size(list: &DisplayList) -> (usize, usize) {
+    (
+        list.size.0.ceil().max(1.0) as usize,
+        list.size.1.ceil().max(1.0) as usize,
+    )
+}
+
+/// Draws display list after display list as [`render`] does, keeping what it drew: a list patched in place since
+/// the last ([`crate::patch`]) is drawn again only where what changed was or is now, and the glyphs, path masks
+/// and layer memory of one drawing are kept for the next. Each drawing is the same, pixel for pixel, as
+/// [`render`]'s of the list.
+#[derive(Default)]
+pub struct Renderer {
+    raster: Raster,
+    image: Image,
+    /// What the last list was drawn on, and at what time.
+    canvas: Option<Color>,
+    time: f64,
+    /// The pixels each of the last list's commands drew in, whatever the limit (none for what draws nothing, or
+    /// only opens or closes).
+    bounds: Vec<Option<Region>>,
+    /// Which commands changed, for the drawing under way.
+    changed: Vec<bool>,
+    /// What's open while finding what changed: whether each open command changed (what it holds changes with it).
+    open: Vec<bool>,
+}
+
+/// How many glyph and path masks a [`Renderer`] keeps from drawing to drawing before starting over.
+const KEPT_MASKS: usize = 8192;
+
+impl Renderer {
+    pub fn new() -> Renderer {
+        Renderer::default()
     }
+
+    /// The last drawing.
+    pub fn image(&self) -> &Image {
+        &self.image
+    }
+
+    /// Draws `list`. `changed` is the commands that changed in place since the list drawn last, which had as many
+    /// (a patch's ranges, empty when only the clock moved), or `None` when the list is new: it's drawn whole then,
+    /// as it is when its size or canvas color changed.
+    pub fn render(
+        &mut self,
+        list: &DisplayList,
+        engine: &mut dyn GlyphSource,
+        changed: Option<&[Range<usize>]>,
+    ) -> &Image {
+        let (w, h) = list_size(list);
+        let same = (self.image.width, self.image.height) == (w as u32, h as u32)
+            && self.canvas == Some(list.canvas)
+            && self.bounds.len() == list.cmds.len();
+        let r = &mut self.raster;
+        if r.glyphs.len() > KEPT_MASKS {
+            r.glyphs.clear();
+        }
+        if r.paths.len() > KEPT_MASKS {
+            r.paths.clear();
+        }
+        match changed.filter(|_| same) {
+            None => {
+                self.bounds.clear();
+                self.bounds.resize(list.cmds.len(), None);
+                r.start(w, h, list.canvas, Region::all(w, h));
+                for_each_drawn(list, |i, cmd| {
+                    if draws(cmd) {
+                        r.touched.set(None);
+                        r.cmd(cmd, &list.glyphs, engine);
+                        self.bounds[i] = r.touched.get();
+                    } else {
+                        r.cmd(cmd, &list.glyphs, engine);
+                    }
+                });
+                r.finish();
+                self.image.width = w as u32;
+                self.image.height = h as u32;
+                self.image.pixels.clear();
+                self.image.pixels.resize(w * h * 4, 0);
+                r.store(&mut self.image, Region::all(w, h));
+            }
+            Some(ranges) => {
+                self.changed.clear();
+                self.changed.resize(list.cmds.len(), false);
+                for range in ranges {
+                    self.changed[range.clone()].fill(true);
+                }
+                // What a transition ties is drawn as at the list's time.
+                if list.time != self.time {
+                    for &(c, _) in &list.animated {
+                        self.changed[c as usize] = true;
+                    }
+                }
+                // Where what changed was and is now: what changed is drawn where nothing shows, to see where it
+                // reaches. Only clips and transforms are opened, as only they move or cut what's drawn.
+                r.start(w, h, list.canvas, Region::NONE);
+                self.open.clear();
+                let mut inside = 0;
+                let mut dirty: Option<Region> = None;
+                for_each_drawn(list, |i, cmd| {
+                    let changed = self.changed[i] || inside > 0;
+                    match cmd {
+                        Cmd::PushClip(_) | Cmd::PushClipPath(_) | Cmd::PushTransform(_) => {
+                            r.cmd(cmd, &list.glyphs, engine);
+                        }
+                        Cmd::PopClip | Cmd::PopTransform => r.cmd(cmd, &list.glyphs, engine),
+                        _ => {}
+                    }
+                    if opens(cmd) {
+                        self.open.push(changed);
+                        inside += usize::from(changed);
+                    } else if closes(cmd) {
+                        if self.open.pop() == Some(true) {
+                            inside -= 1;
+                        }
+                    } else if changed && draws(cmd) {
+                        dirty = Region::union(dirty, self.bounds[i]);
+                        r.touched.set(None);
+                        r.cmd(cmd, &list.glyphs, engine);
+                        self.bounds[i] = r.touched.get();
+                        dirty = Region::union(dirty, self.bounds[i]);
+                    }
+                });
+                r.finish();
+                // Then all that reaches there, drawn there.
+                if let Some(dirty) = dirty {
+                    r.start(w, h, list.canvas, dirty);
+                    for_each_drawn(list, |i, cmd| {
+                        if !draws(cmd) || self.bounds[i].is_some_and(|b| b.meets(dirty)) {
+                            r.cmd(cmd, &list.glyphs, engine);
+                        }
+                    });
+                    r.finish();
+                    r.store(&mut self.image, dirty);
+                }
+            }
+        }
+        self.canvas = Some(list.canvas);
+        self.time = list.time;
+        &self.image
+    }
+}
+
+/// Calls `f` with each of `list`'s commands, as it's drawn at the list's time.
+fn for_each_drawn(list: &DisplayList, mut f: impl FnMut(usize, &Cmd)) {
+    let mut tied = list.animated.iter().peekable();
+    for (i, cmd) in list.cmds.iter().enumerate() {
+        match tied.next_if(|&&(c, _)| c as usize == i) {
+            Some(&(_, k)) => f(i, &crate::animated(cmd, &list.tracks[k as usize], list.time)),
+            None => f(i, cmd),
+        }
+    }
+}
+
+/// Whether `cmd` draws, rather than opening or closing.
+fn draws(cmd: &Cmd) -> bool {
+    !opens(cmd) && !closes(cmd) && !matches!(cmd, Cmd::MaskContent)
+}
+
+fn opens(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::PushClip(_) | Cmd::PushClipPath(_) | Cmd::PushLayer { .. } | Cmd::PushMask { .. } | Cmd::PushTransform(_)
+    )
+}
+
+fn closes(cmd: &Cmd) -> bool {
+    matches!(cmd, Cmd::PopClip | Cmd::PopLayer | Cmd::PopMask | Cmd::PopTransform)
 }
 
 fn to8(v: f32) -> u8 {
@@ -305,6 +458,7 @@ impl ClipShape {
     }
 }
 
+#[derive(Default)]
 struct Raster {
     w: usize,
     h: usize,
@@ -314,10 +468,16 @@ struct Raster {
     xfs: Vec<Xf>,
     glyphs: FastMap<(FontId, u32, u32, u8, u32, u32), GlyphMask>,
     paths: FastMap<vector::MaskKey, GlyphMask>,
+    /// The pixels drawing may change: all of them, but for drawing part of a page again.
+    limit: Region,
+    /// The pixels what's drawn reaches, inside the page and the clips, whatever the limit: set as it's drawn.
+    touched: std::cell::Cell<Option<Region>>,
+    /// Layers' memory, to open more in.
+    spare: Vec<Vec<[f32; 4]>>,
 }
 
 /// An integer pixel region: x0..x1, y0..y1.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Region {
     x0: usize,
     y0: usize,
@@ -325,7 +485,122 @@ struct Region {
     y1: usize,
 }
 
+impl Region {
+    const NONE: Region = Region {
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+    };
+
+    fn all(w: usize, h: usize) -> Region {
+        Region {
+            x0: 0,
+            y0: 0,
+            x1: w,
+            y1: h,
+        }
+    }
+
+    fn union(a: Option<Region>, b: Option<Region>) -> Option<Region> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(Region {
+                x0: a.x0.min(b.x0),
+                y0: a.y0.min(b.y0),
+                x1: a.x1.max(b.x1),
+                y1: a.y1.max(b.y1),
+            }),
+            (a, None) => a,
+            (None, b) => b,
+        }
+    }
+
+    fn meets(self, o: Region) -> bool {
+        self.x0 < o.x1 && o.x0 < self.x1 && self.y0 < o.y1 && o.y0 < self.y1
+    }
+}
+
 impl Raster {
+    /// Starts drawing a `w` by `h` page within `limit`, which starts as `canvas` there; what was drawn outside it
+    /// is kept, when the page is the size it was.
+    fn start(&mut self, w: usize, h: usize, canvas: Color, limit: Region) {
+        while self.layers.len() > 1 {
+            let top = self.layers.pop().expect("layer");
+            self.keep(top);
+        }
+        if self.layers.is_empty() {
+            self.layers.push(Layer {
+                px: Vec::new(),
+                opacity: 1.0,
+                mask: LayerMask::None,
+            });
+        }
+        let c = premul(canvas);
+        let base = &mut self.layers[0].px;
+        if (self.w, self.h) != (w, h) || base.len() != w * h {
+            base.clear();
+            base.resize(w * h, c);
+            self.spare.clear();
+        } else {
+            for y in limit.y0..limit.y1 {
+                base[y * w + limit.x0..y * w + limit.x1].fill(c);
+            }
+        }
+        (self.w, self.h, self.limit) = (w, h, limit);
+        self.clips.clear();
+        self.xfs.clear();
+        self.xfs.push(Xf::IDENTITY);
+    }
+
+    /// Closes what's left open.
+    fn finish(&mut self) {
+        while self.layers.len() > 1 {
+            self.pop_layer();
+        }
+        while let Some(clip) = self.clips.pop() {
+            if let ClipShape::Mask { mask, key, .. } = clip.shape {
+                self.paths.insert(key, mask);
+            }
+        }
+    }
+
+    /// Writes the drawing's pixels in `region` into `image`, which is the page's size, straight.
+    fn store(&self, image: &mut Image, region: Region) {
+        let px = &self.layers[0].px;
+        for y in region.y0..region.y1 {
+            let row = y * self.w;
+            for x in region.x0..region.x1 {
+                let p = px[row + x];
+                let a = p[3].clamp(0.0, 1.0);
+                let un = |c: f32| if a > 0.0 { (c / a).clamp(0.0, 1.0) } else { 0.0 };
+                let i = (row + x) * 4;
+                image.pixels[i..i + 4].copy_from_slice(&[to8(un(p[0])), to8(un(p[1])), to8(un(p[2])), to8(a)]);
+            }
+        }
+    }
+
+    /// A clear layer's pixels, clear within the limit (nothing draws outside it).
+    fn new_layer(&mut self) -> Vec<[f32; 4]> {
+        let (w, l) = (self.w, self.limit);
+        match self.spare.pop() {
+            Some(mut px) if px.len() == w * self.h => {
+                for y in l.y0..l.y1 {
+                    px[y * w + l.x0..y * w + l.x1].fill([0.0; 4]);
+                }
+                px
+            }
+            _ => vec![[0.0; 4]; w * self.h],
+        }
+    }
+
+    /// Keeps a closed layer's memory for the next.
+    fn keep(&mut self, layer: Layer) {
+        self.spare.push(layer.px);
+        if let LayerMask::Masked { px, .. } = layer.mask {
+            self.spare.push(px);
+        }
+    }
+
     fn xf(&self) -> Xf {
         *self.xfs.last().expect("page transform")
     }
@@ -410,19 +685,25 @@ impl Raster {
                     self.paths.insert(key, mask);
                 }
             }
-            Cmd::PushLayer { opacity } => self.layers.push(Layer {
-                px: vec![[0.0; 4]; self.w * self.h],
-                opacity: *opacity,
-                mask: LayerMask::None,
-            }),
-            Cmd::PushMask { luminance, inverted } => self.layers.push(Layer {
-                px: vec![[0.0; 4]; self.w * self.h],
-                opacity: 1.0,
-                mask: LayerMask::Source {
-                    luminance: *luminance,
-                    inverted: *inverted,
-                },
-            }),
+            Cmd::PushLayer { opacity } => {
+                let px = self.new_layer();
+                self.layers.push(Layer {
+                    px,
+                    opacity: *opacity,
+                    mask: LayerMask::None,
+                });
+            }
+            Cmd::PushMask { luminance, inverted } => {
+                let px = self.new_layer();
+                self.layers.push(Layer {
+                    px,
+                    opacity: 1.0,
+                    mask: LayerMask::Source {
+                        luminance: *luminance,
+                        inverted: *inverted,
+                    },
+                });
+            }
             Cmd::MaskContent => {
                 if let Some(Layer {
                     mask: LayerMask::Source { luminance, inverted },
@@ -431,8 +712,9 @@ impl Raster {
                 {
                     let (luminance, inverted) = (*luminance, *inverted);
                     let source = self.layers.pop().expect("the mask's layer");
+                    let px = self.new_layer();
                     self.layers.push(Layer {
-                        px: vec![[0.0; 4]; self.w * self.h],
+                        px,
                         opacity: 1.0,
                         mask: LayerMask::Masked {
                             px: source.px,
@@ -520,29 +802,34 @@ impl Raster {
 
     fn pop_layer(&mut self) {
         let top = self.layers.pop().expect("layer");
+        let (w, l) = (self.w, self.limit);
         let dst = &mut self.layers.last_mut().expect("base layer").px;
-        match &top.mask {
-            LayerMask::None => {
-                for (d, s) in dst.iter_mut().zip(&top.px) {
-                    if s[3] > 0.0 {
-                        blend(d, *s, top.opacity);
+        for y in l.y0..l.y1 {
+            let row = y * w + l.x0..y * w + l.x1;
+            match &top.mask {
+                LayerMask::None => {
+                    for (d, s) in dst[row.clone()].iter_mut().zip(&top.px[row]) {
+                        if s[3] > 0.0 {
+                            blend(d, *s, top.opacity);
+                        }
                     }
                 }
-            }
-            // A mask that's never shown its content shows nothing.
-            LayerMask::Source { .. } => {}
-            LayerMask::Masked {
-                px,
-                luminance,
-                inverted,
-            } => {
-                for ((d, s), m) in dst.iter_mut().zip(&top.px).zip(px) {
-                    if s[3] > 0.0 {
-                        blend(d, *s, top.opacity * mask_value(*m, *luminance, *inverted));
+                // A mask that's never shown its content shows nothing.
+                LayerMask::Source { .. } => {}
+                LayerMask::Masked {
+                    px,
+                    luminance,
+                    inverted,
+                } => {
+                    for ((d, s), m) in dst[row.clone()].iter_mut().zip(&top.px[row.clone()]).zip(&px[row]) {
+                        if s[3] > 0.0 {
+                            blend(d, *s, top.opacity * mask_value(*m, *luminance, *inverted));
+                        }
                     }
                 }
             }
         }
+        self.keep(top);
     }
 
     /// The pixels a shape whose local bounds are `r` (x0, y0, x1, y1) may touch, inside the canvas and the clips.
@@ -563,6 +850,17 @@ impl Raster {
             y0: y0.floor().max(0.0) as usize,
             x1: (x1.ceil().max(0.0) as usize).min(self.w),
             y1: (y1.ceil().max(0.0) as usize).min(self.h),
+        };
+        if r.x0 >= r.x1 || r.y0 >= r.y1 {
+            return None;
+        }
+        self.touched.set(Region::union(self.touched.get(), Some(r)));
+        let l = self.limit;
+        let r = Region {
+            x0: r.x0.max(l.x0),
+            y0: r.y0.max(l.y0),
+            x1: r.x1.min(l.x1),
+            y1: r.y1.min(l.y1),
         };
         (r.x0 < r.x1 && r.y0 < r.y1).then_some(r)
     }

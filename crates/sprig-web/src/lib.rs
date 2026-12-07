@@ -25,6 +25,9 @@ pub const CPU_MAX_SIDE: u32 = 8192;
 /// A page kept between frames.
 pub struct Page {
     pub doc: Document,
+    /// What it was drawn on the CPU as last, at what scale: drawn again where it changed.
+    cpu: sprig::paint::cpu::Renderer,
+    cpu_scale: f32,
 }
 
 impl Page {
@@ -33,7 +36,11 @@ impl Page {
         let mut doc = Document::from_html(name, html);
         doc.load_links_with(|href| samples::file(href).map(|css| (href.to_string(), css.to_string())));
         doc.load_animations_with(|src| samples::file(src).map(str::to_string));
-        Page { doc }
+        Page {
+            doc,
+            cpu: sprig::paint::cpu::Renderer::new(),
+            cpu_scale: 0.0,
+        }
     }
 
     /// Brings the page up to date at `time` seconds into its animations, laid out `width` CSS pixels wide in a
@@ -172,13 +179,19 @@ pub fn drawn_json(canvas: &Canvas, renderer: &str, layout_ms: f64, draw_ms: f64,
     )
 }
 
-/// Draws `page`'s live frame on the CPU on `canvas`: `None` before its first update.
-pub fn draw_on_cpu(page: &mut Page, canvas: &Canvas) -> Option<sprig::Image> {
-    let mut frame = page.doc.current()?.clone();
-    frame.display_list = frame.display_list.scaled(canvas.scale);
-    frame.display_list.size = (canvas.width as f32, canvas.height as f32);
-    // Already scaled.
-    Some(page.doc.render(&frame, 1.0))
+/// Draws `page`'s live frame on the CPU on `canvas`: `None` before its first update. `damage` is what its last
+/// update changed: what it drew before is drawn again only where that was or is now.
+pub fn draw_on_cpu<'a>(page: &'a mut Page, canvas: &Canvas, damage: &Damage) -> Option<&'a sprig::Image> {
+    let mut list = page.doc.current()?.display_list.scaled(canvas.scale);
+    list.size = (canvas.width as f32, canvas.height as f32);
+    let changed = match damage {
+        _ if canvas.scale != page.cpu_scale => None,
+        Damage::None => Some(&[][..]),
+        Damage::Paint(ranges) => Some(&ranges[..]),
+        Damage::Full => None,
+    };
+    page.cpu_scale = canvas.scale;
+    Some(page.cpu.render(&list, page.doc.engine_mut(), changed))
 }
 
 #[cfg(test)]

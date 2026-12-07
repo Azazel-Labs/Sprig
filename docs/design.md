@@ -469,7 +469,8 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
   supports), with the browser's drawing of the same markup beside it to compare. The same page
   is published on GitHub Pages, drawing with `sprig-web` (built for `wasm32-unknown-unknown` with wasm-bindgen:
   one page kept between frames, drawn by the GPU renderer with WebGPU, or on the CPU where the browser has
-  none), along with the conformance report.
+  none; there `cpu::Renderer` keeps the last frame, its glyph and path masks and its layers, and draws again
+  only where the commands an update changed were or now are), along with the conformance report.
 
 ## Milestones
 

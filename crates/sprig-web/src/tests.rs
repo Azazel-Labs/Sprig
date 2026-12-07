@@ -50,13 +50,36 @@ fn canvases_fill_the_pane_and_keep_within_the_largest_side() {
 fn cpu_drawings_are_the_canvas_size() {
     for (name, html) in samples::SAMPLES {
         let mut page = Page::new(name, html);
-        page.update(320.0, 200.0, 0.5);
+        let damage = page.update(320.0, 200.0, 0.5);
         let size = page.doc.current().unwrap().layout.size;
         let canvas = Canvas::new(320.0, size, 200.0, 1.0, CPU_MAX_SIDE);
-        let image = draw_on_cpu(&mut page, &canvas).unwrap();
+        let image = draw_on_cpu(&mut page, &canvas, &damage).unwrap();
         assert_eq!((image.width, image.height), (canvas.width, canvas.height), "{name}");
         assert_eq!(image.pixels.len(), (image.width * image.height * 4) as usize, "{name}");
     }
+}
+
+/// What the CPU draws again where a sample's frames changed, frame after frame as its clock runs, is what it
+/// draws afresh.
+#[test]
+fn cpu_drawings_redrawn_in_part_match_fresh_ones() {
+    let mut partial = 0;
+    for (name, html) in samples::SAMPLES {
+        let mut page = Page::new(name, html);
+        for frame in 0..8 {
+            let damage = page.update(320.0, 200.0, f64::from(frame) * 0.1);
+            partial += usize::from(matches!(damage, Damage::None | Damage::Paint(_)));
+            let size = page.doc.current().unwrap().layout.size;
+            let canvas = Canvas::new(320.0, size, 200.0, 1.5, CPU_MAX_SIDE);
+            let drawn = draw_on_cpu(&mut page, &canvas, &damage).unwrap().clone();
+            let mut list = page.doc.current().unwrap().display_list.scaled(canvas.scale);
+            list.size = (canvas.width as f32, canvas.height as f32);
+            let fresh = sprig::paint::cpu::render(&list, page.doc.engine_mut());
+            assert!(drawn == fresh, "{name}, frame {frame}: {damage:?}");
+        }
+    }
+    // Most frames after the first redraw only what changed.
+    assert!(partial > samples::SAMPLES.len() * 4, "{partial} partial frames");
 }
 
 /// What the screen keeps on the GPU, uploaded frame after frame as each sample's clock runs (the changed

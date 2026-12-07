@@ -67,8 +67,8 @@ impl Playground {
             }
             Err(_) => {
                 let canvas = Canvas::new(width, size, height, scale, CPU_MAX_SIDE);
-                if let Some(image) = draw_on_cpu(page, &canvas) {
-                    self.pixels = image.pixels;
+                if let Some(image) = draw_on_cpu(page, &canvas, &damage) {
+                    self.pixels.clone_from(&image.pixels);
                 }
                 (canvas, "wasm")
             }
