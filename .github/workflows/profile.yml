@@ -8,7 +8,7 @@ on:
     inputs:
       scenes:
         description: Bench scene keys to profile, separated by spaces
-        default: live-numbers restyle resize first-frame spinners
+        default: live-numbers restyle resize startup spinners
         required: true
       callers:
         description: Parts of function names to show the callers of, separated by spaces (optional)

@@ -2,7 +2,7 @@
 //! generated, and its vertices and indices uploaded to the GPU, as its renderer would (see [`crate::upload`]).
 
 use dear_imgui_rs::render::{DrawIdx, DrawVert};
-use dear_imgui_rs::{BackendFlags, Condition, Context, ListClipper, SuspendedContext, Ui, WindowFlags};
+use dear_imgui_rs::{BackendFlags, Condition, Context, ListClipper, Ui, WindowFlags};
 
 use dear_imgui_rs::{DrawFlags, DrawSegmentCount};
 
@@ -13,7 +13,7 @@ use crate::scenes::{
     value, value_into,
 };
 use crate::upload::{self, Vertex};
-use crate::{Frames, Stats, measure, measure_cold, measure_with};
+use crate::{Frames, Stats, measure, measure_cold};
 
 fn context(size: [f32; 2]) -> Context {
     let mut ctx = Context::create();
@@ -97,27 +97,6 @@ impl Dashboard {
 pub fn run(scene: Scene, frames: Frames) -> Stats {
     let dash = [WIDTH, DASHBOARD_HEIGHT];
     match scene {
-        Scene::FirstFrame => {
-            let d = Dashboard::new();
-            // One context is current at a time: the others wait suspended.
-            let mut contexts: Vec<SuspendedContext> = (0..frames.warmup + frames.timed)
-                .map(|_| context(dash).suspend_or_panic())
-                .collect();
-            upload::submit();
-            let mut used = Vec::with_capacity(contexts.len());
-            let stats = measure_with(
-                frames,
-                |_| {
-                    let mut ctx = contexts.pop().expect("a context for every frame").activate_or_panic();
-                    let bytes = frame(&mut ctx, dash, |ui| d.draw(ui));
-                    used.push(ctx.suspend_or_panic());
-                    bytes
-                },
-                upload::submit,
-            );
-            drop(used);
-            stats
-        }
         Scene::Startup => {
             let d = Dashboard::new();
             measure_cold(frames, |_| {

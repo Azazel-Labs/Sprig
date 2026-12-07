@@ -14,7 +14,7 @@ use crate::scenes::{
 /// Segments in a whole circle of the spinner's arc.
 const ARC_SEGMENTS: f32 = 48.0;
 use crate::upload::{self, Vertex};
-use crate::{Frames, Stats, measure, measure_cold, measure_with};
+use crate::{Frames, Stats, measure, measure_cold};
 
 /// One frame of `content` on a screen of `size`, with `events`. Returns the bytes of vertices and indices.
 fn frame(ctx: &Context, size: (f32, f32), events: Vec<Event>, content: impl FnMut(&mut Ui)) -> u64 {
@@ -90,31 +90,6 @@ impl Dashboard {
 pub fn run(scene: Scene, frames: Frames) -> Stats {
     let dash = (WIDTH, DASHBOARD_HEIGHT);
     match scene {
-        Scene::FirstFrame => {
-            let d = Dashboard::new();
-            // Each context's fonts are loaded by a frame with nothing in it.
-            let mut contexts: Vec<Context> = (0..frames.warmup + frames.timed)
-                .map(|_| {
-                    let ctx = Context::default();
-                    frame(&ctx, dash, Vec::new(), |_| {});
-                    ctx
-                })
-                .collect();
-            upload::submit();
-            let mut used = Vec::with_capacity(contexts.len());
-            let stats = measure_with(
-                frames,
-                |_| {
-                    let ctx = contexts.pop().expect("a context for every frame");
-                    let bytes = frame(&ctx, dash, Vec::new(), |ui| d.draw(ui));
-                    used.push(ctx);
-                    bytes
-                },
-                upload::submit,
-            );
-            drop(used);
-            stats
-        }
         Scene::Startup => {
             let d = Dashboard::new();
             measure_cold(frames, |_| {

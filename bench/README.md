@@ -23,7 +23,6 @@ This is a workspace of its own, so these libraries never become dependencies of 
 | Live numbers | All 1,000 numbers of a table. |
 | Restyle | The dashboard switches between light and dark themes. |
 | Resize | The dashboard's window switches between 1,600 and 1,400 pixels wide. |
-| First frame | The dashboard's first frame, with what each library makes once for an app made beforehand: Dear ImGui's and egui's contexts with their fonts loaded, Sprig's renderer and the page parsed. |
 | Startup | Everything: from nothing to the dashboard's first frame. Held to a 33 ms budget, not raced: the run says whether each library is within it. |
 | Spinners | 100 animated spinners (a turning, growing arc and a pulsing dot), a Lottie animation in Sprig. |
 | Scrolling | The scroll offset of a list of 10,000 rows. |

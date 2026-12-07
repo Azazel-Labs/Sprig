@@ -16,11 +16,8 @@ pub enum Scene {
     Restyle,
     /// The dashboard's window changing width every frame.
     Resize,
-    /// The dashboard's first frame, with what a library makes once for an app made beforehand: Dear ImGui's and
-    /// egui's contexts with their fonts loaded, Sprig's renderer and the page parsed into a document.
-    FirstFrame,
     /// From nothing to the dashboard's first frame: parsing, fonts, layout, everything. An app starts once, so
-    /// this is held to [`STARTUP_BUDGET_US`] rather than raced.
+    /// this is held to [`STARTUP_BUDGET_US`] rather than raced; every other scene sets each library up first.
     Startup,
     /// A grid of animated spinners (a turning arc that grows and shrinks, and a pulsing dot), a frame of time
     /// apart.
@@ -38,7 +35,6 @@ pub const SCENES: &[Scene] = &[
     Scene::LiveNumbers,
     Scene::Restyle,
     Scene::Resize,
-    Scene::FirstFrame,
     Scene::Startup,
     Scene::Spinners,
     Scene::Scrolling,
@@ -53,7 +49,6 @@ impl Scene {
             Scene::LiveNumbers => "live-numbers",
             Scene::Restyle => "restyle",
             Scene::Resize => "resize",
-            Scene::FirstFrame => "first-frame",
             Scene::Startup => "startup",
             Scene::Spinners => "spinners",
             Scene::Scrolling => "scrolling",
@@ -68,7 +63,6 @@ impl Scene {
             Scene::LiveNumbers => "Live numbers",
             Scene::Restyle => "Restyle",
             Scene::Resize => "Resize",
-            Scene::FirstFrame => "First frame",
             Scene::Startup => "Startup",
             Scene::Spinners => "Spinners",
             Scene::Scrolling => "Scrolling",
@@ -78,7 +72,7 @@ impl Scene {
 
     pub fn frames(self) -> Frames {
         match self {
-            Scene::FirstFrame | Scene::Startup => Frames { warmup: 2, timed: 20 },
+            Scene::Startup => Frames { warmup: 2, timed: 20 },
             _ => Frames { warmup: 30, timed: 300 },
         }
     }

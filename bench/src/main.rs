@@ -193,9 +193,9 @@ fn main() {
         } else {
             "OVER"
         };
+        println!();
         println!(
-            "
-Startup, {}: {:.1} ms, {verdict} the {:.0} ms budget",
+            "Startup, {}: {:.1} ms, {verdict} the {:.0} ms budget",
             library.title(),
             s.median_us / 1000.0,
             STARTUP_BUDGET_US / 1000.0
