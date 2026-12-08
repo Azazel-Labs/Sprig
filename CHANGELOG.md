@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.42.3 — Reaches kept
+
+- A splice moves a drawn row's reach along with the row when nothing inside it moved relative to it. Before, it worked the reach out again from everything the row draws, as it now does only for rows that changed inside.
+- The patch that follows a splice takes the reaches the splice just worked out, rather than working out those of every row it moves again.
+
 ## 0.42.2 — Texts that only moved
 
 - A text that only moved, such as one in a row pushed down by a row added above it, now has its glyph runs moved in place. Before, it was shaped and drawn again. Rows whose height isn't a whole number of pixels hit this every time they moved, because a group's corner snaps to the whole pixel and the text inside lands a fraction away from where it was.
