@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.43.1 — Feed lists
+
+- `VirtualList::insert` and `VirtualList::remove` add and take away items. The rows showing items after them keep those items and move. When the change is above the view, the list turns which row shows which item, so the rows in view keep theirs. A feed that takes a new item at the top moves every row down by a translate and binds one row.
+- The Feed benchmark builds Sprig's feed with a `VirtualList`, with rows only for what's in view, as the other libraries' clippers do.
+
 ## 0.43.0 — Moving keyframes
 
 - `@keyframes` can animate `transform` now. A percentage in a stop, as in `translateX(-100%)`, is of the element's own box, and is worked out again when the box changes size. Stops with different functions are blended as matrices, turning the short way round.
