@@ -474,6 +474,29 @@ impl Tree {
         copy
     }
 
+    /// A detached copy, in this tree, of node `id` of tree `from` and its subtree, as [`Tree::clone_subtree`]
+    /// copies, but with no source spans: they were in `from`'s source. Both trees' names must be from one
+    /// [`crate::Atoms`].
+    pub fn graft(&mut self, from: &Tree, id: NodeId) -> NodeId {
+        let mut kind = from.node(id).kind.clone();
+        if let NodeKind::Element(e) = &mut kind {
+            for a in &mut e.attrs {
+                a.value_span = Span::default();
+            }
+        }
+        let copy = self.create(kind, Span::default());
+        for c in from.children(id) {
+            let c_copy = self.graft(from, c);
+            self.append(copy, c_copy);
+        }
+        copy
+    }
+
+    /// Whether `id` is `ancestor` or under it.
+    pub fn is_inside(&self, id: NodeId, ancestor: NodeId) -> bool {
+        id == ancestor || self.ancestors(id).any(|a| a == ancestor)
+    }
+
     /// Adds `dirty` to a node's mask.
     pub fn mark(&mut self, id: NodeId, dirty: Dirty) {
         if let Some(n) = self.get_mut(id) {

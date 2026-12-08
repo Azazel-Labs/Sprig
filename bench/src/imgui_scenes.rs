@@ -7,7 +7,7 @@ use dear_imgui_rs::{BackendFlags, Condition, Context, ListClipper, Ui, WindowFla
 use dear_imgui_rs::{DrawFlags, DrawSegmentCount};
 
 use crate::scenes::{
-    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, LIST_HEIGHT,
+    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, FEED_ROWS, LIST_HEIGHT,
     LONG_ROWS, NARROW, NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, ROWS, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH,
     button_label, label, live_number, row_label, row_label_into, scroll_offset, spinner, spinner_center, spinner_time,
     value, value_into,
@@ -250,6 +250,29 @@ pub fn run(scene: Scene, frames: Frames) -> Stats {
                             ui.same_line_with_pos(WIDTH - 120.0);
                             value_into(k, &mut text);
                             ui.text(&text);
+                            ui.separator();
+                        }
+                    });
+                })
+            })
+        }
+        Scene::Feed => {
+            // The rows' text is kept in a ring: the new row takes the oldest's strings.
+            let size = [WIDTH, LIST_HEIGHT];
+            let mut ctx = context(size);
+            let mut labels: Vec<String> = (0..FEED_ROWS).map(row_label).collect();
+            let mut values: Vec<String> = (0..FEED_ROWS).map(value).collect();
+            measure(frames, |i| {
+                let newest = FEED_ROWS + i;
+                row_label_into(newest, &mut labels[newest % FEED_ROWS]);
+                value_into(newest, &mut values[newest % FEED_ROWS]);
+                frame(&mut ctx, size, |ui| {
+                    ui.child_window("list").size([0.0, LIST_HEIGHT]).build(ui, || {
+                        for r in ListClipper::new(FEED_ROWS).begin(ui).iter() {
+                            let k = (newest - r) % FEED_ROWS;
+                            ui.text(&labels[k]);
+                            ui.same_line_with_pos(WIDTH - 120.0);
+                            ui.text(&values[k]);
                             ui.separator();
                         }
                     });

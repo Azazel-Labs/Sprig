@@ -12,7 +12,7 @@
 
 use std::ops::Range;
 
-use sprig_dom::{Attr, Diagnostic, Element, ElementState, NodeId, NodeKind, Span, USERS};
+use sprig_dom::{Atom, Attr, Diagnostic, Element, ElementState, NodeId, NodeKind, SourceId, Span, Tree, USERS};
 use sprig_layout::LayoutResult;
 
 use crate::focus::{FocusFrom, Key, KeyOutcome, User};
@@ -220,31 +220,40 @@ fn text_at(layout: &LayoutResult, inner: NodeId, x: f32) -> usize {
     t.content.text.len()
 }
 
+/// The warning for an `input` whose `type` isn't a text one, in `source`, or `None` for a text field.
+pub(crate) fn planned_type(tree: &Tree, node: NodeId, type_name: Atom, source: SourceId) -> Option<Diagnostic> {
+    let a = tree.element(node)?.attr(type_name)?;
+    if TEXT_TYPES.iter().any(|t| a.value.eq_ignore_ascii_case(t)) {
+        return None;
+    }
+    let d = Diagnostic::warning(
+        "planned-input-type",
+        source,
+        a.value_span,
+        format!(
+            "`type=\"{}\"` is planned; the input is a text field until then",
+            a.value.as_str()
+        ),
+    )
+    .with_help(format!("Sprig's inputs are text fields: {}", TEXT_TYPES.join(", ")));
+    Some(d)
+}
+
 impl Document {
-    /// Gives each `input` element its anonymous content, when the page is read. An `input` whose `type` isn't
-    /// a text one is a warning, and a text field until that type is built.
-    pub(crate) fn find_fields(&mut self) {
+    /// Gives each `input` element in `root`'s subtree its anonymous content, when the page is read or nodes are
+    /// added. An `input` whose `type` isn't a text one is a warning (when `report`: markup added later is
+    /// checked before it joins the page, where its spans still point into it), and a text field until that
+    /// type is built.
+    pub(crate) fn find_fields(&mut self, root: NodeId, report: bool) {
         let Some(tag) = self.atoms.get("input") else { return };
         let inputs: Vec<NodeId> = self
             .tree
-            .descendants(self.tree.root())
+            .descendants(root)
             .filter(|&n| self.tree.element(n).is_some_and(|e| e.tag == tag))
             .collect();
         let type_name = self.atoms.intern("type");
         for node in inputs {
-            if let Some(a) = self.tree.element(node).and_then(|e| e.attr(type_name))
-                && !TEXT_TYPES.iter().any(|t| a.value.eq_ignore_ascii_case(t))
-            {
-                let d = Diagnostic::warning(
-                    "planned-input-type",
-                    self.page,
-                    a.value_span,
-                    format!(
-                        "`type=\"{}\"` is planned; the input is a text field until then",
-                        a.value.as_str()
-                    ),
-                )
-                .with_help(format!("Sprig's inputs are text fields: {}", TEXT_TYPES.join(", ")));
+            if report && let Some(d) = planned_type(&self.tree, node, type_name, self.page) {
                 self.parse_diagnostics.push(d);
             }
             let inner = self.new_element(node, "sprig-text", &[]);
@@ -281,6 +290,27 @@ impl Document {
         let node = self.tree.create(NodeKind::Element(e), Span::default());
         self.tree.append(parent, node);
         node
+    }
+
+    /// Lets go of the fields, edits and keyboards that nodes removed from the tree were part of.
+    pub(crate) fn forget_fields(&mut self) {
+        let tree = &self.tree;
+        let live = |n: NodeId| tree.get(n).is_some();
+        self.fields
+            .list
+            .retain(|f| live(f.node) && live(f.inner) && live(f.text));
+        let list = &self.fields.list;
+        for e in &mut self.fields.edits {
+            if e.is_some_and(|s| !list.iter().any(|f| f.node == s.field)) {
+                *e = None;
+            }
+        }
+        for k in &mut self.fields.keyboards {
+            match k {
+                Some(board) if live(board.root) => board.keys.retain(|key| live(key.node) && live(key.label)),
+                _ => *k = None,
+            }
+        }
     }
 
     fn field_index(&self, node: NodeId) -> Option<usize> {

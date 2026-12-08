@@ -8,8 +8,8 @@ use sprig::{Damage, Document, NodeId, User, Viewport, VirtualList};
 use sprig_wgpu::{Renderer, wgpu};
 
 use crate::scenes::{
-    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, LIST_HEIGHT, LONG_ROWS, NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT,
-    Scene, WIDTH, buttons_html, dashboard_html, live_number, long_list_html, numbers_html, row_label_into, rows_html,
+    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, FEED_ROWS, LIST_HEIGHT, LONG_ROWS, NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT,
+    Scene, WIDTH, buttons_html, dashboard_html, feed_html, live_number, long_list_html, numbers_html, row_label_into, rows_html,
     scroll_offset, spinner_time, spinners_html, value_into,
 };
 use crate::{Frames, Stats, measure_with};
@@ -259,6 +259,33 @@ impl Sprig {
                     |i| {
                         doc.scroll_to(scroller, (0.0, scroll_offset(i)));
                         list.sync(&mut doc, &mut bind);
+                        let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
+                        upload(gpu, &mut doc, damage)
+                    },
+                    &mut submit,
+                )
+            }
+            Scene::Feed => {
+                let mut doc = Document::from_html("feed.html", &feed_html());
+                let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
+                upload(gpu, &mut doc, damage);
+                let list = elements(&doc, "div")[0];
+                let mut text = String::new();
+                measure_with(
+                    frames,
+                    |i| {
+                        let tree = doc.tree();
+                        let (first, last) = (tree.node(list).first_child(), tree.node(list).last_child());
+                        let (first, last) = (first.expect("the feed has rows"), last.expect("the feed has rows"));
+                        doc.remove(last).expect("the oldest row leaves");
+                        let row = doc.insert_clone(list, Some(first), first).expect("a new row comes in");
+                        let spans: Vec<NodeId> = doc.tree().children(row).collect();
+                        let k = FEED_ROWS + i;
+                        for (span, write) in spans.into_iter().zip([row_label_into, value_into]) {
+                            let t = doc.tree().node(span).first_child().expect("the span has text");
+                            write(k, &mut text);
+                            doc.set_text(t, &text);
+                        }
                         let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
                         upload(gpu, &mut doc, damage)
                     },

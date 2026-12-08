@@ -319,6 +319,63 @@ impl Document {
         true
     }
 
+    /// Takes every user's pointer, press and focus off `node` and what's under it, before they're removed from
+    /// the tree: the elements above them stop matching `:hover`, `:active` and `:focus-within` for those users.
+    pub(crate) fn release_inside(&mut self, node: NodeId) {
+        let inside = |tree: &sprig_dom::Tree, n: Option<NodeId>| n.is_some_and(|n| tree.is_inside(n, node));
+        for i in 1..=USERS {
+            let user = User(i);
+            let u = self.users[user.index()];
+            if inside(&self.tree, u.pressed) || inside(&self.tree, u.space_pressed) {
+                // Both presses' chains off, then what's left of them on again.
+                self.set_user_chain(u.pressed, user, ElementState::ACTIVE, false);
+                self.set_user_chain(u.space_pressed, user, ElementState::ACTIVE, false);
+                let keep = |tree: &sprig_dom::Tree, n: Option<NodeId>| n.filter(|&n| !tree.is_inside(n, node));
+                let (pressed, space) = (keep(&self.tree, u.pressed), keep(&self.tree, u.space_pressed));
+                self.users[user.index()].pressed = pressed;
+                self.users[user.index()].space_pressed = space;
+                self.set_user_chain(pressed, user, ElementState::ACTIVE, true);
+                self.set_user_chain(space, user, ElementState::ACTIVE, true);
+            }
+            if inside(&self.tree, u.hovered) {
+                self.set_hovered(user, None);
+            }
+            if inside(&self.tree, u.focused) {
+                self.move_focus(user, None, FocusFrom::Script);
+            }
+        }
+    }
+
+    /// Turns off (`on` false, before `node` is moved) or on again (after) the states users hold on `node`'s
+    /// ancestors from inside it: `:hover`, `:active` and `:focus-within`. What's inside keeps its own.
+    pub(crate) fn chain_above(&mut self, node: NodeId, on: bool) {
+        let parent = self.tree.get(node).and_then(|n| n.parent());
+        for i in 1..=USERS {
+            let user = User(i);
+            let u = self.users[user.index()];
+            let held = [
+                (u.hovered, ElementState::HOVER),
+                (u.pressed, ElementState::ACTIVE),
+                (u.space_pressed, ElementState::ACTIVE),
+                (u.focused, ElementState::FOCUS_WITHIN),
+            ];
+            let inside = |tree: &sprig_dom::Tree, n: Option<NodeId>| n.is_some_and(|n| tree.is_inside(n, node));
+            for (n, state) in held {
+                if inside(&self.tree, n) {
+                    self.set_user_chain(parent, user, state, on);
+                }
+            }
+            // What turning a chain off took from a state held from outside, put back.
+            if !on {
+                for (n, state) in held {
+                    if !inside(&self.tree, n) {
+                        self.set_user_chain(n, user, state, true);
+                    }
+                }
+            }
+        }
+    }
+
     /// Takes the focus away from every user whose focused element can no longer have it.
     pub(crate) fn check_focus(&mut self, node: NodeId) {
         for i in 1..=USERS {

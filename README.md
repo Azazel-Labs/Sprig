@@ -225,6 +225,18 @@ if let Some(n) = doc.scroller_at(x, y, (0.0, wheel_dy)) { doc.scroll_by(n, (0.0,
 let damage = doc.update(viewport); // Damage::Paint: the scroll container's one transform
 ```
 
+Elements are added, moved and removed between updates too. Each edit checks its nodes and says why it was
+refused (`EditError`); a removed element lets go of the hover, press and focus it held:
+
+```rust
+let list = doc.element_by_id("list").unwrap();
+let rows = doc.insert_html(list, None, r#"<div class="row"><span>New</span></div>"#)?; // None: at the end
+let copy = doc.insert_clone(list, doc.tree().node(list).first_child(), rows[0])?;   // a copy, at the start
+doc.move_node(rows[0], list, Some(copy))?;
+doc.remove(copy)?;
+let damage = doc.update(viewport);
+```
+
 A box that holds several children (a card, a row) is drawn in its own coordinates, through a translation, so a
 resize that moves cards, or a row that pushes the rows under it down, rewrites one transform per box that moved
 and leaves what's inside. `DisplayList::flattened` gives the list in page coordinates, for reading where things

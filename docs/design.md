@@ -431,6 +431,7 @@ frame, bytes uploaded and allocations:
 - **Animating:** 1,000 elements transitioning transform, opacity and color at once.
 - **Scrolling:** a 10,000-row list.
 - **Long list:** a 1,000,000-row list, with rows only for what's in view.
+- **Feed:** a 200-row list that gains a row at the top and loses one at the bottom every frame.
 - **Live numbers:** a table of 1,000 numbers that all change every frame (immediate mode's best case).
 - **Restyle:** swapping the theme's custom properties on the whole tree.
 - **Resize:** a window resize that relayouts everything.
@@ -504,6 +505,12 @@ from a browser today:
   boxes around it, and paint writes the new glyphs straight into its command. An absolutely positioned box whose width and height are each set, or
   fixed by both insets, is a relayout boundary: a change inside it lays it out alone, with what it was last laid
   out with, and the boxes holding it keep what they measured, unless it comes out a different size after all. Reloading a file restyles and lays out the whole page.
+- **Elements are added, moved and removed from Rust** with `insert_html`, `insert_clone`, `move_node` and
+  `remove`, each checking its nodes and returning an `EditError` it refuses for. Markup inserted this way reports
+  its parse errors like a page's, and a `<style>` in it is reported and left out (style sheets are the page's).
+  Removing an element lets go of the hover, press and focus inside it, its fields and keyboards, and its scroll
+  offsets; moving one keeps them, and turns its old ancestors' `:hover`, `:active` and `:focus-within` off and
+  its new ones' on. For now an edit runs the whole pipeline at the next update.
 - **Hover, active and focus work in `sprig view`**, from M2's hit testing and keyboard navigation: the pointer sets
   `:hover` on the element under it and its ancestors, and the left button `:active`. A document tells up to eight
   users apart (players sharing a screen, each with a cursor and a controller): each has their own pointer, press

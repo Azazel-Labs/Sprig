@@ -32,6 +32,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use edit::EditError;
 pub use field::{KeyboardMode, Selection};
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
@@ -43,6 +44,7 @@ pub use sprig_style::{ComputedStyle, Styles, spec_json};
 pub use sprig_text::{FaceInfo, GlyphSource, Glyphs, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
 
+mod edit;
 mod extent;
 mod field;
 mod focus;
@@ -323,7 +325,7 @@ impl Document {
             users: Default::default(),
             fields: Default::default(),
         };
-        doc.find_fields();
+        doc.find_fields(doc.tree.root(), true);
         doc
     }
 
@@ -462,8 +464,8 @@ impl Document {
         node
     }
 
-    /// Records that nodes were added.
-    fn restructured(&mut self) {
+    /// Records that nodes were added, moved or removed.
+    pub(crate) fn restructured(&mut self) {
         self.restructured = true;
         self.scroll_ranges.clear();
         self.extents.clear();

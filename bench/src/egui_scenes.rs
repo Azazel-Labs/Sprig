@@ -5,7 +5,7 @@ use egui::epaint::{ImageData, Primitive};
 use egui::{Color32, Context, Event, Pos2, RawInput, Rect, Shape, Stroke, Ui, Visuals, pos2, vec2};
 
 use crate::scenes::{
-    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, LIST_HEIGHT,
+    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, FEED_ROWS, LIST_HEIGHT,
     LONG_ROWS, NARROW, NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, ROWS, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH,
     button_label, label, live_number, row_label, row_label_into, scroll_offset, spinner, spinner_center, spinner_time,
     value, value_into,
@@ -209,6 +209,33 @@ pub fn run(scene: Scene, frames: Frames) -> Stats {
                                     ui.add_space(WIDTH - 240.0);
                                     value_into(k, &mut text);
                                     ui.label(text.as_str());
+                                });
+                            }
+                        });
+                })
+            })
+        }
+        Scene::Feed => {
+            // The rows' text is kept in a ring: the new row takes the oldest's strings.
+            let size = (WIDTH, LIST_HEIGHT);
+            let ctx = Context::default();
+            let mut labels: Vec<String> = (0..FEED_ROWS).map(row_label).collect();
+            let mut values: Vec<String> = (0..FEED_ROWS).map(value).collect();
+            measure(frames, |i| {
+                let newest = FEED_ROWS + i;
+                row_label_into(newest, &mut labels[newest % FEED_ROWS]);
+                value_into(newest, &mut values[newest % FEED_ROWS]);
+                frame(&ctx, size, Vec::new(), |ui| {
+                    let row = ui.text_style_height(&egui::TextStyle::Body);
+                    egui::ScrollArea::vertical()
+                        .max_height(LIST_HEIGHT)
+                        .show_rows(ui, row, FEED_ROWS, |ui, rows| {
+                            for r in rows {
+                                let k = (newest - r) % FEED_ROWS;
+                                ui.horizontal(|ui| {
+                                    ui.label(labels[k].as_str());
+                                    ui.add_space(WIDTH - 240.0);
+                                    ui.label(values[k].as_str());
                                 });
                             }
                         });

@@ -27,6 +27,9 @@ pub enum Scene {
     /// A list of 1,000,000 rows, scrolled as the 10,000-row one is, with rows only for what's in view: a
     /// virtual list in Sprig, a list clipper in Dear ImGui, `show_rows` in egui.
     LongList,
+    /// A feed of 200 rows in a scrolling box: each frame a new row comes in at the top and the oldest leaves
+    /// at the bottom. Sprig adds and removes elements; the others keep the rows' text in a ring.
+    Feed,
 }
 
 pub const SCENES: &[Scene] = &[
@@ -39,6 +42,7 @@ pub const SCENES: &[Scene] = &[
     Scene::Spinners,
     Scene::Scrolling,
     Scene::LongList,
+    Scene::Feed,
 ];
 
 impl Scene {
@@ -53,6 +57,7 @@ impl Scene {
             Scene::Spinners => "spinners",
             Scene::Scrolling => "scrolling",
             Scene::LongList => "long-list",
+            Scene::Feed => "feed",
         }
     }
 
@@ -67,6 +72,7 @@ impl Scene {
             Scene::Spinners => "Spinners",
             Scene::Scrolling => "Scrolling",
             Scene::LongList => "Long list",
+            Scene::Feed => "Feed",
         }
     }
 
@@ -144,6 +150,9 @@ pub fn row_label(i: usize) -> String {
 
 /// The long list's rows.
 pub const LONG_ROWS: usize = 1_000_000;
+
+/// The feed's rows.
+pub const FEED_ROWS: usize = 200;
 
 /// [`row_label`], written into `out`.
 pub fn row_label_into(i: usize, out: &mut String) {
@@ -298,6 +307,26 @@ pub fn rows_html() -> String {
         </style></head><body><div class="list">"#
     );
     for i in 0..ROWS {
+        let _ = write!(
+            html,
+            r#"<div class="row"><span>{}</span><span>{}</span></div>"#,
+            row_label(i),
+            value(i)
+        );
+    }
+    html.push_str("</div></body></html>");
+    html
+}
+
+/// The feed in Sprig: rows numbered from the newest, at the top, down to 0.
+pub fn feed_html() -> String {
+    let mut html = format!(
+        r#"<html><head><style>{THEME}
+        .list {{ height: {LIST_HEIGHT}px; overflow-y: scroll }}
+        .row {{ display: flex; justify-content: space-between; padding: 2px 8px; border-bottom: 1px solid var(--line) }}
+        </style></head><body><div class="list">"#
+    );
+    for i in (0..FEED_ROWS).rev() {
         let _ = write!(
             html,
             r#"<div class="row"><span>{}</span><span>{}</span></div>"#,
