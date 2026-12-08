@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.44.0 — Selectable text
+
+- `user-select` works: `none`, `text`, or `auto` for the parent's value. The user-agent sheet makes the page unselectable, as an app's UI usually is, and its text blocks selectable: `p`, `h1` to `h6`, `li` and `label`. Buttons and fields stay `none`.
+- Over selectable text, a mouse or pen drags a selection, a double click selects a word and a triple click the whole paragraph. The cursor shows `text` there. A drag that selects something isn't a click, so a link dragged over isn't followed. A click elsewhere takes the selection away.
+- Outside a field, Ctrl+A selects all the selectable text and Ctrl+C copies it: the key's outcome is `Copied` and `Document::copied` has the text, as for a field. `Document::page_selection` reads a user's selection and `Document::clear_page_selection` takes it away.
+- Each user has their own selection, drawn under the glyphs in that user's selection color. A selection keeps to its text while the page is laid out again or scrolled. Changing it redraws only the texts whose highlights changed.
+- The playground copies text selected on the page to the clipboard.
+
 ## 0.43.1 — Feed lists
 
 - `VirtualList::insert` and `VirtualList::remove` add and take away items. The rows showing items after them keep those items and move. When the change is above the view, the list turns which row shows which item, so the rows in view keep theirs. A feed that takes a new item at the top moves every row down by a translate and binds one row.

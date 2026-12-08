@@ -523,6 +523,9 @@ function onWheel(e) {
 // do (Tab, Space on a button, arrows in a field), but a key that types still types into the text box, a dead key
 // still waits for its letter, and copy, cut and paste still reach the clipboard's events. On Sprig's keyboard there's
 // no text box: a key that types on the canvas sends its character itself.
+// Whether the last key copied text selected on the page, for the canvas's copy event.
+let pageCopied = false;
+
 function onKey(e) {
   if (!sprig || e.isComposing || e.keyCode === 229) return;
   const mods = (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0) |
@@ -536,6 +539,7 @@ function onKey(e) {
     answer(sprig.text(USER, e.key));
     return;
   }
+  pageCopied = r.outcome === "copied" && e.currentTarget !== ime;
   if (!types && !["copied", "cut", "paste"].includes(r.outcome)) e.preventDefault();
 }
 
@@ -586,6 +590,10 @@ function startInput() {
   };
   ime.addEventListener("copy", copy);
   ime.addEventListener("cut", copy);
+  // Text selected on the page, outside a field, is copied from the canvas.
+  for (const c of [gpuCanvas, cpuCanvas]) {
+    c.addEventListener("copy", (e) => { if (pageCopied) copy(e); pageCopied = false; });
+  }
   ime.addEventListener("paste", (e) => {
     e.preventDefault();
     answer(sprig.text(USER, e.clipboardData.getData("text/plain")));

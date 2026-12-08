@@ -746,7 +746,8 @@ impl Document {
     }
 
     /// The pointer `user`'s pointer shows, as CSS names it: the `cursor` of the element under it, with `auto`
-    /// as a browser takes it (`text` over a text field, `pointer` over a link, `default` elsewhere).
+    /// as a browser takes it (`text` over a text field, `pointer` over a link, `text` over text they can select,
+    /// `default` elsewhere).
     pub fn cursor(&self, user: User) -> &str {
         let Some(node) = self.hovered(user) else {
             return "default";
@@ -764,6 +765,8 @@ impl Document {
                     self.tree.element(n).is_some_and(|e| Some(e.tag) == link) && self.attr(n, "href").is_some()
                 }) {
                     "pointer"
+                } else if self.over_selectable_text(user, node) {
+                    "text"
                 } else {
                     "default"
                 }

@@ -56,6 +56,15 @@ document's clock). Send `PointerMove`, `PointerDown`, `PointerUp`, `PointerLeave
 - `doc.pointer(user)` and `doc.pointers(user)` give back where each pointer is, its pressure and tilt, and whether
   it's down, for a drawing surface to read.
 
+**Selecting text on the page.** Outside fields, the page is unselectable, as an app's UI usually is, but its
+text blocks aren't: the user-agent sheet gives `html`, buttons and fields `user-select: none` and `p`, `h1` to
+`h6`, `li` and `label` `user-select: text`. Change either with `user-select` (`none`, `text`, or `auto` for the
+parent's). Over selectable text a mouse or pen drags a selection, a double click selects a word and a triple
+click the whole paragraph; the cursor shows `text`. A drag that selects something doesn't click: a link dragged
+over isn't followed. Outside a field, Ctrl+A selects all the selectable text and Ctrl+C copies it (`Copied`, with
+the element the text flows in). Each user has their own selection, drawn in their color. Read it with
+`doc.page_selection(user)` and take it away with `doc.clear_page_selection(user)`. Touch doesn't select yet.
+
 Pass the system's touchpad gestures, if it has them, as `Input::Gesture` (a pan, scale and rotation about a
 point), and the wheel as `Input::Wheel` in CSS pixels, positive down. The pointer's cursor is `doc.cursor(user)`,
 a CSS cursor name (`default`, `pointer`, `text`, `grab`, …) to show.
@@ -99,6 +108,7 @@ the page, the caret's box, and its kind (`Text`, `Email`, `Url`, `Tel`, `Number`
   (its arrows move the caret, not the keyboard's focus), so pass its `Input::Text` as always.
 
 **Clipboard.** `Copied` and `Cut` mean `doc.copied()` holds the text for your clipboard (never a password's).
+Text copied from the page, outside a field, comes the same way.
 `Paste` means the user asked to paste: send your clipboard's text as `Input::Text`.
 
 ## Gamepads

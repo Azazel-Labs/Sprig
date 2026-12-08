@@ -254,6 +254,13 @@ pub enum PointerEvents {
     None,
 }
 
+/// `user-select`: whether the user can select the element's text with the pointer. `auto` takes the parent's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserSelect {
+    None,
+    Text,
+}
+
 /// `scrollbar-width`: how wide a scroll container's scrollbars are drawn, or that they aren't (it still scrolls).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScrollbarWidth {
@@ -589,6 +596,7 @@ pub struct ComputedStyle {
     pub visibility: Visibility,
     pub cursor: Arc<str>,
     pub pointer_events: PointerEvents,
+    pub user_select: UserSelect,
     /// The element's own `touch-action` (not inherited).
     pub touch_action: TouchAction,
     /// The element's own `scrollbar-width` (not inherited).
@@ -701,6 +709,7 @@ impl ComputedStyle {
             visibility: Visibility::Visible,
             cursor: Arc::from("auto"),
             pointer_events: PointerEvents::Auto,
+            user_select: UserSelect::Text,
             touch_action: TouchAction::AUTO,
             scrollbar_width: ScrollbarWidth::Auto,
             scrollbar_color: None,
@@ -727,6 +736,7 @@ impl ComputedStyle {
             visibility: parent.visibility,
             cursor: parent.cursor.clone(),
             pointer_events: parent.pointer_events,
+            user_select: parent.user_select,
             scrollbar_color: parent.scrollbar_color,
             svg: parent.svg.clone(),
             custom: parent.custom.clone(),

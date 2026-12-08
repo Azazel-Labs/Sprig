@@ -29,7 +29,7 @@ use sprig_layout::{BoxLayout, Held, InlineSpan, Item, LayoutResult, Rect, TextLa
 use sprig_style::Styles;
 use sprig_style::computed::{
     BorderStyle, ClipPathValue, ComputedStyle, Decoration, DecorationStyle, MaskValue, Overflow, ScrollbarWidth,
-    TextOverflow, Visibility,
+    TextOverflow, UserSelect, Visibility,
 };
 use sprig_style::transition::{Animatable, Track};
 use sprig_style::values::{
@@ -915,6 +915,20 @@ pub struct Media {
     /// evaluate them, and paint keeps what they change drawn (a box fading in from `opacity: 0`, a background
     /// fading to transparent) while they run.
     pub tracks: Vec<Track>,
+    /// The selected text, drawn under its glyphs, in order of text. Kept up to date with the layout by whoever
+    /// keeps the selection.
+    pub highlights: Vec<Highlight>,
+}
+
+/// Text selected on the page: bytes of one of the layout's texts, drawn under in a color. Only the glyphs of
+/// elements whose `user-select` is `text` are covered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Highlight {
+    /// The text, an index into the layout's texts.
+    pub text: u32,
+    /// The bytes selected.
+    pub range: Range<u32>,
+    pub color: Color,
 }
 
 /// What a `lottie` element plays: its animation, and whether it loops (its `loop` attribute isn't `false`).
@@ -2697,12 +2711,14 @@ fn patch_with(
         if index.culled(t as usize, true) {
             continue;
         }
-        if lane && laid_out && lane_text(layout, index, list, t as usize, &mut origins, changed) {
+        // Selected text draws its highlights again with its glyphs.
+        let lit = !b.highlights(t as usize).is_empty();
+        if lane && laid_out && !lit && lane_text(layout, index, list, t as usize, &mut origins, changed) {
             continue;
         }
         // Text that only moved (a row pushed down, in a group whose whole-pixel corner moved by a fraction less
         // or more) moves its glyph runs.
-        if laid_out {
+        if laid_out && !lit {
             b.origin = origins.of(layout, index.text_space.get(t as usize).map_or(NO_CMD, |s| s.0));
             if moved_text_in_place(b, index, list, t as usize, changed) {
                 continue;
@@ -2710,7 +2726,7 @@ fn patch_with(
         }
         let range = index.texts.get(t as usize)?.clone();
         // Text only restyled is where it was: when its color is all that changed, its runs are recolored.
-        if !laid_out {
+        if !laid_out && !lit {
             let runs = index.run_ranges.get(t as usize).cloned().unwrap_or(STALE_RUNS);
             let recolored = if runs == STALE_RUNS {
                 b.recolor(t as usize, &list.cmds[range.clone()], range.start, recolors)
@@ -4121,7 +4137,7 @@ impl<'a> Builder<'a> {
         let start = self.cmds.len();
         self.text_runs.clear();
         if !self.moved_text(i, t) {
-            self.text_cmds(t);
+            self.text_cmds(i, t);
         }
         let end = self.cmds.len();
         let cut = self.index.is_some() && self.may_cut(t);
@@ -4144,7 +4160,24 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn text_cmds(&mut self, t: &TextLayout) {
+    /// The highlights of text `i`.
+    fn highlights(&self, i: usize) -> &'a [Highlight] {
+        let all = &self.media.highlights[..];
+        let from = all.partition_point(|h| (h.text as usize) < i);
+        let to = from + all[from..].iter().take_while(|h| h.text as usize == i).count();
+        &all[from..to]
+    }
+
+    /// Whether the user can select the glyphs of the text's run style `style`, which are drawn.
+    fn selectable(&self, t: &TextLayout, style: u32) -> bool {
+        t.content
+            .run_styles
+            .get(style as usize)
+            .and_then(|r| self.styles.get(r.node))
+            .is_some_and(|s| s.user_select == UserSelect::Text && s.visibility == Visibility::Visible)
+    }
+
+    fn text_cmds(&mut self, i: usize, t: &TextLayout) {
         let (ox, oy) = self.text_at(t);
         let p = &t.paragraph;
 
@@ -4165,6 +4198,33 @@ impl<'a> Builder<'a> {
             for line in &p.lines {
                 if let Some(shape) = span_fragment(t, (ox, oy), line, span, style, &ctx, &edges) {
                     self.decorate(span.node, style, &ctx, shape, shape.inset(edges.border), edges.border);
+                }
+            }
+        }
+
+        // Selected text, over the inline backgrounds and under the glyphs: a rectangle on each line, as tall as
+        // the line, from the first selected glyph the user can select to the last.
+        let lit = self.highlights(i);
+        if !lit.is_empty() {
+            // Drawn again whenever it changes, rather than recolored or moved.
+            self.text_runs.push(TextRun::Cut);
+        }
+        for h in lit {
+            for line in &p.lines {
+                let shift = t.shift(line);
+                let (mut x0, mut x1) = (f32::INFINITY, f32::NEG_INFINITY);
+                for g in &p.glyphs[line.glyphs.clone()] {
+                    if h.range.contains(&g.cluster) && self.selectable(t, g.style) {
+                        x0 = x0.min(g.x + shift);
+                        x1 = x1.max(g.x + shift + g.advance);
+                    }
+                }
+                if x0 < x1 {
+                    let rect = Rect::new(ox + x0, oy + line.top, x1 - x0, line.height);
+                    self.cmds.push(Cmd::Fill {
+                        shape: RRect::new(rect, [0.0; 4]),
+                        paint: Paint::Solid(h.color),
+                    });
                 }
             }
         }
@@ -4562,8 +4622,8 @@ impl<'a> Builder<'a> {
     /// nothing, otherwise; then its old runs are emptied to fill again.
     fn moved_text(&mut self, i: usize, t: &TextLayout) -> bool {
         let styles = self.styles;
-        // A patch has no list before to move from.
-        if self.prev.is_none() {
+        // A patch has no list before to move from; selected text draws more than its glyphs.
+        if self.prev.is_none() || !self.highlights(i).is_empty() {
             return false;
         }
         let cut = self.cut_limit(t).is_some();

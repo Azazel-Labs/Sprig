@@ -802,7 +802,7 @@ fn mice_drag_thumbs_and_page_with_lanes() {
 }
 
 /// A link in a line of text is under the pointer where its glyphs are: it shows a pointer, takes `:hover`, and
-/// a click activates it; the text around it is its block's.
+/// a click activates it; the text around it is its block's, and shows that it can be selected.
 #[test]
 fn links_in_text_are_hit_where_their_glyphs_are() {
     let html = r#"<html><head><style>
@@ -826,5 +826,6 @@ fn links_in_text_are_hit_where_their_glyphs_are() {
     let mid = center(&doc, "b");
     assert_eq!(click(&mut doc, u, mid).outcome, KeyOutcome::Activated(l));
     doc.input(u, at(2.0, r.y + r.h / 2.0));
-    assert_eq!((doc.hovered(u), doc.cursor(u)), (Some(id(&doc, "p")), "default"));
+    // The paragraph's own text can be selected.
+    assert_eq!((doc.hovered(u), doc.cursor(u)), (Some(id(&doc, "p")), "text"));
 }

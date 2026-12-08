@@ -29,6 +29,8 @@ head, title, meta, link, style, script, [hidden] { display: none }
 html, body, div, section, header, footer, nav, main, aside, article, form,
 ul, ol, li, p, h1, h2, h3, h4, h5, h6, hr { display: block }
 body { margin: 8px }
+html, button, input { user-select: none }
+p, h1, h2, h3, h4, h5, h6, li, label { user-select: text }
 p, ul, ol { margin: 1em 0 }
 ul, ol { padding-left: 40px }
 h1 { font-size: 2em; margin: 0.67em 0; font-weight: bold }

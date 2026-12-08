@@ -150,8 +150,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
 - **Input:** `Document::input(user, Input)` takes every host's input and answers with what it did and what it
   left (taken or not, what was activated or edited, what scrolled past the page, a pinch). Mouse, touch (taps, drags that
   scroll and fling, two-finger pans and pinches, `touch-action`), pens (pressure, tilt, twist, the eraser), the
-  wheel and touchpad gestures, keys named as the web names them, on any layout, input methods, the clipboard and
-  gamepads (d-pad and stick navigation with repeat, the right stick scrolling), for up to eight users at once.
+  wheel and touchpad gestures, keys named as the web names them, on any layout, input methods, the clipboard,
+  gamepads (d-pad and stick navigation with repeat, the right stick scrolling) and selecting text on the page where
+  `user-select` allows, for up to eight users at once.
   See [`docs/input.md`](docs/input.md).
 - **Vector drawing:** inline `<svg>` with `path` (all of SVG's path data, arcs included), `rect`, `circle`,
   `ellipse`, `line`, `polyline`, `polygon` and `g`; `viewBox` and `preserveAspectRatio`; fills (nonzero and

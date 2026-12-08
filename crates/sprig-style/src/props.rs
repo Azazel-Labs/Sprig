@@ -278,6 +278,7 @@ pub const PROPERTIES: &[PropSpec] = &[
         "auto | default | pointer | text | move | grab | not-allowed | ...",
     ),
     inh("pointer-events", "interaction", "auto | none"),
+    inh("user-select", "interaction", "auto | none | text"),
     p(
         "touch-action",
         "interaction",
@@ -345,7 +346,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("animation-play-state", "motion", "[running | paused]#"),
     // Planned.
     later("z-index", "box", "auto | <integer>", "M3"),
-    later("user-select", "interaction", "auto | none | text", "M3"),
     later(
         "vertical-align",
         "text",
@@ -513,6 +513,8 @@ pub enum Decl {
     Visibility(Visibility),
     Cursor(Arc<str>),
     PointerEvents(PointerEvents),
+    /// `None` for `auto`: the parent's.
+    UserSelect(Option<UserSelect>),
     TouchAction(TouchAction),
     ScrollbarWidth(ScrollbarWidth),
     ScrollbarColor(Option<(ColorValue, ColorValue)>),
@@ -1569,6 +1571,10 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             out,
             Decl::PointerEvents(kw!("auto" => PointerEvents::Auto, "none" => PointerEvents::None)),
         ),
+        "user-select" => push(
+            out,
+            Decl::UserSelect(kw!("auto" => None, "none" => Some(UserSelect::None), "text" => Some(UserSelect::Text))),
+        ),
         "touch-action" => push(out, Decl::TouchAction(touch_action(i)?)),
         "scrollbar-width" => push(
             out,
@@ -2600,6 +2606,11 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::Visibility(v) => s.visibility = *v,
         Decl::Cursor(v) => s.cursor = v.clone(),
         Decl::PointerEvents(v) => s.pointer_events = *v,
+        Decl::UserSelect(v) => {
+            if let Some(v) = v {
+                s.user_select = *v;
+            }
+        }
         Decl::TouchAction(v) => s.touch_action = *v,
         Decl::ScrollbarWidth(v) => s.scrollbar_width = *v,
         Decl::ScrollbarColor(v) => s.scrollbar_color = *v,

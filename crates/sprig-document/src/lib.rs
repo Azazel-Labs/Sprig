@@ -56,6 +56,7 @@ mod extent;
 mod field;
 mod focus;
 mod input;
+mod select;
 mod virtual_list;
 
 use extent::Extent;
@@ -139,6 +140,8 @@ pub struct Document {
     events: events::EventLog,
     /// The keyframe animations' state between updates.
     animating: animate::Animating,
+    /// Each user's selection on the page, outside text fields.
+    selections: select::Selections,
 }
 
 /// The lists an update fills, emptied after it so the next one reuses their memory: the changes it takes in
@@ -368,6 +371,7 @@ impl Document {
             input: Default::default(),
             events: Default::default(),
             animating: Default::default(),
+            selections: Default::default(),
         };
         doc.find_fields(doc.tree.root(), true);
         doc
@@ -853,6 +857,8 @@ impl Document {
         let mut patchable = true;
         // Whether the list took the layout's new shape in a splice: then the whole list is new to a renderer.
         let mut reshaped = false;
+        // Whether the layout was made again rather than changed in place.
+        let mut replaced = false;
         if relayout {
             self.scroll_ranges.clear();
             frame.viewport = viewport;
@@ -888,6 +894,7 @@ impl Document {
                 texts,
             ) {
                 Some(layout) => {
+                    replaced = true;
                     let old = std::mem::replace(&mut frame.layout, layout);
                     let (restyled, laid_out) = (nodes.len(), texts.len());
                     patchable = layout_moves(&old, &frame.layout, paint_index, nodes, texts);
@@ -957,7 +964,7 @@ impl Document {
                 },
                 nodes,
             );
-        } else if !restyled {
+        } else if !restyled && !self.selections.stale {
             if scrolled.is_empty() {
                 return Damage::None;
             }
@@ -975,6 +982,21 @@ impl Document {
                 } else {
                     Damage::Paint(ranges)
                 };
+            }
+        }
+        // Selected text is highlighted where it's laid out now: the texts whose highlights changed are drawn
+        // again, and every text when the layout was made again (their indices may have moved).
+        if self.selections.stale || (relayout && (self.selections.any() || !self.media.highlights.is_empty())) {
+            self.selections.stale = false;
+            let changed = select::highlights(
+                &self.selections,
+                &frame.layout,
+                &frame.styles,
+                &mut self.media.highlights,
+                texts,
+            );
+            if replaced && (changed || !self.media.highlights.is_empty()) {
+                patchable = false;
             }
         }
         nodes.extend_from_slice(scrolled);
@@ -1477,6 +1499,16 @@ impl Document {
             );
             self.extents_stale = false;
         }
+        // Selected text is highlighted; aside, afresh, the live highlights kept.
+        let mut lit = Vec::new();
+        select::highlights(&self.selections, &layout, &styles, &mut lit, &mut Vec::new());
+        let kept_lit = if live {
+            self.selections.stale = false;
+            self.media.highlights = lit;
+            None
+        } else {
+            Some(std::mem::replace(&mut self.media.highlights, lit))
+        };
         // Aside, the scrollbars show ranges measured afresh, the live ones kept.
         let kept = (!live).then(|| {
             let fresh = layout
@@ -1501,6 +1533,9 @@ impl Document {
         );
         if let Some(kept) = kept {
             self.media.scroll_range = kept;
+        }
+        if let Some(kept) = kept_lit {
+            self.media.highlights = kept;
         }
         let frame = Frame {
             viewport,

@@ -148,7 +148,7 @@ nodes.
 | Paint | `background` / `background-image` (any number of layers) / `background-color`, `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values), `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `conic-gradient()` (`from`, `at`, stops at angles or percentages), `repeating-conic-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `dotted`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
 | Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style`: `solid`, `double`, `dotted`, `dashed`, `wavy`), `text-shadow` |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` (`-property`, `-duration`, `-delay`, `-timing-function`, `-behavior`) on `color`, `background-color`, `border-color`, `opacity` and `transform`; later on the other properties that don't change layout: `box-shadow`, gradient stops, `border-radius` (see Animation) |
-| Misc | `cursor`, `pointer-events`, `touch-action` (`auto`, `none`, `pan-x`, `pan-y`, `pinch-zoom`, `manipulation`), `z-index`, `visibility` |
+| Misc | `cursor`, `pointer-events`, `touch-action` (`auto`, `none`, `pan-x`, `pan-y`, `pinch-zoom`, `manipulation`), `user-select` (`auto`, `none`, `text`), `z-index`, `visibility` |
 
 Values: every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `cap`, `ic`, `lh`, `rlh`, `vw`, `vh`, `vmin`,
 `vmax` and their `s`/`l`/`d`/container forms, the absolute units), `fr` (grid), `auto`, numbers; `calc()`, `min()`,
@@ -629,6 +629,12 @@ from a browser today:
   direction repeats after 0.4 s every 0.1 s, the left stick turns on at 0.5 and off at 0.3, the right stick
   scrolls). Each answers with a `Response`: whether the page took it, the outcome, what scrolled past the page
   and a pinch, so a game passes on what the UI didn't use. Flings and a held direction run from `set_time`.
+- **Text on the page is selectable where `user-select` says.** The user-agent sheet makes the page `none` and
+  its text blocks (`p`, headings, `li`, `label`) `text`, as an app wants. Each user's selection keeps its ends as
+  the element a text flows in, which of its texts, and a byte offset, so it survives layout. Paint draws each
+  selected run of a line as a fill under its glyphs, covering only glyphs whose element is selectable. A text
+  with highlights is always drawn again, never moved or recolored in place; a changed selection redraws only
+  the texts whose highlights changed.
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their
   backgrounds and borders line by line, but their padding, borders and margins don't move the text. `display:
   inline` on anything else makes it block-level, as positioning or floating an inline element does.

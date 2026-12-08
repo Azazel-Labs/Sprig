@@ -101,7 +101,7 @@ pub enum KeyOutcome {
     /// The user's focus moved to this element, and its scroll containers scrolled to show it. A host that
     /// scrolls the page itself shows [`Document::element_rect`] too.
     Focused(NodeId),
-    /// Taken, with nothing more to do yet: Space pressing a button.
+    /// Taken, with nothing more to do yet: Space pressing a button, Ctrl+A selecting the page's text.
     Pressed,
     /// This button or link was activated, as a click would: what that does is the host's to do.
     Activated(NodeId),
@@ -113,8 +113,8 @@ pub enum KeyOutcome {
     /// Enter in this text field, for a user typing on the host's keyboard: what submitting does is the host's to
     /// do.
     Submitted(NodeId),
-    /// The user copied their selection in this text field: [`Document::copied`] has the text, for the host to
-    /// put on its clipboard.
+    /// The user copied their selection in this text field, or on the page from text that flows in this element:
+    /// [`Document::copied`] has the text, for the host to put on its clipboard.
     Copied(NodeId),
     /// The user cut their selection from this text field: copied, as [`KeyOutcome::Copied`], and deleted.
     Cut(NodeId),
@@ -646,6 +646,16 @@ impl Document {
     pub fn key_down(&mut self, user: User, key: Key, shift: bool) -> KeyOutcome {
         if let Some(out) = self.field_key(user, key, shift) {
             return out;
+        }
+        // Outside a field, the text selected on the page is copied, and all of it selected.
+        match key {
+            Key::Copy => {
+                if let Some(owner) = self.copy_page_selection(user) {
+                    return KeyOutcome::Copied(owner);
+                }
+            }
+            Key::SelectAll if self.select_page(user) => return KeyOutcome::Pressed,
+            _ => {}
         }
         let t = self.tags();
         let focused = self.focused(user);

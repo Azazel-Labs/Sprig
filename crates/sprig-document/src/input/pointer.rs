@@ -6,7 +6,8 @@
 //! touch makes the two a gesture: they pan what's under them and pinch or turn, for the host. `touch-action`
 //! on what a touch lands on keeps the drags it doesn't allow for the page: the touch then hovers and presses
 //! as it moves, as a mouse dragging does. A mouse or pen drags a scrollbar's thumb, and pressing its lane
-//! pages toward where it's pressed.
+//! pages toward where it's pressed. Over text whose `user-select` is `text`, a mouse or pen selects it as in
+//! a field: see [`crate::select`].
 
 use sprig_dom::USERS;
 use sprig_style::computed::TouchAction;
@@ -41,6 +42,8 @@ enum Drag {
     Free,
     /// A mouse or pen selecting in this text field.
     Select(NodeId),
+    /// A mouse or pen selecting text on the page.
+    SelectText,
     /// A mouse or pen dragging this scroll container's thumb, vertical or not (its [`Track::grab`]).
     Thumb(NodeId, bool),
     /// One of two touches making a gesture.
@@ -215,6 +218,14 @@ impl Document {
             self.drag_thumb(node, vertical, (p.x, p.y), t.grab);
             r.taken = true;
         }
+        if t.drag == Drag::SelectText {
+            // A pointer that barely moves while it clicks selects nothing.
+            let far = (p.x - t.start.0).hypot(p.y - t.start.1) > MULTI_CLICK_DISTANCE;
+            if far || self.has_page_selection(user) {
+                self.drag_page_selection(user, p.x, p.y);
+            }
+            r.taken = true;
+        }
         r
     }
 
@@ -341,7 +352,7 @@ impl Document {
             }
             Drag::Scroll(_) => self.drag_scroll(i, (last.x - p.x, last.y - p.y)),
             Drag::Free => self.touch_free(user, p),
-            Drag::Select(_) | Drag::Thumb(..) | Drag::Gesture | Drag::Done => Response::over(true),
+            Drag::Select(_) | Drag::SelectText | Drag::Thumb(..) | Drag::Gesture | Drag::Done => Response::over(true),
         }
     }
 
@@ -486,11 +497,16 @@ impl Document {
             .focused(user)
             .filter(|&n| self.is_text_field(n) && origin.is_some_and(|o| self.tree.is_inside(o, n)));
         if let Some(field) = field {
+            self.clear_page_selection(user);
             self.input.pointers.tracks[i].drag = Drag::Select(field);
             if count > 1 && self.select_word(user, count == 3) && r.outcome == KeyOutcome::Ignored {
                 r.outcome = KeyOutcome::Caret(field);
             }
             r.taken = true;
+        } else if origin.is_some_and(|o| self.start_page_selection(user, o, p.x, p.y, count)) {
+            self.input.pointers.tracks[i].drag = Drag::SelectText;
+        } else {
+            self.clear_page_selection(user);
         }
         r
     }
@@ -516,6 +532,11 @@ impl Document {
             self.input.pointers.tracks[i].drag = Drag::None;
             self.users[u].pointer = Some((p.x, p.y));
             self.hover_pointer(user);
+            // Text selected isn't a click: a link it was dragged over isn't followed.
+            if t.drag == Drag::SelectText && self.settle_page_selection(user) {
+                self.cancel_press(user);
+                return Response::over(true);
+            }
             return self.press(user, false);
         }
         let r = match t.drag {
