@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.42.0 — Spliced rows
+
+- Adding rows to a scroll container or removing them, as a feed does, no longer rebuilds the display list. Paint cuts out the commands of rows that left the window and builds only the rows that came into it. It splices those in where they belong and patches the rows that moved.
+- Each row in a scroll window remembers its run of commands, so it can be taken out without walking the rest of the list.
+- Anything the splice can't handle falls back to a full build and leaves nothing half-changed. Examples are a clip inside a row, a window nested in another, or a frame that also restyles the root. A test runs feeds, scrolls, mid-list inserts and removals, and a shadow reaching far outside its row, and compares each against a fresh frame.
+- The renderer still uploads the whole list after a splice; splicing on the GPU side comes next.
+
 ## 0.41.1 — Sorted windows
 
 - A scroll container's children are kept in drawing order with where they reach, so when its window moves into another chunk, only the children near the old and new windows are looked at. Before, every child was walked, which cost the most in long lists.
