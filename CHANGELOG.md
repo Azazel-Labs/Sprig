@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.42.4 — Handed-on texts
+
+- A full layout pass hands each text that stays the same on to the new layout, rather than sharing it again and letting the old layout's copy go. The old layout keeps only where the text was, which is all that comparing the two needs. A list of rows that changes shape each frame no longer touches the shared count of every text in it twice per frame.
+- A splice asks the old layout about a box's children only where the old and new children don't line up, and merges the texts of the rows it draws into its sorted list instead of sorting the whole list again.
+
 ## 0.42.3 — Reaches kept
 
 - A splice moves a drawn row's reach along with the row when nothing inside it moved relative to it. Before, it worked the reach out again from everything the row draws, as it now does only for rows that changed inside.
