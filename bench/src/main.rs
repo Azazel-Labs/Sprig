@@ -1,4 +1,4 @@
-//! Sprig against Dear ImGui and egui, scene by scene: the same UI built in each, timed frame by frame on the CPU.
+//! Sprig, and its immediate mode, against Dear ImGui and egui, scene by scene: the same UI built in each, timed frame by frame on the CPU.
 //!
 //! ```text
 //! cargo run --release                  # every scene, a markdown table on stdout
@@ -12,6 +12,7 @@
 //! Timings belong to CI runners: a developer machine's numbers say more about the machine than the code.
 
 mod egui_scenes;
+mod im_scenes;
 mod imgui_scenes;
 mod scenes;
 mod sprig_scenes;
@@ -206,6 +207,7 @@ fn main() {
             PEAK.store(base, Ordering::Relaxed);
             let mut stats = match library {
                 Library::Sprig => sprig.run(scene, frames),
+                Library::SprigIm => sprig.run_im(scene, frames),
                 Library::DearImGui => imgui_scenes::run(scene, frames),
                 Library::Egui => egui_scenes::run(scene, frames),
             };

@@ -61,6 +61,7 @@ impl Playground {
         let page = self.page.as_mut().ok_or("no page loaded")?;
         let start = now();
         let damage = page.update(width, height, time);
+        let mut changed = !matches!(damage, sprig::Damage::None);
         let size = page.doc.current().map_or((width, height), |f| f.layout.size);
         let layout_ms = now() - start;
         let start = now();
@@ -73,14 +74,16 @@ impl Playground {
             }
             Err(_) => {
                 let canvas = Canvas::new(width, size, height, scale, CPU_MAX_SIDE);
-                if let Some(image) = draw_on_cpu(page, &canvas, &damage) {
+                changed |= canvas.scale != page.cpu_scale;
+                // A frame that changed nothing leaves the last pixels as they are, for the page not to copy them.
+                if changed && let Some(image) = draw_on_cpu(page, &canvas, &damage) {
                     self.pixels.clone_from(&image.pixels);
                 }
                 (canvas, "wasm")
             }
         };
         let draw_ms = now() - start;
-        Ok(drawn_json(&canvas, renderer, layout_ms, draw_ms, page))
+        Ok(drawn_json(&canvas, renderer, changed, layout_ms, draw_ms, page))
     }
 
     /// The last CPU drawing, RGBA, row by row.

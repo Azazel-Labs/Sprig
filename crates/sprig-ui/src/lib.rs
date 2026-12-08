@@ -20,6 +20,10 @@
 //! - [`window`] (feature `window`) opens a window that shows a page and reloads it live as its files change, with
 //!   the page and the GPU each on a thread of their own.
 //!
+//! What writes the page is yours to choose too: markup and CSS, edits from Rust ([`Document::set_text`],
+//! [`Document::insert_template`] and the rest), or [`im`] (feature `im`), which builds it from Rust code every
+//! frame, as with Dear ImGui, and changes only what changed.
+//!
 //! Any part runs on a thread of its own: a [`Document`] on one, a renderer on another, kept in step by the
 //! [`FrameDelta`] each update records ([`Document::record_delta`]) and the renderer's [`Mirror`] applies.
 //!
@@ -63,3 +67,7 @@ pub use sprig_wgpu as gpu;
 /// A window that shows a page, drawn on the GPU and reloaded live when its files change.
 #[cfg(feature = "window")]
 pub use sprig_host as window;
+
+/// Immediate mode: the UI built from Rust code every frame, as with Dear ImGui, as styled elements of a page.
+#[cfg(feature = "im")]
+pub use sprig_im as im;

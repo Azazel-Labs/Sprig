@@ -90,16 +90,19 @@ pub const STARTUP_BUDGET_US: f64 = 33_000.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Library {
     Sprig,
+    /// Sprig's immediate mode, `sprig-im`.
+    SprigIm,
     DearImGui,
     Egui,
 }
 
 impl Library {
-    pub const ALL: [Library; 3] = [Library::Sprig, Library::DearImGui, Library::Egui];
+    pub const ALL: [Library; 4] = [Library::Sprig, Library::SprigIm, Library::DearImGui, Library::Egui];
 
     pub fn key(self) -> &'static str {
         match self {
             Library::Sprig => "sprig",
+            Library::SprigIm => "sprig-im",
             Library::DearImGui => "dear-imgui",
             Library::Egui => "egui",
         }
@@ -108,6 +111,7 @@ impl Library {
     pub fn title(self) -> &'static str {
         match self {
             Library::Sprig => "Sprig",
+            Library::SprigIm => "Sprig im",
             Library::DearImGui => "Dear ImGui",
             Library::Egui => "egui",
         }

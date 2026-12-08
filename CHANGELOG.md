@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.39.0 — Immediate mode
+
+- New `sprig-im` crate (the `im` feature of `sprig`): build UI from Rust every frame, as in Dear ImGui, with `ui.button("Save").clicked()`, and get a styled HTML page out of it. Each widget is a plain element with an `im-` class. It's kept between frames and changed only where it changed, so a frame that builds the same UI costs no layout and no upload. Widgets: text, buttons, checkboxes, radio buttons, sliders, progress bars, text fields, separators, space, rows, grids, groups, draggable windows, collapsing sections, tree nodes, line plots, and HTML of your own. Ids come from labels (`##` and `###` work as in Dear ImGui), with `Ui::id` and `Ui::scope` for lists. Duplicate ids are reported with the line that built them. The default dark theme is a stylesheet any page can restyle.
+- Templates: `Document::template` parses markup for one element once, and `insert_template` copies it in without parsing again.
+- The event log: `Document::set_event_log(true)`, then `drain_events` lists what input did since you last asked. That covers activations, edits, submits, focus changes, presses, drags and releases, each with the user and the node. Code that builds its UI each frame reads input this way.
+- The playground draws every frame, as any UI does, and a frame where nothing changed costs next to nothing. The Play button and the Time box are gone: transitions and animations just run, from when the markup loads.
+- The bench runs Sprig's immediate mode as a fourth library in every scene.
+
 ## 0.38.0 — Scrollbars and fields
 
 - Scroll containers draw scrollbars. They sit over the content, as on phones, so they never take room from it or cause a new layout when content starts to overflow. Each axis with somewhere to scroll gets a rounded thumb sized to the share of the content in view. A mouse or pen drags the thumb, and a press on the lane beside it pages by most of the view. The standard `scrollbar-width` (`auto`, `thin`, `none`) and `scrollbar-color` (thumb, then track) properties style them. Scrolling redraws only the thumb, along with the one transform it already rewrote.

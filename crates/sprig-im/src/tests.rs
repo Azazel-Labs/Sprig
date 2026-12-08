@@ -1,0 +1,426 @@
+use sprig_document::{Button, Damage, Input, Pointer, User, Viewport};
+
+use super::*;
+
+const PAGE: &str = r#"<html><head><style>body { margin: 0 }</style></head><body><div id="ui"></div></body></html>"#;
+
+fn viewport() -> Viewport {
+    Viewport {
+        width: 800.0,
+        height: 600.0,
+        auto_height: false,
+    }
+}
+
+fn mounted() -> (Document, Context) {
+    let mut doc = Document::from_html("im.html", PAGE);
+    let root = doc.element_by_id("ui").unwrap();
+    let cx = Context::mount(&mut doc, root).unwrap();
+    // Transitions run on in a page changed live and not in a fresh one: these tests compare the two.
+    doc.set_stylesheet("still", ".im-root .im-box, .im-root .im-button { transition: none }");
+    (doc, cx)
+}
+
+/// What a test UI shows.
+#[derive(Clone, Debug)]
+struct State {
+    fps: u32,
+    items: Vec<&'static str>,
+    advanced: bool,
+    volume: f32,
+    vsync: bool,
+    name: String,
+    mode: u8,
+    history: Vec<f32>,
+    gap: f32,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            fps: 60,
+            items: vec!["apple", "banana", "cherry"],
+            advanced: false,
+            volume: 0.5,
+            vsync: true,
+            name: "player".into(),
+            mode: 0,
+            history: vec![1.0, 3.0, 2.0, 5.0],
+            gap: 4.0,
+        }
+    }
+}
+
+fn build(ui: &mut Ui<'_>, s: &mut State) {
+    ui.window("Stats", |ui| {
+        ui.text(format_args!("{} fps", s.fps));
+        ui.group(|ui| {
+            ui.progress(s.volume);
+            ui.plot_lines("frame ms", &s.history);
+        });
+        ui.space(s.gap);
+        ui.separator();
+        for item in &s.items {
+            ui.scope(item, |ui| {
+                ui.row(|ui| {
+                    ui.text(item);
+                    ui.button("Remove");
+                });
+            });
+        }
+    });
+    ui.window("Settings", |ui| {
+        ui.checkbox("Vsync", &mut s.vsync);
+        ui.slider("Volume", &mut s.volume, 0.0..=1.0);
+        ui.input_text("Name", &mut s.name);
+        ui.grid(3, |ui| {
+            ui.radio("Low", &mut s.mode, 0);
+            ui.radio("Mid", &mut s.mode, 1);
+            ui.radio("High", &mut s.mode, 2);
+        });
+        if s.advanced {
+            ui.collapsing("Advanced", |ui| ui.text("deep"));
+            ui.class("danger").button("Reset##advanced");
+        }
+    });
+}
+
+/// A fresh document and context that built `state` in one frame: what an incremental one has to draw too.
+fn fresh(state: &State) -> sprig_document::DisplayList {
+    let (mut doc, mut cx) = mounted();
+    let mut s = state.clone();
+    cx.frame(&mut doc, |ui| build(ui, &mut s));
+    doc.frame(viewport()).display_list
+}
+
+fn step(doc: &mut Document, cx: &mut Context, s: &mut State) -> Damage {
+    cx.frame(doc, |ui| build(ui, s));
+    assert!(cx.problems().is_empty(), "{:?}", cx.problems());
+    let damage = doc.update(viewport());
+    assert_eq!(doc.current().unwrap().display_list, fresh(s), "{s:?}");
+    damage
+}
+
+#[test]
+fn frames_change_only_what_changed() {
+    let (mut doc, mut cx) = mounted();
+    let mut s = State::default();
+    step(&mut doc, &mut cx, &mut s);
+    let widgets = cx.len();
+    // The same UI again changes nothing.
+    assert_eq!(step(&mut doc, &mut cx, &mut s), Damage::None);
+    assert_eq!(cx.len(), widgets);
+    // A label is repainted, not laid out again.
+    s.fps = 61;
+    let damage = step(&mut doc, &mut cx, &mut s);
+    assert!(matches!(damage, Damage::Paint(_)), "{damage:?}");
+    // So is a slider's and a progress bar's amount.
+    s.volume = 0.75;
+    let damage = step(&mut doc, &mut cx, &mut s);
+    assert!(matches!(damage, Damage::Paint(_)), "{damage:?}");
+    s.history.push(4.0);
+    step(&mut doc, &mut cx, &mut s);
+    s.vsync = false;
+    s.mode = 2;
+    s.name = "someone".into();
+    step(&mut doc, &mut cx, &mut s);
+    assert_eq!(cx.len(), widgets);
+}
+
+#[test]
+fn space_and_groups_follow_the_code() {
+    let (mut doc, mut cx) = mounted();
+    let mut s = State::default();
+    step(&mut doc, &mut cx, &mut s);
+    let space = doc
+        .tree()
+        .descendants(doc.tree().root())
+        .find(|&n| doc.selector(n).contains("im-space"))
+        .unwrap();
+    let before = doc.element_rect(space).unwrap();
+    s.gap = 30.0;
+    step(&mut doc, &mut cx, &mut s);
+    assert_eq!(doc.element_rect(space).unwrap().h - before.h, 26.0);
+    // The same height again sets nothing.
+    assert_eq!(step(&mut doc, &mut cx, &mut s), Damage::None);
+    s.gap = -5.0;
+    step(&mut doc, &mut cx, &mut s);
+    assert_eq!(doc.element_rect(space).unwrap().h, 0.0);
+}
+
+#[test]
+fn structure_follows_the_code() {
+    let (mut doc, mut cx) = mounted();
+    let mut s = State::default();
+    step(&mut doc, &mut cx, &mut s);
+    let widgets = cx.len();
+    // Appearing, with a class of the page's.
+    s.advanced = true;
+    step(&mut doc, &mut cx, &mut s);
+    assert_eq!(cx.len(), widgets + 2, "a closed section and a button");
+    // Reordered, removed, inserted.
+    s.items = vec!["cherry", "apple", "banana"];
+    step(&mut doc, &mut cx, &mut s);
+    s.items = vec!["banana", "cherry"];
+    step(&mut doc, &mut cx, &mut s);
+    s.items = vec!["date", "banana", "elder", "cherry", "fig"];
+    step(&mut doc, &mut cx, &mut s);
+    s.items = vec!["fig", "elder", "date", "cherry", "banana"];
+    step(&mut doc, &mut cx, &mut s);
+    s.items.clear();
+    step(&mut doc, &mut cx, &mut s);
+    s.advanced = false;
+    s.items = vec!["apple"];
+    step(&mut doc, &mut cx, &mut s);
+    assert_eq!(cx.len(), widgets - 2 * 3, "two rows fewer");
+}
+
+#[test]
+fn rows_keep_their_elements_when_reordered() {
+    let (mut doc, mut cx) = mounted();
+    let mut s = State::default();
+    step(&mut doc, &mut cx, &mut s);
+    let row_of = |cx: &Context, item: &str| {
+        let seed = cx.slots.iter().find(|w| w.kind == Kind::Window).unwrap().id;
+        let mut h = FastHasher::default();
+        std::hash::Hash::hash(&item, &mut h);
+        let id = mix(mix(mix(seed, h.finish()), Kind::Row as u64), 1 | 1 << 40);
+        cx.slots[cx.by_id[&id] as usize].node
+    };
+    let banana = row_of(&cx, "banana");
+    s.items = vec!["cherry", "banana", "apple"];
+    step(&mut doc, &mut cx, &mut s);
+    assert_eq!(row_of(&cx, "banana"), banana);
+}
+
+#[test]
+fn clicks_reach_their_widgets() {
+    let (mut doc, mut cx) = mounted();
+    let mut s = State::default();
+    let mut ids = Vec::new();
+    cx.frame(&mut doc, |ui| {
+        ui.window("Stats", |ui| {
+            ids.push(ui.button("Go").node());
+            ids.push(ui.checkbox("Vsync", &mut s.vsync).node());
+            ids.push(ui.slider("Volume", &mut s.volume, 0.0..=10.0).node());
+        });
+    });
+    doc.update(viewport());
+    let center = |doc: &Document, n: NodeId| {
+        let r = drawn_rect(doc, n).unwrap();
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    };
+    let click = |doc: &mut Document, (x, y): (f32, f32)| {
+        let p = Pointer::mouse(x, y);
+        doc.input(User::FIRST, Input::PointerMove(p));
+        doc.input(
+            User::FIRST,
+            Input::PointerDown {
+                pointer: p,
+                button: Button::Primary,
+            },
+        );
+        doc.input(
+            User::FIRST,
+            Input::PointerUp {
+                pointer: p,
+                button: Button::Primary,
+            },
+        );
+    };
+    let (go, check) = (center(&doc, ids[0]), center(&doc, ids[1]));
+    click(&mut doc, go);
+    click(&mut doc, check);
+    // On the slider's track, three quarters along.
+    let track = cx.slots[cx.by_node[&ids[2]].0 as usize].handle.unwrap();
+    let r = drawn_rect(&doc, track).unwrap();
+    click(&mut doc, (r.x + r.w * 0.75, r.y + r.h / 2.0));
+    let mut clicked = false;
+    let mut changed = (false, false);
+    cx.frame(&mut doc, |ui| {
+        ui.window("Stats", |ui| {
+            clicked = ui.button("Go").clicked();
+            changed.0 = ui.checkbox("Vsync", &mut s.vsync).changed();
+            changed.1 = ui.slider("Volume", &mut s.volume, 0.0..=10.0).changed();
+        });
+    });
+    assert!(clicked);
+    assert_eq!(changed, (true, true));
+    assert!(!s.vsync);
+    assert!((s.volume - 7.5).abs() < 0.01, "{}", s.volume);
+    // Taken once.
+    cx.frame(&mut doc, |ui| {
+        ui.window("Stats", |ui| {
+            clicked = ui.button("Go").clicked();
+            ui.checkbox("Vsync", &mut s.vsync);
+        });
+    });
+    assert!(!clicked);
+    assert!(!s.vsync);
+}
+
+#[test]
+fn a_window_drags_by_its_title() {
+    let (mut doc, mut cx) = mounted();
+    let build =
+        |doc: &mut Document, cx: &mut Context| cx.frame(doc, |ui| ui.window("Drag me", |ui| ui.text("x").node()));
+    let text = build(&mut doc, &mut cx);
+    doc.update(viewport());
+    let window = doc
+        .tree()
+        .node(doc.tree().node(text).parent().unwrap())
+        .parent()
+        .unwrap();
+    let before = doc.translate(window).unwrap();
+    assert_eq!(before, (20.0, 20.0), "the first window's place");
+    let title = doc.tree().children(window).next().unwrap();
+    let t = drawn_rect(&doc, title).unwrap();
+    let (x, y) = (t.x + 10.0, t.y + t.h / 2.0);
+    doc.input(
+        User::FIRST,
+        Input::PointerDown {
+            pointer: Pointer::mouse(x, y),
+            button: Button::Primary,
+        },
+    );
+    doc.input(User::FIRST, Input::PointerMove(Pointer::mouse(x + 50.0, y + 20.0)));
+    build(&mut doc, &mut cx);
+    let damage = doc.update(viewport());
+    assert!(matches!(damage, Damage::Paint(_)), "a move is repainted: {damage:?}");
+    assert_eq!(doc.translate(window), Some((before.0 + 50.0, before.1 + 20.0)));
+    doc.input(
+        User::FIRST,
+        Input::PointerUp {
+            pointer: Pointer::mouse(x + 50.0, y + 20.0),
+            button: Button::Primary,
+        },
+    );
+    doc.input(User::FIRST, Input::PointerMove(Pointer::mouse(x + 90.0, y + 90.0)));
+    build(&mut doc, &mut cx);
+    assert_eq!(
+        doc.translate(window),
+        Some((before.0 + 50.0, before.1 + 20.0)),
+        "let go"
+    );
+}
+
+#[test]
+fn collapsing_sections_open_and_close() {
+    let (mut doc, mut cx) = mounted();
+    let mut ran = false;
+    cx.frame(&mut doc, |ui| {
+        ran = ui.collapsing("More", |ui| ui.text("inside")).is_some()
+    });
+    assert!(!ran);
+    doc.update(viewport());
+    let root = doc.element_by_id("ui").unwrap();
+    let section = doc.tree().children(root).next().unwrap();
+    let head = doc.tree().children(section).next().unwrap();
+    let r = doc.element_rect(head).unwrap();
+    let p = Pointer::mouse(r.x + 5.0, r.y + r.h / 2.0);
+    doc.input(User::FIRST, Input::PointerMove(p));
+    doc.input(
+        User::FIRST,
+        Input::PointerDown {
+            pointer: p,
+            button: Button::Primary,
+        },
+    );
+    doc.input(
+        User::FIRST,
+        Input::PointerUp {
+            pointer: p,
+            button: Button::Primary,
+        },
+    );
+    cx.frame(&mut doc, |ui| {
+        ran = ui.collapsing("More", |ui| ui.text("inside")).is_some()
+    });
+    assert!(ran);
+    let widgets = cx.len();
+    cx.frame(&mut doc, |ui| {
+        ran = ui.collapsing("More", |ui| ui.text("inside")).is_some()
+    });
+    assert!(ran, "stays open");
+    assert_eq!(cx.len(), widgets);
+    // Opened first with `default_open`.
+    cx.frame(&mut doc, |ui| {
+        ran = ui.default_open().tree_node("Tree", |ui| ui.text("leaf")).is_some()
+    });
+    assert!(ran);
+}
+
+#[test]
+fn typing_edits_the_string() {
+    let (mut doc, mut cx) = mounted();
+    let mut name = String::from("ab");
+    let mut field = None;
+    cx.frame(&mut doc, |ui| field = Some(ui.input_text("Name", &mut name).node()));
+    doc.update(viewport());
+    let input = doc.tree().children(field.unwrap()).next().unwrap();
+    assert_eq!(doc.value(input), Some("ab"));
+    doc.focus(User::FIRST, Some(input), sprig_document::FocusFrom::Script);
+    doc.input(User::FIRST, Input::Text("c"));
+    let mut changed = false;
+    cx.frame(&mut doc, |ui| changed = ui.input_text("Name", &mut name).changed());
+    assert!(changed);
+    assert_eq!(name, "abc");
+    // And the code changing the string changes the field.
+    name = "xyz".into();
+    cx.frame(&mut doc, |ui| _ = ui.input_text("Name", &mut name));
+    assert_eq!(doc.value(input), Some("xyz"));
+}
+
+#[test]
+fn duplicate_ids_are_reported_and_kept_apart() {
+    let (mut doc, mut cx) = mounted();
+    let line = line!() + 3;
+    cx.frame(&mut doc, |ui| {
+        ui.button("Save");
+        ui.button("Save");
+        ui.button("Save##2");
+    });
+    let problems = cx.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].location.line(), line);
+    assert!(problems[0].message.contains("same id"));
+    assert_eq!(cx.len(), 3);
+    doc.update(viewport());
+    cx.frame(&mut doc, |ui| {
+        ui.button("Save");
+        ui.button("Save");
+        ui.button("Save##2");
+    });
+    assert_eq!(cx.len(), 3, "kept apart from frame to frame");
+    assert_eq!(doc.update(viewport()), Damage::None);
+}
+
+#[test]
+fn html_is_parsed_again_only_when_it_changes() {
+    let (mut doc, mut cx) = mounted();
+    // Underlined, not bold: the fonts a page loads are numbered as they're loaded, which a fresh page would
+    // number apart.
+    cx.frame(&mut doc, |ui| _ = ui.html("<u>under</u> text"));
+    doc.update(viewport());
+    cx.frame(&mut doc, |ui| _ = ui.html("<u>under</u> text"));
+    assert_eq!(doc.update(viewport()), Damage::None);
+    cx.frame(&mut doc, |ui| _ = ui.html("<span>other</span>"));
+    doc.update(viewport());
+    let dl = doc.current().unwrap().display_list.clone();
+    let (mut fresh_doc, mut fresh_cx) = mounted();
+    fresh_cx.frame(&mut fresh_doc, |ui| _ = ui.html("<span>other</span>"));
+    assert_eq!(dl, fresh_doc.frame(viewport()).display_list);
+}
+
+#[test]
+fn the_theme_checks_clean() {
+    let (mut doc, mut cx) = mounted();
+    let mut s = State {
+        advanced: true,
+        ..State::default()
+    };
+    cx.frame(&mut doc, |ui| build(ui, &mut s));
+    doc.update(viewport());
+    let found = doc.diagnostics();
+    assert!(found.is_empty(), "{}", doc.render_diagnostics(&found));
+}

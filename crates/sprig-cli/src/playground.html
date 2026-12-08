@@ -106,8 +106,6 @@ textarea {
   <label>Sample <select id="sample"></select></label>
   <button id="reset" title="Put back the sample as it was, dropping your edits">Reset</button>
   <button id="swap" title="Swap the editor and the drawing">Swap sides</button>
-  <label title="Seconds into the page's animations">Time <input id="time" type="number" min="0" step="0.1" value="0"></label>
-  <button id="play" aria-pressed="false" title="Play the page's animations from this time, drawing each frame as soon as the one before it is shown">Play</button>
   <label id="cpu-label" title="Draw with the CPU reference renderer instead of the GPU"><input id="cpu" type="checkbox"> CPU</label>
   <label id="system-label" title="Find font families among the fonts installed on this machine, as the browser does, instead of drawing with the built-in Inter"><input id="system" type="checkbox"> System fonts</label>
   <label title="Show the same markup as this browser draws it, beside Sprig's drawing"><input id="compare" type="checkbox"> Compare with browser</label>
@@ -142,7 +140,7 @@ const MONACO = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs";
 const BACKEND = /*BACKEND*/"server";
 const $ = (id) => document.getElementById(id);
 const code = $("code"), view = $("view"), problems = $("problems"), status = $("status");
-const sample = $("sample"), main = $("main"), time = $("time"), cpu = $("cpu");
+const sample = $("sample"), main = $("main"), cpu = $("cpu");
 const compare = $("compare"), browser = $("browser"), browserPane = $("browser-pane"), system = $("system");
 const osk = $("osk");
 const KEY = "sprig-playground:";
@@ -169,8 +167,6 @@ for (const [name, html] of SAMPLES) {
 
 function load(name) {
   if (!original.has(name)) name = SAMPLES[0][0];
-  // A sample chosen afresh plays by itself again, if it animates.
-  paused = false;
   sample.value = name;
   store.set("sample", name);
   editor.set(store.get("edit:" + name) ?? original.get(name));
@@ -188,51 +184,23 @@ $("swap").addEventListener("click", () => {
   store.set("swapped", main.classList.contains("swapped") ? "1" : "");
 });
 if (store.get("swapped")) main.classList.add("swapped");
-time.addEventListener("input", () => {
-  // Typing a time while playing plays on from it.
-  if (playing) { playFrom = Math.max(0, Number(time.value) || 0); playStart = performance.now(); }
-  schedule(0);
-});
-
-// Playing: time runs with the clock, and each frame is drawn once the one before it is shown, so a slow drawing
-// skips ahead instead of falling behind.
-// A page with an animation or transition running plays by itself, as a browser shows it, until it stops animating
-// (when it started by itself) or Pause is pressed.
-let playing = false, playFrom = 0, playStart = 0, paused = false, autoplaying = false;
-const playButton = $("play");
-// `kick` draws the first frame; a drawing that's just been shown goes on to the next frame by itself.
-function setPlaying(on, kick = true) {
-  playing = on;
-  autoplaying = false;
-  playButton.textContent = on ? "Pause" : "Play";
-  playButton.setAttribute("aria-pressed", String(on));
-  if (on) {
-    playFrom = Math.max(0, Number(time.value) || 0);
-    playStart = performance.now();
-    if (kick) nextFrame();
-  }
+// The page's clock: seconds since its markup was last loaded, so its animations start as it's shown.
+let clockStart = performance.now();
+const clock = () => (performance.now() - clockStart) / 1000;
+// In this page, Sprig draws every frame, as a game or an app's UI does: a frame that changes nothing is an update
+// that finds nothing to do. The server draws a whole page per request, so it's asked for frames only while the
+// page animates, each once the one before it is shown.
+let looping = false, stopped = false, serverAnimating = false;
+function frame() {
+  if (stopped) { looping = false; return; }
+  draw();
+  requestAnimationFrame(frame);
 }
-playButton.addEventListener("click", () => {
-  paused = playing;
-  setPlaying(!playing);
-});
-// Called as each drawing is shown, before it goes on to the next frame.
-function autoplay(animating) {
-  if (animating && !playing && !paused) {
-    setPlaying(true, false);
-    autoplaying = true;
-  } else if (!animating && playing && autoplaying) {
-    setPlaying(false);
-  }
-}
-// Called when the latest drawing is shown (or failed): while playing, draws the next frame at the clock's time.
-function nextFrame() {
-  if (!playing) return;
-  requestAnimationFrame(() => {
-    if (!playing) return;
-    time.value = (playFrom + (performance.now() - playStart) / 1000).toFixed(2);
-    draw();
-  });
+function startLoop() {
+  stopped = false;
+  if (looping) return;
+  looping = true;
+  requestAnimationFrame(frame);
 }
 cpu.addEventListener("change", () => schedule(0));
 system.checked = BACKEND === "server" && !!store.get("system");
@@ -275,9 +243,16 @@ code.addEventListener("keydown", (e) => {
 });
 
 let timer = 0;
+// The markup drawn: the editor's, taken a moment after typing stops, so a big page isn't parsed per keystroke.
+let markup = null;
 function schedule(delay) {
   clearTimeout(timer);
-  timer = setTimeout(() => { draw(); if (compare.checked) showInBrowser(); }, delay);
+  timer = setTimeout(() => {
+    markup = editor.get();
+    if (BACKEND === "wasm") startLoop();
+    else draw();
+    if (compare.checked) showInBrowser();
+  }, delay);
 }
 // The pane's content box, scrollbar left out, in fractional CSS pixels: `clientWidth` rounds, and rounding up
 // would make the drawing a fraction of a pixel too big for the pane, and scroll. Only a change of size draws
@@ -295,8 +270,8 @@ function request() {
     width: Math.max(1, Math.floor(box ? box.width : view.clientWidth - 1)),
     height: Math.max(1, Math.floor(box ? box.height : view.clientHeight - 1)),
     scale: Math.min(4, Math.max(0.25, window.devicePixelRatio || 1)),
-    time: Math.max(0, Number(time.value) || 0),
-    html: editor.get(),
+    time: clock(),
+    html: markup ?? editor.get(),
   };
 }
 
@@ -311,12 +286,17 @@ function fit(el, r, req) {
 }
 
 // The server draws one page at a time and a newer request cancels the one before it.
-let sent = 0, shown = 0, inflight = null;
+let sent = 0, shown = 0, inflight = null, serverMarkup = null;
 async function drawOnServer() {
   const seq = ++sent;
   if (inflight) inflight.abort();
   inflight = new AbortController();
   const req = request();
+  if (req.html !== serverMarkup) {
+    serverMarkup = req.html;
+    clockStart = performance.now();
+    req.time = 0;
+  }
   drawnSize = sizeKey(req);
   const { html, ...params } = req;
   const query = new URLSearchParams(params);
@@ -347,7 +327,7 @@ async function drawOnServer() {
   } finally {
     if (seq === sent) {
       status.classList.remove("busy");
-      nextFrame();
+      if (serverAnimating) requestAnimationFrame(() => { if (seq === sent) draw(); });
     }
   }
 }
@@ -367,7 +347,7 @@ function drawInPage() {
         sprig = await m.playground(gpuCanvas);
         sprig.set_on_screen_keyboard(osk.checked);
         startInput();
-        drawInPage();
+        startLoop();
       })
       .catch((e) => {
         loading = null;
@@ -384,6 +364,8 @@ function drawInPage() {
     sprig.load(req.name, req.html);
     loaded = key;
     setTyping(null);
+    clockStart = performance.now();
+    req.time = 0;
   }
   const started = performance.now();
   let r;
@@ -403,17 +385,18 @@ function drawInPage() {
   let canvas = gpuCanvas;
   if (r.renderer !== "webgpu") {
     canvas = cpuCanvas;
-    // One canvas, drawn over each time; resized only when the drawing's size changes, as resizing clears it.
+    // One canvas, drawn over each time; resized only when the drawing's size changes, as resizing clears it. A
+    // frame that changed nothing leaves it as it is.
+    const resized = canvas.width !== r.width || canvas.height !== r.height;
     if (canvas.width !== r.width) canvas.width = r.width;
     if (canvas.height !== r.height) canvas.height = r.height;
-    const px = sprig.pixels();
-    if (r.width && r.height) canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(px.buffer, px.byteOffset, px.length), r.width, r.height), 0, 0);
+    const px = (r.changed || resized) && sprig.pixels();
+    if (px && r.width && r.height) canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(px.buffer, px.byteOffset, px.length), r.width, r.height), 0, 0);
   }
   fit(canvas, r, req);
   if (canvas.parentNode !== view) view.replaceChildren(canvas, ime);
   show(r, `in this page ${(performance.now() - started).toFixed(1)} ms`);
   if (r.renderer !== "webgpu") status.title += ` (on the CPU: ${sprig.cpu_reason()})`;
-  nextFrame();
 }
 
 const draw = BACKEND === "wasm" ? drawInPage : drawOnServer;
@@ -433,18 +416,16 @@ ime.spellcheck = false;
 ime.setAttribute("autocapitalize", "off");
 ime.setAttribute("autocorrect", "off");
 ime.setAttribute("aria-label", "Text for the field being typed into");
-let typing = null, inputStatus = "", touchScroll = null, redrawing = false;
+let typing = null, inputStatus = "", touchScroll = null;
 const touches = new Set();
 const utf8 = new TextEncoder();
 const bytes = (s) => utf8.encode(s).length;
 
 function drawn() { return view.querySelector("canvas"); }
 
-// Draws once more on the next frame, however many inputs come before it; playing draws every frame anyway.
+// Input shows on the next frame, which draws every frame anyway.
 function redraw() {
-  if (redrawing || playing) return;
-  redrawing = true;
-  requestAnimationFrame(() => { redrawing = false; draw(); });
+  startLoop();
 }
 
 // Takes in what an input did: the pane scrolls by what the page didn't, the status line says what was activated
@@ -656,8 +637,8 @@ function pollPads() {
 }
 
 function fail(message) {
-  // A renderer that fails fails every frame; stop rather than retry each one.
-  if (playing) setPlaying(false);
+  // A renderer that fails fails every frame; stop rather than retry each one, until the markup changes.
+  stopped = true;
   status.textContent = status.title = "can't draw: " + message;
   status.classList.add("failed");
 }
@@ -678,21 +659,17 @@ function show(r, took) {
   }
   problems.replaceChildren(...items);
   editor.mark(r.diagnostics.filter((d) => d.file === sample.value));
-  autoplay(r.animating);
-  wake(r.wakes);
+  serverAnimating = r.animating;
+  if (BACKEND === "server") wake(r.wakes);
 }
 
-// A page that changes by itself without animating (a caret blinking) is drawn again at that time.
+// The server draws only when asked, so a page that changes by itself without animating (a caret blinking) is asked
+// for again when it does. In the browser every frame is drawn anyway.
 let wakeTimer = 0;
 function wake(at) {
   clearTimeout(wakeTimer);
-  if (at === null || at === undefined || playing) return;
-  const now = Math.max(0, Number(time.value) || 0);
-  wakeTimer = setTimeout(() => {
-    if (playing) return;
-    time.value = (at + 0.001).toFixed(3);
-    draw();
-  }, Math.max(0, (at - now) * 1000));
+  if (at === null || at === undefined || serverAnimating) return;
+  wakeTimer = setTimeout(draw, Math.max(0, (at - clock()) * 1000) + 1);
 }
 
 // The browser pane shows the markup as it is, but for fonts: the family names Sprig draws with its built-in Inter

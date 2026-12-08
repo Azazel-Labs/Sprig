@@ -567,6 +567,17 @@ impl Document {
     /// Takes an input event of `user`'s: see [`Input`] for each. The live frame (from the last
     /// [`Document::update`]) is what's hit; update again to see what changed.
     pub fn input(&mut self, user: User, input: Input<'_>) -> Response {
+        if !self.events.on {
+            return self.dispatch(user, input);
+        }
+        let pressed = self.users[user.index()].press_target;
+        let moved = matches!(input, Input::PointerMove(_));
+        let r = self.dispatch(user, input);
+        self.log_input(user, pressed, moved, &r);
+        r
+    }
+
+    fn dispatch(&mut self, user: User, input: Input<'_>) -> Response {
         match input {
             Input::PointerMove(p) => self.pointer_move(user, p),
             Input::PointerDown { pointer, button } => self.pointer_down(user, pointer, button),

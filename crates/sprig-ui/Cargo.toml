@@ -25,6 +25,8 @@ threads = ["sprig-jobs/rayon"]
 wgpu = ["dep:sprig-wgpu"]
 # A window that shows a page and reloads it live: `sprig::window`. Draws with the GPU renderer.
 window = ["wgpu", "dep:sprig-host"]
+# Immediate mode: the UI built from Rust code every frame, as with Dear ImGui (`sprig::im`).
+im = ["dep:sprig-im"]
 
 [dependencies]
 sprig-document.workspace = true
@@ -37,6 +39,7 @@ sprig-paint.workspace = true
 sprig-render.workspace = true
 sprig-wgpu = { workspace = true, optional = true }
 sprig-host = { workspace = true, optional = true }
+sprig-im = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

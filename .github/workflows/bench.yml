@@ -1,6 +1,6 @@
 name: Bench
 
-# Sprig against Dear ImGui and egui, scene by scene (bench/). Timings come from these runners only: never from a
+# Sprig, and its immediate mode, against Dear ImGui and egui, scene by scene (bench/). Timings come from these runners only: never from a
 # developer machine. The table goes in the run's summary, and the JSON is kept as an artifact.
 
 on:

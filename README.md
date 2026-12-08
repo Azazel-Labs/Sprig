@@ -53,9 +53,9 @@ Sprig's drawing of it on the other, redrawn as you type, with every diagnostic u
 select its source). The menu holds the pages in [`examples/`](examples), with their linked style sheets
 inlined so you can edit them too; edits are kept in the browser per sample until you press Reset. It draws on
 the GPU when there is one (tick CPU for the reference renderer), at the browser's pixel ratio, and shows how
-long layout and drawing took. The server reads no files and only answers to this machine. **Time** is how many
-seconds into the page's animations it draws; **Play** runs it with the clock, drawing each frame as soon as the
-one before it is shown, so a slow drawing skips frames rather than falling behind.
+long layout and drawing took. The server reads no files and only answers to this machine. Sprig draws every
+frame, as a game's or an app's UI does: animations run with the clock from when the markup loads, and a frame
+that changes nothing is an update with nothing to do.
 
 The editor is [Monaco](https://microsoft.github.io/monaco-editor/), loaded from a CDN (the page keeps a plain
 text box without it): HTML and CSS are highlighted, and completions and hovers come from `sprig spec`, so they
@@ -200,6 +200,7 @@ Sprig is one crate, `sprig-ui`, used as `sprig`:
 sprig-ui = "0.25"                                     # the document and the CPU renderer
 # sprig-ui = { version = "0.25", features = ["wgpu"] }   # and the GPU renderer, on wgpu
 # sprig-ui = { version = "0.25", features = ["window"] } # and a live-reloading window
+# sprig-ui = { version = "0.25", features = ["im"] }     # and immediate mode
 ```
 
 With no features it compiles no GPU or windowing code, for an engine that draws with a renderer of its own: it reads
@@ -272,6 +273,58 @@ list.sync(&mut doc, |doc, row, i| {
 let damage = doc.update(viewport);
 let clicked = doc.hit_test(x, y).and_then(|n| list.item_at(&doc, n));
 ```
+
+Markup inserted again and again (a row, a card, a widget) is parsed once as a `Template` and copied in after:
+
+```rust
+let row = doc.template(r#"<div class="row"><b>_</b> <span>_</span></div>"#)?; // one element, kept out of the page
+let copy = doc.insert_template(list, None, &row)?;                             // as cheap as insert_clone
+```
+
+`Document::input` answers each input with what it did; a caller that reads input once a frame instead turns the
+event log on and drains it: presses, drags and releases with the element under them, and the buttons activated,
+fields edited and submitted, and focus moved, for every user.
+
+```rust
+doc.set_event_log(true);
+// ... doc.input(user, input) as input comes in ...
+let mut events = Vec::new();
+doc.drain_events(&mut events); // Event { user, node, kind: EventKind::Activated | Press { x, y } | Drag { .. } | .. }
+```
+
+### Immediate mode
+
+<img alt="Two windows drawn by sprig-im: Performance, with a frame-time plot, a progress bar and an inventory list in a collapsing section, and Settings, with a text field, a checkbox, a slider, radio buttons in a grid and two buttons" src="docs/readme/im.png" width="100%">
+
+With the `im` feature, `sprig::im` builds a page from Rust code every frame, as Dear ImGui does: no widget tree
+to keep in step, and the widgets are styled elements. A frame that builds the same UI changes nothing (the update
+is `Damage::None`), a label that changes is a text edit, a slider moving or a window dragged is repainted without
+layout, and widgets that come and go are spliced in from templates.
+
+```rust
+let root = doc.element_by_id("ui").unwrap();
+let mut im = sprig::im::Context::mount(&mut doc, root)?;
+// Each frame, after passing input to doc.input:
+im.frame(&mut doc, |ui| {
+    ui.window("Settings", |ui| {
+        ui.text(format_args!("{fps} fps")); // no allocation
+        if ui.button("Reset").clicked() { volume = 0.5; }
+        ui.checkbox("Vsync", &mut vsync);
+        ui.slider("Volume", &mut volume, 0.0..=1.0);
+        for item in &inventory {
+            ui.scope(item.id, |ui| ui.row(|ui| { ui.text(&item.name); ui.button("Drop"); }));
+        }
+        ui.collapsing("Advanced", |ui| ui.input_text("Name", &mut name));
+    });
+});
+let damage = doc.update(viewport);
+```
+
+Widgets are matched to last frame's by id, from their label (`"Save##2"` shows "Save"), or by count for text and
+the others without one; `ui.scope(key, ..)` keys a list's rows by item. Two widgets with one id are reported, with
+the line that built the second (`im.problems()`). Every widget has an `im-` class and the default theme is plain
+CSS: restyle it from the page (`#ui .im-button { .. }`, `--im-accent`), or put classes of your own on the next
+widget with `ui.class("danger")`.
 
 On the GPU, with your own wgpu device and a non-sRGB target:
 
@@ -372,6 +425,7 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-render` | The GPU renderer's core: draw data and one shader, for any GPU API |
 | `sprig-wgpu` | The GPU renderer on wgpu (native and WebGPU): a thin backend over `sprig-render` |
 | `sprig-document` | `Document` and `Frame`: the whole pipeline |
+| `sprig-im` | Immediate mode: the page built from Rust code every frame (`sprig::im`, feature `im`) |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 | `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |

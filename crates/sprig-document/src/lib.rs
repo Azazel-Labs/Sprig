@@ -32,7 +32,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use edit::EditError;
+pub use edit::{EditError, Template};
+pub use events::{Event, EventKind};
 pub use field::{KeyboardMode, Selection};
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use input::{
@@ -49,6 +50,7 @@ pub use sprig_text::{FaceInfo, GlyphSource, Glyphs, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
 
 mod edit;
+mod events;
 mod extent;
 mod field;
 mod focus;
@@ -132,6 +134,8 @@ pub struct Document {
     fields: field::Fields,
     /// Each user's pointers, gamepad and the rest of their input.
     input: input::InputState,
+    /// What input did, while it's logged.
+    events: events::EventLog,
 }
 
 /// The lists an update fills, emptied after it so the next one reuses their memory: the changes it takes in
@@ -359,6 +363,7 @@ impl Document {
             users: Default::default(),
             fields: Default::default(),
             input: Default::default(),
+            events: Default::default(),
         };
         doc.find_fields(doc.tree.root(), true);
         doc

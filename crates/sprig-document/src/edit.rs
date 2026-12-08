@@ -37,6 +37,17 @@ impl Splices {
     }
 }
 
+/// Markup parsed once by [`Document::template`], to copy into the page with [`Document::insert_template`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Template(NodeId);
+
+impl Template {
+    /// The template's element: kept out of the page, and the same for each copy.
+    pub fn node(self) -> NodeId {
+        self.0
+    }
+}
+
 /// Why a structure edit was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditError {
@@ -51,6 +62,8 @@ pub enum EditError {
     IntoItself,
     /// The document node can't be moved, copied or removed.
     Root,
+    /// A template's markup made no element, or more than one.
+    NotOneElement,
 }
 
 impl std::fmt::Display for EditError {
@@ -61,6 +74,7 @@ impl std::fmt::Display for EditError {
             EditError::NotAChild => "the node to insert before isn't a child of the parent",
             EditError::IntoItself => "a node can't be moved under itself",
             EditError::Root => "the document node can't be moved, copied or removed",
+            EditError::NotOneElement => "a template's markup makes exactly one element",
         })
     }
 }
@@ -82,6 +96,68 @@ impl Document {
         html: &str,
     ) -> Result<Vec<NodeId>, EditError> {
         self.check_place(parent, before)?;
+        let made = self.parse_fragment(html, "inserted html");
+        for &copy in &made {
+            match before {
+                Some(b) => self.tree.insert_before(b, copy),
+                None => self.tree.append(parent, copy),
+            }
+        }
+        for &n in &made {
+            self.find_fields(n, false);
+            self.added(parent, n, false);
+        }
+        Ok(made)
+    }
+
+    /// Parses `html`, one element and what's in it, into a template: kept out of the page, to put copies of
+    /// into it with [`Document::insert_template`], each as cheap as [`Document::insert_clone`] and with no
+    /// parsing. A template belongs to the document that made it; [`Document::drop_template`] frees it.
+    ///
+    /// Markup errors in `html` are reported as [`Document::insert_html`]'s are, under the name "template".
+    /// Refused with [`EditError::NotOneElement`] unless `html` makes exactly one element (whitespace around it
+    /// is dropped).
+    pub fn template(&mut self, html: &str) -> Result<Template, EditError> {
+        let made = self.parse_fragment(html, "template");
+        let mut element = None;
+        let mut others = false;
+        for &n in &made {
+            match self.tree.get(n).map(|n| &n.kind) {
+                Some(NodeKind::Element(_)) if element.is_none() => element = Some(n),
+                Some(NodeKind::Text(t)) if t.trim().is_empty() => {}
+                _ => others = true,
+            }
+        }
+        let keep = element.filter(|_| !others);
+        for &n in &made {
+            if Some(n) != keep {
+                self.tree.remove(n);
+            }
+        }
+        keep.map(Template).ok_or(EditError::NotOneElement)
+    }
+
+    /// Puts a copy of `template` into `parent`, before its child `before` (`None`: after its last child), and
+    /// returns it. The next update takes it in.
+    pub fn insert_template(
+        &mut self,
+        parent: NodeId,
+        before: Option<NodeId>,
+        template: &Template,
+    ) -> Result<NodeId, EditError> {
+        self.insert_clone(parent, before, template.0)
+    }
+
+    /// Frees `template`'s nodes. Copies of it already in the page stay.
+    pub fn drop_template(&mut self, template: Template) {
+        if self.tree.get(template.0).is_some() && self.tree.node(template.0).parent().is_none() {
+            self.tree.remove(template.0);
+        }
+    }
+
+    /// Parses `html` into nodes of the tree that are in no parent yet, and returns its top-level ones in order.
+    /// What's wrong in it is reported under `name`.
+    fn parse_fragment(&mut self, html: &str, name: &str) -> Vec<NodeId> {
         // Parsed into a tree of its own, then copied in: its spans are in its own text, which is kept only when
         // there's something to report in it.
         let markup = sprig_dom::markup::parse(self.page, html, &mut self.atoms);
@@ -122,28 +198,13 @@ impl Document {
             );
         }
         if !found.is_empty() {
-            let source = self.sources.add("inserted html", html);
+            let source = self.sources.add(name, html);
             for mut d in found {
                 d.source = source;
                 self.parse_diagnostics.push(d);
             }
         }
-        let made: Vec<NodeId> = tree
-            .children(tree.root())
-            .map(|n| {
-                let copy = self.tree.graft(tree, n);
-                match before {
-                    Some(b) => self.tree.insert_before(b, copy),
-                    None => self.tree.append(parent, copy),
-                }
-                copy
-            })
-            .collect();
-        for &n in &made {
-            self.find_fields(n, false);
-            self.added(parent, n, false);
-        }
-        Ok(made)
+        tree.children(tree.root()).map(|n| self.tree.graft(tree, n)).collect()
     }
 
     /// Puts a copy of `template` and its subtree into `parent`, before its child `before` (`None`: after its last
@@ -387,6 +448,43 @@ mod tests {
         doc.set_attr(a, "id", Some("z"));
         let damage = matches(&mut doc, &[&["c", "z"], &["b"]]);
         assert!(matches!(damage, Damage::Paint(_)), "{damage:?}");
+    }
+
+    #[test]
+    fn templates_copy_in_without_parsing() {
+        let mut doc = Document::from_html("edit.html", &page(&[&["a"], &[]]));
+        matches(&mut doc, &[&["a"], &[]]);
+        let t = doc
+            .template(
+                "
+  <li id=\"t\">t</li>
+",
+            )
+            .unwrap();
+        // Kept out of the page: not drawn, not found.
+        assert_eq!(doc.element_by_id("t"), None);
+        assert!(matches!(matches(&mut doc, &[&["a"], &[]]), Damage::None));
+        let (l0, l1) = (id(&doc, "l0"), id(&doc, "l1"));
+        let first = doc.insert_template(l0, None, &t).unwrap();
+        doc.insert_template(l1, None, &t).unwrap();
+        doc.insert_template(l0, Some(id(&doc, "a")), &t).unwrap();
+        assert_ne!(first, t.node());
+        matches(&mut doc, &[&["t", "a", "t"], &["t"]]);
+        // Copies stay when it's dropped, and edits to a copy are that copy's.
+        doc.drop_template(t);
+        assert!(doc.tree().get(t.node()).is_none());
+        assert_eq!(doc.insert_template(l1, None, &t), Err(EditError::Stale));
+        let text = doc.tree().children(first).next().unwrap();
+        doc.set_text(text, "u");
+        doc.set_attr(first, "id", Some("u"));
+        matches(&mut doc, &[&["t", "a", "u"], &["t"]]);
+        // One element, or it's refused.
+        assert_eq!(doc.template("<li>a</li><li>b</li>"), Err(EditError::NotOneElement));
+        assert_eq!(doc.template("text"), Err(EditError::NotOneElement));
+        assert_eq!(doc.template(""), Err(EditError::NotOneElement));
+        let live = doc.tree().len();
+        doc.template("<p>x</p> y").unwrap_err();
+        assert_eq!(doc.tree().len(), live, "a refused template leaves nothing behind");
     }
 
     #[test]

@@ -10,7 +10,7 @@ publish = false
 [workspace]
 
 [dependencies]
-sprig-ui = { path = "../crates/sprig-ui" }
+sprig-ui = { path = "../crates/sprig-ui", features = ["im"] }
 sprig-wgpu = { path = "../crates/sprig-wgpu" }
 wgpu = "30.0.1"
 bytemuck = { version = "1.25", features = ["derive"] }

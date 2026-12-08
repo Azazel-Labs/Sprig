@@ -422,8 +422,8 @@ the curve's control points.
 ## Benchmarks
 
 "Faster than everything" is a claim to check, not a slogan. A `bench/` workspace beside the crates builds the same
-UIs in Sprig and in the libraries we compare against (Dear ImGui and egui first), so those never become Sprig
-dependencies. They run on CI runners, never on a developer machine, and report CPU time per frame, GPU time per
+UIs in Sprig, in Sprig's immediate mode, and in the libraries we compare against (Dear ImGui and egui first), so
+those never become Sprig dependencies. They run on CI runners, never on a developer machine, and report CPU time per frame, GPU time per
 frame, bytes uploaded and allocations:
 
 - **Idle:** a 10,000-node dashboard with nothing changing.
@@ -458,6 +458,23 @@ scripting, and an agent driving the UI over a socket or MCP.
 The language is chosen after the prototype, by measurement; candidates are TypeScript/JavaScript (what agents write
 best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 
+## Immediate mode
+
+`sprig-im` (the `im` feature of `sprig`) builds UI the way Dear ImGui does: `ui.button("Save")` every frame, with
+`clicked()` on the response, and no tree for the program to keep. The widgets live in a document anyway. Each is
+a plain element with an `im-` class, copied in from a parsed template (`Document::template` and
+`insert_template`) the first frame it's built, and kept while the code keeps building it. Widgets are matched
+by an id made from their container, their kind and their label (or their count among their kind, or an id the
+code gives); a widget built ahead of where it was is moved, one built for the first time is inserted, and one
+not built is removed when its container ends. A widget changes the document only where it changed, through the
+setters that compare first, so a frame that builds the same UI changes nothing and costs no layout or upload.
+Input comes back through the document's event log (`set_event_log`, `drain_events`): what was activated,
+edited, pressed and dragged, by node, which the context maps back to widgets. The theme is a stylesheet any
+page can restyle, and a widget can carry the page's own classes too.
+
+A list builds only the rows in view, with `space` for the rest, as a list clipper does. Two ids the same in
+one container are reported with the line that built the second, and kept apart.
+
 ## Agent tooling
 
 - `sprig render page.html --size 800x600 -o page.png`: a deterministic PNG from the CPU reference renderer, and
@@ -465,7 +482,8 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 - `sprig check page.html`: diagnostics as text or JSON, each with a file, line, column, and what to use instead.
 - `sprig dump page.html`: the node tree with computed styles and laid-out boxes, for checking layout without pixels.
 - `sprig spec`: the supported subset as JSON, so an agent can look up a property before using it.
-- `sprig playground`: a local page with an editor beside Sprig's drawing, redrawn as you type, for people
+- `sprig playground`: a local page with an editor beside Sprig's drawing, drawn every frame as any UI is (a
+  frame where nothing changed costs next to nothing), for people
   trying the subset by hand (its completions and hovers come from `sprig spec`, so it offers only what Sprig
   supports), with the browser's drawing of the same markup beside it to compare. The same page
   is published on GitHub Pages, drawing with `sprig-web` (built for `wasm32-unknown-unknown` with wasm-bindgen:

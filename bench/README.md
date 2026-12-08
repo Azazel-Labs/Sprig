@@ -5,6 +5,9 @@ is timed on the CPU the way an app would run it:
 
 - **Sprig:** change the document, `Document::update`, then upload what changed with the GPU renderer
   (`Renderer::patch` or `Renderer::prepare`).
+- **Sprig im** (Sprig's immediate mode, `sprig-im`): build the whole UI with widget calls, which change the
+  document only where a widget changed, then update and upload as Sprig does. Its lists build only the rows in
+  view, with space for the rest, as a list clipper does.
 - **Dear ImGui** (through `dear-imgui-rs`): submit the whole UI, generate the frame's draw data, and upload its
   vertices and indices.
 - **egui:** run the whole UI, tessellate its shapes into meshes, and upload their vertices and indices.
