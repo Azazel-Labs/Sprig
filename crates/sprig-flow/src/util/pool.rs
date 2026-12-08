@@ -8,6 +8,11 @@ use std::thread::LocalKey;
 /// Spare vectors of one type, empty, keeping their capacity.
 pub(crate) struct Pool<T>(RefCell<Vec<Vec<T>>>);
 
+/// The most room a pool keeps in one vector, in bytes. A thread's pools outlive every tree laid out on it, so a
+/// vector a container of thousands of children grew is let go of rather than held for good: laying that
+/// container out again makes it once more, which costs little beside laying out its children.
+const KEPT_BYTES: usize = 256 * 1024;
+
 impl<T> Pool<T> {
     /// An empty pool, for a `thread_local!`.
     pub(crate) const fn new() -> Self {
@@ -22,7 +27,7 @@ impl<T> Pool<T> {
     /// Keeps `vec`'s buffer for the next [`take`](Self::take).
     pub(crate) fn give(&self, mut vec: Vec<T>) {
         vec.clear();
-        if vec.capacity() > 0 {
+        if vec.capacity() > 0 && vec.capacity().saturating_mul(size_of::<T>()) <= KEPT_BYTES {
             self.0.borrow_mut().push(vec);
         }
     }
@@ -92,5 +97,21 @@ mod tests {
         assert!(c.is_empty());
         assert_eq!(c.as_ptr(), ptr, "the last given back is the first taken");
         assert!(c.capacity() >= 100);
+    }
+
+    #[test]
+    fn a_vector_too_big_to_keep_is_let_go_of() {
+        let mut a = Scratch::take(&NUMBERS);
+        a.resize(super::KEPT_BYTES / size_of::<u32>() + 1, 0);
+        drop(a);
+        let b = Scratch::take(&NUMBERS);
+        assert_eq!(b.capacity(), 0, "nothing kept");
+        drop(b);
+        // One that fits is kept.
+        let mut c = Scratch::take(&NUMBERS);
+        c.resize(super::KEPT_BYTES / size_of::<u32>(), 0);
+        let ptr = c.as_ptr();
+        drop(c);
+        assert_eq!(Scratch::take(&NUMBERS).as_ptr(), ptr);
     }
 }
