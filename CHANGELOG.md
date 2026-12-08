@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.37.0 — Input
+
+- Every host now passes its input to the page through one call, `Document::input(user, Input)`. The response says whether the page used the event, what it did (activated, edited, focused, copied and so on), how much scrolling went past the page, and any pinch. A game passes on whatever the UI didn't use. [docs/input.md](docs/input.md) shows how to connect an engine.
+- Touch: a tap focuses and clicks. Past an 8-pixel slop a drag scrolls, and letting go while moving flings the content until it stops or hits the end. Two fingers pan and pinch. The new `touch-action` property (`auto`, `none`, `pan-x`, `pan-y`, `pinch-zoom`, `manipulation`) keeps a drag or pinch for elements that want it, such as drawing surfaces or virtual sticks.
+- Pens: pressure, tilt, twist and the eraser come through to the page. `Document::pointer` and `pointers` read them back.
+- Keys use the web's key and code names on any layout. Ctrl+A selects all on a Cyrillic layout too, AltGr types, dead keys wait for their letter, and Command+Left and Right go to the ends of a field. In a field, Ctrl or Alt with the arrows moves by word, and Ctrl+Backspace and Ctrl+Delete delete by word. Page Up, Page Down, Home and End scroll the scroll container under the focus or the pointer.
+- Text fields: a double click selects a word, a triple click selects everything, and dragging selects text. Copy, cut and paste work through the host's clipboard; a password is never copied. `Document::text_input` gives the field's box, the caret and the field type, so a host can open a system keyboard or prompt in the right place; `commit_text` returns its value.
+- Input methods: a composition shows in the field, underlined, until it's committed or cancelled. The underline is a `sprig-preedit` element that CSS can restyle. The composition stays put when another user types elsewhere in the field. Password fields turn input methods off.
+- Gamepads: the d-pad and left stick move the focus, repeating while held. A chooses, B goes back, the bumpers move through the Tab order, the triggers page, and the right stick scrolls. Each controller can be its own user.
+- `sprig view` takes touch, touchpad gestures, every mouse button and the system's input method, with the candidate window kept at the caret. It also shows each element's cursor.
+- The web playground now handles input: hover, clicks, touch, pens, the wheel, pinches, keys, the browser's input method and on-screen keyboard (through a hidden text box over the field), the clipboard and gamepads. There's a new Input sample, and a Sprig keyboard option to type with Sprig's own on-screen keyboard instead.
+
 ## 0.36.3 — Rows kept culled
 
 - Scrolling a long list into a chunk that shows other rows no longer marks every row it doesn't draw again: rows that stay hidden keep the marks they had, and only rows drawn or hidden anew are marked. For a 10,000-row list this was the biggest part of each such frame.
