@@ -549,7 +549,10 @@ from a browser today:
   draws its background, border and contents in its own coordinates, through a translation to the whole pixel at
   its corner, so a group that moves (cards a resize reflows, rows pushed down) has only that translation
   rewritten, and what's inside it doesn't count as moved. A box gaining a shadow or a layer, a clip that moved, or what's inside a layer moving past
-  the layer's texture rebuilds the list and uploads all of it. Plain text that changes in place (live numbers, a
+  the layer's texture rebuilds the list and uploads all of it. Children added to a scroll container or taken out
+  of it (a feed's new rows, old ones dropped) don't rebuild it either: paint cuts out the commands of the rows that
+  left the window, builds just the rows that came into it and splices them in where they go, and patches the rest
+  that moved, though the GPU still uploads the whole list for now. Plain text that changes in place (live numbers, a
   clock) takes a lane of its own: when only text nodes changed, each plain, in one style, on one line and still
   within the size its layout allowed for it, layout shapes the new text into its paragraph without touching the
   boxes around it, and paint writes the new glyphs straight into its command. An absolutely positioned box whose width and height are each set, or

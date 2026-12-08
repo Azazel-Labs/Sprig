@@ -850,6 +850,8 @@ impl Document {
         let restyled = !changes.is_empty() || !svgs_changed.is_empty() || !translated.is_empty() || transitioned;
         nodes.append(translated);
         let mut patchable = true;
+        // Whether the list took the layout's new shape in a splice: then the whole list is new to a renderer.
+        let mut reshaped = false;
         if relayout {
             self.scroll_ranges.clear();
             frame.viewport = viewport;
@@ -886,8 +888,12 @@ impl Document {
             ) {
                 Some(layout) => {
                     let old = std::mem::replace(&mut frame.layout, layout);
+                    let (restyled, laid_out) = (nodes.len(), texts.len());
                     patchable = layout_moves(&old, &frame.layout, paint_index, nodes, texts);
-                    self.layouter.recycle(old);
+                    if !patchable {
+                        nodes.truncate(restyled);
+                        texts.truncate(laid_out);
+                    }
                     clamp_scrolls(
                         &frame.styles,
                         &frame.layout,
@@ -899,6 +905,26 @@ impl Document {
                         None,
                     );
                     self.extents_stale = false;
+                    // Rows added to a scroll container or taken out of it are spliced into the list, with
+                    // where they went, and what moved patched after.
+                    if !patchable {
+                        reshaped = sprig_paint::splice(
+                            &mut frame.display_list,
+                            paint_index,
+                            &old,
+                            nodes,
+                            texts,
+                            &self.tree,
+                            &self.atoms,
+                            &frame.styles,
+                            &frame.layout,
+                            &mut self.engine,
+                            size,
+                            &self.media,
+                        );
+                        patchable = reshaped;
+                    }
+                    self.layouter.recycle(old);
                 }
                 // Boxes or texts laid out again in place: how far what they're in scrolls may have changed.
                 None if (nodes.len() > boxes || !texts.is_empty())
@@ -961,6 +987,10 @@ impl Document {
                 size,
                 &self.media,
             ) {
+                if reshaped {
+                    paint_index.give_back(ranges);
+                    return Damage::Full;
+                }
                 return if ranges.is_empty() {
                     Damage::None
                 } else {
@@ -3633,6 +3663,125 @@ mod tests {
         step(&mut doc, class("r100", "down", false));
         for y in [3900.0, 1900.0, 2300.0, 0.0] {
             step(&mut doc, to(y));
+        }
+    }
+
+    /// Rows added to a long list and taken out of it (a feed: the newest in at the top, the oldest out at the
+    /// bottom) are spliced into the list rather than built again, and draw as fresh frames do: at the top and
+    /// scrolled down, rows in the middle and at the end, several at once, while a row draws far out of its place,
+    /// and rows holding more than a row does.
+    #[test]
+    fn rows_added_and_removed_splice_as_fresh_frames_do() {
+        let rows: String = (0..200)
+            .map(|i| format!(r#"<div class="row"><span>Row {i}</span><span>{i}</span></div>"#))
+            .collect();
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; font-size: 14px }}
+            .list {{ height: 600px; overflow-y: scroll }}
+            .row {{ display: flex; justify-content: space-between; padding: 2px 8px; border-bottom: 1px solid #ccc }}
+            .up {{ box-shadow: 0 -900px 0 red }}
+            .card {{ background: #eef; border-radius: 4px; margin: 3px }}
+            .card p {{ margin: 0; color: #336 }}
+        </style></head><body><div class="list" id="list">{rows}</div></body></html>"#
+        );
+        let mut doc = Document::from_html("feed.html", &html);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let list = doc.element_by_id("list").unwrap();
+        let builds = |doc: &Document| {
+            let index = &doc.current.as_ref().unwrap().1;
+            (index.builds(), index.splices())
+        };
+        let row = |d: &Document, k: usize| {
+            let mut n = d.tree().node(list).first_child();
+            for _ in 0..k {
+                n = d.tree().node(n.unwrap()).next_sibling();
+            }
+            n.unwrap()
+        };
+        let feed = move |k: usize| {
+            move |d: &mut Document| {
+                let (first, last) = (row(d, 0), d.tree().node(list).last_child().unwrap());
+                d.remove(last).unwrap();
+                let new = d.insert_clone(list, Some(first), first).unwrap();
+                let mut span = d.tree().node(new).first_child();
+                for text in [format!("New {k}"), k.to_string()] {
+                    let s = span.unwrap();
+                    d.set_text(d.tree().node(s).first_child().unwrap(), &text);
+                    span = d.tree().node(s).next_sibling();
+                }
+            }
+        };
+        let to = |y: f32| move |d: &mut Document| _ = d.scroll_to(list, (0.0, y));
+        let before = builds(&doc);
+        for k in 0..12 {
+            step(&mut doc, feed(k));
+        }
+        assert_eq!(
+            builds(&doc),
+            (before.0, before.1 + 12),
+            "a feed is spliced, not built again"
+        );
+        // Scrolled down, the rows move under the window: some into it, some out.
+        step(&mut doc, to(1500.0));
+        for k in 12..20 {
+            step(&mut doc, feed(k));
+        }
+        // A row out of the middle, two in at the end, three in the middle at once, one out of view.
+        step(&mut doc, |d| _ = d.remove(row(d, 80)));
+        step(&mut doc, |d| {
+            for _ in 0..2 {
+                _ = d.insert_clone(list, None, row(d, 3));
+            }
+        });
+        step(&mut doc, |d| {
+            let at = row(d, 70);
+            for k in 0..3 {
+                _ = d.insert_html(
+                    list,
+                    Some(at),
+                    &format!(r#"<div class="card"><p>Card {k}</p><p>More</p></div>"#),
+                );
+            }
+        });
+        step(&mut doc, |d| _ = d.remove(row(d, 190)));
+        step(&mut doc, to(0.0));
+        let before = builds(&doc);
+        for k in 20..26 {
+            step(&mut doc, feed(k));
+        }
+        assert_eq!(
+            builds(&doc),
+            (before.0, before.1 + 6),
+            "rows of other kinds are spliced too"
+        );
+        // A row that draws far above itself: the rows are looked at one by one, and still spliced.
+        step(&mut doc, |d| _ = d.set_class(row(d, 40), "up", true));
+        for k in 26..32 {
+            step(&mut doc, feed(k));
+        }
+        step(&mut doc, to(900.0));
+        for k in 32..36 {
+            step(&mut doc, feed(k));
+        }
+        // Every row out, then rows back in.
+        step(&mut doc, |d| {
+            while let Some(r) = d.tree().node(list).first_child() {
+                _ = d.remove(r);
+            }
+        });
+        step(&mut doc, |d| {
+            for k in 0..3 {
+                _ = d.insert_html(
+                    list,
+                    None,
+                    &format!(r#"<div class="row"><span>a</span><span>{k}</span></div>"#),
+                );
+            }
+        });
+        for k in 36..40 {
+            step(&mut doc, feed(k));
         }
     }
 

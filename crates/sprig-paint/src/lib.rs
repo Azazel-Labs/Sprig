@@ -12,10 +12,12 @@ mod clip;
 pub mod cpu;
 mod delta;
 pub mod lottie;
+mod splice;
 mod svg;
 pub mod vector;
 
 pub use delta::{FrameDelta, Mirror};
+pub use splice::splice;
 pub use sprig_dom::NodeId;
 
 use sprig_hash::FastMap;
@@ -1449,6 +1451,9 @@ struct Unit {
     /// Where it and what it holds may draw, `[x0, y0, x1, y1]` from the top left of the container's padding box
     /// ([`ANYWHERE`] when that can't be told): worked out when it's built, and again when a patch changes it.
     reach: [f32; 4],
+    /// When drawn, its commands: all it draws, one run of the list, which [`splice`] takes out when it's
+    /// removed or scrolled out of the window.
+    cmds: Span,
 }
 
 /// Where each box's and each text's commands are in a display list, so that a change to an element that
@@ -1516,6 +1521,11 @@ pub struct PaintIndex {
     /// run's end, or 0 when it has none: its glyphs change in number in place, inside that room (see
     /// [`lane_text`]), so a text that keeps changing (a counter, a clock) doesn't leave glyphs behind each time.
     glyph_room: Vec<u32>,
+    /// A splice's lists, kept for the next.
+    splice: splice::Work,
+    /// How many times the list was built whole, and spliced.
+    builds: u64,
+    splices: u64,
 }
 
 impl PaintIndex {
@@ -1537,6 +1547,21 @@ impl PaintIndex {
         if let Some(moved) = self.culled_moved(old, new, Item::Box(i), a.rect, b.rect) {
             return moved;
         }
+        self.drawn_box_moved(old, new, i, i, |g| g)
+    }
+
+    /// [`PaintIndex::box_moved`] for a box that isn't in a scroll container's child that isn't drawn, at `i` in
+    /// `old` and `j` in `new`, `map` taking a box in `old` to where it is in `new`.
+    #[inline]
+    fn drawn_box_moved(
+        &self,
+        old: &LayoutResult,
+        new: &LayoutResult,
+        i: usize,
+        j: usize,
+        map: impl Fn(u32) -> u32,
+    ) -> bool {
+        let (a, b) = (&old.boxes[i], &new.boxes[j]);
         if a.border != b.border || a.padding != b.padding {
             return true;
         }
@@ -1547,7 +1572,8 @@ impl PaintIndex {
             return false;
         }
         let local = |r: Rect, o: (f32, f32)| (r.x - o.0, r.y - o.1, r.w, r.h);
-        let (oa, ob) = (Self::origin(old, bc.space), Self::origin(new, bc.space));
+        let space = if bc.space == NO_CMD { NO_CMD } else { map(bc.space) };
+        let (oa, ob) = (Self::origin(old, bc.space), Self::origin(new, space));
         if bc.group == NO_CMD {
             return local(a.rect, oa) != local(b.rect, ob);
         }
@@ -1567,10 +1593,29 @@ impl PaintIndex {
         if let Some(moved) = self.culled_moved(old, new, Item::Text(t), a.rect, b.rect) {
             return moved;
         }
+        self.drawn_text_moved(old, new, t, t, |g| g)
+    }
+
+    /// [`PaintIndex::text_moved`] for a text whose paragraph and key are as they were, that isn't in a scroll
+    /// container's child that isn't drawn, at `t` in `old` and `u` in `new`, `map` taking a box in `old` to
+    /// where it is in `new`.
+    #[inline]
+    fn drawn_text_moved(
+        &self,
+        old: &LayoutResult,
+        new: &LayoutResult,
+        t: usize,
+        u: usize,
+        map: impl Fn(u32) -> u32,
+    ) -> bool {
+        let (a, b) = (&old.texts[t], &new.texts[u]);
         let Some(&(space, cut)) = self.text_space.get(t) else {
             return a.rect != b.rect;
         };
-        let (oa, ob) = (Self::origin(old, space), Self::origin(new, space));
+        let (oa, ob) = (
+            Self::origin(old, space),
+            Self::origin(new, if space == NO_CMD { NO_CMD } else { map(space) }),
+        );
         (a.rect.x - oa.0, a.rect.y - oa.1) != (b.rect.x - ob.0, b.rect.y - ob.1) || (cut && a.rect != b.rect)
     }
 
@@ -1644,6 +1689,17 @@ impl PaintIndex {
     /// `clip-path: url(#id)`, a gradient defined elsewhere. A change in any svg repaints them.
     pub fn readers(&self) -> &[NodeId] {
         &self.readers
+    }
+
+    /// How many times [`rebuild`] built the list whole, for telling what a change cost: a patch or a splice
+    /// doesn't count.
+    pub fn builds(&self) -> u64 {
+        self.builds
+    }
+
+    /// How many times [`splice`] took a change in what scroll containers hold.
+    pub fn splices(&self) -> u64 {
+        self.splices
     }
 
     /// Takes back a list of changed commands that [`patch`] or [`scroll`] handed out, for the next to fill
@@ -2079,6 +2135,7 @@ pub fn rebuild(
 ) {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
     let lottie = std::mem::take(&mut index.lottie);
+    index.builds += 1;
     let mut index_now = std::mem::take(index);
     // The old list and where its texts are become the previous build's, and their emptied buffers this one's.
     let mut prev = std::mem::take(&mut index_now.prev);
@@ -3342,6 +3399,7 @@ impl<'a> Builder<'a> {
         };
         let first = first.map(|(first, ..)| first);
         for (k, &child) in children.iter().enumerate().take(to as usize).skip(from as usize) {
+            let start = self.cmds.len();
             if let (Some(first), Some(index)) = (first, &self.index) {
                 let u = first + k as u32;
                 if !index.units[u as usize].drawn {
@@ -3350,6 +3408,9 @@ impl<'a> Builder<'a> {
                 self.unit = u;
             }
             self.item(child);
+            if let (Some(_), Some(index)) = (first, &mut self.index) {
+                index.units[self.unit as usize].cmds = Span::new(start..self.cmds.len());
+            }
         }
         self.unit = unit;
         if scrolled {
@@ -3663,6 +3724,7 @@ impl<'a> Builder<'a> {
                 window: w,
                 drawn,
                 reach,
+                cmds: Span::default(),
             });
             // A culled child's boxes and texts are all in its unit; a drawn one's are put in it as they're drawn,
             // from none (what isn't drawn, under `opacity: 0`, stays in none).
