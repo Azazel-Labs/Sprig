@@ -6,7 +6,7 @@
 
 use crate::atom::Atom;
 use crate::diag::Span;
-use sprig_hash::{Few, SmallString};
+use sprig_hash::{Few, Packed, SmallString};
 
 /// A node's address in a [`Tree`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -131,12 +131,15 @@ pub struct Attr {
     pub value_span: Span,
 }
 
+/// An element's classes: up to six are kept in place, in the room a `Vec` takes, so that a few more set on an
+/// element (as a widget library does) cost no allocation.
+pub type Classes = Packed<Atom, 6>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Element {
     pub tag: Atom,
     pub id: Option<Atom>,
-    /// Most elements have one class or none, kept without an allocation of its own.
-    pub classes: Few<Atom>,
+    pub classes: Classes,
     /// Every attribute, `id` and `class` included, in source order; one is kept in place.
     pub attrs: Few<Attr>,
 }
@@ -146,7 +149,7 @@ impl Element {
         Element {
             tag,
             id: None,
-            classes: Few::Empty,
+            classes: Packed::Empty,
             attrs: Few::Empty,
         }
     }

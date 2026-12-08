@@ -176,6 +176,81 @@ fn structure_follows_the_code() {
 }
 
 #[test]
+fn page_classes_follow_the_code_and_share_one_copy() {
+    let (mut doc, mut cx) = mounted();
+    // `rows` widgets, the first `classed` with `classes`: past the six a container holds in place.
+    let draw = |doc: &mut Document, cx: &mut Context, rows: usize, classed: usize, classes: &str| {
+        cx.frame(doc, |ui| {
+            ui.group(|ui| {
+                for k in 0..rows {
+                    if k < classed && !classes.is_empty() {
+                        ui.class(classes);
+                    }
+                    ui.text(format_args!("row {k}"));
+                }
+            })
+        });
+        assert!(cx.problems().is_empty(), "{:?}", cx.problems());
+        doc.update(viewport());
+        let group = doc.tree().children(doc.element_by_id("ui").unwrap()).next().unwrap();
+        doc.tree()
+            .children(group)
+            .map(|n| {
+                let e = doc.tree().element(n).unwrap();
+                let names: Vec<&str> = e.classes.iter().map(|&c| doc.atoms().name(c)).collect();
+                let attr = e.attr(doc.atoms().get("class").unwrap()).unwrap().value.to_string();
+                assert_eq!(attr, names.join(" "), "the attribute is spelled from the classes");
+                let text = doc
+                    .tree()
+                    .children(n)
+                    .filter_map(|t| doc.tree().node(t).text())
+                    .collect::<String>();
+                (text, attr)
+            })
+            .collect::<Vec<_>>()
+    };
+    let rows = draw(&mut doc, &mut cx, 9, 9, "a b");
+    assert_eq!(rows.len(), 9);
+    assert!(
+        rows.iter()
+            .enumerate()
+            .all(|(k, (t, c))| *t == format!("row {k}") && c == "im-text a b")
+    );
+    assert_eq!(cx.class_sets.by_text.len(), 1, "nine widgets, one copy");
+    assert_eq!(cx.class_sets.entries[0].1, 9);
+
+    let rows = draw(&mut doc, &mut cx, 9, 4, "b c");
+    assert!(rows[..4].iter().all(|(_, c)| c == "im-text b c"));
+    assert!(rows[4..].iter().all(|(_, c)| c == "im-text"));
+    assert_eq!(cx.class_sets.by_text.len(), 1, "the old one let go of");
+
+    // Removed widgets let go of theirs, and an entry let go of is used again.
+    draw(&mut doc, &mut cx, 2, 2, "b c");
+    assert_eq!(
+        cx.class_sets.entries.iter().find(|e| e.0.is_some()).map(|e| e.1),
+        Some(2)
+    );
+    let rows = draw(&mut doc, &mut cx, 3, 3, "d");
+    assert!(rows.iter().all(|(_, c)| c == "im-text d"));
+    assert_eq!(cx.class_sets.by_text.len(), 1);
+    assert_eq!(
+        cx.class_sets.entries.len(),
+        2,
+        "no more than two were ever held at once"
+    );
+    let rows = draw(&mut doc, &mut cx, 3, 0, "");
+    assert!(rows.iter().all(|(_, c)| c == "im-text"));
+    assert!(cx.class_sets.by_text.is_empty());
+
+    // A container grown past its room in place and shrunk again keeps its widgets in order.
+    for n in [12, 5, 7, 6, 1] {
+        let rows = draw(&mut doc, &mut cx, n, 0, "");
+        let texts: Vec<String> = rows.into_iter().map(|(t, _)| t).collect();
+        assert_eq!(texts, (0..n).map(|k| format!("row {k}")).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn rows_keep_their_elements_when_reordered() {
     let (mut doc, mut cx) = mounted();
     let mut s = State::default();

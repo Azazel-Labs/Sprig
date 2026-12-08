@@ -6,6 +6,8 @@
 
 mod few;
 pub use few::Few;
+mod packed;
+pub use packed::Packed;
 mod small_string;
 pub use small_string::SmallString;
 

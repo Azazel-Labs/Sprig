@@ -50,9 +50,10 @@ use std::fmt::{Display, Write as _};
 use std::hash::Hasher as _;
 use std::ops::RangeInclusive;
 use std::panic::Location;
+use std::sync::Arc;
 
 use sprig_document::{Document, EditError, ElementState, Event, EventKind, NodeId, Template};
-use sprig_hash::{FastHasher, FastMap};
+use sprig_hash::{FastHasher, FastMap, Packed};
 
 #[cfg(test)]
 mod tests;
@@ -298,9 +299,9 @@ struct Slot {
     /// The last frame it was built in.
     seen: u64,
     /// The widgets in it last frame, in order (a container's).
-    children: Vec<u32>,
-    /// The page's classes on it, from [`Ui::class`].
-    classes: String,
+    children: Kids,
+    /// The page's classes on it, from [`Ui::class`]: their entry in [`ClassSets`], or [`NO_CLASSES`].
+    classes: u32,
     /// What it last showed, to change only what changes: a checkbox's state, a slider's place, a grid's columns.
     shown: f32,
     /// A hash of the markup or points it last showed.
@@ -318,7 +319,7 @@ struct Open {
     /// The element of the widget placed last: the next goes after it.
     last: Option<NodeId>,
     /// The widgets built in it this frame, in order.
-    next: Vec<u32>,
+    next: Kids,
     /// What ids in it are made from.
     seed: u64,
     /// How many of each kind without a label it has had: their ids.
@@ -405,6 +406,7 @@ pub struct Context {
     /// Each widget's element and handle, and which they are.
     by_node: FastMap<NodeId, (u32, u8)>,
     stack: Vec<Open>,
+    /// The memory of lists of widgets let go of, for a container that outgrows the room [`Kids`] has in place.
     pool: Vec<Vec<u32>>,
     frame: u64,
     events: Vec<Event>,
@@ -414,6 +416,7 @@ pub struct Context {
     windows: u32,
     problems: Vec<Problem>,
     scratch: String,
+    class_sets: ClassSets,
     pending_classes: String,
     pending_id: Option<u64>,
     pending_open: bool,
@@ -455,8 +458,8 @@ impl Context {
             parent: ROOT,
             index: 0,
             seen: 0,
-            children: Vec::new(),
-            classes: String::new(),
+            children: Kids::Empty,
+            classes: NO_CLASSES,
             shown: f32::NAN,
             shown_hash: 0,
             held: false,
@@ -477,6 +480,7 @@ impl Context {
             windows: 0,
             problems: Vec::new(),
             scratch: String::new(),
+            class_sets: ClassSets::default(),
             pending_classes: String::new(),
             pending_id: None,
             pending_open: false,
@@ -552,12 +556,11 @@ impl Context {
     }
 
     fn open(&mut self, slot: u32) {
-        let next = self.pool.pop().unwrap_or_default();
         self.stack.push(Open {
             slot,
             cursor: 0,
             last: None,
-            next,
+            next: Kids::Empty,
             seed: self.slots[slot as usize].id,
             ordinals: [0; KINDS],
         });
@@ -566,7 +569,7 @@ impl Context {
     /// Ends the container being built: last frame's widgets in it that weren't built this frame are removed.
     fn close(&mut self, doc: &mut Document) {
         let o = self.stack.pop().expect("a container is open");
-        let mut old = std::mem::take(&mut self.slots[o.slot as usize].children);
+        let old = std::mem::take(&mut self.slots[o.slot as usize].children);
         for &s in &old {
             if self.slots[s as usize].seen != self.frame {
                 self.forget(doc, s, true);
@@ -576,8 +579,15 @@ impl Context {
             self.slots[s as usize].index = i as u32;
         }
         self.slots[o.slot as usize].children = o.next;
-        old.clear();
-        self.pool.push(old);
+        self.keep(old);
+    }
+
+    /// Keeps the memory of list `kids`, if it has any, to use again.
+    fn keep(&mut self, kids: Kids) {
+        if let Kids::Many(mut v) = kids {
+            v.clear();
+            self.pool.push(v);
+        }
     }
 
     /// Removes widget `s` and the ones in it (and its element, when `remove`).
@@ -586,11 +596,12 @@ impl Context {
         let node = slot.node;
         let handle = slot.handle;
         let id = slot.id;
-        let mut children = std::mem::take(&mut slot.children);
+        let children = std::mem::take(&mut slot.children);
         slot.kind = Kind::Root;
         slot.seen = 0;
         slot.held = false;
-        slot.classes.clear();
+        let classes = std::mem::replace(&mut slot.classes, NO_CLASSES);
+        self.class_sets.release(classes);
         if remove {
             _ = doc.remove(node);
         }
@@ -604,8 +615,7 @@ impl Context {
         for &c in &children {
             self.forget(doc, c, false);
         }
-        children.clear();
-        self.pool.push(children);
+        self.keep(children);
         self.free.push(s);
     }
 
@@ -690,8 +700,8 @@ impl Context {
                     parent,
                     index: u32::MAX,
                     seen: 0,
-                    children: self.pool.pop().unwrap_or_default(),
-                    classes: String::new(),
+                    children: Kids::Empty,
+                    classes: NO_CLASSES,
                     shown: f32::NAN,
                     shown_hash: 0,
                     held: false,
@@ -719,19 +729,98 @@ impl Context {
         slot.seen = self.frame;
         let o = &mut self.stack[top];
         o.last = Some(slot.node);
+        // A container past the room in place takes memory let go of before making its own.
+        if let Kids::In(n, items) = &o.next
+            && usize::from(*n) == items.len()
+            && let Some(mut v) = self.pool.pop()
+        {
+            v.extend_from_slice(items);
+            o.next = Kids::Many(v);
+        }
         o.next.push(s);
         // The page's classes from `Ui::class`, changed only when they change.
-        if slot.classes != self.pending_classes {
-            for c in slot.classes.split_whitespace() {
-                doc.set_class(slot.node, c, false);
+        let (node, old) = (slot.node, slot.classes);
+        if self.class_sets.text(old) != self.pending_classes {
+            let new = self.class_sets.take(&self.pending_classes);
+            for c in self.class_sets.text(old).split_whitespace() {
+                doc.set_class(node, c, false);
             }
-            for c in self.pending_classes.split_whitespace() {
-                doc.set_class(slot.node, c, true);
+            for c in self.class_sets.text(new).split_whitespace() {
+                doc.set_class(node, c, true);
             }
-            std::mem::swap(&mut slot.classes, &mut self.pending_classes);
+            self.class_sets.release(old);
+            self.slots[s as usize].classes = new;
         }
         self.pending_classes.clear();
         s
+    }
+}
+
+/// The widgets in a container, in order: most hold a few, kept in place.
+type Kids = Packed<u32, 6>;
+
+/// A slot with no classes of the page's own.
+const NO_CLASSES: u32 = u32::MAX;
+
+/// The class strings slots have from [`Ui::class`], one copy of each however many widgets have it, counted so that
+/// one no widget has any more is let go of (a page may make them up as it goes, one per row).
+#[derive(Default)]
+struct ClassSets {
+    by_text: FastMap<Arc<str>, u32>,
+    /// By entry: its text (`None` once let go of) and how many slots have it.
+    entries: Vec<(Option<Arc<str>>, u32)>,
+    /// Entries let go of, to use again.
+    free: Vec<u32>,
+}
+
+impl ClassSets {
+    /// Entry `e`'s text.
+    fn text(&self, e: u32) -> &str {
+        self.entries
+            .get(e as usize)
+            .and_then(|(t, _)| t.as_deref())
+            .unwrap_or("")
+    }
+
+    /// One slot more has `text`: its entry ([`NO_CLASSES`] for none), made if no slot has it yet.
+    fn take(&mut self, text: &str) -> u32 {
+        if text.is_empty() {
+            return NO_CLASSES;
+        }
+        let e = match self.by_text.get(text) {
+            Some(&e) => e,
+            None => {
+                let shared: Arc<str> = text.into();
+                let e = match self.free.pop() {
+                    Some(e) => {
+                        self.entries[e as usize].0 = Some(shared.clone());
+                        e
+                    }
+                    None => {
+                        self.entries.push((Some(shared.clone()), 0));
+                        (self.entries.len() - 1) as u32
+                    }
+                };
+                self.by_text.insert(shared, e);
+                e
+            }
+        };
+        self.entries[e as usize].1 += 1;
+        e
+    }
+
+    /// One slot fewer has entry `e`: let go of when none has.
+    fn release(&mut self, e: u32) {
+        let Some((text, count)) = self.entries.get_mut(e as usize) else {
+            return;
+        };
+        *count -= 1;
+        if *count == 0
+            && let Some(t) = text.take()
+        {
+            self.by_text.remove(&*t);
+            self.free.push(e);
+        }
     }
 }
 

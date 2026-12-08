@@ -1129,7 +1129,7 @@ impl Document {
         features.push(Feature::Attr(name_atom));
         match name {
             "class" => {
-                let new: sprig_layout::Few<Atom> = value
+                let new: sprig_dom::Classes = value
                     .unwrap_or("")
                     .split_ascii_whitespace()
                     .map(|c| self.atoms.intern(c))

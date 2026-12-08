@@ -9,7 +9,7 @@ pub mod traits;
 #[doc(hidden)]
 #[cfg(debug_assertions)]
 pub use cache::cache_mode_change_evictions;
-pub use cache::{Cache, ClearState};
+pub use cache::{Cache, CacheSpill, ClearState};
 pub use layout::{
     AxisStaticAlign, AxisStaticEdge, AxisStaticPosition, Baselines, CollapsibleMarginSet, Layout, LayoutInput,
     LayoutOutput, OofCandidate, OofCandidates, OofPositioningArea, RequestedAxis, RunMode, ScrollableOverflow,

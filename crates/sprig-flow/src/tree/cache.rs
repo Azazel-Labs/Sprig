@@ -9,9 +9,16 @@ use core::sync::atomic::{AtomicU16, Ordering};
 /// The number of cache entries for each node in the tree
 const CACHE_SIZE: usize = 9;
 
-/// How many of a cache's measure entries are in the cache itself. The rest are in a box made when a node is first
-/// measured more ways than this, which few are: most are measured once or twice a pass.
+/// How many of a cache's measure entries are in the cache itself. The rest are in a block of the tree's
+/// [`CacheSpill`], taken when a node is first measured more ways than this, which few are: most are measured once or
+/// twice a pass.
 const INLINE_ENTRIES: usize = 3;
+
+/// How many measure entries a [`CacheSpill`] block holds.
+const MORE_ENTRIES: usize = CACHE_SIZE - INLINE_ENTRIES;
+
+/// A cache with no block in the spill.
+const NO_BLOCK: u32 = u32::MAX;
 
 /// A measure entry, or none.
 type MeasureEntry = Option<CacheEntry<Size<f32>>>;
@@ -203,6 +210,40 @@ pub fn cache_mode_change_evictions() -> usize {
     MODE_CHANGE_EVICTIONS.with(|count| count.get())
 }
 
+/// Where a tree's caches keep the measure entries past the few each holds itself: one list for the whole tree, so
+/// that the nodes measured many ways share its memory rather than allocating a box each. A cache takes a block the
+/// first time it needs one and keeps it, emptied when it's cleared, until the spill is cleared.
+///
+/// Every [`Cache`] of a tree is given the same spill. Clear the spill only along with every cache that uses it, or
+/// in place of them: a cache made anew with [`Cache::new`].
+#[derive(Debug, Default, Clone)]
+pub struct CacheSpill {
+    /// The blocks caches have taken, each by one cache, which keeps its index.
+    blocks: Vec<[MeasureEntry; MORE_ENTRIES]>,
+}
+
+impl CacheSpill {
+    /// An empty spill.
+    pub const fn new() -> Self {
+        Self { blocks: Vec::new() }
+    }
+
+    /// Lets go of every block, keeping the memory.
+    pub fn clear(&mut self) {
+        self.blocks.clear();
+    }
+
+    /// How many blocks caches have taken.
+    pub fn len(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// Whether no cache has taken a block.
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+}
+
 /// Cached intermediate layout results
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CacheEntry<T> {
@@ -212,16 +253,17 @@ pub(crate) struct CacheEntry<T> {
     content: T,
 }
 
-/// A cache for caching the results of a sizing a Grid Item or Flexbox Item
+/// A cache for caching the results of a sizing a Grid Item or Flexbox Item. Its measure entries past the first few
+/// are kept in the tree's [`CacheSpill`], which every call is given.
 #[derive(Debug)]
 pub struct Cache {
     /// The cache entry for the node's final layout
     final_layout_entry: Option<CacheEntry<LayoutOutput>>,
     /// The cache entries for the node's preliminary size measurements: the first [`INLINE_ENTRIES`] here, the rest
-    /// in `more_entries` once one is stored there.
+    /// in block `more_entries` of the spill once one is stored there.
     measure_entries: [MeasureEntry; INLINE_ENTRIES],
-    /// The rest of the measure entries.
-    more_entries: Option<Box<[MeasureEntry; CACHE_SIZE - INLINE_ENTRIES]>>,
+    /// The spill's block holding the rest of the measure entries, or [`NO_BLOCK`].
+    more_entries: u32,
     /// Tracks which measure entries have been used since the eviction cursor last passed them.
     /// Atomic so that [`Cache::get`] can take `&self`. Each flag is only ever written with a
     /// plain (non read-modify-write) `Relaxed` store, so a racing write can at worst lose a hint.
@@ -241,7 +283,7 @@ impl Clone for Cache {
         Self {
             final_layout_entry: self.final_layout_entry.clone(),
             measure_entries: self.measure_entries.clone(),
-            more_entries: self.more_entries.clone(),
+            more_entries: self.more_entries,
             recently_used_entries: AtomicU16::new(self.recently_used_entries.load(Ordering::Relaxed)),
             next_measure_entry: self.next_measure_entry,
             is_empty: self.is_empty,
@@ -250,10 +292,12 @@ impl Clone for Cache {
     }
 }
 
+/// Equal when they hold the same entries in the cache itself and the same spill block, if any.
 impl PartialEq for Cache {
     fn eq(&self, other: &Self) -> bool {
         self.final_layout_entry == other.final_layout_entry
-            && (0..CACHE_SIZE).all(|i| self.entry(i) == other.entry(i))
+            && self.measure_entries == other.measure_entries
+            && self.more_entries == other.more_entries
             && self.recently_used_entries.load(Ordering::Relaxed) == other.recently_used_entries.load(Ordering::Relaxed)
             && self.next_measure_entry == other.next_measure_entry
             && self.is_empty == other.is_empty
@@ -273,7 +317,7 @@ impl Cache {
         Self {
             final_layout_entry: None,
             measure_entries: [NO_ENTRY; INLINE_ENTRIES],
-            more_entries: None,
+            more_entries: NO_BLOCK,
             recently_used_entries: AtomicU16::new(0),
             next_measure_entry: 0,
             is_empty: true,
@@ -283,7 +327,7 @@ impl Cache {
 
     /// Try to retrieve a cached result from the cache
     #[inline]
-    pub fn get(&self, input: &LayoutInput) -> Option<LayoutOutput> {
+    pub fn get(&self, spill: &CacheSpill, input: &LayoutInput) -> Option<LayoutOutput> {
         if self.mode != CacheMode::from(input) {
             return None;
         }
@@ -295,7 +339,7 @@ impl Cache {
                 .filter(|entry| entry.key == key)
                 .map(|e| e.content.clone()),
             RunMode::ComputeSize => {
-                for (index, entry) in self.entries().enumerate() {
+                for (index, entry) in self.entries(spill).enumerate() {
                     let Some(entry) = entry else { continue };
                     if entry.key.kd_available_space == key.kd_available_space
                         && entry.key.known_dimensions_are_definite == key.known_dimensions_are_definite
@@ -315,7 +359,7 @@ impl Cache {
     }
 
     /// Store a computed size in the cache
-    pub fn store(&mut self, input: &LayoutInput, layout_output: LayoutOutput) {
+    pub fn store(&mut self, spill: &mut CacheSpill, input: &LayoutInput, layout_output: LayoutOutput) {
         if input.run_mode == RunMode::PerformHiddenLayout {
             return;
         }
@@ -325,7 +369,7 @@ impl Cache {
             if !self.is_empty {
                 MODE_CHANGE_EVICTIONS.with(|count| count.set(count.get() + 1));
             }
-            self.clear();
+            self.clear(spill);
             self.mode = mode;
         }
         let key = CacheKey::from(input);
@@ -350,10 +394,10 @@ impl Cache {
                 }
                 self.is_empty = false;
                 let stored = self
-                    .entries()
+                    .entries(spill)
                     .position(|entry| entry.as_ref().is_some_and(|entry| entry.key == key));
                 if let Some(index) = stored {
-                    self.entry_mut(index).as_mut().unwrap().content = layout_output.size;
+                    self.entry_mut(spill, index).as_mut().unwrap().content = layout_output.size;
                     *self.recently_used_entries.get_mut() |= 1 << index;
                     return;
                 }
@@ -365,7 +409,7 @@ impl Cache {
                     }
                 }
                 let entry_index = self.next_measure_entry as usize;
-                *self.entry_mut(entry_index) = Some(CacheEntry {
+                *self.entry_mut(spill, entry_index) = Some(CacheEntry {
                     key,
                     content: layout_output.size,
                 });
@@ -380,16 +424,16 @@ impl Cache {
     }
 
     /// Clear all cache entries and reports clear operation outcome ([`ClearState`])
-    pub fn clear(&mut self) -> ClearState {
+    pub fn clear(&mut self, spill: &mut CacheSpill) -> ClearState {
         if self.is_empty {
             return ClearState::AlreadyEmpty;
         }
         self.is_empty = true;
         self.final_layout_entry = None;
         self.measure_entries = [NO_ENTRY; INLINE_ENTRIES];
-        // The box is kept, emptied, for the next time the node is measured that many ways.
-        if let Some(more) = &mut self.more_entries {
-            **more = [NO_ENTRY; CACHE_SIZE - INLINE_ENTRIES];
+        // The block is kept, emptied, for the next time the node is measured that many ways.
+        if let Some(more) = spill.blocks.get_mut(self.more_entries as usize) {
+            *more = [NO_ENTRY; MORE_ENTRIES];
         }
         *self.recently_used_entries.get_mut() = 0;
         self.next_measure_entry = 0;
@@ -397,33 +441,27 @@ impl Cache {
     }
 
     /// Returns true if all cache entries are None, else false
-    pub fn is_empty(&self) -> bool {
-        self.final_layout_entry.is_none() && !self.entries().any(|entry| entry.is_some())
+    pub fn is_empty(&self, spill: &CacheSpill) -> bool {
+        self.final_layout_entry.is_none() && !self.entries(spill).any(|entry| entry.is_some())
     }
 
-    /// The measure entries, in order: those in the cache, then those in the box, if it's been made.
-    fn entries(&self) -> impl Iterator<Item = &MeasureEntry> {
+    /// The measure entries, in order: those in the cache, then those in its spill block, if it has one.
+    fn entries<'a>(&'a self, spill: &'a CacheSpill) -> impl Iterator<Item = &'a MeasureEntry> {
         self.measure_entries
             .iter()
-            .chain(self.more_entries.iter().flat_map(|more| more.iter()))
+            .chain(spill.blocks.get(self.more_entries as usize).into_iter().flatten())
     }
 
-    /// Measure entry `index`, if it's there.
-    fn entry(&self, index: usize) -> Option<&CacheEntry<Size<f32>>> {
-        match index.checked_sub(INLINE_ENTRIES) {
-            None => self.measure_entries[index].as_ref(),
-            Some(k) => self.more_entries.as_ref()?[k].as_ref(),
+    /// Measure entry `index`, to store to, taking a spill block for it if it's past those in the cache.
+    fn entry_mut<'a>(&'a mut self, spill: &'a mut CacheSpill, index: usize) -> &'a mut MeasureEntry {
+        let Some(k) = index.checked_sub(INLINE_ENTRIES) else {
+            return &mut self.measure_entries[index];
+        };
+        if self.more_entries == NO_BLOCK {
+            self.more_entries = spill.blocks.len() as u32;
+            spill.blocks.push([NO_ENTRY; MORE_ENTRIES]);
         }
-    }
-
-    /// Measure entry `index`, to store to, making the box for it if it's past those in the cache.
-    fn entry_mut(&mut self, index: usize) -> &mut MeasureEntry {
-        match index.checked_sub(INLINE_ENTRIES) {
-            None => &mut self.measure_entries[index],
-            Some(k) => &mut self
-                .more_entries
-                .get_or_insert_with(|| Box::new([NO_ENTRY; CACHE_SIZE - INLINE_ENTRIES]))[k],
-        }
+        &mut spill.blocks[self.more_entries as usize][k]
     }
 }
 
@@ -470,76 +508,103 @@ mod tests {
     #[test]
     fn recently_used_measure_entries_get_a_second_chance() {
         let mut cache = Cache::new();
+        let mut spill = CacheSpill::new();
         for width in 0..CACHE_SIZE {
-            cache.store(&input(width as f32), output(width as f32));
+            cache.store(&mut spill, &input(width as f32), output(width as f32));
         }
-        cache.store(&input(CACHE_SIZE as f32), output(CACHE_SIZE as f32));
+        cache.store(&mut spill, &input(CACHE_SIZE as f32), output(CACHE_SIZE as f32));
 
-        assert_eq!(cache.get(&input(1.0)), Some(output(1.0)));
-        cache.store(&input((CACHE_SIZE + 1) as f32), output((CACHE_SIZE + 1) as f32));
+        assert_eq!(cache.get(&spill, &input(1.0)), Some(output(1.0)));
+        cache.store(
+            &mut spill,
+            &input((CACHE_SIZE + 1) as f32),
+            output((CACHE_SIZE + 1) as f32),
+        );
 
-        assert_eq!(cache.get(&input(1.0)), Some(output(1.0)));
-        assert_eq!(cache.get(&input(2.0)), None);
+        assert_eq!(cache.get(&spill, &input(1.0)), Some(output(1.0)));
+        assert_eq!(cache.get(&spill, &input(2.0)), None);
     }
 
     #[test]
-    fn measurements_past_those_in_the_cache_go_in_its_box_and_stay_there_when_cleared() {
+    fn measurements_past_those_in_the_cache_go_in_a_spill_block_kept_when_cleared() {
         let mut cache = Cache::new();
+        let mut spill = CacheSpill::new();
+        let mut other = Cache::new();
         for width in 0..INLINE_ENTRIES {
-            cache.store(&input(width as f32), output(width as f32));
+            cache.store(&mut spill, &input(width as f32), output(width as f32));
         }
-        assert!(cache.more_entries.is_none());
-        cache.store(&input(10.0), output(10.0));
-        let boxed = cache.more_entries.as_deref().map(|m| m as *const _).expect("a box");
+        assert!(spill.is_empty());
+        cache.store(&mut spill, &input(10.0), output(10.0));
+        assert_eq!(spill.len(), 1);
         for width in 0..INLINE_ENTRIES {
-            assert_eq!(cache.get(&input(width as f32)), Some(output(width as f32)));
+            assert_eq!(cache.get(&spill, &input(width as f32)), Some(output(width as f32)));
         }
-        assert_eq!(cache.get(&input(10.0)), Some(output(10.0)));
-        cache.clear();
-        assert!(cache.is_empty() && cache.get(&input(10.0)).is_none());
-        assert_eq!(cache.more_entries.as_deref().map(|m| m as *const _), Some(boxed));
-        let mut empty = Cache::new();
-        empty.mode = cache.mode;
-        assert_eq!(cache, empty, "an emptied box is no entries");
+        assert_eq!(cache.get(&spill, &input(10.0)), Some(output(10.0)));
+
+        // Another cache in the same spill takes a block of its own, and neither sees the other's entries.
+        for width in 20..20 + CACHE_SIZE {
+            other.store(&mut spill, &input(width as f32), output(width as f32));
+        }
+        assert_eq!(spill.len(), 2);
+        assert_eq!(cache.get(&spill, &input(25.0)), None);
+        assert_eq!(other.get(&spill, &input(10.0)), None);
+        assert_eq!(other.get(&spill, &input(25.0)), Some(output(25.0)));
+
+        cache.clear(&mut spill);
+        assert!(cache.is_empty(&spill) && cache.get(&spill, &input(10.0)).is_none());
+        assert_eq!(
+            other.get(&spill, &input(25.0)),
+            Some(output(25.0)),
+            "the other's block is untouched"
+        );
+        cache.store(&mut spill, &input(1.0), output(1.0));
+        cache.store(&mut spill, &input(2.0), output(2.0));
+        cache.store(&mut spill, &input(3.0), output(3.0));
+        cache.store(&mut spill, &input(4.0), output(4.0));
+        assert_eq!(spill.len(), 2, "a cleared cache fills its block again");
+        assert_eq!(cache.get(&spill, &input(4.0)), Some(output(4.0)));
     }
 
     #[test]
     fn storing_an_existing_measurement_updates_it_in_place() {
         let mut cache = Cache::new();
-        cache.store(&input(1.0), output(1.0));
-        cache.store(&input(2.0), output(2.0));
-        cache.store(&input(1.0), output(3.0));
+        let mut spill = CacheSpill::new();
+        cache.store(&mut spill, &input(1.0), output(1.0));
+        cache.store(&mut spill, &input(2.0), output(2.0));
+        cache.store(&mut spill, &input(1.0), output(3.0));
 
-        assert_eq!(cache.entries().flatten().count(), 2);
-        assert_eq!(cache.get(&input(1.0)), Some(output(3.0)));
+        assert_eq!(cache.entries(&spill).flatten().count(), 2);
+        assert_eq!(cache.get(&spill, &input(1.0)), Some(output(3.0)));
     }
 
     #[test]
     fn measurements_with_margin_collapse_metadata_are_not_cached() {
         let mut cache = Cache::new();
+        let mut spill = CacheSpill::new();
 
         let mut collapse_through = output(1.0);
         collapse_through.margins_can_collapse_through = true;
-        cache.store(&input(1.0), collapse_through);
-        assert_eq!(cache.get(&input(1.0)), None);
+        cache.store(&mut spill, &input(1.0), collapse_through);
+        assert_eq!(cache.get(&spill, &input(1.0)), None);
 
         let mut carried_margin = output(2.0);
         carried_margin.top_margin = CollapsibleMarginSet::from_margin(10.0);
-        cache.store(&input(2.0), carried_margin);
-        assert_eq!(cache.get(&input(2.0)), None);
+        cache.store(&mut spill, &input(2.0), carried_margin);
+        assert_eq!(cache.get(&spill, &input(2.0)), None);
     }
 
     #[test]
     fn retrieving_a_measurement_only_marks_its_slot_as_used() {
         let mut cache = Cache::new();
-        cache.store(&input(1.0), output(1.0));
-        cache.store(&input(2.0), output(2.0));
+        let mut spill = CacheSpill::new();
+        cache.store(&mut spill, &input(1.0), output(1.0));
+        cache.store(&mut spill, &input(2.0), output(2.0));
         cache.recently_used_entries = AtomicU16::new(0);
         let entries = cache.measure_entries.clone();
 
-        assert_eq!(cache.get(&input(1.0)), Some(output(1.0)));
+        assert_eq!(cache.get(&spill, &input(1.0)), Some(output(1.0)));
         assert_eq!(cache.measure_entries, entries);
-        assert!(cache.more_entries.is_none(), "two measurements fit in the cache");
+        assert!(spill.is_empty(), "two measurements fit in the cache");
         assert_ne!(cache.recently_used_entries.load(Ordering::Relaxed), 0);
     }
 
@@ -611,58 +676,62 @@ mod tests {
     #[test]
     fn retrieving_with_a_different_mode_misses_and_keeps_the_entries() {
         let mut cache = Cache::new();
-        cache.store(&perform_layout_input(100.0, 50.0), output(1.0));
-        cache.store(&input(1.0), output(2.0));
+        let mut spill = CacheSpill::new();
+        cache.store(&mut spill, &perform_layout_input(100.0, 50.0), output(1.0));
+        cache.store(&mut spill, &input(1.0), output(2.0));
 
         for other in other_modes(perform_layout_input(100.0, 50.0)) {
-            assert_eq!(cache.get(&other), None);
+            assert_eq!(cache.get(&spill, &other), None);
         }
         for other in other_modes(input(1.0)) {
-            assert_eq!(cache.get(&other), None);
+            assert_eq!(cache.get(&spill, &other), None);
         }
 
-        assert_eq!(cache.get(&perform_layout_input(100.0, 50.0)), Some(output(1.0)));
-        assert_eq!(cache.get(&input(1.0)), Some(output(2.0)));
+        assert_eq!(cache.get(&spill, &perform_layout_input(100.0, 50.0)), Some(output(1.0)));
+        assert_eq!(cache.get(&spill, &input(1.0)), Some(output(2.0)));
     }
 
     #[test]
     fn storing_with_a_different_mode_drops_the_existing_entries() {
         for other in other_modes(input(3.0)) {
             let mut cache = Cache::new();
-            cache.store(&perform_layout_input(100.0, 50.0), output(1.0));
-            cache.store(&input(1.0), output(2.0));
+            let mut spill = CacheSpill::new();
+            cache.store(&mut spill, &perform_layout_input(100.0, 50.0), output(1.0));
+            cache.store(&mut spill, &input(1.0), output(2.0));
 
-            cache.store(&other, output(3.0));
-            assert_eq!(cache.get(&other), Some(output(3.0)));
+            cache.store(&mut spill, &other, output(3.0));
+            assert_eq!(cache.get(&spill, &other), Some(output(3.0)));
             assert!(cache.final_layout_entry.is_none());
-            assert_eq!(cache.entries().flatten().count(), 1);
+            assert_eq!(cache.entries(&spill).flatten().count(), 1);
 
             // The old entries are gone, even for inputs that have the mode that the cache had before
-            cache.store(&input(4.0), output(4.0));
-            assert_eq!(cache.get(&perform_layout_input(100.0, 50.0)), None);
-            assert_eq!(cache.get(&input(1.0)), None);
-            assert_eq!(cache.get(&other), None);
-            assert_eq!(cache.get(&input(4.0)), Some(output(4.0)));
+            cache.store(&mut spill, &input(4.0), output(4.0));
+            assert_eq!(cache.get(&spill, &perform_layout_input(100.0, 50.0)), None);
+            assert_eq!(cache.get(&spill, &input(1.0)), None);
+            assert_eq!(cache.get(&spill, &other), None);
+            assert_eq!(cache.get(&spill, &input(4.0)), Some(output(4.0)));
         }
 
         for other in other_modes(perform_layout_input(100.0, 50.0)) {
             let mut cache = Cache::new();
-            cache.store(&perform_layout_input(100.0, 50.0), output(1.0));
-            cache.store(&input(1.0), output(2.0));
+            let mut spill = CacheSpill::new();
+            cache.store(&mut spill, &perform_layout_input(100.0, 50.0), output(1.0));
+            cache.store(&mut spill, &input(1.0), output(2.0));
 
-            cache.store(&other, output(3.0));
-            assert_eq!(cache.get(&other), Some(output(3.0)));
-            assert!(cache.entries().all(|entry| entry.is_none()));
-            assert_eq!(cache.get(&perform_layout_input(100.0, 50.0)), None);
+            cache.store(&mut spill, &other, output(3.0));
+            assert_eq!(cache.get(&spill, &other), Some(output(3.0)));
+            assert!(cache.entries(&spill).all(|entry| entry.is_none()));
+            assert_eq!(cache.get(&spill, &perform_layout_input(100.0, 50.0)), None);
         }
     }
 
     #[test]
     fn hidden_layouts_do_not_affect_the_cache() {
         let mut cache = Cache::new();
-        cache.store(&input(1.0), output(1.0));
-        cache.store(&LayoutInput::HIDDEN, output(2.0));
-        assert_eq!(cache.get(&input(1.0)), Some(output(1.0)));
+        let mut spill = CacheSpill::new();
+        cache.store(&mut spill, &input(1.0), output(1.0));
+        cache.store(&mut spill, &LayoutInput::HIDDEN, output(2.0));
+        assert_eq!(cache.get(&spill, &input(1.0)), Some(output(1.0)));
     }
 
     #[test]
@@ -675,8 +744,10 @@ mod tests {
         let evictions = cache_mode_change_evictions();
 
         let mut cache = Cache::new();
-        cache.store(&content_size, output(1.0));
+        let mut spill = CacheSpill::new();
+        cache.store(&mut spill, &content_size, output(1.0));
         cache.store(
+            &mut spill,
             &LayoutInput {
                 sizing_mode: SizingMode::ContentSize,
                 ..input(2.0)
@@ -685,11 +756,11 @@ mod tests {
         );
         assert_eq!(cache_mode_change_evictions(), evictions);
 
-        cache.store(&input(1.0), output(1.0));
+        cache.store(&mut spill, &input(1.0), output(1.0));
         assert_eq!(cache_mode_change_evictions(), evictions + 1);
 
-        cache.clear();
-        cache.store(&content_size, output(1.0));
+        cache.clear(&mut spill);
+        cache.store(&mut spill, &content_size, output(1.0));
         assert_eq!(cache_mode_change_evictions(), evictions + 1);
     }
 }

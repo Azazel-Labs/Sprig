@@ -5,7 +5,7 @@
 //! cards has a few, not one per box), so the ones sprig-flow reads stay in cache.
 
 use sprig_flow::{
-    AlignContentKeyword, AlignItemsKeyword, AvailableSpace, BlockContext, Cache, CacheTree, CompactLength,
+    AlignContentKeyword, AlignItemsKeyword, AvailableSpace, BlockContext, Cache, CacheSpill, CacheTree, CompactLength,
     DetailedGridInfo, DetailedLayoutInfo, Layout, LayoutBlockContainer, LayoutContainingBlock, LayoutFlexboxContainer,
     LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, RunMode, Size, Style,
     TraversePartialTree, TraverseTree,
@@ -286,6 +286,8 @@ pub(crate) struct Boxes {
     /// [`Elastic`] record.
     floaters: usize,
     caches: Vec<Cache>,
+    /// The measure entries past the few each cache holds, for all of them: grown into once and kept.
+    spill: CacheSpill,
     layouts: Vec<Layout>,
     kids: Vec<NodeId>,
     /// Nodes cleared away whose hoisted lists are kept to fill again.
@@ -350,6 +352,7 @@ impl Default for Boxes {
             style_of: Vec::new(),
             floaters: 0,
             caches: Vec::new(),
+            spill: CacheSpill::new(),
             layouts: Vec::new(),
             kids: Vec::new(),
             spare: Vec::new(),
@@ -466,6 +469,7 @@ impl Boxes {
         self.style_of.clear();
         self.floaters = 0;
         self.caches.clear();
+        self.spill.clear();
         self.layouts.clear();
         self.kids.clear();
         self.asked.clear();
@@ -765,7 +769,7 @@ impl Boxes {
             r.output = answer;
             at = r.next;
         }
-        self.caches[index(n)].clear();
+        self.caches[index(n)].clear(&mut self.spill);
         self.unstretch_up(n);
     }
 
@@ -782,7 +786,7 @@ impl Boxes {
     /// Lets leaf `n` keep its records' answers as they are, for new text within its [`Envelope`]: it measures
     /// afresh when next asked.
     pub(crate) fn kept_answers(&mut self, n: NodeId) {
-        self.caches[index(n)].clear();
+        self.caches[index(n)].clear(&mut self.spill);
         self.unstretch_up(n);
     }
 
@@ -800,7 +804,7 @@ impl Boxes {
         }
         let call = self.kept_call;
         for n in leaves {
-            self.caches[index(n)].clear();
+            self.caches[index(n)].clear(&mut self.spill);
             let mut next = Some(n);
             while let Some(m) = next {
                 let node = &mut self.nodes[index(m)];
@@ -1005,7 +1009,7 @@ impl Boxes {
             if self.track {
                 self.changed.push(d);
             }
-            self.caches[i].clear();
+            self.caches[i].clear(&mut self.spill);
             self.forget_asked(i);
             let e = std::mem::replace(&mut self.nodes[i].elastic, NONE);
             if e != NONE {
@@ -1105,8 +1109,10 @@ impl Boxes {
             node.widths = Widths::None;
             // While there are floats a block in another's formatting context isn't cached (see
             // [`View::child_layout`]), so an empty one says nothing of the boxes holding it.
-            if matches!(self.caches[index(n)].clear(), sprig_flow::ClearState::AlreadyEmpty)
-                && !first
+            if matches!(
+                self.caches[index(n)].clear(&mut self.spill),
+                sprig_flow::ClearState::AlreadyEmpty
+            ) && !first
                 && self.floaters == 0
             {
                 break;
@@ -1129,7 +1135,7 @@ impl Boxes {
             self.unstretch(index(n));
             let node = &mut self.nodes[index(n)];
             node.widths = Widths::None;
-            self.caches[index(n)].clear();
+            self.caches[index(n)].clear(&mut self.spill);
             next = node.parent;
         }
     }
@@ -1172,7 +1178,7 @@ impl Boxes {
                 NONE => continue,
                 i => view.boxes.inputs[i as usize],
             };
-            if view.boxes.caches[index(n)].get(&input).is_some() {
+            if view.boxes.caches[index(n)].get(&view.boxes.spill, &input).is_some() {
                 continue;
             }
             let size = view.boxes.layouts[index(n)].size;
@@ -1720,15 +1726,15 @@ where
     M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
     fn cache_get(&self, n: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
-        self.boxes.caches[index(n)].get(input)
+        self.boxes.caches[index(n)].get(&self.boxes.spill, input)
     }
 
     fn cache_store(&mut self, n: NodeId, input: &LayoutInput, output: LayoutOutput) {
-        self.boxes.caches[index(n)].store(input, output);
+        self.boxes.caches[index(n)].store(&mut self.boxes.spill, input, output);
     }
 
     fn cache_clear(&mut self, n: NodeId) {
-        self.boxes.caches[index(n)].clear();
+        self.boxes.caches[index(n)].clear(&mut self.boxes.spill);
         self.boxes.unstretch(index(n));
         self.boxes.nodes[index(n)].widths = Widths::None;
     }
