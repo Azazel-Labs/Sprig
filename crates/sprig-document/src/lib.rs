@@ -49,6 +49,7 @@ pub use sprig_style::{ComputedStyle, Styles, spec_json};
 pub use sprig_text::{FaceInfo, GlyphSource, Glyphs, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
 
+mod animate;
 mod edit;
 mod events;
 mod extent;
@@ -136,6 +137,8 @@ pub struct Document {
     input: input::InputState,
     /// What input did, while it's logged.
     events: events::EventLog,
+    /// The keyframe animations' state between updates.
+    animating: animate::Animating,
 }
 
 /// The lists an update fills, emptied after it so the next one reuses their memory: the changes it takes in
@@ -364,6 +367,7 @@ impl Document {
             fields: Default::default(),
             input: Default::default(),
             events: Default::default(),
+            animating: Default::default(),
         };
         doc.find_fields(doc.tree.root(), true);
         doc
@@ -692,7 +696,6 @@ impl Document {
     /// what changed in its display list. The first update, and any after a style sheet or font was added,
     /// runs the whole pipeline.
     pub fn update(&mut self, viewport: Viewport) -> Damage {
-        self.blink();
         let damage = self.update_pass(viewport);
         // Carets and on-screen keyboards go where the text and fields were laid out: translates, painted by a
         // second pass with nothing to restyle or lay out but a selection's width.
@@ -781,10 +784,22 @@ impl Document {
                 changes,
             );
         }
-        // Transitions start, change course or stop with the styles, and end with the clock; the boxes whose
-        // drawing that changes (painted or not, in a layer or not) are painted again.
+        // Keyframe animations start, change or stop with the styles, and end with the clock; so do transitions.
+        // The boxes whose drawing that changes (painted or not, in a layer or not) are painted again.
+        let animated = (!changes.is_empty() || !self.animating.idle(&self.media))
+            && self.animating.sync(
+                &mut self.media,
+                &animate::Ctx {
+                    styles: &frame.styles,
+                    sheets: &self.sheets,
+                    tree: &self.tree,
+                    viewport: (viewport.width, viewport.height),
+                },
+                changes.iter().map(|c| c.node),
+                translated,
+            );
         let mut from = std::mem::take(&mut frame.styles.transition_from);
-        let transitioned = (!from.is_empty() || !self.media.tracks.is_empty())
+        let transitioned = animated | (!from.is_empty() || !self.media.tracks.is_empty())
             && transition(
                 &mut self.media,
                 &frame.styles,
@@ -1336,6 +1351,31 @@ impl Document {
             },
             &mut diagnostics,
         );
+        // Every element's animations, those already running going on as they were.
+        if live {
+            let tree = &self.tree;
+            let mut nodes: Vec<NodeId> = tree
+                .descendants(tree.root())
+                .filter(|&n| styles.get(n).is_some())
+                .collect();
+            nodes.extend(
+                self.media
+                    .tracks
+                    .iter()
+                    .filter(|t| t.animation.is_some())
+                    .map(|t| t.node),
+            );
+            nodes.sort_unstable();
+            nodes.dedup();
+            let cx = animate::Ctx {
+                styles: &styles,
+                sheets,
+                tree,
+                viewport: (viewport.width, viewport.height),
+            };
+            self.animating
+                .sync(&mut self.media, &cx, nodes.into_iter(), &mut Vec::new());
+        }
         if live {
             self.scrolled.clear();
             self.translated.clear();
@@ -1700,7 +1740,11 @@ fn transition(
         let now = AnimatedValues::of(style);
         for p in Animatable::ALL {
             let running = media.track(node, p);
-            let old = running.map(|k| media.tracks[k]);
+            // A keyframe animation of the property is drawn over any transition of it.
+            if running.is_some_and(|k| media.tracks[k].animation.is_some()) {
+                continue;
+            }
+            let old = running.map(|k| &media.tracks[k]);
             // The ends, from where it is (a running transition's value now, or the value before), and whether a
             // running one is going back to where it started.
             let ends = match (was.get(p), now.get(p)) {
@@ -1746,6 +1790,7 @@ fn transition(
                     duration: tm.duration * factor,
                     easing: tm.easing,
                     pivot: [0.0; 4],
+                    animation: None,
                 }
             });
             match (running, track) {
@@ -1764,22 +1809,24 @@ fn transition(
     }
     // Over, or no longer what the element's style says (its style changed without a transition of it, it no
     // longer transitions the property, or it's no longer drawn): the style's value is drawn from now on.
+    // Keyframe animations are kept up to date by `animate::sync`.
     media.tracks.retain(|t| {
-        let stays = time < t.end()
-            && (!restyled
-                || styles.get(t.node).is_some_and(|s| {
-                    let target = match AnimatedValues::of(s).get(t.property) {
-                        Some(v) => v == t.to,
-                        None => match t.to {
-                            AnimatedValue::Transform(to) => {
-                                let ctx = s.length_ctx(styles.root, viewport);
-                                same_matrix(&Ops::of(&s.transform, size(t.node), &ctx).matrix(), &to.matrix())
-                            }
-                            _ => false,
-                        },
-                    };
-                    target && s.transitions.as_ref().is_some_and(|tr| tr.of(t.property).is_some())
-                }));
+        let stays = t.animation.is_some()
+            || time < t.end()
+                && (!restyled
+                    || styles.get(t.node).is_some_and(|s| {
+                        let target = match AnimatedValues::of(s).get(t.property) {
+                            Some(v) => v == t.to,
+                            None => match t.to {
+                                AnimatedValue::Transform(to) => {
+                                    let ctx = s.length_ctx(styles.root, viewport);
+                                    same_matrix(&Ops::of(&s.transform, size(t.node), &ctx).matrix(), &to.matrix())
+                                }
+                                _ => false,
+                            },
+                        };
+                        target && s.transitions.as_ref().is_some_and(|tr| tr.of(t.property).is_some())
+                    }));
         if !stays {
             repaint.push(t.node);
         }
@@ -1902,7 +1949,7 @@ mod tests {
         );
         // Turning back halfway takes as long as it took to get there.
         step(&mut doc, |d| _ = d.set_class(a, "on", false));
-        let bg = doc.transitions()[1];
+        let bg = &doc.transitions()[1];
         assert_eq!((bg.duration, bg.start), (0.5, 0.5));
         // Fading out keeps the box painted, in a layer, until the fade is over.
         step(&mut doc, |d| _ = d.set_class(a, "gone", true));
@@ -1927,6 +1974,79 @@ mod tests {
         assert_eq!(props(&doc), [Animatable::Opacity, Animatable::BorderColor]);
         step(&mut doc, |d| _ = d.set_attr(b, "style", Some("transition: none")));
         assert_eq!(props(&doc), [Animatable::Opacity]);
+    }
+
+    /// A keyframe animation runs in the renderer, from the list's time: moving the clock paints nothing. It starts
+    /// when its name is set, keeps its start through restyles that still name it, ends without starting again,
+    /// holds where it was while paused, is drawn over a transition of its property, and stops when its name goes.
+    /// Every step draws as a fresh frame does.
+    #[test]
+    fn keyframe_animations_run_from_the_lists_time() {
+        let html = r#"<html><head><style>
+            body { margin: 0 }
+            @keyframes glow { from { background-color: #000000 } 50% { background-color: #ff0000 } to { background-color: #000000 } }
+            @keyframes fade { to { opacity: 0 } }
+            #a { width: 20px; height: 20px; background: #0000ff; transition: background-color 1s linear }
+            #a.on { animation: glow 1s linear }
+            #a.held { animation-play-state: paused }
+            #a.tint { color: #00ff00 }
+            #b { width: 20px; height: 20px; background: #00ff00; animation: fade 2s linear infinite alternate }
+        </style></head><body><div id="a"></div><div id="b"></div></body></html>"#;
+        let mut doc = Document::from_html("kf.html", html);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let (a, b) = (doc.element_by_id("a").unwrap(), doc.element_by_id("b").unwrap());
+        let pixel = |doc: &mut Document, x, y| {
+            let frame = doc.frame(viewport());
+            doc.render(&frame, 1.0).pixel(x, y)
+        };
+        let of = |doc: &Document, n| doc.transitions().iter().filter(|t| t.node == n).cloned().collect::<Vec<_>>();
+        // #b fades back and forth forever, from the first update.
+        let fade = of(&doc, b);
+        assert_eq!(fade.len(), 1);
+        assert_eq!((fade[0].property, fade[0].start), (Animatable::Opacity, 0.0));
+        assert_eq!(step(&mut doc, |d| d.set_time(1.0)), Damage::None);
+        let half = pixel(&mut doc, 10, 30);
+        assert!(half[0].abs_diff(128) <= 1 && half[1] == 255, "{half:?}");
+        assert_eq!(step(&mut doc, |d| d.set_time(3.0)), Damage::None);
+        assert_eq!(pixel(&mut doc, 10, 30), half, "on its way back");
+        // #a's starts when it's named, at 3s, and is drawn from the list's time.
+        step(&mut doc, |d| _ = d.set_class(a, "on", true));
+        let glow = of(&doc, a);
+        assert_eq!(glow.len(), 1, "{glow:?}");
+        assert!(glow[0].animation.is_some() && glow[0].start == 3.0);
+        assert_eq!(pixel(&mut doc, 10, 10), [0, 0, 0, 255]);
+        assert_eq!(step(&mut doc, |d| d.set_time(3.5)), Damage::None);
+        assert_eq!(pixel(&mut doc, 10, 10), [255, 0, 0, 255]);
+        // A restyle that still names it keeps its start.
+        step(&mut doc, |d| _ = d.set_class(a, "tint", true));
+        assert_eq!(of(&doc, a)[0].start, 3.0);
+        // Over, its element's own value is drawn, and it doesn't start again on a restyle.
+        assert!(matches!(step(&mut doc, |d| d.set_time(4.2)), Damage::Paint(_)));
+        assert!(of(&doc, a).is_empty());
+        assert_eq!(pixel(&mut doc, 10, 10), [0, 0, 255, 255]);
+        step(&mut doc, |d| _ = d.set_class(a, "tint", false));
+        assert!(of(&doc, a).is_empty(), "it played to its end");
+        // Named again, it starts again; paused, it holds where it was.
+        step(&mut doc, |d| _ = d.set_class(a, "on", false));
+        step(&mut doc, |d| _ = d.set_class(a, "on", true));
+        assert_eq!(of(&doc, a)[0].start, 4.2);
+        step(&mut doc, |d| d.set_time(4.45));
+        step(&mut doc, |d| _ = d.set_class(a, "held", true));
+        let held = pixel(&mut doc, 10, 10);
+        assert!(held[0].abs_diff(128) <= 1, "{held:?}");
+        step(&mut doc, |d| d.set_time(6.0));
+        assert_eq!(pixel(&mut doc, 10, 10), held);
+        // Going on from where it was held.
+        step(&mut doc, |d| _ = d.set_class(a, "held", false));
+        assert!((of(&doc, a)[0].start - 5.75).abs() < 1e-6, "{:?}", of(&doc, a));
+        step(&mut doc, |d| d.set_time(6.25));
+        assert_eq!(pixel(&mut doc, 10, 10), [255, 0, 0, 255]);
+        // Its name gone, the transition it was drawn over doesn't start (the value didn't change), and it stops.
+        step(&mut doc, |d| _ = d.set_class(a, "on", false));
+        assert!(of(&doc, a).is_empty());
+        assert_eq!(pixel(&mut doc, 10, 10), [0, 0, 255, 255]);
+        assert!(doc.is_animating(), "#b goes on");
     }
 
     /// A transform's transition runs in the renderer too, tied to the box's transform command and turning about

@@ -163,7 +163,7 @@ Viewport units are pixels in layout's styles, so a resize converts again the sty
 them, and nothing else.
 
 Not in v0: `filter`, `backdrop-filter`, 3D transforms, text wrapping around floats, `display: inline-block`, `@media` (except a later
-`width` query), `@keyframes` (transitions first; keyframes reuse the same tracks), `!important`. `display: table`
+`width` query), `!important`. `display: table`
 isn't planned. The Milestones list where the rest land.
 
 ## Performance rules
@@ -377,7 +377,8 @@ on the GPU, evaluated from the frame's time.
 keyframes), the start time, duration, easing, iteration count, direction and fill mode. Starting a transition writes
 one track and points the record's field at it; the CPU doesn't touch it again until it ends. `cubic-bezier()` and
 the named easings are evaluated on the GPU by solving the curve with a fixed 20 halvings, the same steps as the CPU
-evaluator, so the two agree to within rounding. When the last track ends, the host stops redrawing.
+evaluator, so the two agree to within rounding. Hosts draw every frame anyway; a frame with nothing but the clock
+moving writes those four bytes and draws.
 
 **What's built.** Transitions of `color`, `background-color`, `border-color` (the four sides together),
 `opacity` and `transform` (see Transforms, below). When a restyle changes one of those on an element whose `transition-property` covers it, the document
@@ -407,6 +408,23 @@ clips around it (the shader still clips to its rect), a layer inside one covers 
 A mask, a clip path or a canvas inside has a texture drawn where it is, so paint doesn't tie that transition:
 the command takes the value at the clock's time, and `Document::set_time` repaints the box at each time instead.
 Hit testing takes the transition's value at the document's time.
+
+**Keyframes.** `@keyframes` rules and the `animation` properties (`animation-name`, `-duration`,
+`-timing-function`, `-delay`, `-iteration-count`, `-direction`, `-fill-mode`, `-play-state`, and the shorthand)
+animate the same properties as transitions but `transform`, on the same tracks. Each property an animation's
+keyframes set becomes a track holding its stops: each keyframe's value, worked out as the element's style with the
+keyframe's declarations applied (so `currentColor`, `em` and `var()` are the element's), and the element's own
+value at a missing `0%` or `100%`. A keyframe's `animation-timing-function` eases the way to the next one. The
+track's `from` and `to` are both the element's own value, drawn while the animation has no effect (in its delay
+without a backwards fill, after its end without a forwards one). The GPU keeps the stops as records after the
+tracks', up to 16 a property (the ones in between go past that), and the shader works out the iteration, the
+direction and the segment from the time. An animation is drawn over a transition of the same property; when
+several animations set one property, the last named wins. A restyle that still names an animation keeps its start;
+one that finished without a fill isn't started again until its name goes away and comes back. A paused animation
+is held where it was. The caret blinks this way: `sprig-caret.on` plays the user agent's `sprig-caret-blink` (half
+a second shown, half hidden, forever), and the document restarts it from now each time the caret moves, so it
+stays solid while you type and blinks once it's still. Keyframes of
+`transform` aren't animated yet, and nothing reports animation events.
 
 Limits for now: a groove, ridge, inset or outset border changes color at once (its sides are shaded from the
 color); a `currentColor` border or background doesn't follow a color transition; a background drawn on the

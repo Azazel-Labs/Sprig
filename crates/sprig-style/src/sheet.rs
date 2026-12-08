@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use sprig_dom::{Atoms, Diagnostic, SourceId, Span};
 
+use crate::animation::{Keyframe, Keyframes};
 use crate::props::{self, Decl, DeclError};
 use crate::selector::{self, Selector};
 use crate::token::{Tok, Token, lowercase, reuse_tokens, spare_tokens, tokenize, tokenize_into};
@@ -34,6 +35,8 @@ pub struct StyleSheet {
     pub origin: Origin,
     pub source: SourceId,
     pub rules: Vec<Rule>,
+    /// Its `@keyframes` rules, in order (a later one of a name wins).
+    pub keyframes: Vec<Keyframes>,
 }
 
 /// Parses a sheet. `base` is the byte offset of `text` in its source (for a `<style>` block inside a page).
@@ -47,6 +50,7 @@ pub fn parse_sheet(
 ) -> StyleSheet {
     let toks = tokenize(text);
     let mut rules = Vec::new();
+    let mut keyframes = Vec::new();
     let mut i = 0;
     let at = |span: Span| span.offset(base);
     while i < toks.len() {
@@ -58,6 +62,13 @@ pub fn parse_sheet(
                 let span = toks[i].span;
                 let end = skip_statement(&toks, i);
                 let lower = lowercase(name);
+                if lower == "keyframes" {
+                    if let Some(k) = parse_keyframes(text, &toks[i + 1..end], source, base, span, diags) {
+                        keyframes.push(k);
+                    }
+                    i = end;
+                    continue;
+                }
                 let (code, help) = match lower.as_str() {
                     "media" | "container" => (
                         "planned-at-rule",
@@ -70,10 +81,6 @@ pub fn parse_sheet(
                     "font-face" => (
                         "planned-at-rule",
                         "register fonts with the host API (`Document::add_font`) for now",
-                    ),
-                    "keyframes" => (
-                        "unsupported-at-rule",
-                        "keyframe animations aren't supported; transitions are planned for M3",
                     ),
                     _ => ("unsupported-at-rule", "Sprig's style sheets hold style rules only"),
                 };
@@ -147,8 +154,135 @@ pub fn parse_sheet(
             }
         }
     }
-    StyleSheet { origin, source, rules }
+    StyleSheet {
+        origin,
+        source,
+        rules,
+        keyframes,
+    }
 }
+
+/// A `@keyframes` rule from the tokens after its at-keyword: its name, then a block of keyframes, each a list of
+/// offsets (`from`, `to`, percentages) and declarations. A declaration of a property Sprig doesn't animate is
+/// reported and left out.
+fn parse_keyframes(
+    text: &str,
+    toks: &[Token<'_>],
+    source: SourceId,
+    base: u32,
+    span: Span,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<Keyframes> {
+    let at = |s: Span| s.offset(base);
+    let mut k = 0;
+    while toks.get(k).is_some_and(|t| t.tok == Tok::Whitespace) {
+        k += 1;
+    }
+    let name = match toks.get(k).map(|t| t.tok) {
+        Some(Tok::Ident(n))
+            if !matches!(
+                lowercase(n).as_str(),
+                "none" | "initial" | "inherit" | "unset" | "default"
+            ) =>
+        {
+            n
+        }
+        Some(Tok::Str(n)) => n,
+        _ => {
+            diags.push(
+                Diagnostic::error("expected-keyframes-name", source, at(span), "`@keyframes` needs a name")
+                    .with_help("write `@keyframes name { from { ... } to { ... } }`"),
+            );
+            return None;
+        }
+    };
+    let open = (k..toks.len()).find(|&j| toks[j].tok == Tok::LBrace)?;
+    let close = matching_brace(toks, open);
+    let body = &toks[open + 1..close.min(toks.len())];
+    let mut frames = Vec::new();
+    let mut j = 0;
+    while j < body.len() {
+        if matches!(body[j].tok, Tok::Whitespace | Tok::Semicolon) {
+            j += 1;
+            continue;
+        }
+        let Some(lb) = (j..body.len()).find(|&q| body[q].tok == Tok::LBrace) else {
+            diags.push(Diagnostic::error(
+                "expected-block",
+                source,
+                at(body[j].span),
+                "keyframe without a `{ ... }` block",
+            ));
+            break;
+        };
+        let rb = matching_brace(body, lb);
+        let selector_span = Span {
+            start: body[j].span.start,
+            end: body[lb].span.start,
+        };
+        let mut offsets = Vec::new();
+        let mut bad = false;
+        for t in &body[j..lb] {
+            match t.tok {
+                Tok::Whitespace | Tok::Comma => {}
+                Tok::Ident(s) if s.eq_ignore_ascii_case("from") => offsets.push(0.0),
+                Tok::Ident(s) if s.eq_ignore_ascii_case("to") => offsets.push(1.0),
+                Tok::Percentage(p) if (0.0..=100.0).contains(&p) => offsets.push(p / 100.0),
+                _ => bad = true,
+            }
+        }
+        let decls = parse_block(text, &body[lb + 1..rb.min(body.len())], source, base, diags);
+        j = rb + 1;
+        if bad || offsets.is_empty() {
+            diags.push(
+                Diagnostic::error(
+                    "bad-keyframe-selector",
+                    source,
+                    at(selector_span),
+                    "a keyframe is `from`, `to` or a percentage from 0% to 100%; this one is ignored",
+                )
+                .with_help("write `from`, `to` or `50%`, several separated by commas"),
+            );
+            continue;
+        }
+        let mut easing = None;
+        let mut kept = Vec::with_capacity(decls.len());
+        for d in decls {
+            match &d.decl {
+                Decl::AnimationTimingFunction(e) => easing = e.first().copied(),
+                decl if crate::transition::Animatable::of_decl(decl).is_some() => kept.push(d),
+                _ => {
+                    let written = &text[(d.span.start - base) as usize..(d.span.end - base) as usize];
+                    let name = written.split(':').next().unwrap_or(written).trim();
+                    diags.push(
+                        Diagnostic::warning(
+                            "not-animated",
+                            source,
+                            d.span,
+                            format!("`{name}` doesn't animate in Sprig; a keyframe can't set it"),
+                        )
+                        .with_help(ANIMATED),
+                    );
+                }
+            }
+        }
+        let declarations: Arc<[_]> = kept.into();
+        for offset in offsets {
+            frames.push(Keyframe {
+                offset,
+                declarations: declarations.clone(),
+                easing,
+            });
+        }
+    }
+    Some(Keyframes {
+        name: Arc::from(name),
+        frames,
+    })
+}
+
+/// What Sprig animates, for a diagnostic's help.
+pub(crate) const ANIMATED: &str = "Sprig animates color, background-color, border-color, opacity and transform";
 
 /// Parses a `style` attribute's declarations; `base` is the offset of the value in the page.
 pub fn parse_inline(text: &str, source: SourceId, base: u32, diags: &mut Vec<Diagnostic>) -> Vec<Declaration> {
@@ -383,7 +517,7 @@ fn declaration(
                             at(value_span),
                             format!("`{n}` doesn't transition in Sprig; it changes at once"),
                         )
-                        .with_help("Sprig transitions color, background-color, border-color, opacity and transform"),
+                        .with_help(ANIMATED),
                     );
                 }
             }

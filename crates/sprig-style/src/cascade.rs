@@ -1160,7 +1160,7 @@ fn resolve_var(
 }
 
 /// `value` with every `var(--name, fallback)` replaced; `None` if one is undefined and has no fallback.
-fn substitute(value: &str, style: &ComputedStyle, depth: u32) -> Option<String> {
+pub(crate) fn substitute(value: &str, style: &ComputedStyle, depth: u32) -> Option<String> {
     if depth > 16 {
         return None;
     }

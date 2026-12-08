@@ -225,6 +225,84 @@ fn progress(tr: Track) -> f32 {
     return ease(tr, t);
 }
 
+// A keyframe animation's flag in a track's head.x (lib.rs `ANIMATION`).
+const ANIMATION: u32 = 0x10000u;
+
+// What track tr draws now: from a to b, e of the way (a transition's ends, or the two stops of a keyframe
+// animation it's between).
+struct Mix {
+    a: vec4<u32>,
+    b: vec4<u32>,
+    e: f32,
+}
+
+// Iteration n's progress f of the way through it, in direction d (animation.rs `Animation::directed`).
+fn directed(d: u32, n: f32, f: f32) -> f32 {
+    let odd = (n - 2.0 * floor(n * 0.5)) == 1.0;
+    var backward = d == 1u;
+    if d == 2u {
+        backward = odd;
+    } else if d == 3u {
+        backward = !odd;
+    }
+    return select(f, 1.0 - f, backward);
+}
+
+// Where keyframe animation tr is through its keyframes, 0 to 1 before easing, or -1 when it has no effect
+// (animation.rs `Animation::progress`).
+fn animation_progress(tr: Track) -> f32 {
+    let time = bitcast<f32>(track(0u).head.z);
+    let d = (tr.head.y >> 8u) & 3u;
+    let fill = (tr.head.y >> 10u) & 3u;
+    var elapsed = time - bitcast<f32>(tr.head.z);
+    if (tr.head.y & 0x1000u) != 0u {
+        elapsed = tr.ease.y;
+    }
+    if elapsed < 0.0 {
+        return select(-1.0, directed(d, 0.0, 0.0), (fill & 2u) != 0u);
+    }
+    let duration = bitcast<f32>(tr.head.w);
+    let iterations = tr.ease.x;
+    if duration <= 0.0 || (iterations >= 0.0 && elapsed >= duration * iterations) {
+        if (fill & 1u) == 0u || iterations < 0.0 {
+            return select(-1.0, directed(d, 0.0, 1.0), iterations < 0.0 && (fill & 1u) != 0u);
+        }
+        let whole = iterations > 0.0 && fract(iterations) == 0.0;
+        return directed(d, select(floor(iterations), iterations - 1.0, whole), select(fract(iterations), 1.0, whole));
+    }
+    let it = elapsed / duration;
+    return directed(d, floor(it), fract(it));
+}
+
+// What track k draws now (transition.rs `Track::at`).
+fn track_mix(k: u32) -> Mix {
+    let tr = track(k);
+    if (tr.head.x & ANIMATION) == 0u {
+        return Mix(tr.a, tr.b, progress(tr));
+    }
+    let p = animation_progress(tr);
+    if p < 0.0 {
+        return Mix(tr.b, tr.b, 0.0);
+    }
+    // The stops around p (animation.rs `Animation::value_at`): the last at or before it, short of the end.
+    let first = bitcast<u32>(tr.ease.z);
+    let n = tr.head.y & 0xffu;
+    var at = 0u;
+    for (var i = 1u; i + 1u < n; i++) {
+        if bitcast<f32>(track(first + i).head.z) <= p {
+            at = i;
+        }
+    }
+    let a = track(first + at);
+    let b = track(first + min(at + 1u, n - 1u));
+    let span = bitcast<f32>(b.head.z) - bitcast<f32>(a.head.z);
+    var t = 1.0;
+    if span > 0.0 {
+        t = (p - bitcast<f32>(a.head.z)) / span;
+    }
+    return Mix(a.a, b.a, ease(a, t));
+}
+
 // a to b, e of the way, premultiplied, each channel kept within 0 to 1 (transition.rs `mix_color`).
 fn mix_color(a: u32, b: u32, e: f32) -> u32 {
     let pa = premul(a);
@@ -273,8 +351,8 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
     // A transition sets what it changes, from the time (paint `animated`): a layer's opacity, a border's
     // colors, or the color of anything else.
     if follows != 0u {
-        let tr = track(follows);
-        let e = progress(tr);
+        let tr = track_mix(follows);
+        let e = tr.e;
         if kind == LAYER {
             let a = bitcast<f32>(tr.a.x);
             out.tail.x = bitcast<u32>(clamp(a + (bitcast<f32>(tr.b.x) - a) * e, 0.0, 1.0));

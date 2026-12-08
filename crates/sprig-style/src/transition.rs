@@ -33,6 +33,19 @@ impl Animatable {
         Animatable::Transform,
     ];
 
+    /// The property a declaration sets, if Sprig animates it (a keyframe can set it).
+    pub fn of_decl(d: &crate::props::Decl) -> Option<Animatable> {
+        use crate::props::Decl;
+        match d {
+            Decl::Color(_) => Some(Animatable::Color),
+            Decl::BackgroundColor(_) => Some(Animatable::BackgroundColor),
+            Decl::BorderColor(..) => Some(Animatable::BorderColor),
+            Decl::Opacity(_) => Some(Animatable::Opacity),
+            Decl::Pending { name, .. } => Animatable::from_name(name),
+            _ => None,
+        }
+    }
+
     /// The property `name` (lowercase) animates, if Sprig animates it. A side's border color animates all four.
     pub fn from_name(name: &str) -> Option<Animatable> {
         Some(match name {
@@ -259,9 +272,9 @@ pub fn mix_color(a: Color, b: Color, e: f32) -> Color {
     )
 }
 
-/// A running transition of one property of one element: what the renderers evaluate at the frame's time, so
-/// it animates without style, layout or paint running again.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A running transition or keyframe animation of one property of one element: what the renderers evaluate at
+/// the frame's time, so it animates without style, layout or paint running again.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     pub node: NodeId,
     pub property: Animatable,
@@ -269,18 +282,21 @@ pub struct Track {
     pub to: AnimatedValue,
     /// The time it starts at (its delay after the change), in seconds of the document's clock.
     pub start: f64,
-    /// Seconds.
+    /// Seconds: an animation's, one iteration.
     pub duration: f32,
     pub easing: Easing,
     /// A transform's pivot, `[x, y, x', y']`: its value turns about `(x', y')` and is then moved so that point
     /// lands on `(x, y)` (they differ by a translate the host added before the transform). It's in the
     /// coordinates its command is drawn in, so paint sets it in a display list's copy; zeros elsewhere.
     pub pivot: [f32; 4],
+    /// A keyframe animation's keyframes and how it plays; `from` and `to` are then both the element's own value,
+    /// what's drawn while it has no effect. `None` for a transition.
+    pub animation: Option<Arc<crate::animation::Animation>>,
 }
 
 impl Track {
-    /// How far along it is at `time`: `from` before it starts, `to` once it's over, and between, its easing of
-    /// how far through it is. As paint.wgsl `track_at`.
+    /// A transition's: how far along it is at `time`: `from` before it starts, `to` once it's over, and between,
+    /// its easing of how far through it is. As paint.wgsl `track_at`.
     pub fn progress(&self, time: f64) -> f32 {
         if time < self.start {
             return 0.0;
@@ -295,12 +311,22 @@ impl Track {
 
     /// Its value at `time`.
     pub fn at(&self, time: f64) -> AnimatedValue {
-        self.from.mix(self.to, self.progress(time))
+        match &self.animation {
+            Some(a) => match a.progress(a.held.map_or(time - self.start, f64::from), self.duration) {
+                Some(p) => a.value_at(p),
+                None => self.to,
+            },
+            None => self.from.mix(self.to, self.progress(time)),
+        }
     }
 
-    /// When it's over.
+    /// When it's over: never for an animation that repeats forever or holds its end.
     pub fn end(&self) -> f64 {
-        self.start + f64::from(self.duration)
+        match &self.animation {
+            Some(a) if a.fill.forwards() || a.held.is_some() => f64::INFINITY,
+            Some(a) => self.start + a.length(self.duration),
+            None => self.start + f64::from(self.duration),
+        }
     }
 
     /// A transform's matrix at `time`, about its [`Track::pivot`]: what its command draws through then. `None`
@@ -329,7 +355,7 @@ impl Track {
             from: value(self.from),
             to: value(self.to),
             pivot: self.pivot.map(|v| v * s),
-            ..*self
+            ..self.clone()
         }
     }
 }

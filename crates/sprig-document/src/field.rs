@@ -26,9 +26,6 @@ const USER_COUNT: usize = USERS as usize;
 /// What a password field shows for each character.
 const DOT: char = '\u{2022}';
 
-/// How long a caret shows, and then hides, as it blinks, in seconds.
-const BLINK: f64 = 0.5;
-
 /// The `type`s of an `input` that are text fields; the rest are planned.
 const TEXT_TYPES: &[&str] = &["text", "search", "email", "url", "tel", "number", "password"];
 
@@ -175,9 +172,6 @@ pub(crate) struct Fields {
     keyboards: [Option<Keyboard>; USER_COUNT],
     /// What a field shows, spelled out here to keep its memory.
     shown: String,
-    /// When the carets last moved, from which they blink, and whether they're blinked off (their `off` class).
-    blink_from: f64,
-    blink_off: bool,
 }
 
 impl Fields {
@@ -617,7 +611,6 @@ impl Document {
             self.fields.edits[u] = None;
             if let Some(m) = self.field_index(field).and_then(|i| self.fields.list[i].marks[u]) {
                 self.set_class(m.caret, "on", false);
-                self.set_class(m.caret, "off", false);
                 self.set_class(m.selection, "on", false);
             }
         }
@@ -648,37 +641,15 @@ impl Document {
         self.wake_carets();
     }
 
-    /// Shows the carets from now on, blinking off after [`BLINK`]: one that just moved, or came into a field,
-    /// shows at once.
+    /// Starts the carets' blink again from now, shown: one that just moved, or came into a field, shows at once,
+    /// and blinks off only once it's been still a while. The blink is the user agent's `sprig-caret-blink`
+    /// keyframes, which the renderers play; this only moves their start.
     fn wake_carets(&mut self) {
-        self.fields.blink_from = self.media.time;
-        self.fields.blink_off = false;
-        self.mark_carets(false);
-    }
-
-    /// Sets the `off` class of every editing user's caret.
-    fn mark_carets(&mut self, off: bool) {
         for u in 0..USER_COUNT {
             let Some(e) = self.fields.edits[u] else { continue };
             if let Some(m) = self.field_index(e.field).and_then(|i| self.fields.list[i].marks[u]) {
-                self.set_class(m.caret, "off", off);
+                self.animating.restart.push(m.caret);
             }
-        }
-    }
-
-    /// Blinks the carets on or off for the clock's time.
-    pub(crate) fn blink(&mut self) {
-        if !self.fields.placing() {
-            return;
-        }
-        let now = self.media.time;
-        if now < self.fields.blink_from {
-            self.fields.blink_from = now;
-        }
-        let off = ((now - self.fields.blink_from) / BLINK) as u64 % 2 == 1;
-        if off != self.fields.blink_off {
-            self.fields.blink_off = off;
-            self.mark_carets(off);
         }
     }
 

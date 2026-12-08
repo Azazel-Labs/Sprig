@@ -557,6 +557,8 @@ pub struct ComputedStyle {
     pub mask_type: MaskType,
     /// `transition-*`; `None` while they're all initial (nothing transitions).
     pub transitions: Option<Arc<crate::transition::Transitions>>,
+    /// `animation-*`; `None` while they're all initial (nothing plays).
+    pub animations: Option<Arc<crate::animation::Animations>>,
     // Text (inherited).
     pub color: Color,
     /// Whether the element's own declarations set `color` to a color, rather than it being inherited: a
@@ -679,6 +681,7 @@ impl ComputedStyle {
             mask: MaskValue::None,
             mask_type: MaskType::Luminance,
             transitions: None,
+            animations: None,
             color: Color::BLACK,
             color_set: false,
             font_family: Arc::from([Arc::from("sans-serif")]),

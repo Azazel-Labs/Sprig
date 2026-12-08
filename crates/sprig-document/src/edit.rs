@@ -299,6 +299,7 @@ impl Document {
         self.media.scroll.retain(|n, _| live(n));
         self.media.translate.retain(|n, _| live(n));
         self.media.tracks.retain(|t| live(&t.node));
+        self.animating.retain(live);
         self.restyle.retain(|r| live(&r.node));
         self.texts_changed.retain(live);
         self.svgs_changed.retain(live);

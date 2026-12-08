@@ -428,6 +428,65 @@ fn transitions_match_the_cpu_reference() {
     assert!(!doc.is_animating(), "all over by the end");
 }
 
+/// Keyframe animations the GPU draws from the time alone match the CPU's along them: several stops on a curve,
+/// steps going back and forth forever, a border's sides, a fade held before its delay and after its end, and one
+/// paused partway.
+#[test]
+fn keyframe_animations_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let html = r#"<html><head><style>body { margin: 0; background: white; font-size: 16px }
+        @keyframes shift { 0% { background-color: #36c } 30% { background-color: #c63 } 70% { background-color: #3c6 } }
+        @keyframes blink { 50% { color: transparent } }
+        @keyframes sides { to { border-color: #c00 #0c0 #00c #cc0 } }
+        @keyframes fade { from { opacity: 0.1 } to { opacity: 0.9 } }
+        #d { width: 60px; height: 30px; margin: 4px; background: #222; border: 4px solid #123; color: #222;
+             animation: shift 1s ease-in-out infinite, blink 0.5s steps(2, jump-none) infinite alternate,
+                        sides 0.8s linear 0.2s 2 alternate-reverse both }
+        #f { width: 40px; height: 20px; background: #393; opacity: 0.5; animation: fade 0.6s linear 0.3s both }
+        #p { width: 40px; height: 20px; background: #933; animation: shift 1s linear -0.5s paused }</style></head>
+        <body><div id="d"><span>Ab</span></div><div id="f"></div><div id="p"></div></body></html>"#;
+    let mut doc = Document::from_html("keyframes.html", html);
+    let viewport = Viewport {
+        width: 120.0,
+        height: 110.0,
+        auto_height: false,
+    };
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let scale = 1.5;
+    let mut list = doc.current().unwrap().display_list.scaled(scale);
+    gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    let (mut clock_only, mut last): (usize, Option<Vec<u8>>) = (0, None);
+    for time in [0.1, 0.25, 0.45, 0.7, 0.95, 1.2, 1.6, 2.05, 3.3] {
+        doc.set_time(time);
+        let name = format!("keyframes-{time}");
+        match doc.update(viewport) {
+            Damage::None => {
+                gpu.renderer.set_time(doc.current().unwrap().display_list.time);
+                clock_only += 1;
+            }
+            Damage::Paint(ranges) => {
+                let frame = doc.current().unwrap();
+                list.patch_scaled(&frame.display_list, &ranges, scale);
+                gpu.renderer
+                    .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut());
+            }
+            Damage::Full => {
+                list = doc.current().unwrap().display_list.scaled(scale);
+                gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+            }
+        }
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, scale);
+        check(&name, &cpu, &gpu_image, scale);
+        assert!(last.as_ref() != Some(&gpu_image.pixels), "{name}: moved");
+        last = Some(gpu_image.pixels);
+    }
+    assert!(clock_only >= 7, "{clock_only} frames drawn from the clock alone");
+    assert!(doc.is_animating(), "the ones that repeat forever still run");
+}
+
 /// Transform transitions, worked out on the CPU at each time and uploaded as the transform records they change
 /// (nothing else), match the CPU reference along them: a rounded box turning and growing about its origin, with a
 /// fading, turned child inside, and one only moving, with text; started, turned back halfway, and over.

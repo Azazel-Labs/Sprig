@@ -3121,7 +3121,7 @@ pub fn transform_now(
     match media.track(node, Animatable::Transform) {
         Some(k) => Track {
             pivot: transform_pivot(style, rect, ctx, translate),
-            ..media.tracks[k]
+            ..media.tracks[k].clone()
         }
         .transform_at(media.time),
         None => element_transform(style, rect, ctx, translate),

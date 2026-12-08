@@ -199,6 +199,12 @@ struct Cold {
 /// (a border's sides, or one color in the first) or an opacity's f32 bits. Record 0 holds the time, in `head[2]`.
 /// They follow the cold records, in their buffer, so they're the same size (WebGPU guarantees only four storage
 /// buffers to a shader).
+///
+/// A keyframe animation's has [`ANIMATION`] in `head[0]`; its `head[1]` holds its stop count, its direction
+/// (`<< 8`), fill (`<< 10`) and whether it's paused (`1 << 12`), and `ease` its iteration count, the seconds it's
+/// held at while paused, and its first stop's record (u32 bits); an iteration count of -1 is forever. `from` and `to` are both the element's own
+/// value. Its stops follow all the tracks' records, one to a record: the easing to the next in `head[0]` and
+/// `head[1]` as a transition's, the offset's f32 bits in `head[2]`, the curve in `ease`, and the value in `from`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 struct TrackRecord {
@@ -208,31 +214,74 @@ struct TrackRecord {
     to: [u32; 4],
 }
 
+/// A keyframe animation's flag in [`TrackRecord::head`]`[0]`.
+const ANIMATION: u32 = 1 << 16;
+
+/// A value as a record holds it (see [`TrackRecord`]).
+fn track_value(v: AnimatedValue) -> [u32; 4] {
+    match v {
+        AnimatedValue::Colors(c) => c.map(pack),
+        AnimatedValue::Opacity(o) => [o.to_bits(), 0, 0, 0],
+        // A transform's is evaluated here, not in the shader (see `RenderCore::set_time`).
+        AnimatedValue::Transform(_) => [0; 4],
+    }
+}
+
+/// An easing as a record holds it: its kind and step position, its step count, and its curve.
+fn track_easing(e: Easing) -> (u32, u32, [f32; 4]) {
+    match e {
+        Easing::CubicBezier(p) => (0, 0, p),
+        Easing::Steps(n, position) => {
+            let position = match position {
+                StepPosition::Start => 0,
+                StepPosition::End => 1,
+                StepPosition::None => 2,
+                StepPosition::Both => 3,
+            };
+            (1 | position << 8, n, [0.0; 4])
+        }
+    }
+}
+
 impl TrackRecord {
-    fn of(t: &Track, base: f64) -> TrackRecord {
-        let value = |v: AnimatedValue| match v {
-            AnimatedValue::Colors(c) => c.map(pack),
-            AnimatedValue::Opacity(o) => [o.to_bits(), 0, 0, 0],
-            // A transform's is evaluated here, not in the shader (see `RenderCore::set_time`).
-            AnimatedValue::Transform(_) => [0; 4],
+    /// Track `t`'s record, its time counted from `base`; an animation's stops are pushed to `stops`, whose
+    /// first record is `first`.
+    fn of(t: &Track, base: f64, first: u32, stops: &mut Vec<TrackRecord>) -> TrackRecord {
+        let (kind, steps, ease) = track_easing(t.easing);
+        let start = ((t.start - base) as f32).to_bits();
+        let Some(a) = &t.animation else {
+            return TrackRecord {
+                head: [kind, steps, start, t.duration.to_bits()],
+                ease,
+                from: track_value(t.from),
+                to: track_value(t.to),
+            };
         };
-        let (kind, steps, ease) = match t.easing {
-            Easing::CubicBezier(p) => (0, 0, p),
-            Easing::Steps(n, position) => {
-                let position = match position {
-                    StepPosition::Start => 0,
-                    StepPosition::End => 1,
-                    StepPosition::None => 2,
-                    StepPosition::Both => 3,
-                };
-                (1 | position << 8, n, [0.0; 4])
+        let at = first + stops.len() as u32;
+        stops.extend(a.stops.iter().map(|s| {
+            let (kind, steps, ease) = track_easing(s.easing);
+            TrackRecord {
+                head: [kind, steps, s.offset.to_bits(), 0],
+                ease,
+                from: track_value(s.value),
+                to: [0; 4],
             }
-        };
+        }));
+        let flags = a.stops.len() as u32
+            | (a.direction as u32) << 8
+            | (a.fill as u32) << 10
+            | u32::from(a.held.is_some()) << 12;
         TrackRecord {
-            head: [kind, steps, ((t.start - base) as f32).to_bits(), t.duration.to_bits()],
-            ease,
-            from: value(t.from),
-            to: value(t.to),
+            head: [ANIMATION, flags, start, t.duration.to_bits()],
+            // Forever as -1: WGSL leaves infinities to the implementation.
+            ease: [
+                if a.iterations.is_finite() { a.iterations } else { -1.0 },
+                a.held.unwrap_or(0.0),
+                f32::from_bits(at),
+                0.0,
+            ],
+            from: track_value(t.from),
+            to: track_value(t.to),
         }
     }
 }
@@ -1250,6 +1299,8 @@ pub struct RenderCore {
     cpu_tracks: Vec<Track>,
     track_at: u32,
     track_records: Vec<TrackRecord>,
+    /// Scratch for an animation's stop records, kept for its allocation.
+    track_stops: Vec<TrackRecord>,
     track_time: f64,
     track_base: f64,
     /// The time last set, as the shader reads it: f32 bits, seconds from `track_base`.
@@ -1299,6 +1350,7 @@ impl RenderCore {
             cpu_tracks: Vec::new(),
             track_at: 0,
             track_records: Vec::new(),
+            track_stops: Vec::new(),
             track_time: 0.0,
             track_base: 0.0,
             time: 0,
@@ -2171,8 +2223,14 @@ impl RenderCore {
         }
         let base = list.time;
         self.track_records.push(TrackRecord::default());
+        // An animation's stops follow every track's record.
+        let first = 1 + list.tracks.len() as u32;
+        let mut stops = std::mem::take(&mut self.track_stops);
+        stops.clear();
         self.track_records
-            .extend(list.tracks.iter().map(|t| TrackRecord::of(t, base)));
+            .extend(list.tracks.iter().map(|t| TrackRecord::of(t, base, first, &mut stops)));
+        self.track_records.extend_from_slice(&stops);
+        self.track_stops = stops;
         size_of_val(self.track_records.as_slice())
     }
 

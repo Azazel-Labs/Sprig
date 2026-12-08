@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use sprig_dom::Status;
 
+use crate::animation::{Animations, Direction, Fill};
 use crate::computed::*;
 use crate::token::{Tok, Token, lowercase};
 use crate::transition::{Animatable, Easing, StepPosition, TransitionProperty, Transitions};
@@ -321,15 +322,30 @@ pub const PROPERTIES: &[PropSpec] = &[
         "[linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier() | steps()]#",
     ),
     p("transition-behavior", "motion", "[normal | allow-discrete]#"),
+    p(
+        "animation",
+        "motion",
+        "[<name> || <duration> || <easing> || <delay> || <count> || <direction> || <fill-mode> || <play-state>]#",
+    ),
+    p("animation-name", "motion", "[none | <name>]#"),
+    p("animation-duration", "motion", "[auto | <time>]#"),
+    p(
+        "animation-timing-function",
+        "motion",
+        "[linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier() | steps()]#",
+    ),
+    p("animation-delay", "motion", "<time>#"),
+    p("animation-iteration-count", "motion", "[infinite | <number>]#"),
+    p(
+        "animation-direction",
+        "motion",
+        "[normal | reverse | alternate | alternate-reverse]#",
+    ),
+    p("animation-fill-mode", "motion", "[none | forwards | backwards | both]#"),
+    p("animation-play-state", "motion", "[running | paused]#"),
     // Planned.
     later("z-index", "box", "auto | <integer>", "M3"),
     later("user-select", "interaction", "auto | none | text", "M3"),
-    later(
-        "animation",
-        "motion",
-        "[<name> <duration> <easing>? <delay>? <count>? <direction>? <fill-mode>?]#",
-        "M3",
-    ),
     later(
         "vertical-align",
         "text",
@@ -469,6 +485,14 @@ pub enum Decl {
     TransitionDuration(Arc<[f32]>),
     TransitionDelay(Arc<[f32]>),
     TransitionTimingFunction(Arc<[Easing]>),
+    AnimationName(Arc<[Option<Arc<str>>]>),
+    AnimationDuration(Arc<[f32]>),
+    AnimationTimingFunction(Arc<[Easing]>),
+    AnimationDelay(Arc<[f32]>),
+    AnimationIterationCount(Arc<[f32]>),
+    AnimationDirection(Arc<[Direction]>),
+    AnimationFillMode(Arc<[Fill]>),
+    AnimationPlayState(Arc<[bool]>),
     Transform(Arc<[TransformFn]>),
     TransformOrigin(Length, Length),
     Color(ColorValue),
@@ -1139,6 +1163,42 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 Decl::TransitionTimingFunction(t.easing),
             ]);
         }
+        "animation-name" => push(out, Decl::AnimationName(comma_list(i, animation_name)?)),
+        "animation-duration" => push(
+            out,
+            Decl::AnimationDuration(comma_list(i, |i| {
+                if i.eat_ident("auto") {
+                    Some(0.0)
+                } else {
+                    time(i).filter(|t| *t >= 0.0)
+                }
+            })?),
+        ),
+        "animation-timing-function" => push(out, Decl::AnimationTimingFunction(comma_list_err(i, easing)?)),
+        "animation-delay" => push(out, Decl::AnimationDelay(comma_list(i, time)?)),
+        "animation-iteration-count" => push(out, Decl::AnimationIterationCount(comma_list(i, iteration_count)?)),
+        "animation-direction" => push(
+            out,
+            Decl::AnimationDirection(comma_list(i, |i| Direction::named(&lowercase(i.ident()?)))?),
+        ),
+        "animation-fill-mode" => push(
+            out,
+            Decl::AnimationFillMode(comma_list(i, |i| Fill::named(&lowercase(i.ident()?)))?),
+        ),
+        "animation-play-state" => push(out, Decl::AnimationPlayState(comma_list(i, play_state)?)),
+        "animation" => {
+            let a = animation_shorthand(i)?;
+            out.extend([
+                Decl::AnimationName(a.name),
+                Decl::AnimationDuration(a.duration),
+                Decl::AnimationTimingFunction(a.easing),
+                Decl::AnimationDelay(a.delay),
+                Decl::AnimationIterationCount(a.iterations),
+                Decl::AnimationDirection(a.direction),
+                Decl::AnimationFillMode(a.fill),
+                Decl::AnimationPlayState(a.paused),
+            ]);
+        }
         "transform" => push(out, Decl::Transform(transform_list(i).ok_or(None)?)),
         "transform-origin" => {
             let axis = |i: &mut Input<'_, '_>| -> Option<(Length, Option<bool>)> {
@@ -1653,6 +1713,128 @@ fn easing(i: &mut Input<'_, '_>) -> Result<Easing, Option<DeclError>> {
         }
         _ => Err(None),
     }
+}
+
+/// An `animation-name` entry: `None` for `none`. The CSS-wide keywords aren't names.
+fn animation_name(i: &mut Input<'_, '_>) -> Option<Option<Arc<str>>> {
+    match i.next()? {
+        Tok::Str(s) => Some(Some(Arc::from(s))),
+        Tok::Ident(s) => match lowercase(s).as_ref() {
+            "none" => Some(None),
+            "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default" => None,
+            _ => Some(Some(Arc::from(s))),
+        },
+        _ => None,
+    }
+}
+
+/// An `animation-iteration-count` entry: `infinite` or a number, not negative.
+fn iteration_count(i: &mut Input<'_, '_>) -> Option<f32> {
+    if i.eat_ident("infinite") {
+        return Some(f32::INFINITY);
+    }
+    i.number().filter(|n| *n >= 0.0)
+}
+
+/// An `animation-play-state` entry: whether it's `paused`.
+fn play_state(i: &mut Input<'_, '_>) -> Option<bool> {
+    match lowercase(i.ident()?).as_ref() {
+        "running" => Some(false),
+        "paused" => Some(true),
+        _ => None,
+    }
+}
+
+/// The `animation` shorthand: per entry, a name, a duration, an easing, a delay, a count, a direction, a fill and
+/// a play state, in any order, the first time the duration. A keyword is taken as a direction, fill or state
+/// before it's taken as the name, as CSS has it.
+fn animation_shorthand(i: &mut Input<'_, '_>) -> Result<Animations, Option<DeclError>> {
+    type Entry = (Option<Arc<str>>, f32, Easing, f32, f32, Direction, Fill, bool);
+    let entries: Arc<[Entry]> = comma_list_err(i, |i| {
+        let (mut name, mut times, mut ease) = (None, Vec::new(), None);
+        let (mut count, mut direction, mut fill, mut paused) = (None, None, None, None);
+        while !i.at_end() {
+            if let Some(t) = time(i) {
+                if times.len() == 2 {
+                    return Err(None);
+                }
+                times.push(t);
+                continue;
+            }
+            if count.is_none()
+                && let Some(n) = match i.peek() {
+                    Some(Tok::Number(_)) => i.number(),
+                    Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("infinite") => iteration_count(i),
+                    _ => None,
+                }
+            {
+                if n < 0.0 {
+                    return Err(None);
+                }
+                count = Some(n);
+                continue;
+            }
+            let is_easing = match i.peek() {
+                Some(Tok::Function(_)) => true,
+                Some(Tok::Ident(s)) => Easing::named(&lowercase(s)).is_some(),
+                _ => false,
+            };
+            if is_easing && ease.is_none() {
+                ease = Some(easing(i)?);
+                continue;
+            }
+            if let Some(Tok::Ident(s)) = i.peek() {
+                let s = lowercase(s);
+                if direction.is_none()
+                    && let Some(d) = Direction::named(&s)
+                {
+                    i.next();
+                    direction = Some(d);
+                    continue;
+                }
+                if fill.is_none()
+                    && s != "none"
+                    && let Some(f) = Fill::named(&s)
+                {
+                    i.next();
+                    fill = Some(f);
+                    continue;
+                }
+                if paused.is_none() && matches!(s.as_ref(), "running" | "paused") {
+                    paused = play_state(i);
+                    continue;
+                }
+            }
+            if name.is_some() {
+                return Err(None);
+            }
+            name = Some(animation_name(i).ok_or(None)?);
+        }
+        let duration = times.first().copied().unwrap_or(0.0);
+        if duration < 0.0 {
+            return Err(None);
+        }
+        Ok((
+            name.flatten(),
+            duration,
+            ease.unwrap_or(Easing::EASE),
+            times.get(1).copied().unwrap_or(0.0),
+            count.unwrap_or(1.0),
+            direction.unwrap_or_default(),
+            fill.unwrap_or_default(),
+            paused.unwrap_or(false),
+        ))
+    })?;
+    Ok(Animations {
+        name: entries.iter().map(|e| e.0.clone()).collect(),
+        duration: entries.iter().map(|e| e.1).collect(),
+        easing: entries.iter().map(|e| e.2).collect(),
+        delay: entries.iter().map(|e| e.3).collect(),
+        iterations: entries.iter().map(|e| e.4).collect(),
+        direction: entries.iter().map(|e| e.5).collect(),
+        fill: entries.iter().map(|e| e.6).collect(),
+        paused: entries.iter().map(|e| e.7).collect(),
+    })
 }
 
 /// The `transition` shorthand: per entry, a property (or `none`, alone), a duration, an easing and a delay, in
@@ -2253,6 +2435,11 @@ pub fn uses_viewport(d: &Decl) -> bool {
 }
 
 /// Applies a declaration to `s`, whose parent's computed style is `parent`.
+/// The style's animations, to set one of: made (from the initial ones) if it has none, and its own.
+fn animations(s: &mut ComputedStyle) -> &mut Animations {
+    Arc::make_mut(s.animations.get_or_insert_with(|| Arc::new(Animations::initial())))
+}
+
 /// The style's transitions, to set one of: made (from the initial ones) if it has none, and its own.
 fn transitions(s: &mut ComputedStyle) -> &mut Transitions {
     Arc::make_mut(s.transitions.get_or_insert_with(|| Arc::new(Transitions::initial())))
@@ -2339,6 +2526,14 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::TransitionDuration(v) => transitions(s).duration = v.clone(),
         Decl::TransitionDelay(v) => transitions(s).delay = v.clone(),
         Decl::TransitionTimingFunction(v) => transitions(s).easing = v.clone(),
+        Decl::AnimationName(v) => animations(s).name = v.clone(),
+        Decl::AnimationDuration(v) => animations(s).duration = v.clone(),
+        Decl::AnimationTimingFunction(v) => animations(s).easing = v.clone(),
+        Decl::AnimationDelay(v) => animations(s).delay = v.clone(),
+        Decl::AnimationIterationCount(v) => animations(s).iterations = v.clone(),
+        Decl::AnimationDirection(v) => animations(s).direction = v.clone(),
+        Decl::AnimationFillMode(v) => animations(s).fill = v.clone(),
+        Decl::AnimationPlayState(v) => animations(s).paused = v.clone(),
         Decl::Transform(v) => s.transform = v.clone(),
         Decl::TransformOrigin(x, y) => s.transform_origin = (*x, *y),
         Decl::Color(v) => {
@@ -2458,6 +2653,7 @@ mod tests {
     fn every_supported_property_parses_something() {
         let samples: &[(&str, &str)] = &[
             ("inset", "0"),
+            ("animation-play-state", "paused"),
             ("aspect-ratio", "16 / 9"),
             ("flex-flow", "column wrap"),
             ("grid-auto-flow", "row dense"),
@@ -3268,10 +3464,7 @@ mod tests {
             parse_str("contain", "none paint"),
             Err(DeclError::Invalid { .. })
         ));
-        assert_eq!(
-            parse_str("animation", "none"),
-            Err(DeclError::Planned { milestone: "M3" })
-        );
+        assert_eq!(parse_str("z-index", "1"), Err(DeclError::Planned { milestone: "M3" }));
         assert!(matches!(
             parse_str("display", "inline-block"),
             Err(DeclError::UnsupportedValue { .. })

@@ -335,27 +335,42 @@ fn field_text_is_centered_top_to_bottom() {
     assert!(inner.h > 10.0 && (above - below).abs() < 1.0, "{outer:?} {inner:?}");
 }
 
-/// The caret blinks: on for half a second, off for half, and on again at once when it moves.
+/// The caret blinks: on for half a second, off for half, and on again at once when it moves, as keyframes the
+/// renderers play (nothing changes on the CPU as it blinks).
 #[test]
 fn carets_blink_and_wake_when_they_move() {
+    use sprig_style::transition::{Animatable, AnimatedValue};
     let mut doc = Document::from_html("form.html", FORM);
     step(&mut doc, |_| ());
     let a = id(&doc, "a");
     step(&mut doc, |d| d.focus(P1, Some(a), FocusFrom::Keyboard));
     let caret = field(&doc, a).marks[0].unwrap().caret;
-    assert!(!has_class(&doc, caret, "off"));
-    step(&mut doc, |d| d.set_time(0.6));
-    assert!(has_class(&doc, caret, "off"));
-    step(&mut doc, |d| d.set_time(1.1));
-    assert!(!has_class(&doc, caret, "off"));
-    step(&mut doc, |d| d.set_time(1.6));
-    assert!(has_class(&doc, caret, "off"));
-    // Typing moves the caret, which shows again from then.
+    // Whether the caret shows at `time`: its color then isn't transparent.
+    let shows = |doc: &Document, time: f64| {
+        let t = doc
+            .transitions()
+            .iter()
+            .find(|t| t.node == caret && t.property == Animatable::BackgroundColor)
+            .expect("the caret blinks");
+        assert!(t.animation.is_some());
+        match t.at(time) {
+            AnimatedValue::Colors(c) => c[0].a > 0.0,
+            v => panic!("{v:?}"),
+        }
+    };
+    assert!(shows(&doc, 0.0) && shows(&doc, 0.4));
+    assert!(!shows(&doc, 0.6) && shows(&doc, 1.1) && !shows(&doc, 1.6));
+    // Nothing to do on the CPU while it blinks.
+    for time in [0.6, 1.1, 1.6] {
+        doc.set_time(time);
+        assert_eq!(doc.update(viewport()), Damage::None, "at {time}");
+    }
+    // Typing moves the caret, which shows again from then, and blinks off once it's been still half a second.
     step(&mut doc, |d| d.insert_text(P1, "!"));
-    assert!(!has_class(&doc, caret, "off"));
+    assert!(shows(&doc, 1.6) && shows(&doc, 2.0) && !shows(&doc, 2.2) && shows(&doc, 2.7));
     // Out of the field, nothing blinks.
     step(&mut doc, |d| d.focus(P1, None, FocusFrom::Keyboard));
-    assert!(!has_class(&doc, caret, "off"));
+    assert!(!doc.transitions().iter().any(|t| t.node == caret));
 }
 
 /// While a user's on-screen keyboard is open, their real keyboard still types into the field: arrows move the
