@@ -480,19 +480,11 @@ fn diff(
             return false;
         }
         let same = Held::ptr_eq(&a.content, &c.content);
-        if !same {
-            let (x, y) = (&a.content, &c.content);
-            if !x
-                .run_styles
-                .iter()
-                .map(|r| r.node)
-                .eq(y.run_styles.iter().map(|r| r.node))
-                || !x.spans.iter().map(|s| s.node).eq(y.spans.iter().map(|s| s.node))
-            {
-                return false;
-            }
+        // Another content, styled by the same nodes; one lent on to another text isn't known.
+        if !same && !a.content.get().is_some_and(|x| sprig_layout::same_nodes(x, &c.content)) {
+            return false;
         }
-        let redrawn = !same || !Held::ptr_eq(&a.paragraph, &c.paragraph) || TextKey::of(a) != TextKey::of(c);
+        let redrawn = !same || !TextKey::same(a, c);
         let k = index.text_units[t];
         let unit = index.units.get(k as usize);
         match unit {

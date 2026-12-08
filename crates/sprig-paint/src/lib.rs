@@ -1590,7 +1590,7 @@ impl PaintIndex {
     #[inline]
     pub fn text_moved(&self, old: &LayoutResult, new: &LayoutResult, t: usize) -> bool {
         let (a, b) = (&old.texts[t], &new.texts[t]);
-        if !Held::ptr_eq(&a.paragraph, &b.paragraph) || TextKey::of(a) != TextKey::of(b) {
+        if !TextKey::same(a, b) {
             return true;
         }
         if let Some(moved) = self.culled_moved(old, new, Item::Text(t), a.rect, b.rect) {
@@ -1821,6 +1821,20 @@ const NO_KEY: TextKey = TextKey {
 };
 
 impl TextKey {
+    /// Whether `a` and `b` have the same paragraph and key, without reading the paragraph: `a` may be in a
+    /// layout that [lent](Held::Lent) it on.
+    #[inline]
+    fn same(a: &TextLayout, b: &TextLayout) -> bool {
+        let width = |t: &TextLayout| {
+            if t.align == TextAlign::Start {
+                0
+            } else {
+                t.align_width.to_bits()
+            }
+        };
+        Held::ptr_eq(&a.paragraph, &b.paragraph) && a.align == b.align && width(a) == width(b)
+    }
+
     fn of(t: &TextLayout) -> TextKey {
         TextKey {
             paragraph: t.paragraph.id,

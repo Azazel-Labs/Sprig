@@ -1725,17 +1725,9 @@ fn layout_moves(
             return false;
         }
         let same_content = sprig_layout::Held::ptr_eq(&a.content, &b.content);
-        if !same_content {
-            let (a, b) = (&a.content, &b.content);
-            if !a
-                .run_styles
-                .iter()
-                .map(|r| r.node)
-                .eq(b.run_styles.iter().map(|r| r.node))
-                || !a.spans.iter().map(|s| s.node).eq(b.spans.iter().map(|s| s.node))
-            {
-                return false;
-            }
+        // Another content, styled by the same nodes; one lent on to another text isn't known.
+        if !same_content && !a.content.get().is_some_and(|x| sprig_layout::same_nodes(x, &b.content)) {
+            return false;
         }
         if !same_content || paint.text_moved(old, new, i) {
             texts.push(i);

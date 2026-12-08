@@ -150,6 +150,10 @@ pub struct TextLayout {
 pub enum Held<T> {
     Shared(Arc<T>),
     Own(Box<T>),
+    /// Handed on to the next layout, the same text there: only where it is is kept, for [`Held::ptr_eq`] to
+    /// tell the next layout's text is the same. Found only in the layout before the last pass (see
+    /// [`Layouter::update`]), which can't be read for it: it [panics](Held::deref).
+    Lent(usize),
 }
 
 impl<T> Held<T> {
@@ -159,16 +163,43 @@ impl<T> Held<T> {
         matches!(self, Held::Shared(a) if Arc::ptr_eq(a, other))
     }
 
-    /// Whether `a` and `b` are the same one.
+    /// Whether `a` and `b` are the same one (one may be [lent](Held::Lent) to the other's layout).
     #[inline]
     pub fn ptr_eq(a: &Held<T>, b: &Held<T>) -> bool {
-        std::ptr::eq(a.as_ptr(), b.as_ptr())
+        a.addr() == b.addr()
     }
 
-    /// Where what it holds is.
+    /// Where what it holds is (or was, lent).
     #[inline]
     pub fn as_ptr(&self) -> *const T {
-        &**self
+        std::ptr::without_provenance(self.addr())
+    }
+
+    /// Where what it holds is (or was, lent), as a number.
+    #[inline]
+    fn addr(&self) -> usize {
+        match self {
+            Held::Shared(a) => Arc::as_ptr(a).addr(),
+            Held::Own(b) => (&raw const **b).addr(),
+            Held::Lent(at) => *at,
+        }
+    }
+
+    /// What it holds, unless it was [lent](Held::Lent).
+    #[inline]
+    pub fn get(&self) -> Option<&T> {
+        match self {
+            Held::Shared(a) => Some(a),
+            Held::Own(b) => Some(b),
+            Held::Lent(_) => None,
+        }
+    }
+
+    /// It, for the next layout: [`Held::Lent`] is left in its place.
+    #[inline]
+    fn lend(&mut self) -> Held<T> {
+        let at = self.addr();
+        std::mem::replace(self, Held::Lent(at))
     }
 }
 
@@ -185,7 +216,7 @@ impl<T: Clone + Default> Held<T> {
         }
         match self {
             Held::Own(own) => own,
-            Held::Shared(_) => unreachable!("made its own"),
+            Held::Shared(_) | Held::Lent(_) => unreachable!("made its own"),
         }
     }
 
@@ -204,7 +235,7 @@ impl<T: Clone + Default> Held<T> {
         }
         match self {
             Held::Shared(a) => a.clone(),
-            Held::Own(_) => unreachable!("shared"),
+            Held::Own(_) | Held::Lent(_) => unreachable!("shared"),
         }
     }
 }
@@ -216,6 +247,7 @@ impl<T> std::ops::Deref for Held<T> {
         match self {
             Held::Shared(a) => a,
             Held::Own(b) => b,
+            Held::Lent(_) => panic!("a text lent to the next layout is read from the one before"),
         }
     }
 }
@@ -225,6 +257,7 @@ impl<T: Clone> Clone for Held<T> {
         match self {
             Held::Shared(a) => Held::Shared(a.clone()),
             Held::Own(b) => Held::Own(b.clone()),
+            Held::Lent(at) => Held::Lent(*at),
         }
     }
 }
@@ -385,6 +418,8 @@ struct Leaf {
     place: Option<Place>,
     /// Where the last pass put its text.
     walked: Walked,
+    /// Where in its layout's texts its text was last read out (even placed by its own widths), or [`NO_TEXT`].
+    read: u32,
     /// Whether its nodes were removed (see [`Built::splice`]): nothing reaches it.
     dead: bool,
 }
@@ -400,6 +435,9 @@ enum Walked {
         rect: Rect,
     },
 }
+
+/// [`Leaf::read`] for a leaf whose text wasn't read out.
+const NO_TEXT: u32 = u32::MAX;
 
 /// A text leaf's settings, before it has a sprig-flow node.
 /// How many replaced leaf contents a layout keeps to fill again.
@@ -821,7 +859,7 @@ impl Layouter {
                 (Some(built), Some(changed)) => built.update(tree, atoms, styles, engine, viewport, changed),
                 _ => false,
             };
-        self.pass(tree, atoms, styles, engine, viewport, kept)
+        self.pass(tree, atoms, styles, engine, viewport, kept, None)
     }
 
     /// Splits big batches of work (a thousand texts changing at once) across threads with `jobs` (see
@@ -903,7 +941,7 @@ impl Layouter {
         {
             return None;
         }
-        Some(self.pass(tree, atoms, styles, engine, viewport, kept))
+        Some(self.pass(tree, atoms, styles, engine, viewport, kept, Some(last)))
     }
 
     /// Takes in what changed in the document's structure since `last`, the result of its last pass, before
@@ -1030,6 +1068,7 @@ impl Layouter {
             depth: 0,
             clipped: false,
             texts: read_out,
+            last: &mut [],
         };
         ok = ok
             && tops.iter().all(|top| {
@@ -1059,6 +1098,7 @@ impl Layouter {
     }
 
     /// Lays out the kept tree, or a new one.
+    #[allow(clippy::too_many_arguments)]
     fn pass(
         &mut self,
         tree: &Tree,
@@ -1067,7 +1107,14 @@ impl Layouter {
         engine: &mut TextEngine,
         viewport: Viewport,
         kept: bool,
+        last: Option<&mut LayoutResult>,
     ) -> LayoutResult {
+        // The texts that stay the same are taken from the layout the last pass made, the leaves' texts read out
+        // where they say.
+        let last = match last {
+            Some(last) if last.pass == self.pass => &mut last.texts[..],
+            _ => &mut [],
+        };
         if !kept {
             self.builds += 1;
             let old = self.built.take();
@@ -1083,7 +1130,7 @@ impl Layouter {
         self.built
             .as_mut()
             .expect("built")
-            .compute(tree, styles, engine, viewport, out, stacks)
+            .compute(tree, styles, engine, viewport, out, stacks, last)
     }
 
     /// Lays the texts of the last update out again in `last`, when they're all that changed and every box stays
@@ -1950,6 +1997,7 @@ impl Built {
     }
 
     /// Computes the layout and reads it out.
+    #[allow(clippy::too_many_arguments)]
     fn compute(
         &mut self,
         tree: &Tree,
@@ -1958,6 +2006,7 @@ impl Built {
         viewport: Viewport,
         mut out: LayoutResult,
         (flow, positioned): (&mut Vec<Item>, &mut Vec<Item>),
+        last: &mut [TextLayout],
     ) -> LayoutResult {
         self.lay_out_boxes(engine);
         out.boxes.clear();
@@ -1988,6 +2037,7 @@ impl Built {
             depth: 0,
             clipped: false,
             texts: 0,
+            last,
         };
         let top = walk.collect(self.doc, (0.0, 0.0));
         let bottom = walk.bottom;
@@ -2422,6 +2472,9 @@ struct Walk<'a> {
     /// Where the next text read out goes in the result's texts. A whole readout writes over the last one's,
     /// which it keeps until the end (see [`Walk::text`]).
     texts: usize,
+    /// The texts of the layout the last pass made, for a whole readout to take those that stay the same from
+    /// (see [`Walk::text`]); empty otherwise.
+    last: &'a mut [TextLayout],
 }
 
 /// An outermost box [`Layouter::reread`] reads again: where the box holding it is, how deep it is, and whether a
@@ -2711,6 +2764,7 @@ impl Walk<'_> {
         if at.is_none() {
             self.texts += 1;
         }
+        let was = std::mem::replace(&mut leaf.read, index as u32);
         leaf.walked = Walked::Text {
             index: index as u32,
             rect,
@@ -2733,6 +2787,36 @@ impl Walk<'_> {
             old.rect = rect;
             old.align = leaf.align;
             old.align_width = rect.w + 1e-3;
+            return index;
+        }
+        // The same text in the last pass's layout, with the same lines: handed on as it is, without counting
+        // again who holds what it shares (that layout keeps where they were, to compare; see [`Held::Lent`]).
+        if let Some(old) = self.last.get_mut(was as usize)
+            && old.owner == leaf.owner
+            && old.content.is(&leaf.content)
+            && leaf
+                .fitting(self.engine, Some(rect.w + 1e-3))
+                .is_some_and(|p| old.paragraph.is(p))
+        {
+            let (content, paragraph) = (old.content.lend(), old.paragraph.lend());
+            if fit {
+                rect.h = paragraph.height;
+                if !self.clipped {
+                    self.bottom = self.bottom.max(rect.bottom());
+                }
+            }
+            let t = TextLayout {
+                owner: leaf.owner,
+                rect,
+                content,
+                paragraph,
+                align: leaf.align,
+                align_width: rect.w + 1e-3,
+            };
+            match self.out.texts.get_mut(index) {
+                Some(old) => *old = t,
+                None => self.out.texts.push(t),
+            }
             return index;
         }
         let (paragraph, align) = leaf.paragraph(self.engine, rect);
@@ -2760,7 +2844,7 @@ impl Walk<'_> {
 
 /// Whether two contents of a text are styled by the same nodes, in its runs and spans, so its paint can be
 /// patched from one to the other.
-fn same_nodes(a: &InlineText, b: &InlineText) -> bool {
+pub fn same_nodes(a: &InlineText, b: &InlineText) -> bool {
     a.run_styles
         .iter()
         .map(|r| r.node)
@@ -2946,6 +3030,7 @@ impl Builder<'_> {
             cache_next: 0,
             place: None,
             walked: Walked::None,
+            read: NO_TEXT,
             dead: false,
         });
         n
@@ -4445,6 +4530,71 @@ mod tests {
                 &what,
             );
         }
+    }
+
+    /// A pass takes the texts that stay the same from the layout the last pass made, which keeps only where they
+    /// were to compare (see [`Held::Lent`]); a text whose lines change, or whose content does, is laid out afresh.
+    /// What it makes is what a fresh layout makes.
+    #[test]
+    fn texts_that_stay_the_same_are_handed_on() {
+        let html = r#"<p>One</p><div class="row"><span id="a">Two</span><span>words</span></div>
+            <p>Three is a longer paragraph of words that wraps onto more lines when narrow</p>"#;
+        let css = ".row { display: flex; justify-content: space-between }";
+        let (wide, narrow) = (fixed(600.0, 300.0), fixed(200.0, 300.0));
+        let (mut tree, atoms, styles) = styled(html, css, wide);
+        let mut engine = TextEngine::new();
+        let mut live = Layouter::default();
+        let mut last = live.layout(&tree, &atoms, &styles, &mut engine, wide, None);
+        let (mut moved, mut texts) = (Vec::new(), Vec::new());
+        let mut step = |tree: &Tree, last: &mut LayoutResult, vp: Viewport, changed: &[NodeId], what: &str| {
+            let new = live
+                .update(
+                    tree,
+                    &atoms,
+                    &styles,
+                    &mut engine,
+                    vp,
+                    changed,
+                    last,
+                    &mut moved,
+                    &mut texts,
+                )
+                .unwrap_or_else(|| panic!("{what}: a pass"));
+            assert_same_layout(&new, &layout(tree, &atoms, &styles, &mut TextEngine::new(), vp), what);
+            let old = std::mem::replace(last, new);
+            let lent: Vec<_> = old.texts.iter().map(|t| matches!(t.content, Held::Lent(_))).collect();
+            for (a, b) in old.texts.iter().zip(&last.texts) {
+                // A text lent on is the same one.
+                if let Held::Lent(_) = a.content {
+                    assert!(Held::ptr_eq(&a.content, &b.content), "{what}: the same content");
+                    assert!(Held::ptr_eq(&a.paragraph, &b.paragraph), "{what}: the same paragraph");
+                }
+                assert!(
+                    !matches!(b.content, Held::Lent(_)),
+                    "{what}: nothing lent in the new layout"
+                );
+            }
+            live.recycle(old);
+            lent
+        };
+        // The texts that fit unbroken stay the same; the paragraph wraps differently.
+        assert_eq!(step(&tree, &mut last, narrow, &[], "narrow"), [true, true, true, false]);
+        assert_eq!(step(&tree, &mut last, wide, &[], "wide"), [true, true, true, false]);
+        // A content that changed isn't the one before.
+        let a = atoms.get("a").unwrap();
+        let el = tree
+            .descendants(tree.root())
+            .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+            .unwrap();
+        let t = tree.children(el).next().unwrap();
+        let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+            panic!("text")
+        };
+        s.set("Twenty");
+        assert_eq!(
+            step(&tree, &mut last, narrow, &[t], "changed"),
+            [true, false, true, false]
+        );
     }
 
     /// Blocks whose width changes, and that the boxes in them stretch across, are laid out at the new width from
