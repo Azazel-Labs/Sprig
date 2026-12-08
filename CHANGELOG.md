@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.6 — Docs build
+
+- The API docs build again: 0.42.4 left a link in them that doesn't resolve.
+
 ## 0.42.5 — Rows styled alike
 
 - Block layout reads what it needs of a child's style once for a run of children styled the same, such as the rows of a list, and copies it for the rest.
