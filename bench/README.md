@@ -30,7 +30,7 @@ This is a workspace of its own, so these libraries never become dependencies of 
 | Spinners | 100 animated spinners (a turning, growing arc and a pulsing dot), a Lottie animation in Sprig. |
 | Scrolling | The scroll offset of a list of 10,000 rows. |
 | Long list | The scroll offset of a list of 1,000,000 rows, with rows only for what's in view: a `VirtualList` in Sprig, a list clipper in Dear ImGui, `show_rows` in egui. |
-| Feed | A list of 200 rows where every frame a new row comes in at the top and the oldest leaves at the bottom: elements added and removed in Sprig, the rows' text kept in a ring in Dear ImGui and egui. |
+| Feed | A list of 200 rows where every frame a new row comes in at the top and the oldest leaves at the bottom, with rows only for what's in view: a `VirtualList` in Sprig, with the item inserted at the top and the oldest removed, the rows' text kept in a ring in Dear ImGui (a list clipper) and egui (`show_rows`). |
 
 For each, the table reports the median and 99th percentile CPU time per frame, heap allocations per frame, and
 the bytes the frame hands the GPU (vertices and indices, texture updates, or Sprig's instance records).

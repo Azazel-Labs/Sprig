@@ -9,7 +9,7 @@ use sprig_wgpu::{Renderer, wgpu};
 
 use crate::scenes::{
     BUTTONS_HEIGHT, DASHBOARD_HEIGHT, FEED_ROWS, LIST_HEIGHT, LONG_ROWS, NARROW, NUMBERS_HEIGHT, SPINNER_JSON,
-    SPINNERS_HEIGHT, Scene, WIDTH, buttons_html, dashboard_html, feed_html, live_number, long_list_html, numbers_html,
+    SPINNERS_HEIGHT, Scene, WIDTH, buttons_html, dashboard_html, live_number, long_list_html, numbers_html,
     row_label_into, rows_html, scroll_offset, spinner_time, spinners_html, value_into,
 };
 use crate::{Frames, Stats, measure_with};
@@ -260,12 +260,7 @@ fn scene_in(gpu: &mut Option<Gpu>, mut submit: &mut dyn FnMut(), scene: Scene, f
             let scroller = elements(&doc, "div")[0];
             let mut list = VirtualList::new(&mut doc, scroller, LONG_ROWS).expect("the list has a template");
             let mut text = String::new();
-            let mut bind = move |doc: &mut Document, row: &sprig::Row, k: usize| {
-                row_label_into(k, &mut text);
-                doc.set_text(row.texts[0], &text);
-                value_into(k, &mut text);
-                doc.set_text(row.texts[1], &text);
-            };
+            let mut bind = move |doc: &mut Document, row: &sprig::Row, k: usize| bind_row(doc, row, k, &mut text);
             list.sync(&mut doc, &mut bind);
             let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
             upload(gpu, &mut doc, damage);
@@ -281,28 +276,24 @@ fn scene_in(gpu: &mut Option<Gpu>, mut submit: &mut dyn FnMut(), scene: Scene, f
             )
         }
         Scene::Feed => {
-            let mut doc = Document::from_html("feed.html", &feed_html());
+            // Rows for the items in view, as the other libraries' clippers draw: item `r` is row number
+            // `newest - r`, and a new item at the top moves the rows down and binds one.
+            let mut doc = Document::from_html("feed.html", &long_list_html());
+            doc.update(viewport(WIDTH, LIST_HEIGHT));
+            let scroller = elements(&doc, "div")[0];
+            let mut list = VirtualList::new(&mut doc, scroller, FEED_ROWS).expect("the feed has a template");
+            let mut text = String::new();
+            let newest = FEED_ROWS - 1;
+            list.sync(&mut doc, |doc, row, r| bind_row(doc, row, newest - r, &mut text));
             let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
             upload(gpu, &mut doc, damage);
-            let list = elements(&doc, "div")[0];
-            let mut text = String::new();
             measure_with(
                 frames,
                 |i| {
-                    let tree = doc.tree();
-                    let (first, last) = (tree.node(list).first_child(), tree.node(list).last_child());
-                    let (first, last) = (first.expect("the feed has rows"), last.expect("the feed has rows"));
-                    doc.remove(last).expect("the oldest row leaves");
-                    let row = doc.insert_clone(list, Some(first), first).expect("a new row comes in");
-                    let k = FEED_ROWS + i;
-                    let mut span = doc.tree().node(row).first_child();
-                    for write in [row_label_into, value_into] {
-                        let s = span.expect("the row has a span for each");
-                        let t = doc.tree().node(s).first_child().expect("the span has text");
-                        write(k, &mut text);
-                        doc.set_text(t, &text);
-                        span = doc.tree().node(s).next_sibling();
-                    }
+                    list.remove(&mut doc, FEED_ROWS - 1, 1);
+                    list.insert(&mut doc, 0, 1);
+                    let newest = FEED_ROWS + i;
+                    list.sync(&mut doc, |doc, row, r| bind_row(doc, row, newest - r, &mut text));
                     let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
                     upload(gpu, &mut doc, damage)
                 },
@@ -324,4 +315,12 @@ fn scene_in(gpu: &mut Option<Gpu>, mut submit: &mut dyn FnMut(), scene: Scene, f
             )
         }
     }
+}
+
+/// Fills a list's row in with row number `k`'s label and value.
+fn bind_row(doc: &mut Document, row: &sprig::Row, k: usize, text: &mut String) {
+    row_label_into(k, text);
+    doc.set_text(row.texts[0], text);
+    value_into(k, text);
+    doc.set_text(row.texts[1], text);
 }

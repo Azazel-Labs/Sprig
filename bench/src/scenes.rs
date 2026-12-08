@@ -322,27 +322,7 @@ pub fn rows_html() -> String {
     html
 }
 
-/// The feed in Sprig: rows numbered from the newest, at the top, down to 0.
-pub fn feed_html() -> String {
-    let mut html = format!(
-        r#"<html><head><style>{THEME}
-        .list {{ height: {LIST_HEIGHT}px; overflow-y: scroll }}
-        .row {{ display: flex; justify-content: space-between; padding: 2px 8px; border-bottom: 1px solid var(--line) }}
-        </style></head><body><div class="list">"#
-    );
-    for i in (0..FEED_ROWS).rev() {
-        let _ = write!(
-            html,
-            r#"<div class="row"><span>{}</span><span>{}</span></div>"#,
-            row_label(i),
-            value(i)
-        );
-    }
-    html.push_str("</div></body></html>");
-    html
-}
-
-/// The long list in Sprig: one row, the template its virtual list makes the rest from.
+/// The long list and the feed in Sprig: one row, the template their virtual lists make the rest from.
 pub fn long_list_html() -> String {
     format!(
         r#"<html><head><style>{THEME}

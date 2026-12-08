@@ -739,7 +739,9 @@ from a browser today:
   the row template, as fit in view, plus one, each placed by a host translate (`Document::set_translate`) inside
   a block as tall as the whole list, which is their containing block. A row that scrolls out of one end moves to
   the other and is bound to the item that came into view, so a scroll that crosses one row moves one row, which
-  restyles nothing, and sets its text, however long the list. Making the rows, and adding more when the view grows taller, adds nodes, taken in as structure edits
+  restyles nothing, and sets its text, however long the list. Items inserted or removed move the rows that show
+  the items after them, and items inserted or removed above the view turn which row shows which item, so the rows
+  in view keep theirs: a feed's new item at the top moves every row down and binds one. Making the rows, and adding more when the view grows taller, adds nodes, taken in as structure edits
   are. Rows are all the template's height (variable heights
   aren't supported), and each row has that height set on it, so it's a relayout boundary: binding a row lays
   out that row alone. Offsets are `f32`, so rows past about 16 million pixels down land to the nearest pixel or two.

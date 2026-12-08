@@ -262,7 +262,9 @@ are.
 
 A list too long to keep a row for every item is a `VirtualList`. Write one row in a scroll container, as the
 template; the list makes as many rows as fit in view, and one more, and moves a row from one end to the other as
-it scrolls, binding it to the item that came into view. Rows are as tall as the template.
+it scrolls, binding it to the item that came into view. Rows are as tall as the template. Items inserted or
+removed (`VirtualList::insert`, `VirtualList::remove`) keep the rows that show them, moved: a feed that takes a
+new item at the top binds one row.
 
 ```rust
 // <div id="log" style="height: 400px; overflow-y: scroll"><div class="row"><b>time</b> <span>message</span></div></div>

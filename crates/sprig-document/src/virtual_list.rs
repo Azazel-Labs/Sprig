@@ -69,10 +69,18 @@ pub struct VirtualList {
     /// Rows to bind again even if they show the same item.
     stale: Vec<bool>,
     count: usize,
+    /// How many items the spacer was last sized for.
+    sized: usize,
+    /// Which row shows item `i`: row `(i + base) % rows`. Items inserted or removed before the view turn it, so
+    /// the rows in view keep the items they show.
+    base: usize,
     row_height: f32,
     /// A row's `style` attribute, written again for each row placed.
     style: String,
 }
+
+/// What a row shows once its item is removed: no item, though the row stays visible until it's bound again.
+const GONE: usize = usize::MAX - 1;
 
 impl VirtualList {
     /// Makes a list of `count` items in scroll container `scroller`, measuring its one element child, the row
@@ -106,6 +114,8 @@ impl VirtualList {
             shows: vec![Some(usize::MAX)],
             stale: vec![false],
             count,
+            sized: count,
+            base: 0,
             row_height,
             style: String::new(),
         };
@@ -137,10 +147,60 @@ impl VirtualList {
     /// Changes how many items the list has. Rows past the new end are hidden at the next sync; rows that still
     /// show an item keep it (see [`VirtualList::refresh`] for items whose data changed).
     pub fn set_count(&mut self, doc: &mut Document, count: usize) {
-        if count != self.count {
-            self.count = count;
+        self.count = count;
+        if count != self.sized {
             self.size_spacer(doc);
         }
+    }
+
+    /// Inserts `n` items before item `at` (or at the end, past it): the rows showing items from `at` on keep them,
+    /// moved down, and items inserted above the view move the view's rows with them, so the next sync binds only
+    /// the rows that show an item they didn't. A feed that takes a new item at the top rebinds one row.
+    pub fn insert(&mut self, doc: &mut Document, at: usize, n: usize) {
+        let at = at.min(self.count);
+        if n == 0 {
+            return;
+        }
+        let first = self.first(doc);
+        for r in 0..self.rows.len() {
+            if let Some(i) = self.shows[r].filter(|&i| i >= at && i < self.count) {
+                self.place(doc, r, Some(i + n));
+            }
+        }
+        self.count += n;
+        if at <= first {
+            let rows = self.rows.len();
+            self.base = (self.base + rows - n % rows) % rows;
+        }
+    }
+
+    /// Removes `n` items from item `at` on (as many as there are): the rows showing items past them keep them,
+    /// moved up, and items removed above the view move the view's rows with them, as [`VirtualList::insert`]
+    /// does.
+    pub fn remove(&mut self, doc: &mut Document, at: usize, n: usize) {
+        let end = at.saturating_add(n).min(self.count);
+        if at >= end {
+            return;
+        }
+        let gone = end - at;
+        let first = self.first(doc);
+        for r in 0..self.rows.len() {
+            match self.shows[r] {
+                Some(i) if i >= at && i < end => self.shows[r] = Some(GONE),
+                Some(i) if i >= end && i < self.count => self.place(doc, r, Some(i - gone)),
+                _ => {}
+            }
+        }
+        self.count -= gone;
+        if end <= first {
+            self.base = (self.base + gone) % self.rows.len();
+        }
+    }
+
+    /// The first item in view, as the next sync places it.
+    fn first(&self, doc: &Document) -> usize {
+        let offset = doc.scroll_offset(self.scroller).1.max(0.0);
+        ((offset / self.row_height) as usize).min(self.count.saturating_sub(self.rows.len()))
     }
 
     /// Binds every row again at the next sync: the items' data changed.
@@ -182,15 +242,18 @@ impl VirtualList {
     /// Places the rows for the scroll container's offset, adding rows when its view grew taller, and calls
     /// `bind` for each row that shows a different item (or one refreshed). Returns whether any row changed.
     pub fn sync(&mut self, doc: &mut Document, mut bind: impl FnMut(&mut Document, &Row, usize)) -> bool {
+        if self.sized != self.count {
+            self.size_spacer(doc);
+        }
         self.grow(doc);
         let n = self.rows.len();
-        let offset = doc.scroll_offset(self.scroller).1.max(0.0);
-        let first = ((offset / self.row_height) as usize).min(self.count.saturating_sub(n));
+        let first = self.first(doc);
         let mut changed = false;
         for r in 0..n {
-            // Row `r` shows the item in view that's `r` modulo the number of rows, so a row that scrolls out of
-            // view at one end comes back at the other, and the rest stay put.
-            let item = first + (r + n - first % n) % n;
+            // Row `r` shows the item in view that's `r - base` modulo the number of rows, so a row that scrolls
+            // out of view at one end comes back at the other, and the rest stay put.
+            let slot = (r + n - self.base % n) % n;
+            let item = first + (slot + n - first % n) % n;
             let shows = (item < self.count).then_some(item);
             if self.shows[r] != shows {
                 self.place(doc, r, shows);
@@ -259,6 +322,7 @@ impl VirtualList {
     /// Makes the spacer, which holds the rows, as tall as every row together.
     fn size_spacer(&mut self, doc: &mut Document) {
         self.style.clear();
+        self.sized = self.count;
         let h = self.count as f32 * self.row_height;
         let _ = write!(
             self.style,
@@ -443,6 +507,88 @@ mod tests {
         // How far the list scrolls was taken in from the rows laid out again, after the first.
         let updates = doc.extents.iter().find(|e| e.node == scroller).unwrap().updates;
         assert!(updates >= 10, "{updates}");
+    }
+
+    /// Items inserted and removed keep the rows that show them, moved: a new item at the top binds one row, and
+    /// every row shows its item's data after inserts and removes anywhere, matching a frame made from scratch.
+    #[test]
+    fn inserts_and_removes_keep_rows_bound() {
+        let mut doc = Document::from_html("list.html", HTML);
+        doc.update(viewport());
+        let scroller = doc.element_by_id("list").unwrap();
+        // Each item's data is an id, kept in a model the list follows.
+        let mut ids: Vec<usize> = (0..50).collect();
+        let mut next = ids.len();
+        let mut list = VirtualList::new(&mut doc, scroller, ids.len()).unwrap();
+        let rows = list.rows().len();
+        let mut bound = Vec::new();
+        let sync = |doc: &mut Document, list: &mut VirtualList, ids: &[usize], bound: &mut Vec<usize>| {
+            bound.clear();
+            list.sync(doc, |doc, row, item| {
+                bound.push(item);
+                doc.set_text(row.texts[0], &format!("Id {}", ids[item]));
+            });
+            let damage = doc.update(viewport());
+            let live = doc.current().unwrap().display_list.clone();
+            assert_eq!(live, doc.frame(viewport()).display_list);
+            assert_eq!(
+                doc.scroll_range(scroller).unwrap().1,
+                ids.len() as f32 * list.row_height() - 100.0
+            );
+            let first = list.first(doc);
+            for (item, id) in ids.iter().enumerate().skip(first).take(rows) {
+                let row = list.row_of(item).unwrap_or_else(|| panic!("item {item} has a row"));
+                assert_eq!(text(doc, row.texts[0]), format!("Id {id}"), "item {item}");
+                let y = doc.translate(row.node).unwrap().1;
+                assert_eq!(y, item as f32 * list.row_height(), "item {item}");
+            }
+            damage
+        };
+        sync(&mut doc, &mut list, &ids, &mut bound);
+
+        // A feed: the oldest item leaves the end and a new one comes in at the top, binding one row.
+        for _ in 0..rows + 3 {
+            list.remove(&mut doc, ids.len() - 1, 1);
+            ids.pop();
+            list.insert(&mut doc, 0, 1);
+            ids.insert(0, next);
+            next += 1;
+            let damage = sync(&mut doc, &mut list, &ids, &mut bound);
+            assert_eq!(bound, [0]);
+            assert!(matches!(damage, Damage::Paint(_)), "{damage:?}");
+        }
+
+        // Scrolled down, items inserted and removed above the view keep its rows.
+        doc.scroll_to(scroller, (0.0, 10.0 * list.row_height()));
+        sync(&mut doc, &mut list, &ids, &mut bound);
+        list.insert(&mut doc, 2, 3);
+        ids.splice(2..2, [next, next + 1, next + 2]);
+        next += 3;
+        sync(&mut doc, &mut list, &ids, &mut bound);
+        assert!(bound.len() <= 3, "{bound:?}");
+        list.remove(&mut doc, 0, 2);
+        ids.drain(0..2);
+        sync(&mut doc, &mut list, &ids, &mut bound);
+        assert!(bound.len() <= 2, "{bound:?}");
+
+        // In the view and past its end, and more than there are.
+        list.insert(&mut doc, 12, 2);
+        ids.splice(12..12, [next, next + 1]);
+        next += 2;
+        sync(&mut doc, &mut list, &ids, &mut bound);
+        list.remove(&mut doc, 11, 3);
+        ids.drain(11..14);
+        sync(&mut doc, &mut list, &ids, &mut bound);
+        list.insert(&mut doc, usize::MAX, 1);
+        ids.push(next);
+        sync(&mut doc, &mut list, &ids, &mut bound);
+        list.remove(&mut doc, 20, usize::MAX);
+        ids.truncate(20);
+        sync(&mut doc, &mut list, &ids, &mut bound);
+        list.remove(&mut doc, 0, 0);
+        list.insert(&mut doc, 0, 0);
+        sync(&mut doc, &mut list, &ids, &mut bound);
+        assert!(bound.is_empty(), "{bound:?}");
     }
 
     #[test]
