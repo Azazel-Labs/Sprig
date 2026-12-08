@@ -4,15 +4,17 @@
 //! host, a script or a live-reload diff can hold ids without dangling. The tree carries a dirty mask per node, which
 //! the pipeline stages read and clear.
 
+use std::num::NonZeroU32;
+
 use crate::atom::Atom;
 use crate::diag::Span;
 use sprig_hash::{Few, Packed, SmallString};
 
-/// A node's address in a [`Tree`].
+/// A node's address in a [`Tree`]. Its generation is never zero, so an `Option<NodeId>` is no bigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId {
     index: u32,
-    generation: u32,
+    generation: NonZeroU32,
 }
 
 impl NodeId {
@@ -234,7 +236,7 @@ impl Node {
 
 #[derive(Clone, Debug)]
 struct Slot {
-    generation: u32,
+    generation: NonZeroU32,
     node: Option<Node>,
 }
 
@@ -268,7 +270,7 @@ impl Tree {
             free: Vec::new(),
             root: NodeId {
                 index: 0,
-                generation: 0,
+                generation: NonZeroU32::MIN,
             },
             len: 0,
             elements: 0,
@@ -331,12 +333,12 @@ impl Tree {
             }
         } else {
             self.slots.push(Slot {
-                generation: 0,
+                generation: NonZeroU32::MIN,
                 node: Some(node),
             });
             NodeId {
                 index: self.slots.len() as u32 - 1,
-                generation: 0,
+                generation: NonZeroU32::MIN,
             }
         }
     }
@@ -458,7 +460,8 @@ impl Tree {
             {
                 self.elements -= 1;
             }
-            slot.generation = slot.generation.wrapping_add(1);
+            // Past the last generation, the first again (an id that old is long gone).
+            slot.generation = slot.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
             self.free.push(n.index);
             self.len -= 1;
         }
