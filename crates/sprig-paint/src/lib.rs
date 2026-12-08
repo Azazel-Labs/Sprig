@@ -1169,6 +1169,14 @@ fn mark_culled(layout: &LayoutResult, index: &mut PaintIndex, item: Item, u: u32
     }
 }
 
+/// The unit `item` was put in, when it's a scroll container's child.
+fn box_unit(index: &PaintIndex, item: Item) -> Option<u32> {
+    match item {
+        Item::Box(i) => index.box_units.get(i).copied(),
+        Item::Text(t) => index.text_units.get(t).copied(),
+    }
+}
+
 /// What of the content of the scroll container at box `i` is drawn: see [`Window`].
 fn window_rect(layout: &LayoutResult, media: &Media, i: usize) -> [f32; 4] {
     let b = &layout.boxes[i];
@@ -1910,13 +1918,21 @@ pub fn rebuild(
     index_now.node_texts.clear();
     std::mem::swap(&mut prev.windows, &mut index_now.windows);
     std::mem::swap(&mut prev.units, &mut index_now.units);
-    prev.reaches_hold = std::mem::take(&mut index_now.reaches_hold);
+    // Built again only because a scroll container scrolled into another chunk: the layout is the one the units
+    // were marked from, so every box and text keeps its unit, and only the children that may not are marked again
+    // (see [`Builder::units`]).
+    prev.reaches_hold = std::mem::take(&mut index_now.reaches_hold)
+        && index_now.box_units.len() == layout.boxes.len()
+        && index_now.text_units.len() == layout.texts.len();
+    let carried = prev.reaches_hold;
     index_now.windows.clear();
     index_now.units.clear();
-    index_now.box_units.clear();
-    index_now.box_units.resize(layout.boxes.len(), NO_CMD);
-    index_now.text_units.clear();
-    index_now.text_units.resize(layout.texts.len(), NO_CMD);
+    if !carried {
+        index_now.box_units.clear();
+        index_now.box_units.resize(layout.boxes.len(), NO_CMD);
+        index_now.text_units.clear();
+        index_now.text_units.resize(layout.texts.len(), NO_CMD);
+    }
     index_now.run_ranges.clear();
     index_now.run_ranges.resize(layout.texts.len(), 0..0);
     index_now.text_runs.clear();
@@ -3223,10 +3239,14 @@ impl<'a> Builder<'a> {
             p.units.get(old.first as usize..(old.first + old.count) as usize)
         });
         let held = held.filter(|old| old.len() == children.len());
+        // Built again for a scroll alone, the boxes and texts keep the units they were in (see [`rebuild`]): a
+        // child is marked again unless it's drawn or culled as it was, in the unit it was.
+        let carried = self.prev.as_ref().is_some_and(|p| p.reaches_hold);
         for (k, &child) in children.iter().enumerate() {
-            let reach = match held.map(|old| old[k]) {
-                Some(old) if old.item == child => old.reach,
-                _ => self.reach_in(child, i),
+            let old = held.map(|old| old[k]).filter(|old| old.item == child);
+            let reach = match old {
+                Some(old) => old.reach,
+                None => self.reach_in(child, i),
             };
             let drawn = into_window(reach, rect);
             let Some(index) = &mut self.index else { return };
@@ -3237,8 +3257,12 @@ impl<'a> Builder<'a> {
                 drawn,
                 reach,
             });
-            if !drawn {
-                mark_culled(layout, index, child, u);
+            // A culled child's boxes and texts are all in its unit; a drawn one's are put in it as they're drawn,
+            // from none (what isn't drawn, under `opacity: 0`, stays in none).
+            match old {
+                Some(old) if old.drawn == drawn && box_unit(index, child) == Some(u) => {}
+                _ if carried || !drawn => mark_culled(layout, index, child, if drawn { NO_CMD } else { u }),
+                _ => {}
             }
         }
     }

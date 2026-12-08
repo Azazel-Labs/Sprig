@@ -3181,6 +3181,63 @@ mod tests {
         }
     }
 
+    /// Scrolled into other chunks, a scroll container's children keep the units they were in, and every patch
+    /// after draws as a fresh frame does: through a hidden span in a row drawn anew, rows that hold scroll
+    /// containers of their own (which gain and lose their windows), and rows culled again.
+    #[test]
+    fn units_kept_through_chunks_match_fresh_frames() {
+        let mut rows = String::new();
+        for i in 0..80 {
+            if i % 20 == 5 {
+                rows.push_str(&format!(
+                    r#"<div class="row" id="r{i}"><div class="inner" id="in{i}"><p>a</p><p>b</p><p>c</p></div></div>"#
+                ));
+            } else {
+                rows.push_str(&format!(
+                    r#"<div class="row" id="r{i}"><span id="s{i}">Row {i}</span></div>"#
+                ));
+            }
+        }
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; font-size: 14px }}
+            .list {{ height: 100px; overflow-y: scroll; padding: 4px }}
+            .row {{ height: 20px; border-bottom: 1px solid #ddd; background: white }}
+            .inner {{ height: 20px; overflow-y: scroll }}
+            p {{ margin: 0; height: 12px }}
+            .hot {{ background: #fee }}
+            .ghost {{ opacity: 0 }}
+        </style></head><body><div class="list" id="list">{rows}</div></body></html>"#
+        );
+        let mut doc = Document::from_html("units.html", &html);
+        doc.update(viewport());
+        let list = doc.element_by_id("list").unwrap();
+        let el = |doc: &Document, id: String| doc.element_by_id(&id).unwrap();
+        let class = |id: String, c: &'static str, on: bool| move |d: &mut Document| _ = d.set_class(el(d, id), c, on);
+        let to = |y: f32| move |d: &mut Document| _ = d.scroll_to(d.element_by_id("list").unwrap(), (0.0, y));
+        // Hidden while culled, then drawn: the span stays in no unit, and showing it again repaints.
+        step(&mut doc, class("s27".into(), "ghost", true));
+        assert!(matches!(step(&mut doc, to(400.0)), Damage::Full));
+        assert!(matches!(
+            step(&mut doc, class("r23".into(), "hot", true)),
+            Damage::Paint(_)
+        ));
+        step(&mut doc, class("s27".into(), "ghost", false));
+        step(&mut doc, class("r27".into(), "ghost", true));
+        // Back, culling them again, and on to rows with scroll containers of their own.
+        step(&mut doc, to(0.0));
+        step(&mut doc, class("s23".into(), "hot", true));
+        for y in [840.0, 1000.0, 300.0, 1260.0, 0.0] {
+            step(&mut doc, to(y));
+            for i in [5, 25, 45, 65] {
+                let inner = el(&doc, format!("in{i}"));
+                step(&mut doc, |d| _ = d.scroll_to(inner, (0.0, 8.0)));
+                step(&mut doc, class(format!("r{}", i + 1), "hot", y > 500.0));
+            }
+        }
+        assert_eq!(doc.scroll_offset(list).1, 0.0);
+    }
+
     /// How far a scrolled container scrolls, as its content is laid out again in place, is what a fresh measure
     /// finds: through text that reaches furthest and shrinks, text that passes it, text a box inside clips, an
     /// absolutely positioned row, and a row that wraps onto more lines and back; mostly taken in from what changed.
