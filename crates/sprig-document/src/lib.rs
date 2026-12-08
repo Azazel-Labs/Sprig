@@ -983,6 +983,33 @@ impl Document {
                     Damage::Paint(ranges)
                 };
             }
+            // Into a chunk that draws other children: those that left go and those that came are drawn, and then
+            // the content moves; a list that took other children is new whatever finishes it.
+            reshaped = sprig_paint::slide(
+                &mut frame.display_list,
+                paint_index,
+                scrolled,
+                &self.tree,
+                &self.atoms,
+                &frame.styles,
+                &frame.layout,
+                &mut self.engine,
+                size,
+                &self.media,
+            );
+            if reshaped
+                && let Some(ranges) = sprig_paint::scroll(
+                    &mut frame.display_list,
+                    paint_index,
+                    &frame.layout,
+                    &frame.styles,
+                    &self.media,
+                    scrolled,
+                )
+            {
+                paint_index.give_back(ranges);
+                return Damage::Full;
+            }
         }
         // Selected text is highlighted where it's laid out now: the texts whose highlights changed are drawn
         // again, and every text when the layout was made again (their indices may have moved).
@@ -4011,6 +4038,72 @@ mod tests {
         for k in 36..40 {
             step(&mut doc, feed(k));
         }
+    }
+
+    /// A long list scrolled into other chunks slides its window along, the rows that left taken out of the list
+    /// and those that came drawn into it, rather than building it again, and draws as fresh frames do: down a
+    /// little and a lot, back, to the end, past a row that draws far outside its place, and with two lists at
+    /// once. A row that holds a scroll container that clips, coming into view, builds the list again.
+    #[test]
+    fn windows_slide_across_chunks_as_fresh_frames_do() {
+        let rows = |n: usize, p: &str| -> String {
+            (0..n)
+                .map(|i| format!(r#"<div class="row" id="{p}{i}"><span>Row {i}</span><b>{i}</b></div>"#))
+                .collect()
+        };
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; font-size: 14px }}
+            .list {{ height: 300px; overflow-y: scroll }}
+            .row {{ display: flex; justify-content: space-between; height: 20px; border-bottom: 1px solid #ccc }}
+            .up {{ box-shadow: 0 -900px 0 red }}
+            .inner {{ height: 20px; overflow-y: scroll }}
+        </style></head><body><div class="list" id="a">{}</div><div class="list" id="b">{}</div></body></html>"#,
+            rows(300, "a"),
+            rows(100, "b")
+        );
+        let mut doc = Document::from_html("slide.html", &html);
+        doc.update(viewport());
+        let (a, b) = (doc.element_by_id("a").unwrap(), doc.element_by_id("b").unwrap());
+        let builds = |doc: &Document| {
+            let index = &doc.current.as_ref().unwrap().1;
+            (index.builds(), index.splices())
+        };
+        let to = |list: NodeId, y: f32| move |d: &mut Document| _ = d.scroll_to(list, (0.0, y));
+        let before = builds(&doc);
+        let mut slid = 0;
+        for y in [37.0, 151.0, 160.0, 320.0, 1000.0, 990.0, 400.0, 0.0, 9000.0, 3000.0] {
+            if step(&mut doc, to(a, y)) == Damage::Full {
+                slid += 1;
+            }
+        }
+        assert!(slid >= 5, "{slid}");
+        assert_eq!(builds(&doc), (before.0, before.1 + slid), "slid, not built again");
+        // Both lists at once.
+        let before = builds(&doc);
+        step(&mut doc, |d| {
+            _ = d.scroll_to(a, (0.0, 1500.0));
+            _ = d.scroll_to(b, (0.0, 700.0));
+        });
+        assert_eq!(builds(&doc), (before.0, before.1 + 1));
+        // A row that draws far above itself: the rows are looked at one by one, and still slide.
+        step(&mut doc, |d| {
+            _ = d.set_class(d.element_by_id("a200").unwrap(), "up", true)
+        });
+        let before = builds(&doc);
+        for y in [3000.0, 3500.0, 3900.0, 4500.0, 2500.0] {
+            step(&mut doc, to(a, y));
+        }
+        assert_eq!(builds(&doc).0, before.0);
+        // A row holding a scroll container that clips, coming into view: built again.
+        step(&mut doc, |d| {
+            let row = d.element_by_id("a250").unwrap();
+            _ = d.insert_html(row, None, r#"<div class="inner"><p>x</p><p>y</p></div>"#);
+        });
+        let before = builds(&doc);
+        step(&mut doc, to(a, 5100.0));
+        assert_eq!(builds(&doc).0, before.0 + 1);
+        step(&mut doc, to(a, 0.0));
     }
 
     /// A scroll container that overflows draws its scrollbars over its content, and draws them as a fresh frame

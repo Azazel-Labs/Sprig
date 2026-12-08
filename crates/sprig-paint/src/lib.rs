@@ -17,7 +17,7 @@ mod svg;
 pub mod vector;
 
 pub use delta::{FrameDelta, Mirror};
-pub use splice::splice;
+pub use splice::{slide, splice};
 pub use sprig_dom::NodeId;
 
 use sprig_hash::FastMap;
@@ -1421,7 +1421,8 @@ const CHUNK: f32 = 128.0;
 /// as the scrollport reaches from the end of that chunk, a chunk being half the scrollport (or [`CHUNK`], when
 /// that's larger). The scrollport is always inside, with at most a chunk more. A child whose drawing is all
 /// outside isn't drawn; scrolling only moves the content, unless it's into a chunk where other children are
-/// drawn: then the list is drawn again, from the children's reaches. Being a function of the scroll offset
+/// drawn: then the window slides along ([`slide`]), the children that left cut from the list and those that came
+/// drawn into it, or the list is drawn again, from the children's reaches. Being a function of the scroll offset
 /// alone, a list patched and one built afresh at the same offset draw the same children.
 #[derive(Clone, Copy, Debug)]
 struct Window {
@@ -2420,8 +2421,8 @@ pub fn patch(
 
 /// Moves the content of the scroll containers `nodes` to their offsets in `media`, rewriting each one's scroll
 /// transform and scrollbars (to their ranges in `media` too) and nothing else. Returns the commands that changed, in order, or `None` if one isn't a scroll
-/// container in the list, or one scrolled so far that other children of it are drawn: then [`patch`] them
-/// instead, or [`rebuild`], with nothing else changed since the list was built or patched.
+/// container in the list, or one scrolled so far that other children of it are drawn: then [`slide`] its window
+/// along, or [`patch`] them instead, or [`rebuild`], with nothing else changed since the list was built or patched.
 pub fn scroll(
     list: &mut DisplayList,
     index: &mut PaintIndex,

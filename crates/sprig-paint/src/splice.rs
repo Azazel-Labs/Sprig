@@ -194,6 +194,160 @@ pub fn splice(
     ok
 }
 
+/// Moves the windows of the scroll containers `nodes` to their scroll offsets in `media`, when [`scroll`](crate::scroll)
+/// found one moved into a chunk that draws other children, with nothing else changed since the list was built or
+/// patched: the children that left a window have their commands taken out of the list, and those that came into
+/// it are drawn into it where they go, as [`rebuild`] would have them, so only what came into view is drawn.
+/// [`scroll`](crate::scroll) then moves the content. Returns false, changing nothing, when a child that came into
+/// a window is or holds a scroll container that clips (its window would be new), or a window is in another's
+/// child: then the list is built again.
+#[allow(clippy::too_many_arguments)]
+pub fn slide(
+    list: &mut DisplayList,
+    index: &mut PaintIndex,
+    nodes: &[NodeId],
+    tree: &Tree,
+    atoms: &Atoms,
+    styles: &Styles,
+    layout: &LayoutResult,
+    engine: &mut TextEngine,
+    viewport: (f32, f32),
+    media: &Media,
+) -> bool {
+    let (_, propagated) = canvas_background(tree, atoms, styles);
+    let (boxes, texts) = (layout.boxes.len(), layout.texts.len());
+    if !index.reaches_hold
+        || propagated != index.propagated
+        || index.boxes.len() != boxes
+        || index.box_units.len() != boxes
+        || [
+            index.texts.len(),
+            index.text_units.len(),
+            index.keys.len(),
+            index.run_ranges.len(),
+            index.text_space.len(),
+            index.glyph_room.len(),
+        ] != [texts; 6]
+        || index.dead > DEAD_GLYPHS.max(list.glyphs.len().saturating_sub(index.dead))
+        || index
+            .windows
+            .iter()
+            .any(|w| index.box_units[w.scroller as usize] != NO_CMD)
+    {
+        return false;
+    }
+    let mut work = std::mem::take(&mut index.splice);
+    let Work {
+        drop,
+        draw,
+        cuts,
+        added,
+        ..
+    } = &mut work;
+    drop.clear();
+    draw.clear();
+    cuts.clear();
+    // The children that leave each window and those that come into it: of a sorted one, those in the span it had
+    // or has now.
+    let mut fits = true;
+    for &node in nodes {
+        let Some(w) = layout.box_index(node).and_then(|i| index.window(i)) else {
+            continue;
+        };
+        let window = index.windows[w];
+        let rect = window_rect(layout, media, window.scroller as usize);
+        let units = &index.units[window.first as usize..(window.first + window.count) as usize];
+        let looked = if window.sorted {
+            let now = span_of(units, rect);
+            window.span.0.min(now.0)..window.span.1.max(now.1)
+        } else {
+            0..window.count
+        };
+        for u in looked.map(|k| window.first + k) {
+            let unit = index.units[u as usize];
+            match (unit.drawn, into_window(unit.reach, rect)) {
+                (true, false) => drop.push(u),
+                (false, true) => {
+                    fits &= !clips(layout, styles, unit.item);
+                    draw.push(u);
+                }
+                _ => {}
+            }
+        }
+    }
+    if !fits {
+        index.splice = work;
+        return false;
+    }
+    drop.sort_unstable();
+    drop.dedup();
+    draw.sort_unstable();
+    draw.dedup();
+    let mut b = Builder {
+        tree,
+        atoms,
+        canvas_tag: atoms.get("canvas"),
+        svg_tag: atoms.get("svg"),
+        media,
+        glyphs: Vec::new(),
+        prev: None,
+        text_runs: std::mem::take(&mut index.work.text_runs),
+        cuts: Vec::new(),
+        svg: std::mem::take(&mut index.svg),
+        svg_gen: index.svg_gen,
+        styles,
+        layout,
+        engine,
+        viewport,
+        propagated,
+        cmds: std::mem::take(&mut index.scratch),
+        index: None,
+        lottie: std::mem::take(&mut index.lottie),
+        svg_text: std::mem::take(&mut index.svg_text),
+        readers: std::mem::take(&mut index.readers),
+        read_outside: std::cell::Cell::new(false),
+        origin: (0.0, 0.0),
+        space: NO_CMD,
+        unit: NO_CMD,
+    };
+    // Out of view: their commands out of the list, and all they hold in their units, as a build leaves them.
+    let mut units = std::mem::take(&mut index.units);
+    cuts.extend(drop.iter().map(|&u| {
+        let s = units[u as usize].cmds;
+        s.start..s.end
+    }));
+    for &u in drop.iter() {
+        (units[u as usize].drawn, units[u as usize].cmds) = (false, Span::default());
+    }
+    let dead = cut(index, list, drop, cuts, &mut units);
+    index.units = units;
+    for &u in drop.iter() {
+        let item = index.units[u as usize].item;
+        mark_culled(layout, index, item, u);
+    }
+    for &node in nodes {
+        if let Some(i) = layout.box_index(node)
+            && let Some(w) = index.window(i)
+        {
+            index.move_window(w, window_rect(layout, media, i));
+        }
+    }
+    draw_units(&mut b, list, index, draw, added);
+    index.dead += dead;
+    index.reaches_hold = false;
+    index.splices += 1;
+    recycle_paths(&mut b.lottie, &mut b.cmds);
+    index.scratch = b.cmds;
+    index.work.text_runs = b.text_runs;
+    index.svg = b.svg;
+    index.lottie = b.lottie;
+    index.svg_text = b.svg_text;
+    index.readers = b.readers;
+    index.splice = work;
+    attach_tracks(list, index, tree, styles, layout, viewport, media, &mut Vec::new());
+    true
+}
+
 /// The boxes of the subtree at box `i` (a run from it) and its texts (a run too), or `None` when they aren't
 /// runs.
 fn extent(l: &LayoutResult, i: usize) -> Option<(usize, Range<usize>)> {
@@ -592,24 +746,24 @@ fn diff(
         });
     }
     // What's drawn now holds no scroll container that clips: its window would be new.
-    let clips = |item: Item| {
-        fn any(l: &LayoutResult, styles: &Styles, item: Item) -> bool {
-            let Item::Box(i) = item else { return false };
-            let b = &l.boxes[i];
-            styles.get(b.node).is_some_and(|s| scrolls(s) && s.clips())
-                || l.children(b).iter().any(|&c| any(l, styles, c))
-        }
-        any(new, b.styles, item)
-    };
-    if draw.iter().any(|&k| clips(units[k as usize].item)) {
+    if draw.iter().any(|&k| clips(new, b.styles, units[k as usize].item)) {
         return false;
     }
     drop.sort_unstable();
     true
 }
 
+/// Whether `item` is or holds a scroll container that clips: drawn, its window would be new.
+fn clips(l: &LayoutResult, styles: &Styles, item: Item) -> bool {
+    let Item::Box(i) = item else { return false };
+    let b = &l.boxes[i];
+    styles.get(b.node).is_some_and(|s| scrolls(s) && s.clips()) || l.children(b).iter().any(|&c| clips(l, styles, c))
+}
+
 /// Moves every command place in the index's drawn boxes (the first `boxes` of them) and texts (the first
-/// `texts`), the drawn `units` and the list's `animated` commands, by `f`.
+/// `texts`), the drawn `units` and the list's `animated` commands, by `f`, and the ends of their ranges by `end`
+/// (which tells a range that ends where commands go in, and so doesn't take them, from one after it); an empty
+/// range is a place, moved by `f`.
 fn shift(
     index: &mut PaintIndex,
     boxes: usize,
@@ -617,6 +771,7 @@ fn shift(
     units: &mut [Unit],
     animated: &mut [(u32, u32)],
     f: impl Fn(u32) -> u32,
+    end: impl Fn(u32) -> u32,
 ) {
     let at = |c: &mut u32| {
         if *c != NO_CMD {
@@ -625,7 +780,7 @@ fn shift(
     };
     let span = |s: &mut Span| {
         if s.start != NO_CMD {
-            (s.start, s.end) = (f(s.start), f(s.end));
+            (s.start, s.end) = (f(s.start), if s.end == s.start { f(s.end) } else { end(s.end) });
         }
     };
     for &i in &index.drawn_boxes[..boxes] {
@@ -647,13 +802,184 @@ fn shift(
     }
     for &t in &index.drawn_texts[..texts] {
         let r = &mut index.texts[t as usize];
-        *r = f(r.start as u32) as usize..f(r.end as u32) as usize;
+        let e = if r.start == r.end {
+            f(r.end as u32)
+        } else {
+            end(r.end as u32)
+        };
+        *r = f(r.start as u32) as usize..e as usize;
     }
     for unit in units.iter_mut().filter(|u| u.drawn) {
         span(&mut unit.cmds);
     }
     for (c, _) in animated {
         *c = f(*c);
+    }
+}
+
+/// Takes the commands of the units `drop` (in order), at `cuts`, out of the list, and puts where their boxes and
+/// texts were in the index back to its defaults, as a fresh build leaves what it doesn't draw; every command place
+/// after them, in the index and in `units`' drawn ones, moves back. Returns how many glyphs went with them.
+fn cut(
+    index: &mut PaintIndex,
+    list: &mut DisplayList,
+    drop: &[u32],
+    cuts: &mut [Range<u32>],
+    units: &mut [Unit],
+) -> usize {
+    if drop.is_empty() {
+        return 0;
+    }
+    let gone = |u: u32| u != NO_CMD && drop.binary_search(&u).is_ok();
+    let mut dead = 0;
+    cuts.sort_unstable_by_key(|r| r.start);
+    let PaintIndex {
+        boxes,
+        box_units,
+        drawn_boxes,
+        texts,
+        text_units,
+        drawn_texts,
+        keys,
+        run_ranges,
+        text_space,
+        glyph_room,
+        node_texts,
+        ..
+    } = index;
+    drawn_boxes.retain(|&i| {
+        let out = gone(box_units[i as usize]);
+        if out {
+            boxes[i as usize] = BoxCmds::default();
+        }
+        !out
+    });
+    drawn_texts.retain(|&t| {
+        let t = t as usize;
+        let out = gone(text_units[t]);
+        if out {
+            let runs = std::mem::replace(&mut run_ranges[t], 0..0);
+            if runs != STALE_RUNS {
+                dead += runs.len();
+            }
+            texts[t] = 0..0;
+            keys[t] = NO_KEY;
+            text_space[t] = (NO_CMD, false);
+            glyph_room[t] = 0;
+        }
+        !out
+    });
+    node_texts.retain(|&(_, t)| !gone(text_units[t as usize]));
+    let mut k = 0usize;
+    let mut c = 0usize;
+    list.cmds.retain(|cmd| {
+        while c < cuts.len() && cuts[c].end as usize <= k {
+            c += 1;
+        }
+        let out = cuts.get(c).is_some_and(|r| r.start as usize <= k);
+        if out && let Cmd::Glyphs { glyphs, .. } = cmd {
+            dead += glyphs.len();
+        }
+        k += 1;
+        !out
+    });
+    list.animated.retain(|&(c, _)| !cuts.iter().any(|r| r.contains(&c)));
+    let cuts = &cuts[..];
+    let f = |v: u32| {
+        v - cuts
+            .iter()
+            .take_while(|r| r.start < v)
+            .map(|r| r.end.min(v) - r.start)
+            .sum::<u32>()
+    };
+    let (nb, nt) = (index.drawn_boxes.len(), index.drawn_texts.len());
+    shift(index, nb, nt, units, &mut list.animated, f, f);
+    dead
+}
+
+/// Draws the units `draw` into the list, each where it goes among its window's others, as a fresh build would.
+fn draw_units(
+    b: &mut Builder<'_>,
+    list: &mut DisplayList,
+    index: &mut PaintIndex,
+    draw: &[u32],
+    added: &mut Vec<(NodeId, u32)>,
+) {
+    let layout = b.layout;
+    // The children drawn now that weren't, each where it goes among the window's others; the texts of
+    // elements are still in order, those drawn now go in after.
+    let sorted = index.node_texts.len();
+    for &k in draw.iter() {
+        let unit = index.units[k as usize];
+        let window = index.windows[unit.window as usize];
+        let s = window.scroller as usize;
+        let bc = index.boxes[s];
+        let at = (window.first..k)
+            .rev()
+            .map(|u| index.units[u as usize])
+            .find(|u| u.drawn)
+            .map_or(bc.scroll + 1, |u| u.cmds.end);
+        let space = if bc.group != NO_CMD { s as u32 } else { bc.space };
+        mark_culled(layout, index, unit.item, NO_CMD);
+        let (db, dt) = (index.drawn_boxes.len(), index.drawn_texts.len());
+        b.cmds.clear();
+        (b.origin, b.space, b.unit) = (PaintIndex::origin(layout, space), space, k);
+        b.glyphs = std::mem::take(&mut list.glyphs);
+        b.index = Some(std::mem::take(index));
+        b.item(unit.item);
+        *index = b.index.take().expect("the index lent to the builder");
+        list.glyphs = std::mem::take(&mut b.glyphs);
+        let n = b.cmds.len() as u32;
+        let mut units = std::mem::take(&mut index.units);
+        shift(
+            index,
+            db,
+            dt,
+            &mut units,
+            &mut list.animated,
+            |v| if v >= at { v + n } else { v },
+            |v| if v > at { v + n } else { v },
+        );
+        index.units = units;
+        // What it drew, where it went.
+        for &i in &index.drawn_boxes[db..] {
+            let bc = &mut index.boxes[i as usize];
+            for c in [
+                &mut bc.transform,
+                &mut bc.layer,
+                &mut bc.clip_path,
+                &mut bc.clip,
+                &mut bc.scroll,
+                &mut bc.bars,
+                &mut bc.group,
+            ] {
+                if *c != NO_CMD {
+                    *c += at;
+                }
+            }
+            for s in [&mut bc.mask, &mut bc.decor, &mut bc.content, &mut bc.outline] {
+                if s.start != NO_CMD {
+                    (s.start, s.end) = (s.start + at, s.end + at);
+                }
+            }
+        }
+        for &t in &index.drawn_texts[dt..] {
+            let r = &mut index.texts[t as usize];
+            *r = r.start + at as usize..r.end + at as usize;
+        }
+        let u = &mut index.units[k as usize];
+        (u.drawn, u.cmds) = (true, Span { start: at, end: at + n });
+        list.cmds.splice(at as usize..at as usize, b.cmds.drain(..));
+    }
+    added.clear();
+    added.extend(index.node_texts.drain(sorted..));
+    added.sort_unstable();
+    added.dedup();
+    for &e in added.iter() {
+        let at = index.node_texts.partition_point(|&x| x < e);
+        if index.node_texts.get(at) != Some(&e) {
+            index.node_texts.insert(at, e);
+        }
     }
 }
 
@@ -675,78 +1001,12 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
         added,
         ..
     } = work;
-    // The commands of the children taken out or out of view, and where they were in the index: back to its
-    // defaults, as a fresh build leaves what it doesn't draw.
-    let gone = |u: u32| u != NO_CMD && drop.binary_search(&u).is_ok();
-    let mut dead = 0;
-    if !drop.is_empty() {
-        cuts.extend(drop.iter().map(|&u| {
-            let s = index.units[u as usize].cmds;
-            s.start..s.end
-        }));
-        cuts.sort_unstable_by_key(|r| r.start);
-        let PaintIndex {
-            boxes,
-            box_units,
-            drawn_boxes,
-            texts,
-            text_units,
-            drawn_texts,
-            keys,
-            run_ranges,
-            text_space,
-            glyph_room,
-            node_texts,
-            ..
-        } = index;
-        drawn_boxes.retain(|&i| {
-            let out = gone(box_units[i as usize]);
-            if out {
-                boxes[i as usize] = BoxCmds::default();
-            }
-            !out
-        });
-        drawn_texts.retain(|&t| {
-            let t = t as usize;
-            let out = gone(text_units[t]);
-            if out {
-                let runs = std::mem::replace(&mut run_ranges[t], 0..0);
-                if runs != STALE_RUNS {
-                    dead += runs.len();
-                }
-                texts[t] = 0..0;
-                keys[t] = NO_KEY;
-                text_space[t] = (NO_CMD, false);
-                glyph_room[t] = 0;
-            }
-            !out
-        });
-        node_texts.retain(|&(_, t)| !gone(text_units[t as usize]));
-        let mut k = 0usize;
-        let mut c = 0usize;
-        list.cmds.retain(|cmd| {
-            while c < cuts.len() && cuts[c].end as usize <= k {
-                c += 1;
-            }
-            let out = cuts.get(c).is_some_and(|r| r.start as usize <= k);
-            if out && let Cmd::Glyphs { glyphs, .. } = cmd {
-                dead += glyphs.len();
-            }
-            k += 1;
-            !out
-        });
-        list.animated.retain(|&(c, _)| !cuts.iter().any(|r| r.contains(&c)));
-        let cuts = &cuts[..];
-        let f = |v: u32| {
-            v - cuts
-                .iter()
-                .take_while(|r| r.start < v)
-                .map(|r| r.end.min(v) - r.start)
-                .sum::<u32>()
-        };
-        let (nb, nt) = (index.drawn_boxes.len(), index.drawn_texts.len());
-        shift(index, nb, nt, units, &mut list.animated, f);
-    }
+    // The commands of the children taken out or out of view.
+    cuts.extend(drop.iter().map(|&u| {
+        let s = index.units[u as usize].cmds;
+        s.start..s.end
+    }));
+    let dead = cut(index, list, drop, cuts, units);
     // Renumbered to the new layout.
     for seam in box_seams.iter().rev() {
         let (r, n) = (seam.at as usize..(seam.at + seam.gone) as usize, seam.new as usize);
@@ -798,75 +1058,7 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
         let item = index.units[k as usize].item;
         mark_culled(layout, index, item, k);
     }
-    // The children drawn now that weren't, each where it goes among the window's others; the texts of
-    // elements are still in order, those drawn now go in after.
-    let sorted = index.node_texts.len();
-    for &k in draw.iter() {
-        let unit = index.units[k as usize];
-        let window = index.windows[unit.window as usize];
-        let s = window.scroller as usize;
-        let bc = index.boxes[s];
-        let at = (window.first..k)
-            .rev()
-            .map(|u| index.units[u as usize])
-            .find(|u| u.drawn)
-            .map_or(bc.scroll + 1, |u| u.cmds.end);
-        let space = if bc.group != NO_CMD { s as u32 } else { bc.space };
-        mark_culled(layout, index, unit.item, NO_CMD);
-        let (db, dt) = (index.drawn_boxes.len(), index.drawn_texts.len());
-        b.cmds.clear();
-        (b.origin, b.space, b.unit) = (PaintIndex::origin(layout, space), space, k);
-        b.glyphs = std::mem::take(&mut list.glyphs);
-        b.index = Some(std::mem::take(index));
-        b.item(unit.item);
-        *index = b.index.take().expect("the index lent to the builder");
-        list.glyphs = std::mem::take(&mut b.glyphs);
-        let n = b.cmds.len() as u32;
-        let mut units = std::mem::take(&mut index.units);
-        shift(index, db, dt, &mut units, &mut list.animated, |v| {
-            if v >= at { v + n } else { v }
-        });
-        index.units = units;
-        // What it drew, where it went.
-        for &i in &index.drawn_boxes[db..] {
-            let bc = &mut index.boxes[i as usize];
-            for c in [
-                &mut bc.transform,
-                &mut bc.layer,
-                &mut bc.clip_path,
-                &mut bc.clip,
-                &mut bc.scroll,
-                &mut bc.bars,
-                &mut bc.group,
-            ] {
-                if *c != NO_CMD {
-                    *c += at;
-                }
-            }
-            for s in [&mut bc.mask, &mut bc.decor, &mut bc.content, &mut bc.outline] {
-                if s.start != NO_CMD {
-                    (s.start, s.end) = (s.start + at, s.end + at);
-                }
-            }
-        }
-        for &t in &index.drawn_texts[dt..] {
-            let r = &mut index.texts[t as usize];
-            *r = r.start + at as usize..r.end + at as usize;
-        }
-        let u = &mut index.units[k as usize];
-        (u.drawn, u.cmds) = (true, Span { start: at, end: at + n });
-        list.cmds.splice(at as usize..at as usize, b.cmds.drain(..));
-    }
-    added.clear();
-    added.extend(index.node_texts.drain(sorted..));
-    added.sort_unstable();
-    added.dedup();
-    for &e in added.iter() {
-        let at = index.node_texts.partition_point(|&x| x < e);
-        if index.node_texts.get(at) != Some(&e) {
-            index.node_texts.insert(at, e);
-        }
-    }
+    draw_units(b, list, index, draw, added);
     index.dead += dead;
     index.splices += 1;
     index.reached = true;

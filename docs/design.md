@@ -726,9 +726,12 @@ from a browser today:
   nothing else; `sprig view` scrolls the innermost one under the pointer with the wheel, and the page when none can
   move. Of its children, only those whose drawing (with shadows and outlines; anywhere, when transformed) reaches
   its window are drawn: from the start of the chunk the offset is in to a scrollport past its end, a chunk being
-  half the scrollport and at least 128 pixels. Scrolling into another chunk draws the list again only when
-  some child comes into the window or leaves it, so a virtual list never does, and a change that moves a child in
-  or out does too; a change to a child that stays out isn't drawn (GPU compute culling, M3's, is still to come).
+  half the scrollport and at least 128 pixels. Scrolling into another chunk changes the list only when some child
+  comes into the window or leaves it, so a virtual list never does: then the window slides along
+  (`sprig_paint::slide`), the commands of the children that left are cut from the list and only those that came are
+  drawn into it where they go, unless one that came holds a scroll container that clips, which builds the list
+  again. A change that moves a child in or out draws it too; a change to a child that stays out isn't drawn (GPU
+  compute culling, M3's, is still to come).
   Content that shrinks scrolls back with it at the next layout. `overflow: auto` always scrolls, and a clip, layer
   or canvas inside a scroll container makes scrolling it upload everything again.
 - **Scrollbars overlay the content,** as on phones, rather than taking room from it as desktop browsers' classic
