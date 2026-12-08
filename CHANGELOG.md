@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.2 — Counters change length in place
+
+- Text that keeps changing length, such as counters, clocks or live numbers, no longer forces a full repaint every few dozen frames. When a patched glyph run outgrows its place it now moves with room to grow by half again. After that its glyphs grow and shrink in place inside that room, so dead glyphs stop piling up until a rebuild. In a table of 1,000 live numbers this removes the full rebuild that came every 31 frames.
+
 ## 0.40.1 — Cheaper chunk changes
 
 - Scrolling a long list into another chunk is much cheaper. Rebuilding the paint used to reset index arrays sized to every box and text in the document: about 3 MB of writes for a 10,000-row list. Now it resets only the entries the last build wrote, so the cost follows the rows drawn, not the rows that exist.
