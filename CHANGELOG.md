@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.40.0 — Transform transitions
+
+- `transform` transitions. A box can now transition its `transform` the same way it already transitioned colors and opacity: rotations, scales, translations and skews, including to and from `none`, about its `transform-origin`. Lists with the same functions in the same order mix one function at a time, so `rotate(0deg)` to `rotate(720deg)` turns twice. Other pairs mix as matrices taken apart into translate, rotate, skew and scale, and turn the short way. Turning back halfway returns from where it is, as quickly as it came.
+- A running transform transition repaints nothing. Each frame, `Renderer::set_time` works out the moving transform once on the CPU and uploads only the 64-byte records it changed. Clips and layers inside a moving box still clip and fade correctly. A box with a mask, clip path or canvas inside is repainted at each frame instead.
+- Hit testing follows a moving box: clicks land on where it is drawn at the document's time.
+- `RenderCore::uploaded` now also reports what `set_time` wrote.
+- The buttons in `examples/input.html` shrink smoothly when pressed.
+
 ## 0.39.0 — Immediate mode
 
 - New `sprig-im` crate (the `im` feature of `sprig`): build UI from Rust every frame, as in Dear ImGui, with `ui.button("Save").clicked()`, and get a styled HTML page out of it. Each widget is a plain element with an `im-` class. It's kept between frames and changed only where it changed, so a frame that builds the same UI costs no layout and no upload. Widgets: text, buttons, checkboxes, radio buttons, sliders, progress bars, text fields, separators, space, rows, grids, groups, draggable windows, collapsing sections, tree nodes, line plots, and HTML of your own. Ids come from labels (`##` and `###` work as in Dear ImGui), with `Ui::id` and `Ui::scope` for lists. Duplicate ids are reported with the line that built them. The default dark theme is a stylesheet any page can restyle.
