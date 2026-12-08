@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.41.0 — Keyframes
+
+- `@keyframes` and the `animation` properties: `animation-name`, `-duration`, `-timing-function`, `-delay`, `-iteration-count`, `-direction`, `-fill-mode`, `-play-state`, and the `animation` shorthand. They animate `color`, `background-color`, `border-color` and `opacity` with any number of keyframes, each easing to the next with its own `animation-timing-function`. Animations can repeat forever, alternate, wait out a delay, hold their first or last keyframe, and pause where they are. Keyframe values are worked out per element, so `currentColor`, `em` and `var()` work in them.
+- Animations run on the GPU, like transitions: while one plays, nothing is restyled, laid out, painted or uploaded but the clock. The CPU renderer draws the same frames, and the GPU matches it to within rounding.
+- An animation that keeps running doesn't count as a change: `Document::update` returns `Damage::None` for a frame where only the clock moved.
+- The caret's blink is now one of these animations, and the user agent stylesheet's `sprig-caret-blink` keyframes can be restyled. The caret stays solid while it moves or you type, and starts blinking once it's still, as before. Nothing runs on the CPU to blink it.
+- `Document::wakes_at` is gone. Hosts draw every frame, as any UI does; a frame where nothing changed records nothing and uploads nothing. `sprig view` draws at the display's refresh rate instead of waking for the caret, and the playground no longer sets a timer for it.
+- A keyframe that sets a property Sprig doesn't animate is a warning naming what does animate. A `@keyframes` rule with no name, or a keyframe selector that isn't `from`, `to` or a percentage, is a warning, and is skipped.
+
 ## 0.40.2 — Counters change length in place
 
 - Text that keeps changing length, such as counters, clocks or live numbers, no longer forces a full repaint every few dozen frames. When a patched glyph run outgrows its place it now moves with room to grow by half again. After that its glyphs grow and shrink in place inside that room, so dead glyphs stop piling up until a rebuild. In a table of 1,000 live numbers this removes the full rebuild that came every 31 frames.
