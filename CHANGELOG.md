@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.5 — Rows styled alike
+
+- Block layout reads what it needs of a child's style once for a run of children styled the same, such as the rows of a list, and copies it for the rest.
+
 ## 0.42.4 — Handed-on texts
 
 - A full layout pass hands each text that stays the same on to the new layout, rather than sharing it again and letting the old layout's copy go. The old layout keeps only where the text was, which is all that comparing the two needs. A list of rows that changes shape each frame no longer touches the shared count of every text in it twice per frame.
