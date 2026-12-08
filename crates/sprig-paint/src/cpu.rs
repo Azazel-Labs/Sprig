@@ -251,12 +251,20 @@ fn draws(cmd: &Cmd) -> bool {
 fn opens(cmd: &Cmd) -> bool {
     matches!(
         cmd,
-        Cmd::PushClip(_) | Cmd::PushClipPath(_) | Cmd::PushLayer { .. } | Cmd::PushMask { .. } | Cmd::PushTransform(_)
+        Cmd::PushClip(_)
+            | Cmd::PushClipPath(_)
+            | Cmd::PushLayer { .. }
+            | Cmd::PushOpacity { .. }
+            | Cmd::PushMask { .. }
+            | Cmd::PushTransform(_)
     )
 }
 
 fn closes(cmd: &Cmd) -> bool {
-    matches!(cmd, Cmd::PopClip | Cmd::PopLayer | Cmd::PopMask | Cmd::PopTransform)
+    matches!(
+        cmd,
+        Cmd::PopClip | Cmd::PopLayer | Cmd::PopOpacity | Cmd::PopMask | Cmd::PopTransform
+    )
 }
 
 fn to8(v: f32) -> u8 {
@@ -474,6 +482,11 @@ struct Raster {
     touched: std::cell::Cell<Option<Region>>,
     /// Layers' memory, to open more in.
     spare: Vec<Vec<[f32; 4]>>,
+    /// What the alpha of what's drawn is multiplied by: the `PushOpacity`s open (a mask's source starts again
+    /// from 1).
+    alpha: f32,
+    /// What it was outside each `PushOpacity` and mask source open, innermost last.
+    alphas: Vec<f32>,
 }
 
 /// An integer pixel region: x0..x1, y0..y1.
@@ -550,6 +563,8 @@ impl Raster {
         self.clips.clear();
         self.xfs.clear();
         self.xfs.push(Xf::IDENTITY);
+        self.alpha = 1.0;
+        self.alphas.clear();
     }
 
     /// Closes what's left open.
@@ -615,6 +630,8 @@ impl Raster {
                 | Cmd::PopClip
                 | Cmd::PushLayer { .. }
                 | Cmd::PopLayer
+                | Cmd::PushOpacity { .. }
+                | Cmd::PopOpacity
                 | Cmd::PushMask { .. }
                 | Cmd::MaskContent
                 | Cmd::PopMask => {}
@@ -693,7 +710,17 @@ impl Raster {
                     mask: LayerMask::None,
                 });
             }
+            Cmd::PushOpacity { opacity } => {
+                self.alphas.push(self.alpha);
+                self.alpha *= opacity;
+            }
+            Cmd::PopOpacity => {
+                self.alpha = self.alphas.pop().unwrap_or(1.0);
+            }
             Cmd::PushMask { luminance, inverted } => {
+                // A mask's own drawing isn't faded by the opacity around it: what it masks is.
+                self.alphas.push(self.alpha);
+                self.alpha = 1.0;
                 let px = self.new_layer();
                 self.layers.push(Layer {
                     px,
@@ -710,6 +737,7 @@ impl Raster {
                     ..
                 }) = self.layers.last()
                 {
+                    self.alpha = self.alphas.pop().unwrap_or(1.0);
                     let (luminance, inverted) = (*luminance, *inverted);
                     let source = self.layers.pop().expect("the mask's layer");
                     let px = self.new_layer();
@@ -783,7 +811,8 @@ impl Raster {
         if image.width as usize != w || image.height as usize != h {
             return;
         }
-        let masked = !shape.is_rect() || self.clips.iter().any(|c| !c.shape.is_rect() || !c.xf.moves_only());
+        let masked =
+            !shape.is_rect() || self.alpha < 1.0 || self.clips.iter().any(|c| !c.shape.is_rect() || !c.xf.moves_only());
         for y in reg.y0..reg.y1 {
             for x in reg.x0..reg.x1 {
                 let p = image.pixel((x - reg.x0) as u32, (y - reg.y0) as u32);
@@ -883,7 +912,7 @@ impl Raster {
     }
 
     fn put(&mut self, x: usize, y: usize, color: [f32; 4], cov: f32) {
-        let cov = cov * self.clip_coverage(x, y);
+        let cov = cov * self.alpha * self.clip_coverage(x, y);
         if cov > 0.0 {
             let w = self.w;
             let px = &mut self.layers.last_mut().expect("layer").px[y * w + x];

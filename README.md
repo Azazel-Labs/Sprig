@@ -119,7 +119,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
 - **Paint:** colors (hex, `rgb()`, `hsl()`, named), `linear-gradient()`, `radial-gradient()` and `conic-gradient()` and their `repeating-` forms, in as many background layers as you
   like, each tiled by its own `background-size`, `-position` and `-repeat` (grids, stripes and dots), borders per side
   (solid, dashed, dotted, double, groove, ridge, inset, outset), radii per corner, outer and inset `box-shadow`, `outline` and `outline-offset`, `opacity`,
-  `visibility`.
+  `visibility`. `opacity` multiplies the alpha of what an element draws, with no offscreen pass; `isolation: isolate`
+  composites it as one layer instead, as a browser does.
 - **Transforms:** `transform` with `translate`, `scale`, `rotate`, `skew` (and their X and Y forms) and `matrix()`,
   and `transform-origin`. Edges stay antialiased at any angle, hit testing follows them, and changing one moves
   everything inside by rewriting one GPU record. `Document::set_translate` moves a box from the host, before its
@@ -158,7 +159,7 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   `ellipse`, `line`, `polyline`, `polygon` and `g`; `viewBox` and `preserveAspectRatio`; fills (nonzero and
   even-odd), strokes with every join and cap and dashes, `linearGradient` and `radialGradient` (focal points,
   spread methods, `gradientTransform`, `href` chains) through `fill="url(#id)"`, `transform`, opacities and
-  `currentColor`; `clipPath`, `symbol` and `use`, nested `svg` viewports, and group opacity as a layer; `fill`,
+  `currentColor`; `clipPath`, `symbol` and `use`, nested `svg` viewports, and group opacity; `fill`,
   `stroke` and the rest are CSS properties too, so `.icon:hover path { stroke: red }` works. The CPU and GPU
   draw the same pixels, and a path costs the GPU what a glyph does.
 - **Clip paths:** `clip-path` on boxes and svg elements, with `inset()`, `circle()`, `ellipse()`, `polygon()`,
@@ -365,8 +366,8 @@ renderer.render_with(&mut encoder, &target_view, |draw, encoder| {
 });
 ```
 
-A rectangular canvas is drawn straight into the target; a rounded one, or one inside a rounded clip or an opacity
-layer, is drawn into a texture that Sprig composites with antialiased corners. See
+A rectangular canvas is drawn straight into the target; a rounded one, or one inside a rounded clip or an
+element's `opacity`, is drawn into a texture that Sprig composites with antialiased corners. See
 [`engine_canvas.rs`](crates/sprig-wgpu/examples/engine_canvas.rs).
 
 Any part can run on its own thread, as a pipeline: the `Document` (parsing, style, layout and paint) on one, the

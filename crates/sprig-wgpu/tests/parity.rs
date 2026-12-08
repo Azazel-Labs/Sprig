@@ -1017,12 +1017,13 @@ fn scrolled_frames_match_the_cpu_reference() {
     }
 }
 
-/// Layers in layers, and masks beside them: the layers at each depth share a texture, each in its own
-/// rectangle, and every one composites from where it is in it.
+/// Isolated layers in layers, and masks beside them: the layers at each depth share a texture, each in its own
+/// rectangle, and every one composites from where it is in it. Not isolated, the same page fades what it draws
+/// with no layers but the masks', and a mask inside a fade isn't faded twice.
 #[test]
 fn layers_sharing_textures_match_the_cpu_reference() {
     let Some(mut gpu) = gpu() else { return };
-    let html = r##"<html><head><style>
+    let page = r##"<html><head><style>
         body { margin: 0; background: white; font-size: 13px }
         .row { display: flex; gap: 6px; padding: 6px }
         .fade { opacity: 0.7; padding: 6px; background: #36c; border-radius: 8px }
@@ -1039,12 +1040,21 @@ fn layers_sharing_textures_match_the_cpu_reference() {
         </div>
         <div class="row"><div class="fade">F</div><div class="fade">G<div class="fade">H</div></div></div>
     </body></html>"##;
-    let mut doc = Document::from_html("shared.html", html);
     let viewport = Viewport {
         width: 400.0,
         height: 160.0,
         auto_height: false,
     };
+    let mut doc = Document::from_html("faded.html", page);
+    compare("faded", &mut doc, &mut gpu, viewport, 1.0);
+    compare("faded", &mut doc, &mut gpu, viewport, 1.5);
+    assert_eq!(
+        gpu.renderer.core().targets().len(),
+        1,
+        "only the masks' layers, which share a texture"
+    );
+    let html = page.replace("border-radius: 8px }", "border-radius: 8px; isolation: isolate }");
+    let mut doc = Document::from_html("shared.html", &html);
     compare("shared", &mut doc, &mut gpu, viewport, 1.0);
     compare("shared", &mut doc, &mut gpu, viewport, 1.5);
     let core = gpu.renderer.core();

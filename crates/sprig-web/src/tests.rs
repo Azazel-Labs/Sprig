@@ -206,3 +206,37 @@ fn input_answers_for_the_browser() {
         Modifiers::new(true, false, false, false).with_alt_graph(true)
     );
 }
+
+/// The animation stress page fades 4800 turning tiles: each multiplies its own alpha, with no layer (which,
+/// inside a turning transform, would cover the page: 4800 of those ran out of GPU memory, after a long hitch).
+#[test]
+fn stress_page_fades_without_layers() {
+    let html = samples::SAMPLES.iter().find(|(n, _)| *n == "stress.html").unwrap().1;
+    let mut page = Page::new("stress.html", html);
+    let damage = page.update(900.0, 700.0, 0.0);
+    let list = &page.doc.current().unwrap().display_list;
+    let fades = list
+        .cmds
+        .iter()
+        .filter(|c| matches!(c, sprig::paint::Cmd::PushOpacity { .. }))
+        .count();
+    assert!(fades >= 4800, "{fades}");
+    assert!(
+        !list
+            .cmds
+            .iter()
+            .any(|c| matches!(c, sprig::paint::Cmd::PushLayer { .. }))
+    );
+    let Some((device, queue)) = sprig::gpu::headless_device() else {
+        return;
+    };
+    let size = page.doc.current().unwrap().layout.size;
+    let canvas = Canvas::new(900.0, size, 700.0, 2.0, 8192);
+    let mut screen = Screen::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+    screen.upload(&device, &queue, &mut page, damage, canvas.scale);
+    assert!(
+        screen.renderer.core().targets().is_empty(),
+        "{:?}",
+        screen.renderer.core().targets()
+    );
+}

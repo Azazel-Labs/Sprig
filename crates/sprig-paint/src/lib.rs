@@ -28,8 +28,8 @@ use sprig_dom::{Atom, Atoms, Tree};
 use sprig_layout::{BoxLayout, Held, InlineSpan, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{
-    BorderStyle, ClipPathValue, ComputedStyle, Decoration, DecorationStyle, MaskValue, Overflow, ScrollbarWidth,
-    TextOverflow, UserSelect, Visibility,
+    BorderStyle, ClipPathValue, ComputedStyle, Decoration, DecorationStyle, Isolation, MaskValue, Overflow,
+    ScrollbarWidth, TextOverflow, UserSelect, Visibility,
 };
 use sprig_style::transition::{Animatable, Track};
 use sprig_style::values::{
@@ -499,10 +499,19 @@ pub enum Cmd {
     /// Clips what comes until the matching [`Cmd::PopClip`] to vector shapes, inside the clips around it.
     PushClipPath(ClipPath),
     PopClip,
+    /// Draws what comes until the matching [`Cmd::PopLayer`] into a layer of its own, composited at `opacity`
+    /// (`isolation: isolate`): an offscreen pass, so keep these few.
     PushLayer {
         opacity: f32,
     },
     PopLayer,
+    /// Multiplies the alpha of everything drawn until the matching [`Cmd::PopOpacity`] by `opacity`, inside the
+    /// ones around it: an element's `opacity`, by default. Unlike a layer it needs no pass of its own, but what
+    /// overlaps inside shows through.
+    PushOpacity {
+        opacity: f32,
+    },
+    PopOpacity,
     /// Masks what comes between the matching [`Cmd::MaskContent`] and [`Cmd::PopMask`] by what comes before
     /// `MaskContent`: each pixel shows as much as the mask's alpha there, or its luminance (times its alpha),
     /// or one minus that when inverted. Both are drawn in layers, composited with the page's clips at the time
@@ -735,6 +744,8 @@ impl Cmd {
             Cmd::PopClip
             | Cmd::PushLayer { .. }
             | Cmd::PopLayer
+            | Cmd::PushOpacity { .. }
+            | Cmd::PopOpacity
             | Cmd::PushMask { .. }
             | Cmd::MaskContent
             | Cmd::PopMask
@@ -1015,7 +1026,7 @@ pub fn animated(cmd: &Cmd, track: &Track, time: f64) -> Cmd {
             V::Colors(v),
         ) => *color = v[0],
         (Cmd::Border { colors, .. }, V::Colors(v)) => *colors = Rgba8::pack4(v),
-        (Cmd::PushLayer { opacity }, V::Opacity(o)) => *opacity = o,
+        (Cmd::PushLayer { opacity } | Cmd::PushOpacity { opacity }, V::Opacity(o)) => *opacity = o,
         (Cmd::PushTransform(m), V::Transform(v)) => *m = track.pivoted(&v.matrix()),
         _ => {}
     }
@@ -2588,8 +2599,15 @@ fn patch_with(
             b.cmds.push(Cmd::PushTransform(t));
         }
         if let Some(l) = bc.layer() {
+            // One that became isolated, or stopped being, is a pass more or less: a rebuild.
+            let opacity = style.opacity;
+            let cmd = match list.cmds.get(l) {
+                Some(Cmd::PushLayer { .. }) if style.isolation == Isolation::Isolate => Cmd::PushLayer { opacity },
+                Some(Cmd::PushOpacity { .. }) if style.isolation == Isolation::Auto => Cmd::PushOpacity { opacity },
+                _ => return None,
+            };
             edits.push(Edit::new(l..l + 1, b.cmds.len()));
-            b.cmds.push(Cmd::PushLayer { opacity: style.opacity });
+            b.cmds.push(cmd);
         }
         // Clips aren't patched (on the GPU, everything inside refers to them): one that changed is a rebuild.
         // (Most boxes have none, before or now.)
@@ -3417,10 +3435,15 @@ impl<'a> Builder<'a> {
         if let Some(t) = transform {
             self.cmds.push(Cmd::PushTransform(t));
         }
+        // Below full opacity, it multiplies the alpha of what it draws, unless it's isolated in a layer of its own.
         let layer = style.opacity < 1.0 || fades;
+        let isolated = style.isolation == Isolation::Isolate;
         let layer_at = self.cmds.len();
         if layer {
-            self.cmds.push(Cmd::PushLayer { opacity: style.opacity });
+            self.cmds.push(match isolated {
+                true => Cmd::PushLayer { opacity: style.opacity },
+                false => Cmd::PushOpacity { opacity: style.opacity },
+            });
         }
         let clip_path_at = self.cmds.len();
         let clip_path = self.box_clip(b, style);
@@ -3572,7 +3595,7 @@ impl<'a> Builder<'a> {
             self.cmds.push(Cmd::PopClip);
         }
         if layer {
-            self.cmds.push(Cmd::PopLayer);
+            self.cmds.push(if isolated { Cmd::PopLayer } else { Cmd::PopOpacity });
         }
         if transform.is_some() {
             self.cmds.push(Cmd::PopTransform);
@@ -5411,12 +5434,31 @@ mod tests {
     }
 
     #[test]
-    fn opacity_composites_a_layer() {
+    fn opacity_fades_what_it_draws() {
         let css = format!("{BASE} div {{ width: 10px; height: 10px; background: #000; opacity: 0.5 }}");
         let (list, img) = draw("<div></div>", &css, 10.0, 10.0);
-        assert!(matches!(list.cmds[0], Cmd::PushLayer { opacity: 0.5 }));
+        assert!(matches!(list.cmds[0], Cmd::PushOpacity { opacity: 0.5 }));
+        assert!(!list.cmds.iter().any(|c| matches!(c, Cmd::PushLayer { .. })));
         let v = img.pixel(5, 5)[0];
         assert!((126..=129).contains(&v), "{v}");
+    }
+
+    #[test]
+    fn opacity_fades_each_child_but_isolate_composites_them_once() {
+        // Two overlapping black squares at half opacity: faded one by one, the overlap shows both (75% black);
+        // isolated, the group is drawn whole and then faded (50% black).
+        let base = format!(
+            "{BASE} #g {{ position: relative; width: 20px; height: 10px; opacity: 0.5 }}              i {{ position: absolute; top: 0; width: 10px; height: 10px; background: #000 }}              #a {{ left: 0 }} #b {{ left: 5px }}"
+        );
+        let html = r#"<div id="g"><i id="a"></i><i id="b"></i></div>"#;
+        let (_, img) = draw(html, &base, 20.0, 10.0);
+        let (one, both) = (img.pixel(2, 5)[0], img.pixel(7, 5)[0]);
+        assert!((126..=129).contains(&one), "{one}");
+        assert!((62..=65).contains(&both), "{both}");
+        let (list, img) = draw(html, &format!("{base} #g {{ isolation: isolate }}"), 20.0, 10.0);
+        assert!(matches!(list.cmds[0], Cmd::PushLayer { opacity: 0.5 }));
+        let both = img.pixel(7, 5)[0];
+        assert!((126..=129).contains(&both), "{both}");
     }
 
     #[test]

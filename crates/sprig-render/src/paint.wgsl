@@ -46,9 +46,16 @@ struct Clip {
     parent: u32,
     // The transform its rect is in.
     xform: u32,
-    _pad1: u32,
-    _pad2: u32,
+    // The fade that multiplies the alpha of what's drawn in it (lib.rs `ClipRecord::alpha`): itself, for one; 0
+    // for none.
+    alpha: u32,
+    // FADES for a record that fades rather than clips (its opacity in rect.x), with its opacity's transition in
+    // the high 16 bits.
+    flags: u32,
 }
+
+// A clip record's mark of one that fades instead of clipping (lib.rs `FADES`).
+const FADES: u32 = 1u;
 
 // A transform (cpu.rs `Xf`): x' = m.x x + m.z y + t.x, y' = m.y x + m.w y + t.y; `im` and `it` undo it. t.z is how
 // much it scales distances, t.w is 0 when it only moves things (coverage is then exact) and 1 otherwise. Record 0
@@ -114,6 +121,8 @@ struct Varyings {
     @location(3) @interpolate(flat) aux1: vec4<u32>,
     @location(4) @interpolate(flat) head: vec4<u32>,
     @location(5) @interpolate(flat) tail: vec4<u32>,
+    // What its alpha is multiplied by: the fades it's drawn in (see `fade_of`).
+    @location(6) @interpolate(flat) alpha: f32,
 }
 
 // The device pixels the local rectangle b (x0, y0, x1, y1) may touch through transform x (cpu.rs
@@ -337,6 +346,11 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
     b = vec4(max(b.xy, cb.xy), min(b.zw, cb.zw));
     b = vec4(floor(b.xy), ceil(b.zw));
     b = vec4(b.xy, max(b.zw, b.xy));
+    // One faded out entirely covers nothing.
+    let alpha = fade_of(inst.head.y);
+    if alpha <= 0.0 {
+        b = vec4(b.xy, b.xy);
+    }
     let corner = vec2(f32(vi & 1u), f32(vi >> 1u));
     let p = mix(b.xy, b.zw, corner);
     let ndc = (p - g.origin) / g.size * 2.0 - 1.0;
@@ -348,6 +362,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
     out.aux1 = rest.aux1;
     out.head = vec4(inst.color, kind, inst.head.yz);
     out.tail = rest.tail;
+    out.alpha = alpha;
     // A transition sets what it changes, from the time (paint `animated`): a layer's opacity, a border's
     // colors, or the color of anything else.
     if follows != 0u {
@@ -418,7 +433,9 @@ fn clip_coverage(clip: u32, p: vec2<f32>) -> f32 {
     var i = clip;
     while i != 0u && c > 0.0 {
         let k = clips[i];
-        if k.radii.w < 0.0 {
+        if (k.flags & FADES) != 0u {
+            // A fade, which doesn't clip.
+        } else if k.radii.w < 0.0 {
             c *= clip_mask(k, p);
         } else {
             c *= coverage_x(k.rect, k.radii, k.xform, p);
@@ -595,8 +612,33 @@ fn sample(start: u32, count: u32, t: f32) -> vec4<f32> {
     return premul(stops[start + count - 1u].color);
 }
 
+// How much what's drawn in clip c is faded (lib.rs `ClipRecord::fade`): the opacities of the fades it's in,
+// each its transition's now if it has one (paint `animated`), multiplied.
+fn fade_of(c: u32) -> f32 {
+    var a = 1.0;
+    var k = clips[c].alpha;
+    while k != 0u && a > 0.0 {
+        let r = clips[k];
+        var o = r.rect.x;
+        let t = r.flags >> 16u;
+        if t != 0u {
+            let tr = track_mix(t);
+            let start = bitcast<f32>(tr.a.x);
+            o = clamp(start + (bitcast<f32>(tr.b.x) - start) * tr.e, 0.0, 1.0);
+        }
+        a *= o;
+        k = clips[r.parent].alpha;
+    }
+    return a;
+}
+
 @fragment
 fn fs(v: Varyings) -> @location(0) vec4<f32> {
+    return shade(v) * v.alpha;
+}
+
+// The premultiplied color of the fragment v covers, before the fades it's in.
+fn shade(v: Varyings) -> vec4<f32> {
     // The page pixel this fragment covers, by its top-left corner (cpu.rs works in whole pixels).
     let p = floor(v.position.xy) + g.origin;
     let center = p + 0.5;

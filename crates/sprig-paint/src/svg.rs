@@ -650,7 +650,7 @@ impl Builder<'_> {
         };
         let layered = own < 1.0 && many;
         if layered {
-            self.cmds.push(Cmd::PushLayer { opacity: own });
+            self.cmds.push(Cmd::PushOpacity { opacity: own });
         }
         let inner = if layered { opacity } else { opacity * own };
         match p.role {
@@ -708,7 +708,7 @@ impl Builder<'_> {
     /// Closes the layer, the mask and the clip [`Builder::svg_element`] opened.
     fn svg_close(&mut self, layered: bool, masked: bool, clipped: bool) {
         if layered {
-            self.cmds.push(Cmd::PopLayer);
+            self.cmds.push(Cmd::PopOpacity);
         }
         if masked {
             self.cmds.push(Cmd::PopMask);

@@ -347,7 +347,31 @@ struct ClipRecord {
     parent: u32,
     /// The transform its rect is in.
     xform: u32,
-    _pad: [u32; 2],
+    /// The fade (a record with [`FADES`]) that multiplies the alpha of what's drawn in it: itself, for one;
+    /// that of its parent, for a clip; 0 for none.
+    alpha: u32,
+    /// [`FADES`] for a record that fades rather than clips (a `PushOpacity`'s, its opacity in `rect[0]`, or one
+    /// that ends the fades around it, whose `alpha` is 0), with the transition of its opacity in the high 16 bits.
+    flags: u32,
+}
+
+/// [`ClipRecord::flags`]' mark of a record that fades what's drawn in it instead of clipping it.
+const FADES: u32 = 1;
+
+impl ClipRecord {
+    /// A record that multiplies the alpha of what's drawn in it by `opacity` (or that transition, which isn't 0),
+    /// inside clip `parent`, whose bounds it keeps, and its fades.
+    fn fade(opacity: f32, track: u32, parent: u32, clips: &[ClipRecord], xform: u32) -> ClipRecord {
+        ClipRecord {
+            rect: [opacity, 0.0, 0.0, 0.0],
+            radii: [0.0; 4],
+            bounds: clips[parent as usize].bounds,
+            parent,
+            xform,
+            alpha: clips.len() as u32,
+            flags: FADES | track << 16,
+        }
+    }
 }
 
 /// A transform as the shader reads it (`Xform` in `paint.wgsl`).
@@ -1868,6 +1892,7 @@ impl RenderCore {
                             Cmd::PushClip(_)
                                 | Cmd::PushClipPath(_)
                                 | Cmd::PushLayer { .. }
+                                | Cmd::PushOpacity { .. }
                                 | Cmd::PushMask { .. }
                                 | Cmd::PushTransform(_)
                                 | Cmd::Host { .. }
@@ -1911,6 +1936,24 @@ impl RenderCore {
                     }
                     continue;
                 }
+                Cmd::PushOpacity { opacity } => {
+                    // Everything inside refers to its record: rewriting that fades it all.
+                    let k = rec.first as usize;
+                    match b.clips.get_mut(k) {
+                        Some(c) if c.flags & FADES != 0 => {
+                            c.rect[0] = *opacity;
+                            c.flags = FADES | track_of(list, i) << 16;
+                            clip_writes.push(k);
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                // The end of a fade holds nothing.
+                Cmd::PopOpacity => continue,
                 Cmd::PushTransform(t) => {
                     // Everything inside refers to its record: rewriting that moves it all. One that's relative
                     // stays so only while it only moves. One a transition moves is its value now, and one that
@@ -2531,7 +2574,8 @@ impl Build {
             bounds: EVERYWHERE,
             parent: 0,
             xform: 0,
-            _pad: [0; 2],
+            alpha: 0,
+            flags: 0,
         });
         stops.clear();
         xforms.clear();
@@ -2616,9 +2660,16 @@ impl Build {
                 let end = b.hot.len();
                 tag(&mut b.hot[first as usize..end], track);
             }
-            // A `PopLayer`'s composite belongs to its `PushLayer` (see `pop_layer`).
+            // A `PushOpacity` fades by the transition tied to it.
+            if let (Cmd::PushOpacity { .. }, true) = (cmd, track != 0) {
+                let c = &mut b.clips[b.clip as usize];
+                c.flags = FADES | track << 16;
+            }
+            // A `PopLayer`'s composite belongs to its `PushLayer` (see `pop_layer`); a `PushOpacity`'s record is
+            // its clip record.
             let (first, count) = match cmd {
-                Cmd::PopLayer | Cmd::PushLayer { .. } => (first, 0),
+                Cmd::PopLayer | Cmd::PushLayer { .. } | Cmd::PopOpacity => (first, 0),
+                Cmd::PushOpacity { .. } => (b.clip, 0),
                 Cmd::PushTransform(_) => (b.xform, 0),
                 _ => (first, b.hot.len() as u32 - first),
             };
@@ -2692,7 +2743,8 @@ impl Build {
             bounds: intersect(self.clip_bounds(), device),
             parent: self.clip,
             xform: self.xform,
-            _pad: [0; 2],
+            alpha: self.clips[self.clip as usize].alpha,
+            flags: 0,
         }
     }
 
@@ -2958,7 +3010,8 @@ impl Build {
         let mut i = self.clip as usize;
         while i != 0 {
             let c = &self.clips[i];
-            if c.radii.iter().any(|&r| r > 0.0) || !moves_only_at(&self.xf_info, c.xform as usize) {
+            let clips = c.flags & FADES == 0;
+            if clips && (c.radii.iter().any(|&r| r > 0.0) || !moves_only_at(&self.xf_info, c.xform as usize)) {
                 return true;
             }
             i = self.clips[i].parent as usize;
@@ -3331,7 +3384,8 @@ impl Build {
                     bounds,
                     parent: self.clip,
                     xform: self.xform,
-                    _pad: [0; 2],
+                    alpha: self.clips[self.clip as usize].alpha,
+                    flags: 0,
                 });
                 self.clip = self.clips.len() as u32 - 1;
                 if !moving {
@@ -3396,6 +3450,18 @@ impl Build {
                 });
                 self.open.push((index, *opacity, [0.0; 4], self.records.len()));
             }
+            Cmd::PushOpacity { opacity } => {
+                // A record of its own, that the shader multiplies the alpha of what's inside by (`fade_of` in
+                // paint.wgsl): no pass. Its transition is the one tied to it, which `build` gives it.
+                let record = ClipRecord::fade(*opacity, 0, self.clip, &self.clips, self.xform);
+                self.clips.push(record);
+                self.clip = self.clips.len() as u32 - 1;
+            }
+            Cmd::PopOpacity => {
+                if self.clips[self.clip as usize].flags & FADES != 0 {
+                    self.clip = self.clips[self.clip as usize].parent;
+                }
+            }
             Cmd::PushMask { luminance, inverted } => {
                 self.pin_motions();
                 self.bounds_through_transforms();
@@ -3411,9 +3477,22 @@ impl Build {
                     luminance: *luminance,
                     inverted: *inverted,
                 });
+                // The mask itself isn't faded by the opacity around it, only what it masks (as in cpu.rs).
+                if self.clips[self.clip as usize].alpha != 0 {
+                    let mut record = ClipRecord::fade(1.0, 0, self.clip, &self.clips, self.xform);
+                    record.alpha = 0;
+                    self.clips.push(record);
+                    self.clip = self.clips.len() as u32 - 1;
+                }
             }
-            Cmd::MaskContent => self.mask_content(),
-            Cmd::PopMask => self.pop_mask(),
+            Cmd::MaskContent => {
+                self.end_mask_fade();
+                self.mask_content();
+            }
+            Cmd::PopMask => {
+                self.end_mask_fade();
+                self.pop_mask();
+            }
             Cmd::PopLayer => {
                 if self.open.len() > 1 {
                     self.pop_layer();
@@ -3433,7 +3512,8 @@ impl Build {
         let shape = &host_shape(&self.xf(), shape);
         let parent = self.open.last().expect("the root pass is open").0;
         let bounds = host_bounds(shape, self.clip_bounds(), self.passes[parent].bounds);
-        let masked = !shape.is_rect() || self.clip_rounded();
+        // One inside a fade has a texture of its own too, as its composite is faded.
+        let masked = !shape.is_rect() || self.clip_rounded() || self.clips[self.clip as usize].alpha != 0;
         // One drawn straight into its pass moves with the transforms around it when a patch changes them (see
         // `try_patch`); one out of view, or with a texture of its own, is where they are now.
         if masked || bounds.is_none() {
@@ -3516,6 +3596,14 @@ impl Build {
         });
         self.open.push((index, 1.0, [0.0; 4], self.records.len()));
         index
+    }
+
+    /// Leaves the record a mask's drawing is in that ends the fades around it, if it's in one.
+    fn end_mask_fade(&mut self) {
+        let c = &self.clips[self.clip as usize];
+        if c.flags & FADES != 0 && c.alpha == 0 {
+            self.clip = c.parent;
+        }
     }
 
     /// Ends the innermost mask's drawing, and opens a pass for what it masks, over the same rectangle.

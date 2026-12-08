@@ -145,7 +145,7 @@ nodes.
 | Spacing | `margin`, `padding`, and their sides; `gap`, `row-gap`, `column-gap` |
 | Flex | `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content` |
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-auto-columns`, `grid-auto-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
-| Paint | `background` / `background-image` (any number of layers) / `background-color`, `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values), `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `conic-gradient()` (`from`, `at`, stops at angles or percentages), `repeating-conic-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `dotted`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
+| Paint | `background` / `background-image` (any number of layers) / `background-color`, `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values), `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `conic-gradient()` (`from`, `at`, stops at angles or percentages), `repeating-conic-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `dotted`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `isolation` (`auto`, `isolate`; see Opacity), `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
 | Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style`: `solid`, `double`, `dotted`, `dashed`, `wavy`), `text-shadow` |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` (`-property`, `-duration`, `-delay`, `-timing-function`, `-behavior`) on `color`, `background-color`, `border-color`, `opacity` and `transform`; later on the other properties that don't change layout: `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `touch-action` (`auto`, `none`, `pan-x`, `pan-y`, `pinch-zoom`, `manipulation`), `user-select` (`auto`, `none`, `text`), `z-index`, `visibility` |
@@ -261,12 +261,26 @@ command encoder, the target, the content box (its viewport) and a scissor; the h
 its own pipelines and depth buffer, and Sprig draws the rest of the page on top. A rectangular canvas is drawn
 straight into the pass it's in, so it costs one render pass break and no copy, and moving it costs no upload. A
 rounded canvas, or one in a rounded clip, gets a texture of its own, which Sprig composites with the canvas's
-corners and clips at full antialiasing, as it does an opacity layer; in an opacity layer, the host draws into the
-layer's texture, so the layer's opacity applies to it too. Every texture the host sees has the renderer's format.
+corners and clips at full antialiasing, as it does an opacity layer; so does one inside an element's `opacity`,
+whose composite is faded, and in an isolated opacity layer the host draws into the layer's texture, so the layer's
+opacity applies to it too. Every texture the host sees has the renderer's format.
 The CPU reference asks the host for an image of each canvas's pixels and draws it the same way, so host content
 is image-compared too.
 
-**Layers share textures.** Opacity layers, masks and what they mask draw into textures before they're composited,
+**Opacity fades what's drawn; a layer is opt-in.** CSS's `opacity` always draws the element and what it holds into
+a layer and composites that at its opacity, which costs a pass and a texture each, and a browser's compositor hides
+that cost behind dedicated layers. Sprig doesn't: an element's `opacity` is a `PushOpacity`, which multiplies the
+alpha of everything drawn inside it (nested ones multiply), so a thousand fading tiles cost no more than a thousand
+tiles. The price is that what overlaps inside shows through itself: two children at full alpha, under an
+`opacity: 0.5`, draw their overlap darker than a browser would. An element whose contents must fade as one (a
+card whose parts overlap, a group being cross-faded) takes `isolation: isolate`, and then its `opacity` is a
+`PushLayer`, drawn as CSS draws it. A color's own alpha (`rgb(0 0 0 / 50%)`) is the third kind, and touches neither.
+On the GPU a fade is a record in the clip buffer: no clip, its opacity, and the transition of its opacity, if one
+runs; every instance already names its clip, and the vertex shader multiplies the fades along the chain (a mask's
+own drawing starts again from none, so what it masks isn't faded twice). A changed opacity rewrites that record and
+nothing inside it. The CPU reference multiplies the same alphas into its coverage.
+
+**Layers share textures.** Isolated opacity layers, masks and what they mask draw into textures before they're composited,
 but not one each: the render core packs the layers at one depth (how many layers enclose them) into one texture, a
 rectangle each, and the backend draws all of them in one render pass, switching only the scissor and the uniforms
 between them. A page of a dozen masked animations costs two render passes, not two dozen, and the textures come
@@ -301,8 +315,8 @@ way the CPU samples it. A `clipPath`'s shapes are in the user space of what it c
 in pixels from its corner), or in its bounds with `clipPathUnits="objectBoundingBox"`. `use` draws the element
 its `href` names, moved by `x` and `y`, inheriting the use's paint where the target doesn't set its own; a
 `symbol` draws in a viewport the use's size, and a nested `svg` in its own `x`, `y`, `width` and `height`, both
-clipped to it. Uses nest up to eight deep, so one that names itself stops. A group's `opacity` is a layer when it
-draws more than one shape, and multiplies into the colors of one that doesn't. A box that draws something from
+clipped to it. Uses nest up to eight deep, so one that names itself stops. A group's `opacity` fades what it draws
+(see Opacity) when it draws more than one shape, and multiplies into the colors of one that doesn't. A box that draws something from
 another svg (a use, a `url()` clip, a gradient) is noted in the paint index, and a change in any svg repaints
 those boxes too.
 
@@ -358,7 +372,7 @@ is mapped back through the inverse, so gradients, dashes, shadows and corner rad
 coverage comes from the signed distance scaled by the transform's area scale (the square root of its
 determinant), and a transform that only moves keeps exact area coverage. Glyph and path masks are filtered
 bilinearly through the transform, as a browser's compositor does while it animates one. A clip records the
-transform it was pushed under; an opacity layer stays in page pixels. On the GPU each transform is a 64-byte
+transform it was pushed under; an isolated opacity layer stays in page pixels. On the GPU each transform is a 64-byte
 record (forward, inverse, scale) that instances and clips refer to by index, so changing a transform rewrites that
 record and the ones nested in it, not the instances inside, unless a clip, layer or canvas inside it had bounds
 worked out through it. Hit testing maps the pointer through each transform on the way down.
@@ -385,13 +399,13 @@ moving writes those four bytes and draws.
 **What's built.** Transitions of `color`, `background-color`, `border-color` (the four sides together),
 `opacity` and `transform` (see Transforms, below). When a restyle changes one of those on an element whose `transition-property` covers it, the document
 starts a track from the value before (or from where a running track is) to the new one, and paint ties it to the
-commands that draw the value: the box's solid background fill, its border, its opacity layer, and the glyph runs
+commands that draw the value: the box's solid background fill, its border, its opacity (its fade, or its isolated layer), and the glyph runs
 and decoration lines of its text and of descendants that inherit the color. `DisplayList` carries the tracks, the
 ties and the time. The GPU keeps each track as a 64-byte record after the cold records (WebGPU guarantees four
 storage buffers to a shader, and those are taken), and an instance names its track in the high 16 bits of its
 kind, so even a bare glyph can follow one. `Document::set_time` moves the clock with no restyle or paint, the host
 hands it to `Renderer::set_time`, and that writes four bytes. While a track runs, paint keeps drawing what it ties
-to, even at its transparent or fully opaque end: a box fading in from `opacity: 0` is painted and layered, and a
+to, even at its transparent or fully opaque end: a box fading in from `opacity: 0` is painted and faded, and a
 background going to `transparent` is still a fill. A track ends when its time is up, when the property changes
 without a transition, when `transition-property` stops covering it, or when the element is no longer styled; the
 element then repaints once with its style's value. Reversing a running transition to where it started shortens it

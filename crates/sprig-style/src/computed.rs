@@ -261,6 +261,16 @@ pub enum UserSelect {
     Text,
 }
 
+/// `isolation`: whether an element with `opacity` below 1 draws into a layer of its own, composited at its opacity
+/// (`isolate`, as a browser always does), or multiplies the alpha of everything it draws by its opacity (`auto`,
+/// Sprig's default: no offscreen pass, but overlapping parts show through each other).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Isolation {
+    #[default]
+    Auto,
+    Isolate,
+}
+
 /// `scrollbar-width`: how wide a scroll container's scrollbars are drawn, or that they aren't (it still scrolls).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScrollbarWidth {
@@ -556,6 +566,7 @@ pub struct ComputedStyle {
     pub outline_color: ColorValue,
     pub outline_offset: Length,
     pub opacity: f32,
+    pub isolation: Isolation,
     /// Empty for `none`.
     pub transform: Arc<[TransformFn]>,
     pub transform_origin: (Length, Length),
@@ -683,6 +694,7 @@ impl ComputedStyle {
             outline_color: ColorValue::CurrentColor,
             outline_offset: zero,
             opacity: 1.0,
+            isolation: Isolation::Auto,
             transform: Arc::from([]),
             transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),
             clip_path: ClipPathValue::None,

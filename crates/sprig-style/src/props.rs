@@ -206,6 +206,7 @@ pub const PROPERTIES: &[PropSpec] = &[
         "none | [inset? <x> <y> <blur>? <spread>? <color>?]#",
     ),
     p("opacity", "paint", "<number> | <percentage>"),
+    p("isolation", "paint", "auto | isolate"),
     p(
         "transform",
         "paint",
@@ -481,6 +482,7 @@ pub enum Decl {
     BoxShadow(Arc<[Shadow]>),
     TextShadow(Arc<[Shadow]>),
     Opacity(f32),
+    Isolation(Isolation),
     TransitionProperty(Arc<[TransitionProperty]>),
     TransitionDuration(Arc<[f32]>),
     TransitionDelay(Arc<[f32]>),
@@ -1131,6 +1133,10 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             };
             push(out, Decl::Opacity(v.clamp(0.0, 1.0)));
         }
+        "isolation" => push(
+            out,
+            Decl::Isolation(kw!("auto" => Isolation::Auto, "isolate" => Isolation::Isolate)),
+        ),
         "color" => push(out, Decl::Color(i.color().ok_or(None)?)),
         "transition-property" => {
             let v = if i.eat_ident("none") {
@@ -2528,6 +2534,7 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
             };
         }
         Decl::Opacity(v) => s.opacity = *v,
+        Decl::Isolation(v) => s.isolation = *v,
         Decl::TransitionProperty(v) => transitions(s).property = v.clone(),
         Decl::TransitionDuration(v) => transitions(s).duration = v.clone(),
         Decl::TransitionDelay(v) => transitions(s).delay = v.clone(),
