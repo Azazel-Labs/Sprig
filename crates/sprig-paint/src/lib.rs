@@ -1416,6 +1416,26 @@ struct Window {
     /// Its children's units, one after another in [`PaintIndex::units`].
     first: u32,
     count: u32,
+    /// Whether its children's reaches are in order down the page, the tops and the bottoms each never higher
+    /// than the one before, as a list's rows are: then those that reach into any band across it are a run of
+    /// them, found by binary search, and moving the window looks at no others ([`span_of`]).
+    sorted: bool,
+    /// When sorted, the children from `first` that may be drawn: none outside it is.
+    span: (u32, u32),
+}
+
+/// The units of a sorted window's children that reach into `rect` from top to bottom: the only ones that may be
+/// drawn in it (see [`Window::sorted`]).
+fn span_of(units: &[Unit], rect: [f32; 4]) -> (u32, u32) {
+    let a = units.partition_point(|u| u.reach[3] <= rect[1]);
+    let b = units.partition_point(|u| u.reach[1] < rect[3]).max(a);
+    (a as u32, b as u32)
+}
+
+/// Whether reaches are in order down the page (see [`Window::sorted`]).
+#[inline]
+fn in_order(above: [f32; 4], below: [f32; 4]) -> bool {
+    above[1] <= below[1] && above[3] <= below[3]
 }
 
 /// A child of a scroll container, drawn when its drawing reaches into the container's [`Window`]: a patch that
@@ -1598,7 +1618,26 @@ impl PaintIndex {
     fn window_holds(&self, w: usize, rect: [f32; 4]) -> bool {
         let w = &self.windows[w];
         let units = &self.units[w.first as usize..(w.first + w.count) as usize];
-        units.iter().all(|u| into_window(u.reach, rect) == u.drawn)
+        // Sorted, none outside the span it had and the one it would have is drawn, either way.
+        let looked = if w.sorted {
+            let now = span_of(units, rect);
+            &units[w.span.0.min(now.0) as usize..w.span.1.max(now.1) as usize]
+        } else {
+            units
+        };
+        looked.iter().all(|u| into_window(u.reach, rect) == u.drawn)
+    }
+
+    /// Moves window `w` to `rect`, which [`PaintIndex::window_holds`] found draws the same children.
+    fn move_window(&mut self, w: usize, rect: [f32; 4]) {
+        let window = &mut self.windows[w];
+        window.rect = rect;
+        if window.sorted {
+            window.span = span_of(
+                &self.units[window.first as usize..(window.first + window.count) as usize],
+                rect,
+            );
+        }
     }
 
     /// The boxes whose drawing reads an element outside their own svg: a `use` of a symbol in another svg, a
@@ -2338,7 +2377,7 @@ pub fn scroll(
     for &node in nodes {
         let b = layout.box_index(node)?;
         if let Some(w) = index.window(b) {
-            index.windows[w].rect = window_rect(layout, media, b);
+            index.move_window(w, window_rect(layout, media, b));
         }
     }
     let mut changed = std::mem::take(&mut index.work.spare);
@@ -3286,6 +3325,8 @@ impl<'a> Builder<'a> {
                     rect,
                     first,
                     count: children.len() as u32,
+                    sorted: false,
+                    span: (0, children.len() as u32),
                 });
                 Some((first, index.windows.len() as u32 - 1, rect))
             }
@@ -3294,8 +3335,13 @@ impl<'a> Builder<'a> {
         if let Some((_, w, rect)) = first {
             self.units(i, children, w, rect);
         }
+        // Only the children that may be drawn are looked at: those in a sorted window's span.
+        let (from, to) = match (&first, &self.index) {
+            (Some((_, w, _)), Some(index)) => index.windows[*w as usize].span,
+            _ => (0, children.len() as u32),
+        };
         let first = first.map(|(first, ..)| first);
-        for (k, &child) in children.iter().enumerate() {
+        for (k, &child) in children.iter().enumerate().take(to as usize).skip(from as usize) {
             if let (Some(first), Some(index)) = (first, &self.index) {
                 let u = first + k as u32;
                 if !index.units[u as usize].drawn {
@@ -3583,6 +3629,9 @@ impl<'a> Builder<'a> {
     /// puts what's in each one not drawn in it. Each one's reach is the last build's when only scrolling
     /// changed since, the children the same.
     fn units(&mut self, i: usize, children: &[Item], w: u32, rect: [f32; 4]) {
+        if self.units_moved(i, children.len(), w, rect) {
+            return;
+        }
         let layout = self.layout;
         let held = self.prev.as_ref().filter(|p| p.reaches_hold).and_then(|p| {
             let at = p.windows.binary_search_by_key(&(i as u32), |w| w.scroller).ok()?;
@@ -3593,6 +3642,8 @@ impl<'a> Builder<'a> {
         // Built again for a scroll alone, the boxes and texts keep the units they were in (see [`rebuild`]): a
         // child is marked again unless it's drawn or culled as it was, in the unit it was.
         let carried = self.prev.as_ref().is_some_and(|p| p.reaches_hold);
+        let first = self.index.as_ref().map_or(0, |index| index.units.len() as u32);
+        let mut sorted = true;
         for (k, &child) in children.iter().enumerate() {
             let old = held.map(|old| old[k]).filter(|old| old.item == child);
             let reach = match old {
@@ -3602,6 +3653,11 @@ impl<'a> Builder<'a> {
             let drawn = into_window(reach, rect);
             let Some(index) = &mut self.index else { return };
             let u = index.units.len() as u32;
+            sorted = sorted
+                && index
+                    .units
+                    .last()
+                    .is_none_or(|l| u == first || in_order(l.reach, reach));
             index.units.push(Unit {
                 item: child,
                 window: w,
@@ -3616,6 +3672,57 @@ impl<'a> Builder<'a> {
                 _ => {}
             }
         }
+        if let Some(index) = &mut self.index {
+            let window = &mut index.windows[w as usize];
+            window.sorted = sorted;
+            if sorted {
+                window.span = span_of(&index.units[first as usize..], rect);
+            }
+        }
+    }
+
+    /// [`Builder::units`] when the list is built again for a scroll alone and the window's children were sorted
+    /// (see [`Window::sorted`]), numbered as they are now: their units are the last build's, moved over whole
+    /// when they were all it had (or else copied), and only those in the span they had or have now are looked at.
+    /// Returns false, doing nothing, otherwise.
+    fn units_moved(&mut self, i: usize, count: usize, w: u32, rect: [f32; 4]) -> bool {
+        let (Some(prev), Some(index)) = (&mut self.prev, &mut self.index) else {
+            return false;
+        };
+        if !prev.reaches_hold {
+            return false;
+        }
+        let Ok(at) = prev.windows.binary_search_by_key(&(i as u32), |w| w.scroller) else {
+            return false;
+        };
+        let old = prev.windows[at];
+        let first = index.units.len() as u32;
+        if !old.sorted || old.count as usize != count || old.first != first || at as u32 != w {
+            return false;
+        }
+        let units = old.first as usize..(old.first + old.count) as usize;
+        if first == 0 && units.end == prev.units.len() {
+            // The empty buffer kept for the next build's.
+            std::mem::swap(&mut index.units, &mut prev.units);
+        } else {
+            index.units.extend_from_slice(&prev.units[units]);
+        }
+        let layout = self.layout;
+        let looked = &index.units[first as usize..];
+        let now = span_of(looked, rect);
+        for k in old.span.0.min(now.0)..old.span.1.max(now.1) {
+            let u = first + k;
+            let unit = &mut index.units[u as usize];
+            let drawn = into_window(unit.reach, rect);
+            if drawn != unit.drawn {
+                unit.drawn = drawn;
+                let item = unit.item;
+                mark_culled(layout, index, item, if drawn { NO_CMD } else { u });
+            }
+        }
+        let window = &mut index.windows[w as usize];
+        (window.sorted, window.span) = (true, now);
+        true
     }
 
     /// Whether the scroll containers among `nodes`, and the containers' children that `nodes` and `texts` are
@@ -3657,8 +3764,17 @@ impl<'a> Builder<'a> {
         // The units changed reach where they do now, kept for the windows' next moves.
         for &u in units.iter() {
             let unit = index.units[u as usize];
-            let scroller = index.windows[unit.window as usize].scroller as usize;
-            index.units[u as usize].reach = self.reach_in(unit.item, scroller);
+            let window = index.windows[unit.window as usize];
+            let reach = self.reach_in(unit.item, window.scroller as usize);
+            index.units[u as usize].reach = reach;
+            // Out of order with the children beside it, its window's children are looked at one by one now.
+            let (first, end) = (window.first, window.first + window.count);
+            if window.sorted
+                && (u > first && !in_order(index.units[u as usize - 1].reach, reach)
+                    || u + 1 < end && !in_order(reach, index.units[u as usize + 1].reach))
+            {
+                index.windows[unit.window as usize].sorted = false;
+            }
         }
         // A window that moved (scrolled into another chunk, or resized) holds when every child is drawn or not
         // as it was, and is the new one from then on.
@@ -3671,7 +3787,7 @@ impl<'a> Builder<'a> {
                     if !index.window_holds(w, rect) {
                         return false;
                     }
-                    index.windows[w].rect = rect;
+                    index.move_window(w, rect);
                 }
             }
         }

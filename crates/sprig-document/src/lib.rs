@@ -3588,6 +3588,48 @@ mod tests {
         assert_eq!(doc.scroll_offset(list).1, 0.0);
     }
 
+    /// A long list scrolls across chunks looking only at the rows near its window while they stay in order, and
+    /// as a fresh frame does once a row draws far outside its place (a shadow reaching rows away), then is back.
+    #[test]
+    fn rows_drawn_out_of_order_scroll_as_fresh_frames_do() {
+        let rows: String = (0..400)
+            .map(|i| format!(r#"<div class="row" id="r{i}">Row {i}</div>"#))
+            .collect();
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; font-size: 14px }}
+            .list {{ height: 120px; overflow-y: scroll }}
+            .row {{ height: 20px; background: white }}
+            .up {{ box-shadow: 0 -900px 0 red }}
+            .down {{ box-shadow: 0 900px 0 blue }}
+        </style></head><body><div class="list" id="list">{rows}</div></body></html>"#
+        );
+        let mut doc = Document::from_html("order.html", &html);
+        doc.update(viewport());
+        let class = |id: &'static str, c: &'static str, on: bool| {
+            move |d: &mut Document| _ = d.set_class(d.element_by_id(id).unwrap(), c, on)
+        };
+        let to = |y: f32| move |d: &mut Document| _ = d.scroll_to(d.element_by_id("list").unwrap(), (0.0, y));
+        for y in [700.0, 1500.0, 3100.0, 400.0] {
+            step(&mut doc, to(y));
+        }
+        // Row 200 draws 45 rows above itself, then row 100 as far below.
+        step(&mut doc, class("r200", "up", true));
+        for y in [3000.0, 3400.0, 3700.0, 4100.0, 2600.0] {
+            step(&mut doc, to(y));
+        }
+        step(&mut doc, class("r100", "down", true));
+        for y in [2500.0, 2900.0, 1200.0, 300.0, 6000.0, 0.0] {
+            step(&mut doc, to(y));
+        }
+        // Both back in place: the next full build finds the rows in order again.
+        step(&mut doc, class("r200", "up", false));
+        step(&mut doc, class("r100", "down", false));
+        for y in [3900.0, 1900.0, 2300.0, 0.0] {
+            step(&mut doc, to(y));
+        }
+    }
+
     /// A scroll container that overflows draws its scrollbars over its content, and draws them as a fresh frame
     /// does as it scrolls, as its content grows past it in place and shrinks back, and as its style changes; its
     /// range for them is what a fresh measure finds.
