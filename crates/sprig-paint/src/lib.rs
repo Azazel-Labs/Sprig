@@ -1449,6 +1449,10 @@ pub struct PaintIndex {
     reaches_hold: bool,
     /// Parallel to the layout's boxes.
     boxes: Vec<BoxCmds>,
+    /// The boxes and texts the last build wrote the commands of, so the next resets just those (see [`rebuild`]):
+    /// a scroll container that scrolled into another chunk builds again, and its unseen children cost nothing.
+    drawn_boxes: Vec<u32>,
+    drawn_texts: Vec<u32>,
     /// Parallel to the layout's texts: all of a text's commands (inline decorations, then glyph runs).
     texts: Vec<Range<usize>>,
     /// Which texts' runs or inline spans take their style from which element, as (element, text) pairs in order:
@@ -1741,6 +1745,8 @@ struct Prev {
     run_ranges: Vec<Range<u32>>,
     text_runs: Vec<TextRun>,
     keys: Vec<TextKey>,
+    /// The texts the build that wrote `texts`, `run_ranges` and `keys` wrote: those not at their defaults.
+    drawn_texts: Vec<u32>,
 }
 
 /// A text's place in `PaintIndex::run_ranges` once a patch changed how many runs it has: recolored from its layout.
@@ -2059,14 +2065,44 @@ pub fn rebuild(
     std::mem::swap(&mut prev.run_ranges, &mut index_now.run_ranges);
     std::mem::swap(&mut prev.text_runs, &mut index_now.text_runs);
     std::mem::swap(&mut prev.keys, &mut index_now.keys);
-    index_now.keys.clear();
-    index_now.keys.resize(layout.texts.len(), NO_KEY);
-    index_now.boxes.clear();
-    index_now.boxes.resize(layout.boxes.len(), BoxCmds::default());
-    index_now.texts.clear();
-    index_now.texts.resize(layout.texts.len(), 0..0);
-    index_now.text_space.clear();
-    index_now.text_space.resize(layout.texts.len(), (NO_CMD, false));
+    // Every array parallel to the boxes or texts back to its defaults, from the last build or the one before: only
+    // where that build wrote when it's as long, so a build that draws a few of many children costs the few.
+    let n = layout.texts.len();
+    let mut older = std::mem::replace(&mut prev.drawn_texts, std::mem::take(&mut index_now.drawn_texts));
+    if index_now.texts.len() == n && index_now.keys.len() == n && index_now.run_ranges.len() == n {
+        for &t in &older {
+            let t = t as usize;
+            index_now.texts[t] = 0..0;
+            index_now.keys[t] = NO_KEY;
+            index_now.run_ranges[t] = 0..0;
+        }
+    } else {
+        index_now.texts.clear();
+        index_now.texts.resize(n, 0..0);
+        index_now.keys.clear();
+        index_now.keys.resize(n, NO_KEY);
+        index_now.run_ranges.clear();
+        index_now.run_ranges.resize(n, 0..0);
+    }
+    older.clear();
+    index_now.drawn_texts = older;
+    if index_now.text_space.len() == n {
+        for &t in &prev.drawn_texts {
+            index_now.text_space[t as usize] = (NO_CMD, false);
+        }
+    } else {
+        index_now.text_space.clear();
+        index_now.text_space.resize(n, (NO_CMD, false));
+    }
+    if index_now.boxes.len() == layout.boxes.len() {
+        for &i in &index_now.drawn_boxes {
+            index_now.boxes[i as usize] = BoxCmds::default();
+        }
+    } else {
+        index_now.boxes.clear();
+        index_now.boxes.resize(layout.boxes.len(), BoxCmds::default());
+    }
+    index_now.drawn_boxes.clear();
     index_now.node_texts.clear();
     std::mem::swap(&mut prev.windows, &mut index_now.windows);
     std::mem::swap(&mut prev.units, &mut index_now.units);
@@ -2085,8 +2121,6 @@ pub fn rebuild(
         index_now.text_units.clear();
         index_now.text_units.resize(layout.texts.len(), NO_CMD);
     }
-    index_now.run_ranges.clear();
-    index_now.run_ranges.resize(layout.texts.len(), 0..0);
     index_now.text_runs.clear();
     // Each text draws from at least one run and has at least one node.
     index_now.text_runs.reserve(layout.texts.len());
@@ -2136,10 +2170,8 @@ pub fn rebuild(
     prev.windows.clear();
     prev.units.clear();
     prev.reaches_hold = false;
-    prev.texts.clear();
-    prev.run_ranges.clear();
+    // Its texts, runs and keys stay as they are, at `drawn_texts`, for the next build to reset.
     prev.text_runs.clear();
-    prev.keys.clear();
     index.prev = prev;
     index.work.text_runs = std::mem::take(&mut b.text_runs);
     index.node_texts.sort_unstable();
@@ -3167,6 +3199,7 @@ impl<'a> Builder<'a> {
         let end = self.cmds.len();
         if let Some(index) = &mut self.index {
             index.box_units[i] = self.unit;
+            index.drawn_boxes.push(i as u32);
             index.boxes[i] = BoxCmds {
                 painted: true,
                 transform: cmd_at(transform.map(|_| transform_at)),
@@ -3780,6 +3813,7 @@ impl<'a> Builder<'a> {
         let cut = self.index.is_some() && self.may_cut(t);
         if let Some(index) = &mut self.index {
             index.texts[i] = start..end;
+            index.drawn_texts.push(i as u32);
             index.text_units[i] = self.unit;
             index.text_space[i] = (self.space, cut);
             index.keys[i] = TextKey::of(t);
