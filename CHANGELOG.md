@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.42.1 — Fewer allocations at startup
+
+- Starting a Sprig im page now takes 20,000 allocations instead of 34,000. Frames after the first allocate what they did before, which for an idle UI is nothing.
+- Widgets given classes with `Ui::class` share one copy of each class string, however many widgets have it. A string that no widget has any more is let go of, so classes made up per row don't pile up.
+- An element keeps up to six classes in place, with no allocation of its own. Adding a second class used to allocate. The new `sprig_hash::Packed` list does this, and is `sprig_dom::Classes` for elements.
+- Sprig im keeps a container's first six widgets in place too. A container that grows past that reuses the memory of lists let go of before making its own.
+- Flex and grid layout keep the measurements a box needs past its first three in one list for the whole tree, reused from layout to layout, instead of a box each. `sprig_flow::Cache` takes the tree's `CacheSpill` in `get`, `store` and `clear`.
+
 ## 0.42.0 — Spliced rows
 
 - Adding rows to a scroll container or removing them, as a feed does, no longer rebuilds the display list. Paint cuts out the commands of rows that left the window and builds only the rows that came into it. It splices those in where they belong and patches the rows that moved.
