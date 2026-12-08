@@ -319,8 +319,9 @@ pub fn slide(
     for &u in drop.iter() {
         (units[u as usize].drawn, units[u as usize].cmds) = (false, Span::default());
     }
-    let dead = cut(index, list, drop, cuts, &mut units);
-    index.units = units;
+    let windows = std::mem::take(&mut index.windows);
+    let dead = cut(index, list, drop, cuts, &mut units, &windows);
+    (index.units, index.windows) = (units, windows);
     for &u in drop.iter() {
         let item = index.units[u as usize].item;
         mark_culled(layout, index, item, u);
@@ -761,14 +762,16 @@ fn clips(l: &LayoutResult, styles: &Styles, item: Item) -> bool {
 }
 
 /// Moves every command place in the index's drawn boxes (the first `boxes` of them) and texts (the first
-/// `texts`), the drawn `units` and the list's `animated` commands, by `f`, and the ends of their ranges by `end`
-/// (which tells a range that ends where commands go in, and so doesn't take them, from one after it); an empty
-/// range is a place, moved by `f`.
+/// `texts`), the drawn `units` (those that may be, in `windows`) and the list's `animated` commands, by `f`, and the
+/// ends of their ranges by `end` (which tells a range that ends where commands go in, and so doesn't take them,
+/// from one after it); an empty range is a place, moved by `f`.
+#[allow(clippy::too_many_arguments)]
 fn shift(
     index: &mut PaintIndex,
     boxes: usize,
     texts: usize,
     units: &mut [Unit],
+    windows: &[Window],
     animated: &mut [(u32, u32)],
     f: impl Fn(u32) -> u32,
     end: impl Fn(u32) -> u32,
@@ -809,8 +812,15 @@ fn shift(
         };
         *r = f(r.start as u32) as usize..e as usize;
     }
-    for unit in units.iter_mut().filter(|u| u.drawn) {
-        span(&mut unit.cmds);
+    // Of a sorted window, only the children in its span may be drawn: a long list's others aren't looked at.
+    for w in windows {
+        let (a, b) = if w.sorted { w.span } else { (0, w.count) };
+        for unit in units[(w.first + a) as usize..(w.first + b) as usize]
+            .iter_mut()
+            .filter(|u| u.drawn)
+        {
+            span(&mut unit.cmds);
+        }
     }
     for (c, _) in animated {
         *c = f(*c);
@@ -819,13 +829,15 @@ fn shift(
 
 /// Takes the commands of the units `drop` (in order), at `cuts`, out of the list, and puts where their boxes and
 /// texts were in the index back to its defaults, as a fresh build leaves what it doesn't draw; every command place
-/// after them, in the index and in `units`' drawn ones, moves back. Returns how many glyphs went with them.
+/// after them, in the index and in `units`' drawn ones (in `windows`), moves back. Returns how many glyphs went
+/// with them.
 fn cut(
     index: &mut PaintIndex,
     list: &mut DisplayList,
     drop: &[u32],
     cuts: &mut [Range<u32>],
     units: &mut [Unit],
+    windows: &[Window],
 ) -> usize {
     if drop.is_empty() {
         return 0;
@@ -893,7 +905,7 @@ fn cut(
             .sum::<u32>()
     };
     let (nb, nt) = (index.drawn_boxes.len(), index.drawn_texts.len());
-    shift(index, nb, nt, units, &mut list.animated, f, f);
+    shift(index, nb, nt, units, windows, &mut list.animated, f, f);
     dead
 }
 
@@ -914,7 +926,8 @@ fn draw_units(
         let window = index.windows[unit.window as usize];
         let s = window.scroller as usize;
         let bc = index.boxes[s];
-        let at = (window.first..k)
+        let from = window.first + if window.sorted { window.span.0 } else { 0 };
+        let at = (from.min(k)..k)
             .rev()
             .map(|u| index.units[u as usize])
             .find(|u| u.drawn)
@@ -930,17 +943,18 @@ fn draw_units(
         *index = b.index.take().expect("the index lent to the builder");
         list.glyphs = std::mem::take(&mut b.glyphs);
         let n = b.cmds.len() as u32;
-        let mut units = std::mem::take(&mut index.units);
+        let (mut units, windows) = (std::mem::take(&mut index.units), std::mem::take(&mut index.windows));
         shift(
             index,
             db,
             dt,
             &mut units,
+            &windows,
             &mut list.animated,
             |v| if v >= at { v + n } else { v },
             |v| if v > at { v + n } else { v },
         );
-        index.units = units;
+        (index.units, index.windows) = (units, windows);
         // What it drew, where it went.
         for &i in &index.drawn_boxes[db..] {
             let bc = &mut index.boxes[i as usize];
@@ -1006,7 +1020,7 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
         let s = index.units[u as usize].cmds;
         s.start..s.end
     }));
-    let dead = cut(index, list, drop, cuts, units);
+    let dead = cut(index, list, drop, cuts, units, windows);
     // Renumbered to the new layout.
     for seam in box_seams.iter().rev() {
         let (r, n) = (seam.at as usize..(seam.at + seam.gone) as usize, seam.new as usize);
