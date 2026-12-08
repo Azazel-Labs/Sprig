@@ -96,6 +96,8 @@ pub(crate) struct Work {
     culled: Vec<u32>,
     /// The ranges of commands taken out, in order.
     cuts: Vec<Range<u32>>,
+    /// The texts of elements drawn by the splice, to merge in among the others.
+    added: Vec<(NodeId, u32)>,
 }
 
 /// Brings `list` and `index`, built (and maybe patched) from `old`, to the shape of `layout`, a layout of the
@@ -345,6 +347,7 @@ fn diff(
         draw,
         culled,
         cuts,
+        added: _,
     } = work;
     for v in [&mut *drop, &mut *draw, &mut *culled, &mut *map, &mut *from] {
         v.clear();
@@ -400,8 +403,10 @@ fn diff(
         let (mut p, mut q, mut seamed_here) = (0, 0, false);
         loop {
             let (x, y) = (ca.get(p).copied(), cc.get(q).copied());
+            // A child box taken out is the root of a seam (and so mapped nowhere); one added isn't in the old
+            // layout, which only needs asking when the children don't line up.
             if let Some(Item::Box(x)) = x
-                && new.box_index(ob[x].node).is_none()
+                && box_map[x] == NO_CMD
             {
                 if !scroller {
                     return false;
@@ -409,6 +414,17 @@ fn diff(
                 ops.push(Op::Gone(p as u32));
                 (p, seamed_here) = (p + 1, true);
                 continue;
+            }
+            match (x, y) {
+                (Some(x), Some(y)) if mapped_item(box_map, text_map, x) == y => {
+                    if scroller {
+                        ops.push(Op::Kept(p as u32));
+                    }
+                    (p, q) = (p + 1, q + 1);
+                    continue;
+                }
+                (None, None) => break,
+                _ => {}
             }
             if let Some(Item::Box(y)) = y
                 && old.box_index(nb[y].node).is_none()
@@ -420,16 +436,7 @@ fn diff(
                 (q, seamed_here) = (q + 1, true);
                 continue;
             }
-            match (x, y) {
-                (Some(x), Some(y)) if mapped_item(box_map, text_map, x) == y => {
-                    if scroller {
-                        ops.push(Op::Kept(p as u32));
-                    }
-                    (p, q) = (p + 1, q + 1);
-                }
-                (None, None) => break,
-                _ => return false,
-            }
+            return false;
         }
         if seamed_here {
             let Some(w) = index.window(i) else { return false };
@@ -673,6 +680,7 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
         draw,
         culled,
         cuts,
+        added,
         ..
     } = work;
     // The commands of the children taken out or out of view, and where they were in the index: back to its
@@ -798,7 +806,9 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
         let item = index.units[k as usize].item;
         mark_culled(layout, index, item, k);
     }
-    // The children drawn now that weren't, each where it goes among the window's others.
+    // The children drawn now that weren't, each where it goes among the window's others; the texts of
+    // elements are still in order, those drawn now go in after.
+    let sorted = index.node_texts.len();
     for &k in draw.iter() {
         let unit = index.units[k as usize];
         let window = index.windows[unit.window as usize];
@@ -855,8 +865,16 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
         (u.drawn, u.cmds) = (true, Span { start: at, end: at + n });
         list.cmds.splice(at as usize..at as usize, b.cmds.drain(..));
     }
-    index.node_texts.sort_unstable();
-    index.node_texts.dedup();
+    added.clear();
+    added.extend(index.node_texts.drain(sorted..));
+    added.sort_unstable();
+    added.dedup();
+    for &e in added.iter() {
+        let at = index.node_texts.partition_point(|&x| x < e);
+        if index.node_texts.get(at) != Some(&e) {
+            index.node_texts.insert(at, e);
+        }
+    }
     index.dead += dead;
     index.splices += 1;
     index.reached = true;
