@@ -81,6 +81,8 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("overflow", "box", "[visible | hidden | clip | scroll | auto]{1,2}"),
     p("overflow-x", "box", "visible | hidden | clip | scroll | auto"),
     p("overflow-y", "box", "visible | hidden | clip | scroll | auto"),
+    p("scrollbar-width", "box", "auto | thin | none"),
+    inh("scrollbar-color", "box", "auto | <color> <color>"),
     // Spacing.
     p("margin", "spacing", "<length-auto>{1,4}"),
     p("margin-top", "spacing", LEN_AUTO),
@@ -488,6 +490,8 @@ pub enum Decl {
     Cursor(Arc<str>),
     PointerEvents(PointerEvents),
     TouchAction(TouchAction),
+    ScrollbarWidth(ScrollbarWidth),
+    ScrollbarColor(Option<(ColorValue, ColorValue)>),
     Fill(SvgFill),
     FillRule(FillRule),
     FillOpacity(f32),
@@ -1506,6 +1510,20 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             Decl::PointerEvents(kw!("auto" => PointerEvents::Auto, "none" => PointerEvents::None)),
         ),
         "touch-action" => push(out, Decl::TouchAction(touch_action(i)?)),
+        "scrollbar-width" => push(
+            out,
+            Decl::ScrollbarWidth(
+                kw!("auto" => ScrollbarWidth::Auto, "thin" => ScrollbarWidth::Thin, "none" => ScrollbarWidth::None),
+            ),
+        ),
+        "scrollbar-color" => {
+            let colors = if i.eat_ident("auto") {
+                None
+            } else {
+                Some((i.color().ok_or(None)?, i.color().ok_or(None)?))
+            };
+            push(out, Decl::ScrollbarColor(colors))
+        }
         _ => return Err(None),
     }
     Ok(())
@@ -2388,6 +2406,8 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::Cursor(v) => s.cursor = v.clone(),
         Decl::PointerEvents(v) => s.pointer_events = *v,
         Decl::TouchAction(v) => s.touch_action = *v,
+        Decl::ScrollbarWidth(v) => s.scrollbar_width = *v,
+        Decl::ScrollbarColor(v) => s.scrollbar_color = *v,
         Decl::Fill(v) => Arc::make_mut(&mut s.svg).fill = v.clone(),
         Decl::FillRule(v) => Arc::make_mut(&mut s.svg).fill_rule = *v,
         Decl::FillOpacity(v) => Arc::make_mut(&mut s.svg).fill_opacity = *v,
@@ -2447,6 +2467,8 @@ mod tests {
             ("font-family", "\"Inter\", sans-serif"),
             ("cursor", "pointer"),
             ("touch-action", "pan-y pinch-zoom"),
+            ("scrollbar-width", "thin"),
+            ("scrollbar-color", "#888 transparent"),
             ("background", "red"),
             ("box-shadow", "none"),
             ("position", "absolute"),

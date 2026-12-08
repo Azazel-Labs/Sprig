@@ -313,3 +313,114 @@ fn damage_joins() {
         Damage::Paint(vec![1..2, 3..4, 5..9])
     );
 }
+
+/// A field's text is centered in it top to bottom, as in browsers, though the field is a block taller than it.
+#[test]
+fn field_text_is_centered_top_to_bottom() {
+    let mut doc = Document::from_html(
+        "tall.html",
+        r#"<html><head><style>
+            body { margin: 0; font-size: 14px }
+            input { display: block; height: 40px; padding: 0 8px; border: 1px solid; box-sizing: border-box }
+        </style></head><body><input id="a" value="hi"></body></html>"#,
+    );
+    step(&mut doc, |_| ());
+    let a = id(&doc, "a");
+    let (outer, inner) = (
+        doc.element_rect(a).unwrap(),
+        doc.element_rect(field(&doc, a).inner).unwrap(),
+    );
+    let above = inner.y - outer.y;
+    let below = outer.bottom() - inner.bottom();
+    assert!(inner.h > 10.0 && (above - below).abs() < 1.0, "{outer:?} {inner:?}");
+}
+
+/// The caret blinks: on for half a second, off for half, and on again at once when it moves. The page says when
+/// it next changes, for a host that sleeps between frames.
+#[test]
+fn carets_blink_and_wake_when_they_move() {
+    let mut doc = Document::from_html("form.html", FORM);
+    step(&mut doc, |_| ());
+    assert_eq!(doc.wakes_at(), None);
+    let a = id(&doc, "a");
+    step(&mut doc, |d| d.focus(P1, Some(a), FocusFrom::Keyboard));
+    let caret = field(&doc, a).marks[0].unwrap().caret;
+    assert!(!has_class(&doc, caret, "off"));
+    assert_eq!(doc.wakes_at(), Some(0.5));
+    step(&mut doc, |d| d.set_time(0.6));
+    assert!(has_class(&doc, caret, "off"));
+    assert_eq!(doc.wakes_at(), Some(1.0));
+    step(&mut doc, |d| d.set_time(1.1));
+    assert!(!has_class(&doc, caret, "off"));
+    step(&mut doc, |d| d.set_time(1.6));
+    assert!(has_class(&doc, caret, "off"));
+    // Typing moves the caret, which shows again from then.
+    step(&mut doc, |d| d.insert_text(P1, "!"));
+    assert!(!has_class(&doc, caret, "off"));
+    assert_eq!(doc.wakes_at(), Some(2.1));
+    // Out of the field, nothing blinks.
+    step(&mut doc, |d| d.focus(P1, None, FocusFrom::Keyboard));
+    assert_eq!(doc.wakes_at(), None);
+    assert!(!has_class(&doc, caret, "off"));
+}
+
+/// While a user's on-screen keyboard is open, their real keyboard still types into the field: arrows move the
+/// caret, Backspace deletes, text types, and the on-screen keyboard keeps its focus for their gamepad. Escape
+/// closes it.
+#[test]
+fn real_keyboards_type_while_the_on_screen_one_is_open() {
+    use crate::{Input, KeyEvent};
+    let mut doc = Document::from_html("form.html", FORM);
+    step(&mut doc, |_| ());
+    let a = id(&doc, "a");
+    doc.set_keyboard_mode(P1, KeyboardMode::OnScreen);
+    step(&mut doc, |d| d.focus(P1, Some(a), FocusFrom::Keyboard));
+    let Some(q) = step(&mut doc, |d| d.open_keyboard(P1, true)) else {
+        panic!("no keyboard")
+    };
+    let key = |doc: &mut Document, k: &str| {
+        step(doc, |d| {
+            let r = d.input(P1, Input::Key(KeyEvent::down(k, k)));
+            d.input(P1, Input::Key(KeyEvent::up(k, k)));
+            r
+        })
+    };
+    assert!(key(&mut doc, "ArrowLeft").taken);
+    assert_eq!(doc.selection(P1).unwrap().caret, 1);
+    assert_eq!(doc.focused(P1), Some(q));
+    step(&mut doc, |d| d.input(P1, Input::Key(KeyEvent::down("x", "KeyX"))));
+    step(&mut doc, |d| d.input(P1, Input::Text("x")));
+    assert_eq!(doc.value(a), Some("hxi"));
+    key(&mut doc, "Backspace");
+    key(&mut doc, "Backspace");
+    assert_eq!(doc.value(a), Some("i"));
+    // Space types, rather than pressing the focused key.
+    assert!(key(&mut doc, " ").taken);
+    step(&mut doc, |d| d.input(P1, Input::Text(" ")));
+    assert_eq!(doc.value(a), Some(" i"));
+    assert!(doc.keyboard_open(P1));
+    assert_eq!(doc.focused(P1), Some(q));
+    // The gamepad's d-pad still moves among the keys, and its South presses them.
+    step(&mut doc, |d| {
+        d.input(
+            P1,
+            Input::Pad {
+                button: crate::PadButton::South,
+                down: true,
+            },
+        )
+    });
+    step(&mut doc, |d| {
+        d.input(
+            P1,
+            Input::Pad {
+                button: crate::PadButton::South,
+                down: false,
+            },
+        )
+    });
+    assert_eq!(doc.value(a), Some(" qi"));
+    key(&mut doc, "Escape");
+    assert!(!doc.keyboard_open(P1));
+    assert_eq!(doc.focused(P1), Some(a));
+}

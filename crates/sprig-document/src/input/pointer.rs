@@ -5,7 +5,8 @@
 //! it started, or the page through [`super::Response::unscrolled`]), and flings when let go moving. A second
 //! touch makes the two a gesture: they pan what's under them and pinch or turn, for the host. `touch-action`
 //! on what a touch lands on keeps the drags it doesn't allow for the page: the touch then hovers and presses
-//! as it moves, as a mouse dragging does.
+//! as it moves, as a mouse dragging does. A mouse or pen drags a scrollbar's thumb, and pressing its lane
+//! pages toward where it's pressed.
 
 use sprig_dom::USERS;
 use sprig_style::computed::TouchAction;
@@ -24,6 +25,8 @@ const MULTI_CLICK_DISTANCE: f32 = 4.0;
 const FLING_TAU: f32 = 0.325;
 const FLING_START: f32 = 50.0;
 const FLING_STOP: f32 = 10.0;
+/// How much of a scroll container's view pressing its scrollbar's lane pages by.
+const PAGE: f32 = 0.875;
 /// How far back a drag's speed is measured, in seconds.
 const SPEED_WINDOW: f64 = 0.1;
 
@@ -38,6 +41,8 @@ enum Drag {
     Free,
     /// A mouse or pen selecting in this text field.
     Select(NodeId),
+    /// A mouse or pen dragging this scroll container's thumb, vertical or not (its [`Track::grab`]).
+    Thumb(NodeId, bool),
     /// One of two touches making a gesture.
     Gesture,
     /// A touch left from a gesture: nothing more until it's lifted.
@@ -55,6 +60,8 @@ struct Track {
     origin: Option<NodeId>,
     allowed: TouchAction,
     drag: Drag,
+    /// How far along a thumb it took it, in pixels from the thumb's start, while it drags one.
+    grab: f32,
     /// Whether its touch only stopped a fling: it's no tap.
     stopped_fling: bool,
     /// Its last few places while down, with their times, for its speed.
@@ -150,6 +157,7 @@ impl Document {
             origin: None,
             allowed: TouchAction::AUTO,
             drag: Drag::None,
+            grab: 0.0,
             stopped_fling: false,
             samples: [(0.0, 0.0, 0.0); 4],
             sampled: 0,
@@ -203,7 +211,106 @@ impl Document {
             }
             r.taken = true;
         }
+        if let Drag::Thumb(node, vertical) = t.drag {
+            self.drag_thumb(node, vertical, (p.x, p.y), t.grab);
+            r.taken = true;
+        }
         r
+    }
+
+    /// The scrollbar at `at`, page coordinates, of the scroll containers `origin` is in, innermost first (itself
+    /// first): the container, and the bar where it is on the page.
+    fn scrollbar_at(&self, origin: Option<NodeId>, at: (f32, f32)) -> Option<(NodeId, sprig_paint::Scrollbar)> {
+        let mut next = origin;
+        while let Some(n) = next {
+            next = self.tree.node(n).parent();
+            let Some(bar) = self
+                .scrollbars_of(n)
+                .into_iter()
+                .flatten()
+                .find(|b| b.lane.contains(at.0, at.1))
+            else {
+                continue;
+            };
+            return Some((n, bar));
+        }
+        None
+    }
+
+    /// Scroll container `node`'s scrollbars where they are on the page, as [`sprig_paint::scrollbars`] has them.
+    fn scrollbars_of(&self, node: NodeId) -> [Option<sprig_paint::Scrollbar>; 2] {
+        let Some(&range) = self.media.scroll_range.get(&node) else {
+            return [None, None];
+        };
+        let Some((frame, _)) = self.current.as_ref() else {
+            return [None, None];
+        };
+        let (Some(style), Some(b), Some(rect)) = (
+            frame.styles.get(node),
+            frame.layout.box_of(node),
+            self.element_rect(node),
+        ) else {
+            return [None, None];
+        };
+        if style.visibility != sprig_style::computed::Visibility::Visible {
+            return [None, None];
+        }
+        let mut padding = b.padding_box();
+        padding.x += rect.x - b.rect.x;
+        padding.y += rect.y - b.rect.y;
+        sprig_paint::scrollbars(padding, self.media.scroll_offset(node), range, style)
+    }
+
+    /// A mouse or pen pressing on a scrollbar at `at`: on its thumb, it drags it (track `i`); on its lane, it
+    /// pages toward where it's pressed.
+    fn press_scrollbar(&mut self, i: usize, node: NodeId, bar: sprig_paint::Scrollbar, at: (f32, f32)) -> Response {
+        let (p, start, len) = if bar.vertical {
+            (at.1, bar.thumb.y, bar.thumb.h)
+        } else {
+            (at.0, bar.thumb.x, bar.thumb.w)
+        };
+        if (start..start + len).contains(&p) {
+            let t = &mut self.input.pointers.tracks[i];
+            t.drag = Drag::Thumb(node, bar.vertical);
+            t.grab = p - start;
+        } else if let Some((frame, _)) = self.current.as_ref()
+            && let Some(b) = frame.layout.box_of(node)
+        {
+            let pad = b.padding_box();
+            let page = PAGE * if bar.vertical { pad.h } else { pad.w } * if p < start { -1.0 } else { 1.0 };
+            let (x, y) = self.media.scroll_offset(node);
+            let to = if bar.vertical { (x, y + page) } else { (x + page, y) };
+            self.scroll_to(node, to);
+            self.input.pointers.tracks[i].drag = Drag::Done;
+        }
+        Response::over(true)
+    }
+
+    /// Drags scroll container `node`'s thumb so the point it was taken at is under `at`.
+    fn drag_thumb(&mut self, node: NodeId, vertical: bool, at: (f32, f32), grab: f32) {
+        let Some(bar) = self
+            .scrollbars_of(node)
+            .into_iter()
+            .flatten()
+            .find(|b| b.vertical == vertical)
+        else {
+            return;
+        };
+        let Some(&(rx, ry)) = self.media.scroll_range.get(&node) else {
+            return;
+        };
+        let (p, start, len, lane, range) = if vertical {
+            (at.1, bar.thumb.y, bar.thumb.h, bar.lane.h, ry)
+        } else {
+            (at.0, bar.thumb.x, bar.thumb.w, bar.lane.w, rx)
+        };
+        let travel = lane - 2.0 * sprig_paint::SCROLLBAR_INSET - len;
+        if travel <= 0.0 {
+            return;
+        }
+        let by = (p - grab - start) * range / travel;
+        let (x, y) = self.media.scroll_offset(node);
+        self.scroll_to(node, if vertical { (x, y + by) } else { (x + by, y) });
     }
 
     fn touch_move(&mut self, user: User, i: usize, last: Pointer) -> Response {
@@ -234,7 +341,7 @@ impl Document {
             }
             Drag::Scroll(_) => self.drag_scroll(i, (last.x - p.x, last.y - p.y)),
             Drag::Free => self.touch_free(user, p),
-            Drag::Select(_) | Drag::Gesture | Drag::Done => Response::over(true),
+            Drag::Select(_) | Drag::Thumb(..) | Drag::Gesture | Drag::Done => Response::over(true),
         }
     }
 
@@ -363,6 +470,9 @@ impl Document {
         }
         self.users[u].pointer = Some(at);
         self.hover_pointer(user);
+        if let Some((node, bar)) = self.scrollbar_at(origin, at) {
+            return self.press_scrollbar(i, node, bar, at);
+        }
         let time = self.event_time(&p);
         let c = &mut self.input.pointers.clicks[u];
         let near = (c.at.0 - at.0).hypot(c.at.1 - at.1) <= MULTI_CLICK_DISTANCE;

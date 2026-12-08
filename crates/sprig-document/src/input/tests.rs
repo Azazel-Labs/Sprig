@@ -771,3 +771,32 @@ fn blur_lets_go() {
     doc.input(u, Input::Blur);
     assert_eq!(shown(&doc, name), "a");
 }
+
+/// A mouse drags a scrollbar's thumb, scrolling as far as the thumb moves in its lane, and pressing the lane pages
+/// toward where it's pressed, clicking nothing.
+#[test]
+fn mice_drag_thumbs_and_page_with_lanes() {
+    let mut doc = page();
+    let u = User::FIRST;
+    let list = id(&doc, "list");
+    let r = rect(&doc, "list");
+    // 120px of rows in 60: the thumb is half the lane, 28px of the 56 inside its inset, at x 390 to 398.
+    let x = r.x + r.w - 6.0;
+    doc.input(u, at(x, r.y + 12.0));
+    assert!(doc.input(u, down(x, r.y + 12.0)).taken);
+    doc.input(u, at(x, r.y + 26.0));
+    assert_eq!(doc.scroll_offset(list), (0.0, 30.0), "14px of 28 is half the range");
+    doc.input(u, at(x, r.y + 200.0));
+    assert_eq!(doc.scroll_offset(list), (0.0, 60.0), "held to the end");
+    doc.input(u, up(x, r.y + 200.0));
+    doc.update(viewport());
+    // The thumb is at the lane's end now: pressing above it pages up by most of the view.
+    doc.input(u, at(x, r.y + 5.0));
+    assert!(doc.input(u, down(x, r.y + 5.0)).taken);
+    doc.input(u, up(x, r.y + 5.0));
+    assert_eq!(doc.scroll_offset(list), (0.0, 60.0 - 0.875 * 60.0));
+    assert_eq!(doc.focused(u), None, "the lane takes the press");
+    // Moving after the press drags nothing.
+    doc.input(u, at(x, r.y + 50.0));
+    assert_eq!(doc.scroll_offset(list), (0.0, 7.5));
+}

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.38.0 — Scrollbars and fields
+
+- Scroll containers draw scrollbars. They sit over the content, as on phones, so they never take room from it or cause a new layout when content starts to overflow. Each axis with somewhere to scroll gets a rounded thumb sized to the share of the content in view. A mouse or pen drags the thumb, and a press on the lane beside it pages by most of the view. The standard `scrollbar-width` (`auto`, `thin`, `none`) and `scrollbar-color` (thumb, then track) properties style them. Scrolling redraws only the thumb, along with the one transform it already rewrote.
+- `overflow-x` and `overflow-y` now compute together the way CSS specifies: a `visible` axis next to one that scrolls also scrolls. A list with `overflow-y: auto` scrolls sideways when a row is too wide.
+- Text in an `<input>` is centered top to bottom, as in browsers, whatever the field's height.
+- The caret blinks. It shows again whenever it moves or the field is typed into. `Document::wakes_at` returns when the next blink is due, so a host that sleeps while nothing animates still wakes for it. `sprig view` and the playground do this.
+- A real keyboard keeps typing while Sprig's on-screen keyboard is open. Its arrows move the caret instead of the on-screen keyboard's focus, Space types a space, Escape closes the keyboard, and Tab moves on. In the playground, keys typed on the page reach the field in on-screen keyboard mode too.
+
 ## 0.37.0 — Input
 
 - Every host now passes its input to the page through one call, `Document::input(user, Input)`. The response says whether the page used the event, what it did (activated, edited, focused, copied and so on), how much scrolling went past the page, and any pinch. A game passes on whatever the UI didn't use. [docs/input.md](docs/input.md) shows how to connect an engine.

@@ -106,6 +106,13 @@ impl Document {
     /// A key of `user`'s, as a browser names it.
     pub(super) fn key_event(&mut self, user: User, k: KeyEvent<'_>) -> Response {
         if let Some((key, shift)) = action(k.key, k.code, k.mods) {
+            // While the user's on-screen keyboard is open, their real keyboard still types into the field.
+            if k.down
+                && self.keyboard_open(user)
+                && let Some(out) = self.typed_key(user, key, shift)
+            {
+                return Response::taken(out);
+            }
             let r = self.nav(user, key, k.down, shift);
             if r.taken {
                 return r;

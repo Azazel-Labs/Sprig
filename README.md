@@ -112,7 +112,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   go around floats; text doesn't wrap around them yet), `contain: layout | paint | content`. A change inside an absolutely positioned box with a set width and
   height lays out that box alone, however much else the page holds. A scroll container (`overflow: scroll` or `auto`) scrolls by
   rewriting one GPU transform, however much it holds, and hit testing follows it; only the children near its view
-  are drawn. A `VirtualList` shows a list
+  are drawn. Its scrollbars overlay its content and a mouse drags them (`scrollbar-width: auto | thin | none`,
+  `scrollbar-color`). A `VirtualList` shows a list
   of any length with a screenful of rows, reused as it scrolls (see below).
 - **Paint:** colors (hex, `rgb()`, `hsl()`, named), `linear-gradient()`, `radial-gradient()` and `conic-gradient()` and their `repeating-` forms, in as many background layers as you
   like, each tiled by its own `background-size`, `-position` and `-repeat` (grids, stripes and dots), borders per side

@@ -282,6 +282,7 @@ impl Document {
     fn media_changed(&mut self, svgs: bool, lotties: bool) {
         self.scroll_ranges.clear();
         self.extents.clear();
+        self.extents_stale = true;
         if svgs {
             self.has_svg = has_svg(&self.tree, &self.atoms);
         }

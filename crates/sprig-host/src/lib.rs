@@ -485,6 +485,12 @@ impl Page {
         self.started.elapsed().as_secs_f64()
     }
 
+    /// When the page next changes by itself without animating (a caret blinking), if it does.
+    fn wakes_at(&self) -> Option<Instant> {
+        let at = self.doc.wakes_at()?;
+        Some(self.started + Duration::from_secs_f64(at.max(0.0)))
+    }
+
     /// A point on the window, in window pixels, on the page in CSS pixels, scrolled.
     fn on_page(&self, (x, y): (f32, f32)) -> (f32, f32) {
         (x / self.scale, y / self.scale + self.scroll)
@@ -892,8 +898,13 @@ impl ApplicationHandler for App {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if matches!(cause, StartCause::ResumeTimeReached { .. } | StartCause::Init) {
             self.page.poll_files();
+            if self.page.wakes_at().is_some_and(|at| Instant::now() >= at) {
+                self.page.redraw = true;
+            }
             self.settle(event_loop);
-            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + POLL));
+            let next = Instant::now() + POLL;
+            let next = self.page.wakes_at().map_or(next, |at| at.max(Instant::now()).min(next));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
         }
     }
 
@@ -1052,14 +1063,16 @@ fn page_thread(mut page: Page, inbox: &Receiver<ToPage>, frames: &Sender<Frame>)
     let mut sent: Option<(View, f32)> = None;
     let mut animated = false;
     loop {
-        let due = page.redraw || page.doc.is_animating() || animated;
+        let woken = |page: &Page| page.wakes_at().is_some_and(|at| Instant::now() >= at);
+        let due = page.redraw || page.doc.is_animating() || animated || woken(&page);
         let first = if due && !spares.is_empty() {
             inbox.try_recv().map_err(|e| match e {
                 TryRecvError::Empty => RecvTimeoutError::Timeout,
                 TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
             })
         } else {
-            inbox.recv_timeout(next_poll.saturating_duration_since(Instant::now()))
+            let until = page.wakes_at().map_or(next_poll, |at| at.min(next_poll));
+            inbox.recv_timeout(until.saturating_duration_since(Instant::now()))
         };
         let mut message = match first {
             Ok(m) => Some(m),
@@ -1082,7 +1095,7 @@ fn page_thread(mut page: Page, inbox: &Receiver<ToPage>, frames: &Sender<Frame>)
             page.poll_files();
             next_poll = Instant::now() + POLL;
         }
-        let due = page.redraw || page.doc.is_animating() || animated;
+        let due = page.redraw || page.doc.is_animating() || animated || woken(&page);
         if !due {
             continue;
         }

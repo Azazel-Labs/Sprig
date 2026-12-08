@@ -2281,10 +2281,12 @@ enum Styled {
 }
 
 /// Elements whose children aren't laid out: a `canvas` or a `lottie`, whose children are fallback content, and an
-/// `svg`, whose children are its drawing.
+/// `svg`, whose children are its drawing. And an `input`, whose text box is centered in it top to bottom, as in
+/// browsers, whatever its display.
 #[derive(Clone, Copy)]
 struct Replaced {
     canvas: Option<Atom>,
+    input: Option<Atom>,
     svg: Option<Atom>,
     lottie: Option<Atom>,
     width: Option<Atom>,
@@ -2296,6 +2298,7 @@ impl Replaced {
     fn new(atoms: &Atoms) -> Replaced {
         Replaced {
             canvas: atoms.get("canvas"),
+            input: atoms.get("input"),
             svg: atoms.get("svg"),
             lottie: atoms.get("lottie"),
             width: atoms.get("width"),
@@ -2309,6 +2312,16 @@ impl Replaced {
         tree.element(node).is_some_and(|e| {
             (self.svg.is_some() && Some(e.tag) == self.svg) || (self.lottie.is_some() && Some(e.tag) == self.lottie)
         })
+    }
+
+    /// Whether `node` is an `input`.
+    fn is_input(&self, tree: &Tree, node: NodeId) -> bool {
+        self.input.is_some() && tree.element(node).is_some_and(|e| Some(e.tag) == self.input)
+    }
+
+    /// Whether `node`'s box is styled apart from others with the same computed style (see [`Builder::like`]).
+    fn own_style(&self, tree: &Tree, node: NodeId) -> bool {
+        self.sized_by_attributes(tree, node) || self.is_input(tree, node)
     }
 
     fn is(&self, tree: &Tree, node: NodeId) -> bool {
@@ -2331,6 +2344,13 @@ impl Replaced {
         rel: &mut Relative,
     ) -> sprig_flow::Style {
         let mut t = to_flow(style, ctx, node, rel);
+        if self.is_input(tree, node) && matches!(t.display, sprig_flow::Display::Block | sprig_flow::Display::FlowRoot)
+        {
+            t.display = sprig_flow::Display::Flex;
+            t.flex_direction = sprig_flow::FlexDirection::Column;
+            t.justify_content = sprig_flow::AlignContent::CENTER;
+            t.align_items = sprig_flow::AlignItems::STRETCH;
+        }
         let Some(e) = tree.element(node).filter(|_| self.sized_by_attributes(tree, node)) else {
             return t;
         };
@@ -2830,7 +2850,7 @@ impl Builder<'_> {
         }
         self.flush(node, run.take());
 
-        let sized = self.replaced.sized_by_attributes(self.tree, node);
+        let sized = self.replaced.own_style(self.tree, node);
         let n = match self.liked(style).filter(|_| !sized) {
             Some(like) => self
                 .built

@@ -141,7 +141,7 @@ nodes.
 
 | Group | Properties |
 |---|---|
-| Box | `display` (`block`, `flow-root`, `flex`, `grid`, `none`), `position` (`relative`, `absolute`), `inset`, `top`/`right`/`bottom`/`left`, `width` and `height` (lengths, `auto`, `min-content`, `max-content`, `fit-content`, `stretch`), `min-*`, `max-*`, `aspect-ratio`, `box-sizing`, `overflow` (`visible`, `hidden`, `scroll`), `float` (`left`, `right`), `clear` (`left`, `right`, `both`), `contain` (`layout`, `paint`, `content`; `style` is accepted and has nothing to scope) |
+| Box | `display` (`block`, `flow-root`, `flex`, `grid`, `none`), `position` (`relative`, `absolute`), `inset`, `top`/`right`/`bottom`/`left`, `width` and `height` (lengths, `auto`, `min-content`, `max-content`, `fit-content`, `stretch`), `min-*`, `max-*`, `aspect-ratio`, `box-sizing`, `overflow` (`visible`, `hidden`, `scroll`), `scrollbar-width` (`auto`, `thin`, `none`), `scrollbar-color`, `float` (`left`, `right`), `clear` (`left`, `right`, `both`), `contain` (`layout`, `paint`, `content`; `style` is accepted and has nothing to scope) |
 | Spacing | `margin`, `padding`, and their sides; `gap`, `row-gap`, `column-gap` |
 | Flex | `flex`, `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content` |
 | Grid | `grid-template-columns`, `grid-template-rows`, `grid-auto-columns`, `grid-auto-rows`, `grid-column`, `grid-row`, `grid-auto-flow` |
@@ -654,8 +654,18 @@ from a browser today:
   half the scrollport and at least 128 pixels. Scrolling into another chunk draws the list again only when
   some child comes into the window or leaves it, so a virtual list never does, and a change that moves a child in
   or out does too; a change to a child that stays out isn't drawn (GPU compute culling, M3's, is still to come).
-  Content that shrinks scrolls back with it at the next layout. There are no scrollbars, `overflow: auto` always
-  scrolls, and a clip, layer or canvas inside a scroll container makes scrolling it upload everything again.
+  Content that shrinks scrolls back with it at the next layout. `overflow: auto` always scrolls, and a clip, layer
+  or canvas inside a scroll container makes scrolling it upload everything again.
+- **Scrollbars overlay the content,** as on phones, rather than taking room from it as desktop browsers' classic
+  ones do: a box's layout never depends on whether it overflows, so content that grows past it doesn't lay it out
+  again. Each axis that scrolls and has somewhere to go draws a thumb, 8 px in a 12 px lane (`scrollbar-width:
+  thin` makes it 4 px in 8, `none` hides it), as long as the view is of the whole and at least 24 px; its
+  `scrollbar-color` gives the thumb and a track, drawn only when it shows. They are fills after the content,
+  inside the clip, so scrolling rewrites them with the one transform, and a range that changes rewrites them in
+  place. Every scroll container's range is kept for them (in place, from what changed), not just scrolled ones.
+  A mouse or pen drags a thumb and pages by 87.5% of the view on the lane. `scrollbar-gutter` and the
+  `::-webkit-scrollbar` pseudo-elements aren't supported. A visible axis beside one that scrolls scrolls too, as
+  CSS computes it.
 - **Long lists are virtual lists.** `VirtualList` keeps as many copies of a scroll container's one element child,
   the row template, as fit in view, plus one, each placed by a host translate (`Document::set_translate`) inside
   a block as tall as the whole list, which is their containing block. A row that scrolls out of one end moves to

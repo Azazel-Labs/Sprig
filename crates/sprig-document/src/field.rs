@@ -26,6 +26,9 @@ const USER_COUNT: usize = USERS as usize;
 /// What a password field shows for each character.
 const DOT: char = '\u{2022}';
 
+/// How long a caret shows, and then hides, as it blinks, in seconds.
+const BLINK: f64 = 0.5;
+
 /// The `type`s of an `input` that are text fields; the rest are planned.
 const TEXT_TYPES: &[&str] = &["text", "search", "email", "url", "tel", "number", "password"];
 
@@ -172,6 +175,9 @@ pub(crate) struct Fields {
     keyboards: [Option<Keyboard>; USER_COUNT],
     /// What a field shows, spelled out here to keep its memory.
     shown: String,
+    /// When the carets last moved, from which they blink, and whether they're blinked off (their `off` class).
+    blink_from: f64,
+    blink_off: bool,
 }
 
 impl Fields {
@@ -611,6 +617,7 @@ impl Document {
             self.fields.edits[u] = None;
             if let Some(m) = self.field_index(field).and_then(|i| self.fields.list[i].marks[u]) {
                 self.set_class(m.caret, "on", false);
+                self.set_class(m.caret, "off", false);
                 self.set_class(m.selection, "on", false);
             }
         }
@@ -638,12 +645,58 @@ impl Document {
             }
         };
         self.set_class(marks.caret, "on", true);
+        self.wake_carets();
+    }
+
+    /// Shows the carets from now on, blinking off after [`BLINK`]: one that just moved, or came into a field,
+    /// shows at once.
+    fn wake_carets(&mut self) {
+        self.fields.blink_from = self.media.time;
+        self.fields.blink_off = false;
+        self.mark_carets(false);
+    }
+
+    /// Sets the `off` class of every editing user's caret.
+    fn mark_carets(&mut self, off: bool) {
+        for u in 0..USER_COUNT {
+            let Some(e) = self.fields.edits[u] else { continue };
+            if let Some(m) = self.field_index(e.field).and_then(|i| self.fields.list[i].marks[u]) {
+                self.set_class(m.caret, "off", off);
+            }
+        }
+    }
+
+    /// Blinks the carets on or off for the clock's time.
+    pub(crate) fn blink(&mut self) {
+        if !self.fields.placing() {
+            return;
+        }
+        let now = self.media.time;
+        if now < self.fields.blink_from {
+            self.fields.blink_from = now;
+        }
+        let off = ((now - self.fields.blink_from) / BLINK) as u64 % 2 == 1;
+        if off != self.fields.blink_off {
+            self.fields.blink_off = off;
+            self.mark_carets(off);
+        }
+    }
+
+    /// When the carets next blink on or off, if anyone's editing a field.
+    pub(crate) fn next_blink(&self) -> Option<f64> {
+        if !self.fields.placing() {
+            return None;
+        }
+        let from = self.fields.blink_from;
+        let since = (self.media.time - from).max(0.0);
+        Some(from + ((since / BLINK).floor() + 1.0) * BLINK)
     }
 
     /// Places the carets, selections and on-screen keyboards of the users editing fields, from the live frame's
     /// layout. Returns whether any moved, for the update to repaint.
     pub(crate) fn place_marks(&mut self) -> bool {
         let mut moved = false;
+        let mut carets = false;
         for u in 0..USER_COUNT {
             let Some(e) = self.fields.edits[u] else { continue };
             // Each field once, with every user's marks in it.
@@ -651,8 +704,13 @@ impl Document {
                 continue;
             }
             if let Some(i) = self.field_index(e.field) {
-                moved |= self.place_field(i);
+                let (m, c) = self.place_field(i);
+                moved |= m;
+                carets |= c;
             }
+        }
+        if carets {
+            self.wake_carets();
         }
         for u in 0..USER_COUNT {
             moved |= self.place_keyboard(u);
@@ -660,14 +718,15 @@ impl Document {
         moved
     }
 
-    fn place_field(&mut self, i: usize) -> bool {
+    /// Places field `i`'s marks; returns whether any moved, and whether a caret did.
+    fn place_field(&mut self, i: usize) -> (bool, bool) {
         let Some((frame, _)) = self.current.as_ref() else {
-            return false;
+            return (false, false);
         };
         let layout = &frame.layout;
         let f = &self.fields.list[i];
         let Some(width) = layout.box_of(f.node).map(|b| b.content_box().w) else {
-            return false;
+            return (false, false);
         };
         let mut places: Places = [None; USER_COUNT];
         let mut end = 0.0;
@@ -727,6 +786,7 @@ impl Document {
             }
             moved |= self.set_class(m, "on", underline.is_some());
         }
+        let mut carets = false;
         for (u, place) in places.iter().enumerate() {
             let Some((caret, x0, x1)) = *place else {
                 continue;
@@ -735,7 +795,7 @@ impl Document {
             let Some(m) = marks[u] else {
                 continue;
             };
-            moved |= self.set_translate(m.caret, Some((caret, 0.0)));
+            carets |= self.set_translate(m.caret, Some((caret, 0.0)));
             let selected = x1 > x0;
             if selected {
                 moved |= self.set_translate(m.selection, Some((x0, 0.0)));
@@ -744,7 +804,7 @@ impl Document {
             }
             moved |= self.set_class(m.selection, "on", selected);
         }
-        moved
+        (moved || carets, carets)
     }
 
     /// Places user `u`'s open keyboard below the field they're editing, or above it when it doesn't fit below,
@@ -1084,8 +1144,36 @@ impl Document {
 
     /// What a key of `user`'s does to the field they're editing or their on-screen keyboard, if anything.
     pub(crate) fn field_key(&mut self, user: User, key: Key, shift: bool) -> Option<KeyOutcome> {
+        self.field_key_on(user, key, shift, false)
+    }
+
+    /// What a key of `user`'s real keyboard does while their on-screen keyboard is open: it acts on the field
+    /// they're editing, as it would with no on-screen keyboard, and the on-screen keyboard's focus stays on its
+    /// key for their gamepad. Enter submits; Escape closes the on-screen keyboard, and Tab closes it and moves
+    /// on (`None`: as Tab does). Its characters come in as [`crate::Input::Text`].
+    pub(crate) fn typed_key(&mut self, user: User, key: Key, shift: bool) -> Option<KeyOutcome> {
+        let field = self.editing(user)?;
+        match key {
+            Key::Tab => {
+                self.close_keyboard(user);
+                None
+            }
+            Key::Escape => {
+                self.close_keyboard(user);
+                Some(KeyOutcome::Focused(field))
+            }
+            Key::Enter => Some(KeyOutcome::Submitted(field)),
+            Key::Space | Key::Up | Key::Down => Some(KeyOutcome::Caret(field)),
+            Key::PageUp | Key::PageDown => None,
+            _ => self.field_key_on(user, key, shift, true),
+        }
+    }
+
+    /// [`Document::field_key`], or with `typed`, [`Document::typed_key`]'s keys that act on the field as if it
+    /// had the focus.
+    fn field_key_on(&mut self, user: User, key: Key, shift: bool, typed: bool) -> Option<KeyOutcome> {
         let focused = self.focused(user);
-        if let Some(action) = focused.and_then(|n| self.os_key(user, n)) {
+        if !typed && let Some(action) = focused.and_then(|n| self.os_key(user, n)) {
             match key {
                 Key::Enter | Key::Space => return Some(self.press_key(user, action)),
                 _ => {}
@@ -1097,7 +1185,7 @@ impl Document {
             return self.close_keyboard(user).then_some(KeyOutcome::Focused(field));
         }
         let v = self.value(field)?;
-        let (len, r, on_field) = (v.len(), e.range(), focused == Some(field));
+        let (len, r, on_field) = (v.len(), e.range(), typed || focused == Some(field));
         let to = |caret: usize| (if shift { e.anchor } else { caret }, caret);
         let (anchor, caret) = match key {
             Key::Left | Key::Right if on_field => {

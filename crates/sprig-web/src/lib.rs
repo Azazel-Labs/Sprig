@@ -285,16 +285,20 @@ impl Screen {
 
 /// What a drawing is, as JSON on one line, for the playground's status line and problems list: the canvas, the
 /// renderer that drew it (`webgpu`, or `wasm` for the CPU), how long the update (`layout_ms`) and the drawing took, whether it
-/// animates, what it scrolled past the page (`unscrolled`), and the diagnostics.
+/// animates, when it next changes by itself if it doesn't (`wakes`, a caret blinking), what it scrolled past the
+/// page (`unscrolled`), and the diagnostics.
 pub fn drawn_json(canvas: &Canvas, renderer: &str, layout_ms: f64, draw_ms: f64, page: &Page) -> String {
     let notes: Vec<String> = canvas.notes.iter().map(|n| samples::json_string(n)).collect();
     format!(
         "{{\"width\":{},\"height\":{},\"scale\":{},\"renderer\":\"{renderer}\",\"layout_ms\":{layout_ms:.3},\
-         \"draw_ms\":{draw_ms:.3},\"animating\":{},\"unscrolled\":[{},{}],\"notes\":[{}],\"diagnostics\":{}}}",
+         \"draw_ms\":{draw_ms:.3},\"animating\":{},\"wakes\":{},\"unscrolled\":[{},{}],\"notes\":[{}],         \"diagnostics\":{}}}",
         canvas.width,
         canvas.height,
         canvas.scale,
         page.is_animating(),
+        page.doc
+            .wakes_at()
+            .map_or_else(|| "null".to_string(), |t| format!("{t:.3}")),
         page.unscrolled.0,
         page.unscrolled.1,
         notes.join(","),

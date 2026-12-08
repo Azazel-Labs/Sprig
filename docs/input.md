@@ -35,7 +35,8 @@ carets and keyboard.
 
 Call `Document::set_time` each frame as you already do: it also runs flings, a held gamepad direction's repeat
 and the right stick's scrolling. While any of those move, `is_animating` is true. What they scroll past the page
-comes from `take_unscrolled()`.
+comes from `take_unscrolled()`. A host that sleeps while nothing animates wakes at `doc.wakes_at()`, a time on
+the same clock, when there is one: a caret blinks then. Set the time and update.
 
 ## Pointers: mouse, touch, pen
 
@@ -45,7 +46,8 @@ document's clock). Send `PointerMove`, `PointerDown`, `PointerUp`, `PointerLeave
 `PointerCancel` (the system took it: no click).
 
 - A mouse or pen hovers, presses what it goes down on (and focuses it), and clicks on release over the same
-  element. In a field it drags a selection, and a double click selects a word, a triple click everything.
+  element. In a field it drags a selection, and a double click selects a word, a triple click everything. On a
+  scrollbar it drags the thumb, and pressing the lane beside the thumb pages toward it.
 - A touch doesn't hover. It presses where it lands, and a tap focuses and clicks. Past an 8 px slop it scrolls the
   scroll container it landed in, when that element's `touch-action` allows the axis, and flings on when let go
   moving. Otherwise (`touch-action: none`, say, on a drawing surface or a virtual joystick) it's a drag that
@@ -91,7 +93,9 @@ the page, the caret's box, and its kind (`Text`, `Email`, `Url`, `Tel`, `Number`
   The box tells a phone's keyboard what to keep clear of.
 - **Sprig's own on-screen keyboard.** `doc.set_keyboard_mode(user, KeyboardMode::OnScreen)`: a click or Enter on
   a field opens a keyboard of `sprig-key` elements for that user alone, driven by their d-pad, while other
-  players keep playing. `text_input` is `None` for that user, so you open nothing.
+  players keep playing. `text_input` is `None` for that user, so you open nothing. The d-pad moves over the keys,
+  South presses one and East closes the keyboard; a real keyboard still types into the field while it's open
+  (its arrows move the caret, not the keyboard's focus), so pass its `Input::Text` as always.
 
 **Clipboard.** `Copied` and `Cut` mean `doc.copied()` holds the text for your clipboard (never a password's).
 `Paste` means the user asked to paste: send your clipboard's text as `Input::Text`.

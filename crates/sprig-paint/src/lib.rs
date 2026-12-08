@@ -26,8 +26,8 @@ use sprig_dom::{Atom, Atoms, Tree};
 use sprig_layout::{BoxLayout, Held, InlineSpan, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{
-    BorderStyle, ClipPathValue, ComputedStyle, Decoration, DecorationStyle, MaskValue, Overflow, TextOverflow,
-    Visibility,
+    BorderStyle, ClipPathValue, ComputedStyle, Decoration, DecorationStyle, MaskValue, Overflow, ScrollbarWidth,
+    TextOverflow, Visibility,
 };
 use sprig_style::transition::{Animatable, Track};
 use sprig_style::values::{
@@ -903,6 +903,9 @@ pub struct Media {
     /// Each scrolled scroll container's offset, `(x, y)`: how far its content is moved left and up. Those
     /// missing aren't scrolled.
     pub scroll: FastMap<NodeId, (f32, f32)>,
+    /// How far each scroll container whose content overflows can be scrolled, `(x, y)`: what its scrollbars
+    /// show (see [`scrollbars`]). Those missing have none. Kept up to date by whoever lays the page out.
+    pub scroll_range: FastMap<NodeId, (f32, f32)>,
     /// Boxes the host moves, `(x, y)`, by a translate before their `transform` (see [`element_transform`]).
     pub translate: FastMap<NodeId, (f32, f32)>,
     /// The running transitions, in order of element and property, one at most for each: the renderers
@@ -1185,6 +1188,109 @@ fn window_rect(layout: &LayoutResult, media: &Media, i: usize) -> [f32; 4] {
     let (cx, cy) = ((p.w / 2.0).max(CHUNK), (p.h / 2.0).max(CHUNK));
     let (x0, y0) = ((x / cx).floor() * cx, (y / cy).floor() * cy);
     [x0, y0, x0 + cx + p.w, y0 + cy + p.h]
+}
+
+/// A scroll container's scrollbar along one axis, in the coordinates its box is drawn in: the lane along its
+/// padding box's edge the thumb moves in, and the thumb, as long as the view is of all there is to see. Scrollbars
+/// overlay the content, as on phones, so they take no room from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scrollbar {
+    pub vertical: bool,
+    pub lane: Rect,
+    pub thumb: Rect,
+}
+
+/// How far a thumb is from the edges of its lane.
+pub const SCROLLBAR_INSET: f32 = 2.0;
+
+/// The shortest a thumb gets, so it can still be grabbed.
+const MIN_THUMB: f32 = 24.0;
+
+/// The thumb's color when `scrollbar-color` is `auto`: a grey that shows on light and dark pages.
+const THUMB: Color = Color::rgba(0.47, 0.47, 0.47, 0.6);
+
+/// How thick a scroll container's scrollbars are, lane and all: none at `scrollbar-width: none`.
+pub fn scrollbar_thickness(style: &ComputedStyle) -> Option<f32> {
+    match style.scrollbar_width {
+        ScrollbarWidth::Auto => Some(12.0),
+        ScrollbarWidth::Thin => Some(8.0),
+        ScrollbarWidth::None => None,
+    }
+}
+
+/// The scrollbars of a scroll container with padding box `padding`, scrolled by `offset` of `range`: the
+/// vertical one first, then the horizontal one, each where its axis scrolls and there's somewhere to scroll to.
+pub fn scrollbars(
+    padding: Rect,
+    offset: (f32, f32),
+    range: (f32, f32),
+    style: &ComputedStyle,
+) -> [Option<Scrollbar>; 2] {
+    let Some(t) = scrollbar_thickness(style) else {
+        return [None, None];
+    };
+    let y = style.overflow_y == Overflow::Scroll && range.1 > 0.0;
+    let x = style.overflow_x == Overflow::Scroll && range.0 > 0.0;
+    let bar = |vertical: bool| {
+        let (lane, view, range, offset) = if vertical {
+            let h = padding.h - if x { t } else { 0.0 };
+            (
+                Rect::new(padding.x + padding.w - t, padding.y, t, h),
+                padding.h,
+                range.1,
+                offset.1,
+            )
+        } else {
+            let w = padding.w - if y { t } else { 0.0 };
+            (
+                Rect::new(padding.x, padding.y + padding.h - t, w, t),
+                padding.w,
+                range.0,
+                offset.0,
+            )
+        };
+        let i = SCROLLBAR_INSET;
+        let along = if vertical { lane.h } else { lane.w } - 2.0 * i;
+        if along <= 0.0 || t <= 2.0 * i {
+            return None;
+        }
+        let len = (along * view / (view + range)).max(MIN_THUMB).min(along);
+        let at = (along - len) * (offset / range).clamp(0.0, 1.0);
+        let thumb = if vertical {
+            Rect::new(lane.x + i, lane.y + i + at, t - 2.0 * i, len)
+        } else {
+            Rect::new(lane.x + i + at, lane.y + i, len, t - 2.0 * i)
+        };
+        Some(Scrollbar { vertical, lane, thumb })
+    };
+    [y.then(|| bar(true)).flatten(), x.then(|| bar(false)).flatten()]
+}
+
+/// The commands that draw a scroll container's scrollbars (see [`scrollbars`]), over its content and inside its
+/// clip: each one's track, when `scrollbar-color` gives it one that shows, then its thumb.
+fn scrollbar_cmds(cmds: &mut Vec<Cmd>, padding: Rect, offset: (f32, f32), range: (f32, f32), style: &ComputedStyle) {
+    if style.visibility != Visibility::Visible {
+        return;
+    }
+    let (thumb, track) = match style.scrollbar_color {
+        Some((thumb, track)) => (thumb.resolve(style.color), track.resolve(style.color)),
+        None => (THUMB, Color::TRANSPARENT),
+    };
+    for bar in scrollbars(padding, offset, range, style).into_iter().flatten() {
+        if !track.is_transparent() {
+            cmds.push(Cmd::Fill {
+                shape: RRect::new(bar.lane, [0.0; 4]),
+                paint: Paint::Solid(track),
+            });
+        }
+        if !thumb.is_transparent() {
+            let r = bar.thumb.w.min(bar.thumb.h) / 2.0;
+            cmds.push(Cmd::Fill {
+                shape: RRect::new(bar.thumb, [r; 4]),
+                paint: Paint::Solid(thumb),
+            });
+        }
+    }
 }
 
 /// The transform a scroll container draws its content through, scrolled by `offset`.
@@ -1505,6 +1611,8 @@ struct PatchWork {
     /// The list of changed commands the next patch or scroll hands out, given back with
     /// [`PaintIndex::give_back`].
     spare: Vec<Range<usize>>,
+    /// The scrollbars a scroll draws, before they replace those in the list.
+    bars: Vec<Cmd>,
 }
 
 /// One thing a text drew from (see `PaintIndex::text_runs`).
@@ -1617,6 +1725,8 @@ struct BoxCmds {
     clip: u32,
     /// The `PushTransform` its content is scrolled through, when it's a scroll container.
     scroll: u32,
+    /// Where a scroll container's scrollbars start, right before its `PopClip` (see [`scrollbar_cmds`]).
+    bars: u32,
     /// Its mask's commands, from the clip to its region through `MaskContent`, starting at [`NO_CMD`] without one.
     mask: Span,
     /// Its shadows, background and border.
@@ -1675,6 +1785,7 @@ impl Default for BoxCmds {
             clip_path: NO_CMD,
             clip: NO_CMD,
             scroll: NO_CMD,
+            bars: NO_CMD,
             mask: NO_SPAN,
             decor: Span::default(),
             content: Span::default(),
@@ -1706,6 +1817,10 @@ impl BoxCmds {
 
     fn scroll(&self) -> Option<usize> {
         some_cmd(self.scroll)
+    }
+
+    fn bars(&self) -> Option<usize> {
+        some_cmd(self.bars)
     }
 
     fn mask(&self) -> Option<Range<usize>> {
@@ -2101,22 +2216,40 @@ pub fn patch(
 }
 
 /// Moves the content of the scroll containers `nodes` to their offsets in `media`, rewriting each one's scroll
-/// transform and nothing else. Returns the commands that changed, in order, or `None` if one isn't a scroll
+/// transform and scrollbars (to their ranges in `media` too) and nothing else. Returns the commands that changed, in order, or `None` if one isn't a scroll
 /// container in the list, or one scrolled so far that other children of it are drawn: then [`patch`] them
 /// instead, or [`rebuild`], with nothing else changed since the list was built or patched.
 pub fn scroll(
     list: &mut DisplayList,
     index: &mut PaintIndex,
     layout: &LayoutResult,
+    styles: &Styles,
     media: &Media,
     nodes: &[NodeId],
 ) -> Option<Vec<Range<usize>>> {
     index.reaches_hold = false;
+    let mut bars = std::mem::take(&mut index.work.bars);
+    bars.clear();
     // Every one is checked first, so nothing changes when one can't be scrolled in place.
     for &node in nodes {
         let b = layout.box_index(node)?;
-        let i = index.boxes.get(b)?.scroll()?;
+        let bc = index.boxes.get(b)?;
+        let i = bc.scroll()?;
         matches!(list.cmds.get(i), Some(Cmd::PushTransform(_))).then_some(())?;
+        if let Some(at) = bc.bars() {
+            // Drawn where the clip is, the padding box in the coordinates the box draws in.
+            let (Some(Cmd::PushClip(clip)), Some(style)) = (bc.clip().and_then(|c| list.cmds.get(c)), styles.get(node))
+            else {
+                return None;
+            };
+            let start = bars.len();
+            let range = media.scroll_range.get(&node).copied().unwrap_or_default();
+            scrollbar_cmds(&mut bars, clip.rect, media.scroll_offset(node), range, style);
+            if !same_bars(&list.cmds, at, bars.len() - start) {
+                index.work.bars = bars;
+                return None;
+            }
+        }
         if let Some(w) = index.window(b) {
             let rect = window_rect(layout, media, b);
             if index.windows[w].rect != rect && !index.window_holds(w, rect) {
@@ -2135,17 +2268,40 @@ pub fn scroll(
     let mut changed = std::mem::take(&mut index.work.spare);
     changed.clear();
     changed.reserve(nodes.len());
+    let mut drawn = bars.drain(..);
     for &node in nodes {
-        let i = index.boxes[layout.box_index(node)?].scroll()?;
+        let bc = index.boxes[layout.box_index(node)?];
+        let i = bc.scroll()?;
         let cmd = scroll_transform(media.scroll_offset(node));
         if list.cmds[i] != cmd {
             list.cmds[i] = cmd;
             changed.push(i..i + 1);
         }
+        if let Some(at) = bc.bars() {
+            let mut end = at;
+            while let Some(Cmd::Fill { .. }) = list.cmds.get(end) {
+                let cmd = drawn.next()?;
+                if list.cmds[end] != cmd {
+                    list.cmds[end] = cmd;
+                    changed.push(end..end + 1);
+                }
+                end += 1;
+            }
+        }
     }
+    drop(drawn);
+    index.work.bars = bars;
     changed.sort_unstable_by_key(|r| r.start);
     changed.dedup();
     Some(changed)
+}
+
+/// Whether a scroll container's scrollbars, at `at` in `cmds`, are `n` commands long, as those that replace them
+/// are: fills, and the container's `PopClip` after them.
+fn same_bars(cmds: &[Cmd], at: usize, n: usize) -> bool {
+    cmds.get(at..at + n)
+        .is_some_and(|c| c.iter().all(|c| matches!(c, Cmd::Fill { .. })))
+        && matches!(cmds.get(at + n), Some(Cmd::PopClip))
 }
 
 /// [`patch`]'s work, with its builder.
@@ -2292,6 +2448,22 @@ fn patch_with(
             return None;
         }
         edits.push(Edit::new(bc.content.range(), at));
+        if let Some(bars) = bc.bars() {
+            let at = b.cmds.len();
+            let range = b.media.scroll_range.get(&node).copied().unwrap_or_default();
+            scrollbar_cmds(
+                &mut b.cmds,
+                inner.padding_box(),
+                b.media.scroll_offset(node),
+                range,
+                style,
+            );
+            let n = b.cmds.len() - at;
+            if !same_bars(&list.cmds, bars, n) {
+                return None;
+            }
+            edits.push(Edit::new(bars..bars + n, at));
+        }
         let at = b.cmds.len();
         b.box_outline(&inner, style);
         if b.cmds.len() - at != bc.outline.len() {
@@ -2897,6 +3069,7 @@ impl<'a> Builder<'a> {
                 clip_path: cmd_at(clipped.then_some(clip_path_at)),
                 clip: NO_CMD,
                 scroll: NO_CMD,
+                bars: NO_CMD,
                 mask: mask.map_or(NO_SPAN, Span::new),
                 decor: Span::new(start..end),
                 content: Span::default(),
@@ -2965,6 +3138,14 @@ impl<'a> Builder<'a> {
         self.unit = unit;
         if scrolled {
             self.cmds.push(Cmd::PopTransform);
+            if clip {
+                if let Some(index) = &mut self.index {
+                    index.boxes[i].bars = cmd_index(self.cmds.len());
+                }
+                let range = self.media.scroll_range.get(&b.node).copied().unwrap_or_default();
+                let offset = self.media.scroll_offset(b.node);
+                scrollbar_cmds(&mut self.cmds, b.padding_box(), offset, range, style);
+            }
         }
         if clip {
             self.cmds.push(Cmd::PopClip);

@@ -254,6 +254,15 @@ pub enum PointerEvents {
     None,
 }
 
+/// `scrollbar-width`: how wide a scroll container's scrollbars are drawn, or that they aren't (it still scrolls).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollbarWidth {
+    #[default]
+    Auto,
+    Thin,
+    None,
+}
+
 /// `touch-action`: what a touch that starts on the element may do by itself. A drag it doesn't allow (or a
 /// pinch) is the page's pointer drag instead, as a game's on-screen stick or a drawing canvas wants. An element's
 /// own value narrows what its ancestors allow, up to the scroll container the touch would move.
@@ -580,6 +589,10 @@ pub struct ComputedStyle {
     pub pointer_events: PointerEvents,
     /// The element's own `touch-action` (not inherited).
     pub touch_action: TouchAction,
+    /// The element's own `scrollbar-width` (not inherited).
+    pub scrollbar_width: ScrollbarWidth,
+    /// `scrollbar-color`: its scrollbars' thumb and track colors, or `None` (`auto`) for Sprig's own.
+    pub scrollbar_color: Option<(ColorValue, ColorValue)>,
     // Svg (inherited).
     pub svg: Arc<SvgPaint>,
     /// Custom properties (`--name`), inherited.
@@ -686,6 +699,8 @@ impl ComputedStyle {
             cursor: Arc::from("auto"),
             pointer_events: PointerEvents::Auto,
             touch_action: TouchAction::AUTO,
+            scrollbar_width: ScrollbarWidth::Auto,
+            scrollbar_color: None,
             svg: Arc::new(SvgPaint::initial()),
             custom: Arc::from([]),
         }
@@ -709,6 +724,7 @@ impl ComputedStyle {
             visibility: parent.visibility,
             cursor: parent.cursor.clone(),
             pointer_events: parent.pointer_events,
+            scrollbar_color: parent.scrollbar_color,
             svg: parent.svg.clone(),
             custom: parent.custom.clone(),
             ..ComputedStyle::initial()
@@ -734,6 +750,17 @@ impl ComputedStyle {
             if on {
                 *slot = Some(Decoration { color, style });
             }
+        }
+    }
+
+    /// Computes `overflow-x` and `overflow-y` together: one that's `visible` scrolls when the other does, as CSS
+    /// has it, so a list that scrolls down scrolls sideways too when a row is too wide. (Beside `hidden` it
+    /// stays `visible`, which clips all the same, since `clip` is taken as `hidden`.)
+    pub fn finish_overflow(&mut self) {
+        match (self.overflow_x, self.overflow_y) {
+            (Overflow::Visible, Overflow::Scroll) => self.overflow_x = Overflow::Scroll,
+            (Overflow::Scroll, Overflow::Visible) => self.overflow_y = Overflow::Scroll,
+            _ => {}
         }
     }
 

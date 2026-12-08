@@ -539,7 +539,8 @@ function onWheel(e) {
 
 // Keys go to Sprig as the browser names them, on whatever layout is on. What Sprig takes the browser doesn't also
 // do (Tab, Space on a button, arrows in a field), but a key that types still types into the text box, a dead key
-// still waits for its letter, and copy, cut and paste still reach the clipboard's events.
+// still waits for its letter, and copy, cut and paste still reach the clipboard's events. On Sprig's keyboard there's
+// no text box: a key that types on the canvas sends its character itself.
 function onKey(e) {
   if (!sprig || e.isComposing || e.keyCode === 229) return;
   const mods = (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0) |
@@ -548,6 +549,11 @@ function onKey(e) {
   if (!r || !r.taken) return;
   const shortcut = (e.ctrlKey || e.metaKey) && !e.altKey && !e.getModifierState?.("AltGraph");
   const types = ([...e.key].length === 1 && !shortcut) || e.key === "Dead";
+  if (types && e.key !== "Dead" && e.type === "keydown" && e.currentTarget !== ime) {
+    e.preventDefault();
+    answer(sprig.text(USER, e.key));
+    return;
+  }
   if (!types && !["copied", "cut", "paste"].includes(r.outcome)) e.preventDefault();
 }
 
@@ -673,6 +679,20 @@ function show(r, took) {
   problems.replaceChildren(...items);
   editor.mark(r.diagnostics.filter((d) => d.file === sample.value));
   autoplay(r.animating);
+  wake(r.wakes);
+}
+
+// A page that changes by itself without animating (a caret blinking) is drawn again at that time.
+let wakeTimer = 0;
+function wake(at) {
+  clearTimeout(wakeTimer);
+  if (at === null || at === undefined || playing) return;
+  const now = Math.max(0, Number(time.value) || 0);
+  wakeTimer = setTimeout(() => {
+    if (playing) return;
+    time.value = (at + 0.001).toFixed(3);
+    draw();
+  }, Math.max(0, (at - now) * 1000));
 }
 
 // The browser pane shows the markup as it is, but for fonts: the family names Sprig draws with its built-in Inter

@@ -66,6 +66,7 @@ sprig-preedit.on { visibility: visible }
 sprig-caret { width: 1px; background-color: currentColor }
 sprig-selection { width: 0; background-color: rgba(47, 111, 223, 0.35) }
 sprig-caret.on, sprig-selection.on { visibility: visible }
+sprig-caret.on.off { visibility: hidden }
 sprig-caret[data-user="2"] { background-color: #d93a3a } sprig-selection[data-user="2"] { background-color: rgba(217, 58, 58, 0.35) }
 sprig-caret[data-user="3"] { background-color: #2e9e4f } sprig-selection[data-user="3"] { background-color: rgba(46, 158, 79, 0.35) }
 sprig-caret[data-user="4"] { background-color: #d9a400 } sprig-selection[data-user="4"] { background-color: rgba(217, 164, 0, 0.35) }

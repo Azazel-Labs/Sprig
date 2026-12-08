@@ -947,6 +947,7 @@ impl<'a> Cascader<'a> {
         };
         cascade_into(&mut style, parent_style, decls, style_root, self.viewport, &mut work);
         style.finish_decorations();
+        style.finish_overflow();
         // Svg text doesn't draw decoration lines: one an svg element declares is reported.
         let none = DecorationLines::default();
         if in_svg && style.text_decoration_line != none {
