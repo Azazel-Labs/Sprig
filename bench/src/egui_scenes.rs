@@ -5,10 +5,10 @@ use egui::epaint::{ImageData, Primitive};
 use egui::{Color32, Context, Event, Pos2, RawInput, Rect, Shape, Stroke, Ui, Visuals, pos2, vec2};
 
 use crate::scenes::{
-    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, FEED_ROWS, LIST_HEIGHT,
-    LONG_ROWS, NARROW, NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, ROWS, SPINNERS, SPINNERS_HEIGHT, Scene, WIDTH,
-    button_label, label, live_number, row_label, row_label_into, scroll_offset, spinner, spinner_center, spinner_time,
-    value, value_into,
+    ARC_RADIUS, ARC_WIDTH, BUTTON_COLUMNS, BUTTONS, BUTTONS_HEIGHT, CARD_COLUMNS, CARDS, DASHBOARD_HEIGHT, FEED_ROWS,
+    LIST_HEIGHT, LONG_ROWS, NARROW, NUMBER_COLUMNS, NUMBERS, NUMBERS_HEIGHT, ROWS, SPINNERS, SPINNERS_HEIGHT, Scene,
+    WIDTH, button_label, label, live_number, row_label, row_label_into, scroll_offset, spinner, spinner_center,
+    spinner_time, value, value_into,
 };
 
 /// Segments in a whole circle of the spinner's arc.
