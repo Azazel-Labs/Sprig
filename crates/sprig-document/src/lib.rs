@@ -3060,15 +3060,25 @@ mod tests {
         // 50 rows of 21 pixels between the padding, in a padding box 108 pixels tall.
         assert_eq!(doc.scroll_range(list), Some((0.0, 4.0 + 50.0 * 21.0 + 4.0 - 108.0)));
         assert_eq!(doc.scroll_range(doc.element_by_id("after").unwrap()), None);
-        // Scrolling, however far, rewrites the one transform its rows are drawn through.
-        for dy in [30.0, 400.0, -100.0] {
+        // Scrolling within the rows drawn rewrites the one transform they're drawn through.
+        for dy in [30.0, 190.0, -100.0] {
             let d = step(&mut doc, |d| assert!(d.scroll_by(list, (0.0, dy))));
             assert!(
                 matches!(d, Damage::Paint(ref r) if r.len() == 1 && r[0].len() == 1),
                 "{dy}: {d:?}"
             );
         }
-        assert_eq!(doc.scroll_offset(list), (0.0, 330.0));
+        // Rows far from the box aren't drawn, so scrolling far draws the rows near it, as a fresh frame does.
+        let drawn = |doc: &Document| {
+            let cmds = &doc.current().unwrap().display_list.cmds;
+            cmds.iter().filter(|c| matches!(c, Cmd::Glyphs { .. })).count()
+        };
+        assert!(drawn(&doc) < 40, "{} rows drawn", drawn(&doc));
+        assert_eq!(
+            step(&mut doc, |d| assert!(d.scroll_by(list, (0.0, 400.0)))),
+            Damage::Full
+        );
+        assert_eq!(doc.scroll_offset(list), (0.0, 520.0));
         // It stops at either end, and sideways it doesn't scroll at all.
         assert!(doc.scroll_by(list, (0.0, 10_000.0)));
         assert!(!doc.scroll_by(list, (0.0, 10.0)));
@@ -3117,6 +3127,49 @@ mod tests {
         // Content that fits leaves it unscrolled.
         step(&mut doc, |d| _ = d.set_class(row(d, 45).unwrap(), "gone", true));
         assert_eq!(doc.scroll_offset(list), (0.0, 0.0));
+    }
+
+    /// A scroll container draws only the children near its box, and every change that moves one across that
+    /// edge, scrolls it, or reaches further draws as a fresh frame does; a child far away that draws into it (a
+    /// shadow, a transform) is drawn.
+    #[test]
+    fn far_children_of_scrollers_match_fresh_frames() {
+        let mut rows = String::new();
+        for i in 0..80 {
+            rows.push_str(&format!(r#"<div class="row" id="r{i}">Row {i}</div>"#));
+        }
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; font-size: 14px }}
+            .list {{ height: 100px; overflow-y: scroll; padding: 4px }}
+            .row {{ height: 20px; border-bottom: 1px solid #ddd; background: white }}
+            .hot {{ background: #fee }}
+            .push {{ margin-top: 300px }}
+            .far {{ box-shadow: 0 -1200px 4px #000 }}
+            .moved {{ transform: translate(0px, -1200px) }}
+        </style></head><body><div class="list" id="list">{rows}</div></body></html>"#
+        );
+        let mut doc = Document::from_html("far.html", &html);
+        doc.update(viewport());
+        let list = doc.element_by_id("list").unwrap();
+        let row = |doc: &Document, i: usize| doc.element_by_id(&format!("r{i}")).unwrap();
+        let class = |i: usize, c: &'static str, on: bool| move |d: &mut Document| _ = d.set_class(row(d, i), c, on);
+        // A row in view repaints in place.
+        assert!(matches!(step(&mut doc, class(2, "hot", true)), Damage::Paint(_)));
+        // Rows pushed out of what's drawn, and back.
+        step(&mut doc, class(10, "push", true));
+        step(&mut doc, class(10, "push", false));
+        // A far row whose shadow or transform reaches back into view is drawn.
+        for c in ["far", "moved"] {
+            step(&mut doc, class(70, c, true));
+            let cmds = doc.current().unwrap().display_list.cmds.len();
+            step(&mut doc, class(70, c, false));
+            assert!(doc.current().unwrap().display_list.cmds.len() < cmds, "{c}");
+        }
+        // Scrolled a little, by a chunk, and back, every frame is a fresh one.
+        for y in [10.0, 150.0, 300.0, 700.0, 1200.0, 0.0] {
+            step(&mut doc, |d| _ = d.scroll_to(list, (0.0, y)));
+        }
     }
 
     /// How far a scrolled container scrolls, as its content is laid out again in place, is what a fresh measure

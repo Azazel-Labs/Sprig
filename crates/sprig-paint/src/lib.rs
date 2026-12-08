@@ -1147,6 +1147,37 @@ pub fn scrolls(style: &ComputedStyle) -> bool {
     style.overflow_x == Overflow::Scroll || style.overflow_y == Overflow::Scroll
 }
 
+/// Whether what draws in `reach` (on the page, or anywhere when `None`) draws into `window`, which is from `at`.
+#[inline]
+fn into_window(reach: Option<[f32; 4]>, at: (f32, f32), window: [f32; 4]) -> bool {
+    reach.is_none_or(|r| {
+        r[2] - at.0 > window[0] && r[0] - at.0 < window[2] && r[3] - at.1 > window[1] && r[1] - at.1 < window[3]
+    })
+}
+
+/// Puts `item` and all it holds in unit `u`, a scroll container's child that isn't drawn.
+fn mark_culled(layout: &LayoutResult, index: &mut PaintIndex, item: Item, u: u32) {
+    match item {
+        Item::Text(t) => index.text_units[t] = u,
+        Item::Box(i) => {
+            index.box_units[i] = u;
+            for &child in layout.children(&layout.boxes[i]) {
+                mark_culled(layout, index, child, u);
+            }
+        }
+    }
+}
+
+/// What of the content of the scroll container at box `i` is drawn: see [`Window`].
+fn window_rect(layout: &LayoutResult, media: &Media, i: usize) -> [f32; 4] {
+    let b = &layout.boxes[i];
+    let p = b.padding_box();
+    let (x, y) = media.scroll_offset(b.node);
+    let (cx, cy) = (p.w.max(CHUNK), p.h.max(CHUNK));
+    let (kx, ky) = ((x / cx).floor(), (y / cy).floor());
+    [(kx - 1.0) * cx, (ky - 1.0) * cy, (kx + 2.0) * cx, (ky + 2.0) * cy]
+}
+
 /// The transform a scroll container draws its content through, scrolled by `offset`.
 fn scroll_transform((x, y): (f32, f32)) -> Cmd {
     Cmd::PushTransform([1.0, 0.0, 0.0, 1.0, -x, -y])
@@ -1199,6 +1230,8 @@ struct Builder<'a> {
     origin: (f32, f32),
     /// The box of the group being drawn, or [`NO_CMD`] outside any.
     space: u32,
+    /// The scroll container's child being drawn, in the index's units, or [`NO_CMD`] outside any.
+    unit: u32,
 }
 
 /// Glyphs a patch may leave in no run before the list is built again instead, at least; or as many as are in
@@ -1213,10 +1246,45 @@ fn recycle_paths(paths: &mut lottie::Scratch, cmds: &mut Vec<Cmd>) {
     }
 }
 
+/// The least a scroll container's culling chunk is, in CSS pixels: see [`Window`].
+const CHUNK: f32 = 256.0;
+
+/// What of a scroll container's content is drawn: its scrollport and a chunk beyond it on each side, a chunk
+/// being the scrollport's size (or [`CHUNK`], when that's smaller), placed by which chunk its scroll offset is
+/// in. A child whose drawing is all outside isn't drawn; scrolling within a chunk only moves the content, and
+/// scrolling into the next draws the list again. Being a function of the scroll offset alone, a list patched
+/// and one built afresh at the same offset draw the same children.
+#[derive(Clone, Copy, Debug)]
+struct Window {
+    /// The scroll container's box.
+    scroller: u32,
+    /// What's drawn, `[x0, y0, x1, y1]` from the top left of its padding box, unscrolled.
+    rect: [f32; 4],
+}
+
+/// A child of a scroll container, drawn when its drawing reaches into the container's [`Window`]: a patch that
+/// changes what's in it checks it still does, or still doesn't.
+#[derive(Clone, Copy, Debug)]
+struct Unit {
+    item: Item,
+    /// Its container's window, in [`PaintIndex::windows`].
+    window: u32,
+    drawn: bool,
+}
+
 /// Where each box's and each text's commands are in a display list, so that a change to an element that
 /// doesn't affect layout can repaint just its commands ([`patch`]).
 #[derive(Clone, Debug, Default)]
 pub struct PaintIndex {
+    /// The scroll containers that clip, in box order, with what of their content is drawn.
+    windows: Vec<Window>,
+    /// The scroll containers' children, each in its container's window.
+    units: Vec<Unit>,
+    /// Parallel to the layout's boxes, and to its texts: the unit each is in, or [`NO_CMD`] outside any.
+    box_units: Vec<u32>,
+    text_units: Vec<u32>,
+    /// The units a patch changed, kept for the next.
+    changed_units: Vec<u32>,
     /// Parallel to the layout's boxes.
     boxes: Vec<BoxCmds>,
     /// Parallel to the layout's texts: all of a text's commands (inline decorations, then glyph runs).
@@ -1276,6 +1344,9 @@ impl PaintIndex {
     #[inline]
     pub fn box_moved(&self, old: &LayoutResult, new: &LayoutResult, i: usize) -> bool {
         let (a, b) = (&old.boxes[i], &new.boxes[i]);
+        if let Some(moved) = self.culled_moved(old, new, Item::Box(i), a.rect, b.rect) {
+            return moved;
+        }
         if a.border != b.border || a.padding != b.padding {
             return true;
         }
@@ -1303,11 +1374,55 @@ impl PaintIndex {
         if !Held::ptr_eq(&a.paragraph, &b.paragraph) || TextKey::of(a) != TextKey::of(b) {
             return true;
         }
+        if let Some(moved) = self.culled_moved(old, new, Item::Text(t), a.rect, b.rect) {
+            return moved;
+        }
         let Some(&(space, cut)) = self.text_space.get(t) else {
             return a.rect != b.rect;
         };
         let (oa, ob) = (Self::origin(old, space), Self::origin(new, space));
         (a.rect.x - oa.0, a.rect.y - oa.1) != (b.rect.x - ob.0, b.rect.y - ob.1) || (cut && a.rect != b.rect)
+    }
+
+    /// For `item`, at `a` in `old` and `b` in `new`, in a scroll container's child that isn't drawn: whether
+    /// the child moved, for the item that's the child, or for what it holds, whether it moved inside it. The
+    /// child that moved is checked it still doesn't reach into view; what moves with it draws nothing.
+    fn culled_moved(&self, old: &LayoutResult, new: &LayoutResult, item: Item, a: Rect, b: Rect) -> Option<bool> {
+        let (units, i) = match item {
+            Item::Box(i) => (&self.box_units, i),
+            Item::Text(t) => (&self.text_units, t),
+        };
+        let unit = units
+            .get(i)
+            .and_then(|&u| self.units.get(u as usize))
+            .filter(|u| !u.drawn)?;
+        if unit.item == item {
+            return Some(a != b);
+        }
+        let rect = |l: &LayoutResult| match unit.item {
+            Item::Box(r) => l.boxes[r].rect,
+            Item::Text(r) => l.texts[r].rect,
+        };
+        let (ra, rb) = (rect(old), rect(new));
+        let local = |r: Rect, o: Rect| (r.x - o.x, r.y - o.y, r.w, r.h);
+        Some(local(a, ra) != local(b, rb))
+    }
+
+    /// Whether box `i` (or text `i`, when `text`) is a scroll container's child that isn't drawn.
+    #[inline]
+    fn culled(&self, i: usize, text: bool) -> bool {
+        let units = if text { &self.text_units } else { &self.box_units };
+        units
+            .get(i)
+            .and_then(|&u| self.units.get(u as usize))
+            .is_some_and(|u| !u.drawn)
+    }
+
+    /// The window of the scroll container at box `i`, if it's one that clips.
+    #[inline]
+    fn window(&self, i: usize) -> Option<&Window> {
+        let at = self.windows.binary_search_by_key(&(i as u32), |w| w.scroller).ok()?;
+        self.windows.get(at)
     }
 
     /// The boxes whose drawing reads an element outside their own svg: a `use` of a symbol in another svg, a
@@ -1772,6 +1887,12 @@ pub fn rebuild(
     index_now.text_space.clear();
     index_now.text_space.resize(layout.texts.len(), (NO_CMD, false));
     index_now.node_texts.clear();
+    index_now.windows.clear();
+    index_now.units.clear();
+    index_now.box_units.clear();
+    index_now.box_units.resize(layout.boxes.len(), NO_CMD);
+    index_now.text_units.clear();
+    index_now.text_units.resize(layout.texts.len(), NO_CMD);
     index_now.run_ranges.clear();
     index_now.run_ranges.resize(layout.texts.len(), 0..0);
     index_now.text_runs.clear();
@@ -1810,6 +1931,7 @@ pub fn rebuild(
         read_outside: std::cell::Cell::new(false),
         origin: (0.0, 0.0),
         space: NO_CMD,
+        unit: NO_CMD,
     };
     for &item in layout.root() {
         b.item(item);
@@ -1897,9 +2019,15 @@ pub fn patch(
         read_outside: std::cell::Cell::new(false),
         origin: (0.0, 0.0),
         space: NO_CMD,
+        unit: NO_CMD,
     };
     let mut work = std::mem::take(&mut index.work);
-    let mut result = patch_with(&mut b, &mut work, list, index, nodes, redrawn, texts, canvas);
+    // A change that would draw other children of a scroll container than it does is a rebuild.
+    let mut result = if b.windows_hold(index, nodes, texts) {
+        patch_with(&mut b, &mut work, list, index, nodes, redrawn, texts, canvas)
+    } else {
+        None
+    };
     if let Some(ranges) = &mut result {
         let mut tied = Vec::new();
         attach_tracks(list, index, tree, styles, layout, media, &mut tied);
@@ -1937,10 +2065,17 @@ pub fn scroll(
     media: &Media,
     nodes: &[NodeId],
 ) -> Option<Vec<Range<usize>>> {
-    // Every one is checked first, so nothing changes when one can't be scrolled in place.
+    // Every one is checked first, so nothing changes when one can't be scrolled in place: nor when one scrolled
+    // into another chunk, which [`patch`] checks draws the same children.
     for &node in nodes {
-        let i = index.boxes.get(layout.box_index(node)?)?.scroll()?;
+        let b = layout.box_index(node)?;
+        let i = index.boxes.get(b)?.scroll()?;
         matches!(list.cmds.get(i), Some(Cmd::PushTransform(_))).then_some(())?;
+        if let Some(w) = index.window(b)
+            && w.rect != window_rect(layout, media, b)
+        {
+            return None;
+        }
     }
     let mut changed = std::mem::take(&mut index.work.spare);
     changed.clear();
@@ -2012,6 +2147,10 @@ fn patch_with(
                 .map(|&(_, t)| (t, false)),
         );
         let Some(i) = layout.box_index(node) else { continue };
+        // A scroll container's child that isn't drawn, and still doesn't reach into view, draws nothing.
+        if index.culled(i, false) {
+            continue;
+        }
         let bc = &index.boxes[i];
         let style = styles.get(node)?;
         let fades = b.media.fades(node);
@@ -2139,6 +2278,9 @@ fn patch_with(
     // With nothing restyled, text drawn as one glyph run takes its new glyphs straight into its command.
     let lane = nodes.is_empty();
     for &mut (t, laid_out) in texts {
+        if index.culled(t as usize, true) {
+            continue;
+        }
         if lane && laid_out && lane_text(layout, index, list, t as usize, &mut origins, changed) {
             continue;
         }
@@ -2692,6 +2834,7 @@ impl<'a> Builder<'a> {
         self.box_decor(b, style);
         let end = self.cmds.len();
         if let Some(index) = &mut self.index {
+            index.box_units[i] = self.unit;
             index.boxes[i] = BoxCmds {
                 painted: true,
                 transform: cmd_at(transform.map(|_| transform_at)),
@@ -2732,9 +2875,40 @@ impl<'a> Builder<'a> {
             self.cmds.push(scroll_transform(self.media.scroll_offset(b.node)));
         }
         let layout = self.layout;
+        // A scroll container that clips draws only the children that reach into its window.
+        let unit = self.unit;
+        let window = match &mut self.index {
+            Some(index) if scrolled && clip => {
+                let rect = window_rect(layout, self.media, i);
+                index.windows.push(Window {
+                    scroller: i as u32,
+                    rect,
+                });
+                Some((index.windows.len() as u32 - 1, rect))
+            }
+            _ => None,
+        };
+        let at = layout.boxes[i].padding_box();
         for &child in layout.children(b) {
+            if let Some((w, rect)) = window {
+                let drawn = self.reaches(child, (at.x, at.y), rect);
+                if let Some(index) = &mut self.index {
+                    let u = index.units.len() as u32;
+                    index.units.push(Unit {
+                        item: child,
+                        window: w,
+                        drawn,
+                    });
+                    if !drawn {
+                        mark_culled(layout, index, child, u);
+                        continue;
+                    }
+                    self.unit = u;
+                }
+            }
             self.item(child);
         }
+        self.unit = unit;
         if scrolled {
             self.cmds.push(Cmd::PopTransform);
         }
@@ -2916,6 +3090,155 @@ impl<'a> Builder<'a> {
 
     /// Whether `node`'s element is of a kind that draws in its content box: an svg or a canvas. (A lottie plays
     /// in any element.)
+    /// How far outside its box element `style` may draw: its outline, its outer shadows, its text's shadows.
+    fn ink_outset(&self, style: &ComputedStyle) -> f32 {
+        let outline = style.outline_style != BorderStyle::None;
+        if !outline && style.box_shadow.is_empty() && style.text_shadow.is_empty() {
+            return 0.0;
+        }
+        let ctx = self.ctx(style);
+        let mut out = if outline {
+            (px(style.outline_offset, &ctx) + px(style.outline_width, &ctx).max(0.0)).max(0.0)
+        } else {
+            0.0
+        };
+        for s in style.box_shadow.iter().filter(|s| !s.inset) {
+            let reach = px(s.x, &ctx).abs().max(px(s.y, &ctx).abs()) + px(s.blur, &ctx).max(0.0);
+            out = out.max(reach + px(s.spread, &ctx).max(0.0));
+        }
+        for s in style.text_shadow.iter() {
+            out = out.max(px(s.x, &ctx).abs().max(px(s.y, &ctx).abs()) + px(s.blur, &ctx).max(0.0));
+        }
+        out
+    }
+
+    /// Where `item` and what it holds may draw, `[x0, y0, x1, y1]` on the page: `None` when that can't be told
+    /// from the layout (something in it is transformed, transitions, or draws a drawing of its own unclipped).
+    fn reach(&self, item: Item) -> Option<[f32; 4]> {
+        let grow = |r: Rect, by: f32, into: &mut [f32; 4]| {
+            *into = [
+                into[0].min(r.x - by),
+                into[1].min(r.y - by),
+                into[2].max(r.x + r.w + by),
+                into[3].max(r.y + r.h + by),
+            ];
+        };
+        let mut out = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        match item {
+            Item::Text(t) => {
+                let t = &self.layout.texts[t];
+                let p = &t.paragraph;
+                let w = t.rect.w.max(t.align_width).max(p.content_width);
+                let rect = Rect {
+                    w,
+                    h: t.rect.h.max(p.height),
+                    ..t.rect
+                };
+                let nodes = t.content.run_styles.iter().map(|r| r.node);
+                let by = nodes
+                    .chain(t.content.spans.iter().map(|s| s.node))
+                    .filter_map(|n| self.styles.get(n))
+                    .map(|s| self.ink_outset(s))
+                    .fold(0.0, f32::max);
+                grow(rect, by, &mut out);
+            }
+            Item::Box(i) => {
+                let b = &self.layout.boxes[i];
+                let Some(style) = self.styles.get(b.node) else {
+                    return Some(out);
+                };
+                if !style.transform.is_empty() || self.media.translate(b.node).is_some() || self.media.animates(b.node)
+                {
+                    return None;
+                }
+                let clips = style.clips();
+                if !clips && self.draws_by_kind(b.node) {
+                    return None;
+                }
+                grow(b.rect, self.ink_outset(style), &mut out);
+                if !clips {
+                    for &child in self.layout.children(b) {
+                        let r = self.reach(child)?;
+                        out = [out[0].min(r[0]), out[1].min(r[1]), out[2].max(r[2]), out[3].max(r[3])];
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether `item`, a child of a scroll container whose padding box starts at `at`, draws into `window`.
+    fn reaches(&self, item: Item, at: (f32, f32), window: [f32; 4]) -> bool {
+        into_window(self.reach(item), at, window)
+    }
+
+    /// Whether the scroll container at box `i` draws the same children in window `new` as in `old`.
+    fn same_children(&self, i: usize, old: [f32; 4], new: [f32; 4]) -> bool {
+        let b = &self.layout.boxes[i];
+        let p = b.padding_box();
+        let at = (p.x, p.y);
+        self.layout.children(b).iter().all(|&c| {
+            let r = self.reach(c);
+            into_window(r, at, old) == into_window(r, at, new)
+        })
+    }
+
+    /// Whether the scroll containers among `nodes`, and the containers' children that `nodes` and `texts` are
+    /// in, draw the same children of them as the index says: the windows the same, and every child changed
+    /// still reaching into its window.
+    fn windows_hold(&self, index: &mut PaintIndex, nodes: &[NodeId], texts: &[usize]) -> bool {
+        if index.windows.is_empty() {
+            return true;
+        }
+        let mut units = std::mem::take(&mut index.changed_units);
+        units.clear();
+        let held = self.units_hold(index, nodes, texts, &mut units);
+        index.changed_units = units;
+        held
+    }
+
+    /// [`Builder::windows_hold`], collecting the units changed in `units`.
+    fn units_hold(&self, index: &mut PaintIndex, nodes: &[NodeId], texts: &[usize], units: &mut Vec<u32>) -> bool {
+        let layout = self.layout;
+        for &node in nodes {
+            if let Some(i) = layout.box_index(node) {
+                // A window that moved (scrolled into another chunk, or resized) holds when every child is drawn
+                // or not as it was, and is the new one from then on.
+                if let Some(w) = index.window(i) {
+                    let (old, new) = (w.rect, window_rect(layout, self.media, i));
+                    if old != new {
+                        if !self.same_children(i, old, new) {
+                            return false;
+                        }
+                        let at = index.windows.binary_search_by_key(&(i as u32), |w| w.scroller);
+                        index.windows[at.expect("the window found")].rect = new;
+                    }
+                }
+                units.extend(index.box_units.get(i).filter(|&&u| u != NO_CMD));
+            }
+            let at = index.node_texts.partition_point(|&(n, _)| n < node);
+            let of = index.node_texts[at..].iter().take_while(|&&(n, _)| n == node);
+            units.extend(
+                of.filter_map(|&(_, t)| index.text_units.get(t as usize))
+                    .filter(|&&u| u != NO_CMD),
+            );
+        }
+        units.extend(
+            texts
+                .iter()
+                .filter_map(|&t| index.text_units.get(t))
+                .filter(|&&u| u != NO_CMD),
+        );
+        units.sort_unstable();
+        units.dedup();
+        units.iter().all(|&u| {
+            let unit = index.units[u as usize];
+            let w = index.windows[unit.window as usize];
+            let p = layout.boxes[w.scroller as usize].padding_box();
+            self.reaches(unit.item, (p.x, p.y), w.rect) == unit.drawn
+        })
+    }
+
     fn draws_by_kind(&self, node: NodeId) -> bool {
         let tag = self.tree.element(node).map(|e| e.tag);
         tag.is_some() && (tag == self.svg_tag || tag == self.canvas_tag)
@@ -3080,6 +3403,7 @@ impl<'a> Builder<'a> {
         let cut = self.index.is_some() && self.may_cut(t);
         if let Some(index) = &mut self.index {
             index.texts[i] = start..end;
+            index.text_units[i] = self.unit;
             index.text_space[i] = (self.space, cut);
             index.keys[i] = TextKey::of(t);
             let from = index.text_runs.len() as u32;

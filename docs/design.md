@@ -635,10 +635,14 @@ from a browser today:
   `inline-end`, and floats inside inline elements, which are laid out with the inline's text and reported.
   While a page has floats, a block in another's formatting context is laid out afresh each time it's asked
   rather than from its cache, which doesn't know the floats placed before it.
-- **Scroll containers came early from M3,** without culling yet. An `overflow: scroll` or `auto` box draws its
-  content through a transform of its own, so scrolling rewrites that one transform on the GPU and uploads nothing
-  else; `sprig view` scrolls the innermost one under the pointer with the wheel, and the page when none can move.
-  Everything in it stays resident and is drawn every frame, scrolled out of view or not (culling it is M3's).
+- **Scroll containers came early from M3,** culled by chunks on the CPU. An `overflow: scroll` or `auto` box draws
+  its content through a transform of its own, so scrolling rewrites that one transform on the GPU and uploads
+  nothing else; `sprig view` scrolls the innermost one under the pointer with the wheel, and the page when none can
+  move. Of its children, only those whose drawing (with shadows and outlines; anywhere, when transformed) reaches
+  its window are drawn: the scrollport and a chunk on each side, a chunk being the scrollport's size and at least
+  256 pixels, placed by the chunk the offset is in. Scrolling into another chunk draws the list again only when
+  some child comes into the window or leaves it, so a virtual list never does, and a change that moves a child in
+  or out does too; a change to a child that stays out isn't drawn (GPU compute culling, M3's, is still to come).
   Content that shrinks scrolls back with it at the next layout. There are no scrollbars, `overflow: auto` always
   scrolls, and a clip, layer or canvas inside a scroll container makes scrolling it upload everything again.
 - **Long lists are virtual lists.** `VirtualList` keeps as many copies of a scroll container's one element child,

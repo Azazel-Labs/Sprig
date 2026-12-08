@@ -821,7 +821,9 @@ fn lottie_masks_match_the_cpu_reference() {
 fn scrolled_frames_match_the_cpu_reference() {
     let Some(mut gpu) = gpu() else { return };
     let mut rows = String::new();
-    for i in 0..40 {
+    // Few enough rows that all are drawn wherever the list is scrolled: drawing only some is tested on fresh
+    // frames with the document's.
+    for i in 0..16 {
         rows.push_str(&format!(
             r#"<div class="row"><span>Row {i}</span><span class="badge">{}</span></div>"#,
             i * 37 % 100
