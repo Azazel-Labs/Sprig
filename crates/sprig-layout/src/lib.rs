@@ -385,6 +385,8 @@ struct Leaf {
     place: Option<Place>,
     /// Where the last pass put its text.
     walked: Walked,
+    /// Whether its nodes were removed (see [`Built::splice`]): nothing reaches it.
+    dead: bool,
 }
 
 /// Where a pass put a leaf's text: at `index` in its texts, laid out in `rect`. `None` for text placed by its
@@ -638,6 +640,20 @@ pub struct Layouter {
     held: Vec<NodeId>,
     /// What it splits work across threads with.
     jobs: Pool,
+    /// Whether [`Layouter::splice`] changed the tree's shape since the last pass, so the next update lays it out
+    /// whole.
+    spliced: bool,
+    /// How many times it built the tree from scratch.
+    builds: usize,
+}
+
+/// What changed in a document's structure since the last pass, for [`Layouter::splice`].
+#[derive(Clone, Copy, Debug)]
+pub struct Splice<'a> {
+    /// The elements whose children were added, moved or removed.
+    pub parents: &'a [NodeId],
+    /// The nodes removed, every one of their subtrees', with the ids they had: their slots may hold new nodes now.
+    pub removed: &'a [NodeId],
 }
 
 /// What [`Built::lane`] works in: each changed text's new paragraph (laid out here first, and swapped with the
@@ -743,6 +759,12 @@ struct Built {
     viewport_boxes: Vec<NodeId>,
     /// The buffers an update gathers leaves' new text in, kept for the next.
     inline: InlineBuilder,
+    /// How many boxes and leaves [`Built::splice`] left behind: nothing reaches them, and they're let go of when
+    /// the tree is built again, once they're as many as half its boxes.
+    dead: usize,
+    /// A spliced element's children, and the elements to splice, outermost first, kept for the next splice.
+    splice_kids: Vec<sprig_flow::NodeId>,
+    splice_parents: Vec<(usize, NodeId)>,
     /// How many leaves took new content without moving anything, and how many of them by their envelope.
     #[cfg(test)]
     kept: usize,
@@ -847,7 +869,9 @@ impl Layouter {
         moved: &mut Vec<NodeId>,
         texts: &mut Vec<usize>,
     ) -> Option<LayoutResult> {
-        if last.pass == self.pass
+        let spliced = std::mem::take(&mut self.spliced);
+        if !spliced
+            && last.pass == self.pass
             && let Some(built) = &mut self.built
             && built.lane(
                 tree,
@@ -869,12 +893,44 @@ impl Layouter {
                 None => false,
             };
         if kept
+            && !spliced
             && last.pass == self.pass
             && (self.retext(engine, last, texts) || self.reread(styles, engine, last, moved, texts))
         {
             return None;
         }
         Some(self.pass(tree, atoms, styles, engine, viewport, kept))
+    }
+
+    /// Takes in what changed in the document's structure since `last`, the result of its last pass, before
+    /// [`Layouter::update`] takes in the styles and texts that changed: the removed nodes' boxes and leaves are let
+    /// go of, and each parent's children are made again, from the boxes kept for those it had and new boxes for
+    /// the rest, so sprig-flow reuses what it measured of everything else. The next update lays the tree out
+    /// whole. Returns false when it can't (inline content added or removed, say), and the next update builds the
+    /// tree again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn splice(
+        &mut self,
+        tree: &Tree,
+        atoms: &Atoms,
+        styles: &Styles,
+        engine: &mut TextEngine,
+        viewport: Viewport,
+        splice: Splice<'_>,
+        last: &mut LayoutResult,
+    ) -> bool {
+        self.spliced = true;
+        let ok = self.settle(Some(last))
+            && last.pass == self.pass
+            && self
+                .built
+                .as_mut()
+                .is_some_and(|b| b.splice(tree, atoms, styles, engine, viewport, splice));
+        if !ok && let Some(b) = &mut self.built {
+            // Built again by the next update.
+            b.info.clear();
+        }
+        ok
     }
 
     /// Lays the kept tree out after an update that changed only texts, and reads out again in `last` only the
@@ -1009,6 +1065,7 @@ impl Layouter {
         kept: bool,
     ) -> LayoutResult {
         if !kept {
+            self.builds += 1;
             let old = self.built.take();
             self.built = Some(Built::new(tree, atoms, styles, engine, viewport, self.plain_flex, old));
         }
@@ -1061,6 +1118,12 @@ impl Layouter {
         fits
     }
 
+    /// How many times it built the layout tree from scratch, rather than updating the one it kept: for tests of
+    /// what's updated in place.
+    pub fn builds(&self) -> usize {
+        self.builds
+    }
+
     /// Hands back a result that's no longer needed, so the next pass reuses its memory instead of allocating.
     pub fn recycle(&mut self, mut old: LayoutResult) {
         // Let go of the text now: the layout tree fills what nothing else holds again.
@@ -1095,8 +1158,28 @@ impl Built {
         old: Option<Built>,
     ) -> Built {
         // A tree built before is cleared and filled again, its leaves' contents kept to fill.
-        let (mut boxes, mut leaves, mut spare, mut info, dirty, replay, mut viewport_boxes) = match old {
-            Some(b) => (b.boxes, b.leaves, b.spare, b.info, b.dirty, b.replay, b.viewport_boxes),
+        let (
+            mut boxes,
+            mut leaves,
+            mut spare,
+            mut info,
+            dirty,
+            replay,
+            mut viewport_boxes,
+            splice_kids,
+            splice_parents,
+        ) = match old {
+            Some(b) => (
+                b.boxes,
+                b.leaves,
+                b.spare,
+                b.info,
+                b.dirty,
+                b.replay,
+                b.viewport_boxes,
+                b.splice_kids,
+                b.splice_parents,
+            ),
             None => Default::default(),
         };
         boxes.clear();
@@ -1134,6 +1217,9 @@ impl Built {
             restyled: true,
             viewport_boxes,
             inline: InlineBuilder::default(),
+            dead: 0,
+            splice_kids,
+            splice_parents,
             #[cfg(test)]
             kept: 0,
             #[cfg(test)]
@@ -1461,6 +1547,140 @@ impl Built {
             width: rect.w,
             height: before.paragraph.height,
         })
+    }
+
+    /// [`Layouter::splice`]'s work on the kept tree. False when it can't be done in place.
+    fn splice(
+        &mut self,
+        tree: &Tree,
+        atoms: &Atoms,
+        styles: &Styles,
+        engine: &mut TextEngine,
+        viewport: Viewport,
+        splice: Splice<'_>,
+    ) -> bool {
+        if self.root != styles.root || self.viewport != viewport {
+            return false;
+        }
+        if self.info.len() < tree.capacity() {
+            self.info.resize(tree.capacity(), NodeInfo::default());
+        }
+        // What the removed nodes had goes: nothing reaches their boxes once their parents' children are made again.
+        for &n in splice.removed {
+            let Some(info) = self.info.get_mut(n.index()) else {
+                continue;
+            };
+            let info = std::mem::take(info);
+            if info.viewport {
+                self.viewport_boxes.retain(|&v| v != n);
+            }
+            let boxed = info.flow.map(|f| self.boxes.kind(f));
+            if info.flow.is_some() {
+                self.dead += 1;
+            }
+            // A text box's leaf is its box, counted once; an anonymous text leaf is a box of its own.
+            let (leaf, own_box) = match boxed {
+                Some(Kind::TextBox(_, l)) => (Some(l as u32), false),
+                _ => (info.leaf, true),
+            };
+            if let Some(l) = leaf {
+                let leaf = &mut self.leaves[l as usize];
+                if !leaf.dead {
+                    leaf.dead = true;
+                    leaf.forget(engine);
+                    let content = std::mem::take(&mut leaf.content);
+                    if self.spare.len() < SPARE_TEXTS {
+                        self.spare.push_back(content);
+                    }
+                    leaf.unwrapped = None;
+                    leaf.retired = [None, None];
+                    self.dead += usize::from(own_box);
+                }
+            }
+        }
+        if self.dead * 2 > self.boxes.len() {
+            return false;
+        }
+        let replaced = Replaced::new(atoms);
+        let mut parents = std::mem::take(&mut self.splice_parents);
+        parents.clear();
+        parents.extend(
+            splice
+                .parents
+                .iter()
+                .filter(|&&p| tree.get(p).is_some())
+                .map(|&p| (tree.ancestors(p).count(), p)),
+        );
+        parents.sort_unstable();
+        parents.dedup();
+        let mut kids = std::mem::take(&mut self.splice_kids);
+        let mut b = Builder {
+            tree,
+            styles,
+            engine,
+            viewport,
+            br: atoms.get("br"),
+            replaced,
+            scratch: std::mem::take(&mut self.inline),
+            built: self,
+            kids: Vec::new(),
+            like: [None; LIKE],
+            anonymous: None,
+        };
+        let mut ok = true;
+        'parents: for &(_, p) in &parents {
+            // What isn't laid out has no children to make: an element not rendered, or a replaced element's (an
+            // svg's drawing).
+            let Some(style) = styles.get(p).filter(|s| s.display != Display::None) else {
+                continue;
+            };
+            if replaced.is(tree, p) || tree.ancestors(p).any(|a| replaced.is(tree, a)) {
+                continue;
+            }
+            let Some(flow) = b.built.info[p.index()].flow else {
+                ok = false;
+                break;
+            };
+            if !matches!(b.built.boxes.kind(flow), Kind::Element(e) if e == p) {
+                ok = false;
+                break;
+            }
+            // Only children that are boxes of their own: inline content would join or leave a leaf.
+            let inline_runs = matches!(style.display, Display::Block | Display::FlowRoot | Display::Inline);
+            let collapses = matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap);
+            kids.clear();
+            for child in tree.children(p) {
+                if let NodeKind::Text(t) = &tree.node(child).kind {
+                    if !collapses || !t.bytes().all(|c| c.is_ascii_whitespace()) {
+                        ok = false;
+                        break 'parents;
+                    }
+                    continue;
+                }
+                let child_style = styles.get(child);
+                if inline_runs && child_style.is_some_and(joins_runs) && !replaced.is(tree, child) {
+                    ok = false;
+                    break 'parents;
+                }
+                if child_style.is_none_or(|s| s.display == Display::None) {
+                    continue;
+                }
+                let kept = b.built.info[child.index()]
+                    .flow
+                    .filter(|&f| matches!(b.built.boxes.kind(f), Kind::Element(e) | Kind::TextBox(e, _) if e == child));
+                if let Some(f) = kept.or_else(|| b.element(child)) {
+                    kids.push(f);
+                }
+            }
+            b.built.boxes.set_children(flow, &kids);
+        }
+        b.built.inline = std::mem::take(&mut b.scratch);
+        kids.clear();
+        self.splice_kids = kids;
+        self.splice_parents = parents;
+        self.moved = true;
+        self.restyled = true;
+        ok
     }
 
     /// Takes in `changed` in place. Returns false if it can't, and everything must be built again.
@@ -2693,6 +2913,7 @@ impl Builder<'_> {
             cache_next: 0,
             place: None,
             walked: Walked::None,
+            dead: false,
         });
         n
     }

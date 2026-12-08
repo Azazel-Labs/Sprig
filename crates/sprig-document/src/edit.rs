@@ -2,7 +2,40 @@
 
 use sprig_dom::{Diagnostic, NodeId, NodeKind, Span};
 
-use crate::Document;
+use crate::{Document, find_lotties, has_svg};
+
+/// The structure edits since the last update, which the next takes in place: it styles what was added or moved,
+/// and splices it into the kept layout tree (see [`sprig_layout::Layouter::splice`]).
+#[derive(Debug, Default)]
+pub(crate) struct Splices {
+    /// The elements whose children were added, moved or removed.
+    pub parents: Vec<NodeId>,
+    /// The removed nodes, every one of their subtrees', with the ids they had.
+    pub removed: Vec<NodeId>,
+    /// The roots of what was added: styled and laid out whole.
+    pub inserted: Vec<NodeId>,
+    /// The roots of what was moved: styled again, its boxes kept.
+    pub moved: Vec<NodeId>,
+}
+
+impl Splices {
+    pub fn is_empty(&self) -> bool {
+        self.parents.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.parents.clear();
+        self.removed.clear();
+        self.inserted.clear();
+        self.moved.clear();
+    }
+
+    fn parent(&mut self, p: NodeId) {
+        if self.parents.last() != Some(&p) {
+            self.parents.push(p);
+        }
+    }
+}
 
 /// Why a structure edit was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,8 +141,8 @@ impl Document {
             .collect();
         for &n in &made {
             self.find_fields(n, false);
+            self.added(parent, n, false);
         }
-        self.restructured();
         Ok(made)
     }
 
@@ -135,7 +168,7 @@ impl Document {
             None => self.tree.append(parent, copy),
         }
         self.find_fields(copy, false);
-        self.restructured();
+        self.added(parent, copy, false);
         Ok(copy)
     }
 
@@ -158,12 +191,15 @@ impl Document {
         }
         // The states it holds for users are taken off the old ancestors and put on the new ones.
         self.chain_above(node, false);
+        if let Some(old) = self.tree.node(node).parent() {
+            self.splices.parent(old);
+        }
         match before {
             Some(b) => self.tree.insert_before(b, node),
             None => self.tree.append(parent, node),
         }
         self.chain_above(node, true);
-        self.restructured();
+        self.added(parent, node, true);
         Ok(())
     }
 
@@ -178,7 +214,25 @@ impl Document {
             return Err(EditError::Root);
         }
         self.release_inside(node);
+        // What's removed is let go of by the next update; its styles now, as its ids' slots may take new nodes.
+        if let Some(parent) = self.tree.node(node).parent() {
+            self.splices.parent(parent);
+        }
+        let (svg, lottie) = (self.atoms.svg(), self.atoms.get("lottie"));
+        let (mut svgs, mut lotties) = (false, false);
+        let mut styles = self.current.as_mut().map(|c| &mut c.0.styles);
+        for n in self.tree.descendants(node) {
+            self.splices.removed.push(n);
+            if let Some(styles) = styles.as_deref_mut() {
+                styles.forget(n);
+            }
+            if let Some(e) = self.tree.element(n) {
+                svgs |= Some(e.tag) == svg;
+                lotties |= Some(e.tag) == lottie;
+            }
+        }
         self.tree.remove(node);
+        self.media_changed(svgs, lotties);
         let tree = &self.tree;
         let live = |n: &NodeId| tree.get(*n).is_some();
         self.media.scroll.retain(|n, _| live(n));
@@ -190,8 +244,51 @@ impl Document {
         self.scrolled.retain(live);
         self.translated.retain(live);
         self.forget_fields();
-        self.restructured();
         Ok(())
+    }
+
+    /// Records that `node` was added to `parent`, or `moved` there, for the next update to take in.
+    pub(crate) fn added(&mut self, parent: NodeId, node: NodeId, moved: bool) {
+        self.splices.parent(parent);
+        if moved {
+            self.splices.moved.push(node);
+            // Under an element that isn't rendered it's unstyled, as it would be from the start.
+            if parent != self.tree.root()
+                && let Some((frame, _)) = &mut self.current
+                && frame.styles.get(parent).is_none()
+            {
+                for n in self.tree.descendants(node) {
+                    frame.styles.forget(n);
+                }
+            }
+        } else {
+            self.splices.inserted.push(node);
+        }
+        let (svg, lottie) = (self.atoms.svg(), self.atoms.get("lottie"));
+        let (mut svgs, mut lotties) = (false, false);
+        if svg.is_some() || lottie.is_some() {
+            for n in self.tree.descendants(node) {
+                if let Some(e) = self.tree.element(n) {
+                    svgs |= Some(e.tag) == svg;
+                    lotties |= Some(e.tag) == lottie;
+                }
+            }
+        }
+        self.media_changed(svgs, lotties);
+    }
+
+    /// After a structure edit: what's measured of scrolled containers' content is measured again, and the svg and
+    /// `lottie` elements are found again when the edit had any.
+    fn media_changed(&mut self, svgs: bool, lotties: bool) {
+        self.scroll_ranges.clear();
+        self.extents.clear();
+        if svgs {
+            self.has_svg = has_svg(&self.tree, &self.atoms);
+        }
+        if lotties {
+            self.lotties = find_lotties(&self.tree, &self.atoms);
+            self.find_playing();
+        }
     }
 
     /// Whether `parent` can take a child before `before`.
@@ -289,6 +386,108 @@ mod tests {
         doc.set_attr(a, "id", Some("z"));
         let damage = matches(&mut doc, &[&["c", "z"], &["b"]]);
         assert!(matches!(damage, Damage::Paint(_)), "{damage:?}");
+    }
+
+    #[test]
+    fn edits_are_spliced_into_the_layout() {
+        // Without a selector that tests a child's place among its siblings, and with one.
+        let plain = "<style>body { margin: 0 } li { padding: 2px; border-bottom: 1px solid #ddd }             .list > li { color: blue }</style>";
+        for style in [plain, STYLE] {
+            let page = |lists: &[&[&str]]| page(lists).replacen(STYLE, style, 1);
+            let check = |doc: &mut Document, lists: &[&[&str]]| {
+                let builds = doc.layouter.builds();
+                doc.update(viewport());
+                let live = doc.current().unwrap().display_list.clone();
+                let fresh = Document::from_html("fresh.html", &page(lists))
+                    .frame(viewport())
+                    .display_list;
+                assert_eq!(live, fresh, "{style} {lists:?}");
+                assert_eq!(doc.layouter.builds(), builds, "built again: {style} {lists:?}");
+            };
+            let mut doc = Document::from_html("edit.html", &page(&[&["a", "b", "c"], &[]]));
+            doc.update(viewport());
+            let (l0, l1) = (id(&doc, "l0"), id(&doc, "l1"));
+            // A feed: the newest at the top, the oldest let go of, the new row's text set before the update.
+            let a = id(&doc, "a");
+            doc.remove(id(&doc, "c")).unwrap();
+            let row = doc.insert_clone(l0, Some(a), a).unwrap();
+            doc.set_attr(row, "id", Some("n"));
+            let text = doc.tree().children(row).next().unwrap();
+            doc.set_text(text, "n");
+            check(&mut doc, &[&["n", "a", "b"], &[]]);
+            // Several at once, a move to the other list, and a removal in the same update.
+            doc.insert_html(l0, None, r#"<li id="x">x</li><li id="y">y</li>"#)
+                .unwrap();
+            doc.move_node(a, l1, None).unwrap();
+            doc.remove(id(&doc, "b")).unwrap();
+            check(&mut doc, &[&["n", "x", "y"], &["a"]]);
+            // Into what was just added, and out of the lists altogether.
+            let y = id(&doc, "y");
+            doc.remove(y).unwrap();
+            let made = doc.insert_html(l1, Some(a), r#"<li id="z">z</li>"#).unwrap();
+            doc.move_node(made[0], l0, None).unwrap();
+            check(&mut doc, &[&["n", "x", "z"], &["a"]]);
+        }
+    }
+
+    #[test]
+    fn a_feed_keeps_its_layout_tree() {
+        let feed = |first: usize| {
+            let mut html = String::from(
+                "<style>body { margin: 0 } .list { height: 120px; overflow-y: scroll }                  .row { display: flex; justify-content: space-between; padding: 2px 6px }                  .v { color: #888 }</style><body><div class=\"list\" id=\"list\">",
+            );
+            for k in (first..first + 8).rev() {
+                html.push_str(&format!(
+                    r#"<div class="row"><span>Row {k}</span><span class="v">{}</span></div>"#,
+                    k * 7
+                ));
+            }
+            html.push_str("</div></body>");
+            html
+        };
+        let mut doc = Document::from_html("feed.html", &feed(0));
+        doc.update(viewport());
+        let builds = doc.layouter.builds();
+        let list = id(&doc, "list");
+        for i in 1..40 {
+            let tree = doc.tree();
+            let (first, last) = (
+                tree.node(list).first_child().unwrap(),
+                tree.node(list).last_child().unwrap(),
+            );
+            doc.remove(last).unwrap();
+            let row = doc.insert_clone(list, Some(first), first).unwrap();
+            let spans: Vec<NodeId> = doc.tree().children(row).collect();
+            let k = i + 7;
+            for (span, text) in spans.into_iter().zip([format!("Row {k}"), format!("{}", k * 7)]) {
+                let t = doc.tree().node(span).first_child().unwrap();
+                doc.set_text(t, &text);
+            }
+            doc.update(viewport());
+            let fresh = Document::from_html("fresh.html", &feed(i))
+                .frame(viewport())
+                .display_list;
+            assert_eq!(doc.current().unwrap().display_list, fresh, "frame {i}");
+        }
+        // Built again only to let go of the boxes the removed rows left behind.
+        let rebuilt = doc.layouter.builds() - builds;
+        assert!((1..=8).contains(&rebuilt), "{rebuilt}");
+    }
+
+    #[test]
+    fn inline_edits_build_the_layout_again() {
+        let mut doc = Document::from_html("edit.html", r#"<body><p id="p">one <b id="b">two</b></p></body>"#);
+        doc.update(viewport());
+        let builds = doc.layouter.builds();
+        let p = id(&doc, "p");
+        doc.insert_html(p, None, " <b>three</b>").unwrap();
+        doc.remove(id(&doc, "b")).unwrap();
+        doc.update(viewport());
+        assert_eq!(doc.layouter.builds(), builds + 1);
+        let fresh = Document::from_html("fresh.html", r#"<body><p id="p">one  <b>three</b></p></body>"#)
+            .frame(viewport())
+            .display_list;
+        assert_eq!(doc.current().unwrap().display_list, fresh);
     }
 
     #[test]

@@ -614,9 +614,13 @@ impl Boxes {
     /// Sets `parent`'s children, in place when they fit where its old ones were.
     pub(crate) fn set_children(&mut self, parent: NodeId, children: &[NodeId]) {
         let node = &self.nodes[index(parent)];
+        // Not a child set under another parent since (one moved there by a splice).
         for i in node.at..node.at + node.len {
             let c = self.kids[i as usize];
-            self.nodes[index(c)].parent = None;
+            let child = &mut self.nodes[index(c)];
+            if child.parent == Some(parent) {
+                child.parent = None;
+            }
         }
         let len = children.len() as u32;
         let node = &self.nodes[index(parent)];

@@ -8,7 +8,7 @@ use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
 
 use crate::computed::{ComputedStyle, DecorationLines, Display, Float, affects_layout};
 use crate::props::{self, Decl};
-use crate::selector::{MatchAtoms, Selector, matches};
+use crate::selector::{MatchAtoms, Pseudo, Selector, matches};
 use crate::sheet::{Declaration, InlineScratch, Origin, StyleSheet, decl_error, parse_inline_into};
 use crate::token::{Tok, tokenize};
 use crate::values::Root;
@@ -37,6 +37,8 @@ pub struct RuleIndex {
     ancestor_ids: FastSet<Atom>,
     ancestor_attrs: FastSet<Atom>,
     ancestor_states: bool,
+    /// Whether any selector tests where an element is among its siblings (`:first-child` and the like).
+    positional: bool,
 }
 
 /// Something about an element that changed, for [`RuleIndex::affects_descendants`].
@@ -73,6 +75,12 @@ impl RuleIndex {
                         index.ancestor_attrs.extend(compound.attrs.iter().map(|a| a.name));
                         index.ancestor_states |= compound.pseudos.iter().any(|p| p.is_state());
                     }
+                    index.positional |= sel.parts.iter().any(|(compound, _)| {
+                        compound
+                            .pseudos
+                            .iter()
+                            .any(|p| matches!(p, Pseudo::FirstChild | Pseudo::LastChild | Pseudo::OnlyChild))
+                    });
                     let s = sel.subject();
                     if let Some(id) = s.id {
                         index.by_id.entry(id).or_default().push(e);
@@ -98,6 +106,12 @@ impl RuleIndex {
             Feature::Attr(a) => self.ancestor_attrs.contains(&a),
             Feature::State => self.ancestor_states,
         }
+    }
+
+    /// Whether any selector tests where an element is among its siblings, so that adding or removing a child
+    /// can change its siblings' styles.
+    pub fn positional(&self) -> bool {
+        self.positional
     }
 }
 
@@ -305,6 +319,14 @@ impl Styles {
                 self.add(style)
             }
             None => self.add(style),
+        }
+    }
+
+    /// Lets go of the style of node slot `node`, whose node was removed, so the slot has none when it's used
+    /// again.
+    pub fn forget(&mut self, node: NodeId) {
+        if let Some(old) = self.take(node) {
+            self.release(old);
         }
     }
 

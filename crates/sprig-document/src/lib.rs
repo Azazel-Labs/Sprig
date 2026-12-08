@@ -107,8 +107,10 @@ pub struct Document {
     /// Whether the tree has an `svg` element, found again whenever nodes are added: without one, a text that
     /// changes is never part of a drawing, and [`Document::set_text`] needn't look for one above it.
     has_svg: bool,
-    /// Whether nodes were added since the last update, which then runs the whole pipeline.
+    /// Whether the tree changed since the last update in a way that runs the whole pipeline.
     restructured: bool,
+    /// The structure edits since the last update, which it takes in place.
+    splices: edit::Splices,
     /// The `src` and `loop` attributes' names.
     lottie_attrs: [Atom; 2],
     /// The live frame's layout tree, kept to update in place.
@@ -320,6 +322,7 @@ impl Document {
             lotties,
             has_svg,
             restructured: false,
+            splices: Default::default(),
             lottie_attrs,
             layouter: Layouter::default(),
             users: Default::default(),
@@ -445,22 +448,22 @@ impl Document {
         &self.media.tracks
     }
 
-    /// Appends a copy of `template` and its subtree to `parent`. The next update runs the whole pipeline.
+    /// Appends a copy of `template` and its subtree to `parent`. The next update takes it in.
     pub(crate) fn append_clone(&mut self, parent: NodeId, template: NodeId) -> NodeId {
         let copy = self.tree.clone_subtree(template);
         self.tree.append(parent, copy);
-        self.restructured();
+        self.added(parent, copy, false);
         copy
     }
 
-    /// Appends a new, empty element to `parent`. The next update runs the whole pipeline.
+    /// Appends a new, empty element to `parent`. The next update takes it in.
     pub(crate) fn append_element(&mut self, parent: NodeId, tag: &str) -> NodeId {
         let tag = self.atoms.intern(tag);
         let node = self
             .tree
             .create(NodeKind::Element(sprig_dom::Element::new(tag)), Span::default());
         self.tree.append(parent, node);
-        self.restructured();
+        self.added(parent, node, false);
         node
     }
 
@@ -689,6 +692,29 @@ impl Document {
             self.current = Some(self.run(viewport, true));
             return Damage::Full;
         }
+        // What was added or moved is styled whole, and so are the elements it was added to when a selector tests
+        // where a child is among its siblings.
+        let spliced = !self.splices.is_empty();
+        if spliced {
+            let index = self.index.as_ref().expect("the rule index");
+            let positional: &[NodeId] = if index.positional() { &self.splices.parents } else { &[] };
+            for &node in self
+                .splices
+                .inserted
+                .iter()
+                .chain(&self.splices.moved)
+                .chain(positional)
+            {
+                if self.tree.element(node).is_none() {
+                    continue;
+                }
+                match roots.iter_mut().find(|r| r.node == node) {
+                    Some(r) => r.deep = true,
+                    None => roots.push(RestyleRoot { node, deep: true }),
+                }
+            }
+            self.splices.inserted.sort_unstable();
+        }
         if !roots.is_empty() {
             sprig_style::restyle_into(
                 CascadeInput {
@@ -721,10 +747,19 @@ impl Document {
         if !changes.is_empty() {
             self.extents.clear();
         }
-        // What layout has to take in: styles that change it (or that appeared or went away), and text.
+        // What layout has to take in: styles that change it (or that appeared or went away), and text; but for
+        // what was added, which is laid out from its new styles and text.
         moved.extend(changes.iter().filter(|c| c.layout).map(|c| c.node));
         moved.append(texts_changed);
-        let relayout = resized || !moved.is_empty();
+        if spliced {
+            let (tree, inserted) = (&self.tree, &self.splices.inserted);
+            moved.retain(|&n| {
+                !std::iter::once(n)
+                    .chain(tree.ancestors(n))
+                    .any(|a| inserted.binary_search(&a).is_ok())
+            });
+        }
+        let relayout = resized || spliced || !moved.is_empty();
         let size = (viewport.width, viewport.height);
         // What paint has to redo: the restyled elements, and what moved.
         nodes.extend(changes.iter().map(|c| c.node));
@@ -754,6 +789,23 @@ impl Document {
                 self.extents.clear();
             }
             frame.viewport = viewport;
+            // Structure edits are spliced into the layout tree (or it's built again).
+            if spliced {
+                let splice = sprig_layout::Splice {
+                    parents: &self.splices.parents,
+                    removed: &self.splices.removed,
+                };
+                self.layouter.splice(
+                    &self.tree,
+                    &self.atoms,
+                    &frame.styles,
+                    &mut self.engine,
+                    viewport,
+                    splice,
+                    &mut frame.layout,
+                );
+                self.splices.clear();
+            }
             // Texts that move nothing are laid out again in place; anything else makes a new layout, compared
             // with the old for what moved.
             let boxes = nodes.len();
@@ -1205,6 +1257,7 @@ impl Document {
     fn run(&mut self, viewport: Viewport, live: bool) -> (Frame, PaintIndex) {
         if live {
             self.restructured = false;
+            self.splices.clear();
         }
         self.restyle.clear();
         self.texts_changed.clear();

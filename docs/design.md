@@ -510,7 +510,13 @@ from a browser today:
   its parse errors like a page's, and a `<style>` in it is reported and left out (style sheets are the page's).
   Removing an element lets go of the hover, press and focus inside it, its fields and keyboards, and its scroll
   offsets; moving one keeps them, and turns its old ancestors' `:hover`, `:active` and `:focus-within` off and
-  its new ones' on. For now an edit runs the whole pipeline at the next update.
+  its new ones' on. The next update takes edits in place: it styles only what was added or moved (and the
+  elements it went into, when a selector such as `:first-child` tests a child's place among its siblings), and
+  splices it into the kept layout tree, whose boxes are reused for everything else, so sprig-flow measures only
+  what changed and the boxes holding it. Removed boxes are left in the tree's arena until they're half of it, and
+  then the tree is built again. A parent with inline content (text, or inline elements in a block) that gains or
+  loses children builds the tree again, as do edits inside a replaced element. Paint draws the list again,
+  moving the glyph runs it already had.
 - **Hover, active and focus work in `sprig view`**, from M2's hit testing and keyboard navigation: the pointer sets
   `:hover` on the element under it and its ancestors, and the left button `:active`. A document tells up to eight
   users apart (players sharing a screen, each with a cursor and a controller): each has their own pointer, press
@@ -639,7 +645,7 @@ from a browser today:
   the row template, as fit in view, plus one, each placed by a host translate (`Document::set_translate`) inside
   a block as tall as the whole list, which is their containing block. A row that scrolls out of one end moves to
   the other and is bound to the item that came into view, so a scroll that crosses one row moves one row, which
-  restyles nothing, and sets its text, however long the list. Making the rows, and adding more when the view grows taller, adds nodes, which runs the whole pipeline
-  once; nothing else in Sprig adds or removes nodes yet. Rows are all the template's height (variable heights
+  restyles nothing, and sets its text, however long the list. Making the rows, and adding more when the view grows taller, adds nodes, taken in as structure edits
+  are. Rows are all the template's height (variable heights
   aren't supported), and each row has that height set on it, so it's a relayout boundary: binding a row lays
   out that row alone. Offsets are `f32`, so rows past about 16 million pixels down land to the nearest pixel or two.
