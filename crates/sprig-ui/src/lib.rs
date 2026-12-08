@@ -21,7 +21,7 @@
 //!   the page and the GPU each on a thread of their own.
 //!
 //! What writes the page is yours to choose too: markup and CSS, edits from Rust ([`Document::set_text`],
-//! [`Document::insert_template`] and the rest), or [`im`] (feature `im`), which builds it from Rust code every
+//! [`Document::insert_template`] and the rest), or `im` (feature `im`), which builds it from Rust code every
 //! frame, as with Dear ImGui, and changes only what changed.
 //!
 //! Any part runs on a thread of its own: a [`Document`] on one, a renderer on another, kept in step by the
