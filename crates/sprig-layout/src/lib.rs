@@ -765,6 +765,10 @@ struct Built {
     /// A spliced element's children, and the elements to splice, outermost first, kept for the next splice.
     splice_kids: Vec<sprig_flow::NodeId>,
     splice_parents: Vec<(usize, NodeId)>,
+    /// The children of the boxes a splice builds, as it builds them, kept for the next.
+    splice_built: Vec<sprig_flow::NodeId>,
+    /// The content the leaves a splice let go of hold: one, shared, so letting go of a leaf allocates nothing.
+    empty: Arc<InlineText>,
     /// How many leaves took new content without moving anything, and how many of them by their envelope.
     #[cfg(test)]
     kept: usize,
@@ -1168,6 +1172,7 @@ impl Built {
             mut viewport_boxes,
             splice_kids,
             splice_parents,
+            splice_built,
         ) = match old {
             Some(b) => (
                 b.boxes,
@@ -1179,13 +1184,15 @@ impl Built {
                 b.viewport_boxes,
                 b.splice_kids,
                 b.splice_parents,
+                b.splice_built,
             ),
             None => Default::default(),
         };
         boxes.clear();
         viewport_boxes.clear();
+        // But for the shared content of the leaves a splice let go of.
         for leaf in leaves.drain(..) {
-            if spare.len() < SPARE_TEXTS {
+            if !leaf.dead && spare.len() < SPARE_TEXTS {
                 spare.push_back(leaf.content);
             }
         }
@@ -1220,6 +1227,8 @@ impl Built {
             dead: 0,
             splice_kids,
             splice_parents,
+            splice_built,
+            empty: Arc::default(),
             #[cfg(test)]
             kept: 0,
             #[cfg(test)]
@@ -1588,7 +1597,7 @@ impl Built {
                 if !leaf.dead {
                     leaf.dead = true;
                     leaf.forget(engine);
-                    let content = std::mem::take(&mut leaf.content);
+                    let content = std::mem::replace(&mut leaf.content, self.empty.clone());
                     if self.spare.len() < SPARE_TEXTS {
                         self.spare.push_back(content);
                     }
@@ -1614,6 +1623,7 @@ impl Built {
         parents.sort_unstable();
         parents.dedup();
         let mut kids = std::mem::take(&mut self.splice_kids);
+        let built_kids = std::mem::take(&mut self.splice_built);
         let mut b = Builder {
             tree,
             styles,
@@ -1623,7 +1633,7 @@ impl Built {
             replaced,
             scratch: std::mem::take(&mut self.inline),
             built: self,
-            kids: Vec::new(),
+            kids: built_kids,
             like: [None; LIKE],
             anonymous: None,
         };
@@ -1675,6 +1685,9 @@ impl Built {
             b.built.boxes.set_children(flow, &kids);
         }
         b.built.inline = std::mem::take(&mut b.scratch);
+        let mut built = std::mem::take(&mut b.kids);
+        built.clear();
+        self.splice_built = built;
         kids.clear();
         self.splice_kids = kids;
         self.splice_parents = parents;

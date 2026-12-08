@@ -279,12 +279,14 @@ impl Sprig {
                         let (first, last) = (first.expect("the feed has rows"), last.expect("the feed has rows"));
                         doc.remove(last).expect("the oldest row leaves");
                         let row = doc.insert_clone(list, Some(first), first).expect("a new row comes in");
-                        let spans: Vec<NodeId> = doc.tree().children(row).collect();
                         let k = FEED_ROWS + i;
-                        for (span, write) in spans.into_iter().zip([row_label_into, value_into]) {
-                            let t = doc.tree().node(span).first_child().expect("the span has text");
+                        let mut span = doc.tree().node(row).first_child();
+                        for write in [row_label_into, value_into] {
+                            let s = span.expect("the row has a span for each");
+                            let t = doc.tree().node(s).first_child().expect("the span has text");
                             write(k, &mut text);
                             doc.set_text(t, &text);
+                            span = doc.tree().node(s).next_sibling();
                         }
                         let damage = doc.update(viewport(WIDTH, LIST_HEIGHT));
                         upload(gpu, &mut doc, damage)

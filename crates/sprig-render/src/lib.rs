@@ -1197,6 +1197,8 @@ pub struct RenderCore {
     /// The instances and records before those, kept for their room.
     back_hot: Vec<Hot>,
     back_records: Vec<CmdRecord>,
+    /// A build's working lists, kept for the next.
+    build_scratch: Scratch,
     /// The per-pass uniforms.
     cpu_globals: Vec<u8>,
     /// By command, whether it's been patched since the display list last changed length: text that changed
@@ -1257,6 +1259,7 @@ impl RenderCore {
             hot_epoch: None,
             back_hot: Vec::new(),
             back_records: Vec::new(),
+            build_scratch: Scratch::default(),
             cpu_globals: Vec::new(),
             changing: Vec::new(),
             prepared_stops: 0,
@@ -1467,6 +1470,7 @@ impl RenderCore {
             passes: std::mem::take(&mut self.passes),
             hosts: std::mem::take(&mut self.hosts),
             records: std::mem::take(&mut self.back_records),
+            scratch: std::mem::take(&mut self.build_scratch),
         };
         let mut built = Build::run(list, &mut self.atlas, engine, &self.changing, spare);
         // The atlas filled up: let the paths' masks go and put this list's back (an animation's are new every
@@ -1502,9 +1506,19 @@ impl RenderCore {
             hosts,
             prev,
             full,
+            colds_written,
+            open,
+            masks,
+            item_pool,
             ..
         } = built;
         (self.back_hot, self.back_records) = (prev.hot, prev.records);
+        self.build_scratch = Scratch {
+            colds_written,
+            open,
+            masks,
+            items: item_pool,
+        };
         self.hot_epoch = (!full).then_some(self.atlas.epoch);
 
         // The transitions' records follow the cold records.
@@ -1651,6 +1665,7 @@ impl RenderCore {
             hosts: Vec::new(),
             open: Vec::new(),
             masks: Vec::new(),
+            item_pool: Vec::new(),
             clip: 0,
             xform: 0,
             full: false,
@@ -2163,6 +2178,8 @@ struct Build {
     open: Vec<(usize, f32, Bounds, usize)>,
     /// The masks open, innermost last.
     masks: Vec<MaskOpen>,
+    /// Emptied item lists for the passes it opens.
+    item_pool: Vec<Vec<PassItem>>,
     clip: u32,
     /// The transform open.
     xform: u32,
@@ -2191,6 +2208,16 @@ struct Prev {
     epoch: Option<u32>,
 }
 
+/// Empties `v` with room for `want` items. When it has to grow, it grows by an eighth more than that, which
+/// [`fit`] keeps: a list that grows a little each frame (a feed's) grows its room now and then, not every frame
+/// (by doubling it, which `fit` would give back).
+fn room<T>(v: &mut Vec<T>, want: usize) {
+    v.clear();
+    if v.capacity() < want {
+        v.reserve_exact(want + want / 8);
+    }
+}
+
 /// A build's vectors, emptied, for the next build to fill without growing them again, and what it can reuse.
 #[derive(Default)]
 struct Spare {
@@ -2205,6 +2232,17 @@ struct Spare {
     passes: Vec<Pass>,
     hosts: Vec<HostSlot>,
     records: Vec<CmdRecord>,
+    scratch: Scratch,
+}
+
+/// A build's working lists: the cold records a patch wrote, the open passes, and the open masks.
+#[derive(Default)]
+struct Scratch {
+    colds_written: Vec<Range<u32>>,
+    open: Vec<(usize, f32, Bounds, usize)>,
+    masks: Vec<MaskOpen>,
+    /// The item lists of the passes before, emptied.
+    items: Vec<Vec<PassItem>>,
 }
 
 /// The instances a patched command is drawn into, in place: `at` up to `end`, which it doesn't `fit` when it
@@ -2277,7 +2315,23 @@ impl Build {
             mut passes,
             mut hosts,
             mut records,
+            scratch:
+                Scratch {
+                    mut colds_written,
+                    mut open,
+                    mut masks,
+                    items: mut item_pool,
+                },
         } = spare;
+        for pass in passes.drain(..) {
+            let mut items = pass.items;
+            items.clear();
+            item_pool.push(items);
+        }
+        colds_written.clear();
+        open.clear();
+        open.push((0, 1.0, [0.0; 4], 0));
+        masks.clear();
         // Room for about as many instances as the last build drew, or for a first, an instance or two per command
         // and one per glyph with a quarter more to grow into: made once, not grown into by copying, and what a first
         // build leaves unused given back after (see [`fit`]). Cold records likewise, at most one per command.
@@ -2285,16 +2339,13 @@ impl Build {
             0 => 2 * list.cmds.len() + list.glyphs.len() + list.glyphs.len().div_ceil(4),
             drawn => drawn + drawn / 8,
         };
-        hot.clear();
-        hot.reserve(instances);
-        colors.clear();
-        colors.reserve(instances);
+        room(&mut hot, instances);
+        room(&mut colors, instances);
         let cold = match colds.len() {
             0 => list.cmds.len() + 1,
             made => (made + made / 8).min(list.cmds.len() + 1),
         };
-        colds.clear();
-        colds.reserve(cold);
+        room(&mut colds, cold);
         colds.push(Cold::default());
         clips.clear();
         clips.push(ClipRecord {
@@ -2316,10 +2367,9 @@ impl Build {
             relative: false,
             simple: false,
         });
-        passes.clear();
         passes.push(Pass {
             bounds: page,
-            items: Vec::new(),
+            items: item_pool.pop().unwrap_or_default(),
             composited: true,
             target: 0,
             offset: [0; 2],
@@ -2331,15 +2381,16 @@ impl Build {
             hot,
             colors,
             colds,
-            colds_written: Vec::new(),
+            colds_written,
             clips,
             stops,
             xforms,
             xf_info,
             passes,
             hosts,
-            open: vec![(0, 1.0, [0.0; 4], 0)],
-            masks: Vec::new(),
+            open,
+            masks,
+            item_pool,
             clip: 0,
             xform: 0,
             full: false,
@@ -2413,6 +2464,12 @@ impl Build {
             passes: self.passes,
             hosts: self.hosts,
             records: self.records,
+            scratch: Scratch {
+                colds_written: self.colds_written,
+                open: self.open,
+                masks: self.masks,
+                items: self.item_pool,
+            },
         }
     }
 
@@ -3091,9 +3148,10 @@ impl Build {
                 let index = self.passes.len();
                 // Bounded by its parent until it closes and its contents are known.
                 let bounds = self.passes[self.open.last().expect("the root pass is open").0].bounds;
+                let items = self.item_pool.pop().unwrap_or_default();
                 self.passes.push(Pass {
                     bounds,
-                    items: Vec::new(),
+                    items,
                     composited: false,
                     target: 0,
                     offset: [0; 2],
@@ -3160,9 +3218,11 @@ impl Build {
             return;
         }
         let pass = self.passes.len();
+        let mut items = self.item_pool.pop().unwrap_or_default();
+        items.push(PassItem::Host(index));
         self.passes.push(Pass {
             bounds,
-            items: vec![PassItem::Host(index)],
+            items,
             composited: true,
             target: 0,
             offset: [0; 2],
@@ -3206,9 +3266,10 @@ impl Build {
     /// Opens a pass for a mask or what it masks, bounded by `bounds` (or an empty rectangle), and returns it.
     fn open_pass(&mut self, bounds: Option<[i32; 4]>) -> usize {
         let index = self.passes.len();
+        let items = self.item_pool.pop().unwrap_or_default();
         self.passes.push(Pass {
             bounds: bounds.unwrap_or([0; 4]),
-            items: Vec::new(),
+            items,
             composited: false,
             target: 0,
             offset: [0; 2],
