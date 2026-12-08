@@ -62,6 +62,35 @@ impl Pipeline {
         (full, frame.view)
     }
 
+    /// The next frame that changes something (frames recorded before the input came in are empty), as
+    /// [`Pipeline::frame`].
+    fn changed(&mut self, view: View) -> (bool, View) {
+        for _ in 0..100 {
+            let frame = self.frames.recv_timeout(Duration::from_secs(20)).expect("a frame");
+            if frame.fresh {
+                self.mirror = Mirror::new();
+            }
+            self.mirror.apply(&frame.delta);
+            let full = frame.delta.is_full();
+            let moved = full || !frame.delta.ranges().is_empty() || frame.view != view;
+            self.inbox.send(ToPage::Spare(frame.delta)).unwrap();
+            if moved {
+                return (full, frame.view);
+            }
+        }
+        panic!("nothing changed");
+    }
+
+    /// Whether the next frame changes nothing: the page thread records one each time a delta comes back, as
+    /// hosts draw every frame, and when nothing changed it's empty.
+    fn unchanged(&mut self) -> bool {
+        let frame = self.frames.recv_timeout(Duration::from_secs(20)).expect("a frame");
+        let empty = !frame.fresh && !frame.delta.is_full() && frame.delta.ranges().is_empty();
+        self.mirror.apply(&frame.delta);
+        self.inbox.send(ToPage::Spare(frame.delta)).unwrap();
+        empty
+    }
+
     fn quiet(&self) -> bool {
         matches!(
             self.frames.recv_timeout(Duration::from_millis(300)),
@@ -86,7 +115,7 @@ fn check(mirror: &Mirror, reference: &mut Document) {
 }
 
 #[test]
-fn the_page_thread_sends_what_changed_and_only_then() {
+fn the_page_thread_sends_what_changed_in_each_frame() {
     let mut pipe = Pipeline::start();
     let mut reference = Document::from_html("page.html", PAGE);
 
@@ -94,20 +123,20 @@ fn the_page_thread_sends_what_changed_and_only_then() {
     assert!(full, "the first frame is the whole list");
     assert_eq!(view, (SIZE, (0.0, 0.0)));
     check(&pipe.mirror, &mut reference);
-    assert!(pipe.quiet(), "nothing changed, so nothing was sent");
+    assert!(pipe.unchanged(), "nothing changed, so the next frame is empty");
 
     // The pointer moves onto the second card: a hover color, so a patch.
     let b = reference.element_by_id("b").unwrap();
     let at = reference.element_rect(b).unwrap();
     pipe.send(Input::Cursor(Some(((at.x + 4.0) * SCALE, (at.y + 4.0) * SCALE))));
-    let (full, _) = pipe.frame();
+    let (full, _) = pipe.changed(view);
     assert!(!full, "a hover color patches");
     reference.set_hovered(User::FIRST, Some(b));
     check(&pipe.mirror, &mut reference);
 
     // Modifiers alone change nothing on the page.
     pipe.send(Input::Modifiers(ModifiersState::SHIFT));
-    assert!(pipe.quiet(), "a modifier key draws nothing");
+    assert!(pipe.unchanged(), "a modifier key draws nothing");
 
     // The system asks for the window again (it was uncovered, say): a frame with nothing in it, to present.
     pipe.send(Input::Redraw);
@@ -118,7 +147,7 @@ fn the_page_thread_sends_what_changed_and_only_then() {
     // The wheel scrolls the page: the view moves, and the pointer, still where it was on the window, is over
     // whatever scrolled under it.
     pipe.send(Input::Wheel(MouseScrollDelta::LineDelta(0.0, -2.0)));
-    let (_, view) = pipe.frame();
+    let (_, view) = pipe.changed(view);
     assert_eq!(view, (SIZE, (0.0, (2.0 * LINE * SCALE).round())));
     let under = reference.hit_test(at.x + 4.0, at.y + 4.0 + 2.0 * LINE);
     reference.set_hovered(User::FIRST, under);
@@ -130,7 +159,7 @@ fn the_page_thread_sends_what_changed_and_only_then() {
         size: bigger,
         scale: SCALE,
     });
-    let (_, view) = pipe.frame();
+    let (_, view) = pipe.changed(view);
     assert_eq!(view.0, bigger);
 
     // Escape with no field to leave closes the window: the page's thread ends.
