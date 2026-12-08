@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.41.1 — Sorted windows
+
+- A scroll container's children are kept in drawing order with where they reach, so when its window moves into another chunk, only the children near the old and new windows are looked at. Before, every child was walked, which cost the most in long lists.
+- A full build that keeps the layout reuses the previous children as they were, updating only the ones near the window.
+- A child that draws far outside its place, such as a shadow reaching many rows away, sends its container back to looking at every child until the order holds again. A test checks this against fresh frames.
+
 ## 0.41.0 — Keyframes
 
 - `@keyframes` and the `animation` properties: `animation-name`, `-duration`, `-timing-function`, `-delay`, `-iteration-count`, `-direction`, `-fill-mode`, `-play-state`, and the `animation` shorthand. They animate `color`, `background-color`, `border-color` and `opacity` with any number of keyframes, each easing to the next with its own `animation-timing-function`. Animations can repeat forever, alternate, wait out a delay, hold their first or last keyframe, and pause where they are. Keyframe values are worked out per element, so `currentColor`, `em` and `var()` work in them.
