@@ -1195,13 +1195,14 @@ impl Document {
                 let copied = &mut self.input.copied;
                 copied.clear();
                 copied.push_str(&self.fields.list[i].value[r.clone()]);
+                self.send_copied();
                 if key == Key::Copy {
                     return Some(KeyOutcome::Copied(field));
                 }
                 self.replace(user, r, "");
                 return Some(KeyOutcome::Cut(field));
             }
-            Key::Paste => return Some(KeyOutcome::Paste(field)),
+            Key::Paste => return Some(self.paste_from_clipboard(user, field)),
             Key::Enter if on_field => {
                 return Some(match self.keyboard_mode(user) {
                     KeyboardMode::Host => KeyOutcome::Submitted(field),

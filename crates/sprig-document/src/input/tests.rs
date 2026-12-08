@@ -519,6 +519,68 @@ fn clipboard_goes_through_the_host() {
     assert_eq!(doc.copied(), "secret");
 }
 
+/// A clipboard the test can read, shared with the document it's plugged into.
+#[derive(Clone, Default)]
+struct Board(std::sync::Arc<std::sync::Mutex<Option<String>>>);
+
+impl Clipboard for Board {
+    fn get_text(&mut self) -> Option<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn set_text(&mut self, text: &str) {
+        *self.0.lock().unwrap() = Some(text.to_string());
+    }
+}
+
+/// With a clipboard plugged in, Ctrl+C and Ctrl+X put their text on it and Ctrl+V types its text in, with no
+/// help from the host; `copy`, `cut`, `paste` and `select_all` do the same for an app's menus.
+#[test]
+fn a_plugged_in_clipboard_copies_and_pastes() {
+    let mut doc = page();
+    let u = User::FIRST;
+    let mut board = Board::default();
+    doc.set_clipboard(Some(Box::new(board.clone())));
+    let name = type_into(&mut doc, u, "name", "secret");
+    doc.input(u, with("a", "KeyA", ctrl()));
+    assert_eq!(
+        doc.input(u, with("c", "KeyC", ctrl())).outcome,
+        KeyOutcome::Copied(name)
+    );
+    assert_eq!(board.get_text().as_deref(), Some("secret"));
+    assert_eq!(doc.input(u, with("x", "KeyX", ctrl())).outcome, KeyOutcome::Cut(name));
+    assert_eq!(doc.value(name), Some(""));
+    assert_eq!(
+        doc.input(u, with("v", "KeyV", ctrl())).outcome,
+        KeyOutcome::Edited(name)
+    );
+    assert_eq!(
+        doc.input(u, with("v", "KeyV", ctrl())).outcome,
+        KeyOutcome::Edited(name)
+    );
+    assert_eq!(doc.value(name), Some("secretsecret"));
+    // The menu forms.
+    assert_eq!(doc.select_all(u), KeyOutcome::Caret(name));
+    assert_eq!(doc.cut(u), KeyOutcome::Cut(name));
+    assert_eq!(board.get_text().as_deref(), Some("secretsecret"));
+    assert_eq!(doc.paste(u, "typed"), KeyOutcome::Edited(name));
+    assert_eq!(doc.value(name), Some("typed"));
+    assert_eq!(doc.select_all(u), KeyOutcome::Caret(name));
+    assert_eq!(doc.copy(u), KeyOutcome::Copied(name));
+    assert_eq!(board.get_text().as_deref(), Some("typed"));
+    // An empty clipboard pastes nothing.
+    *board.0.lock().unwrap() = None;
+    assert_eq!(doc.input(u, with("v", "KeyV", ctrl())).outcome, KeyOutcome::Caret(name));
+    assert_eq!(doc.value(name), Some("typed"));
+    // Out of a field there's nowhere to paste.
+    doc.input(u, key("Escape", "Escape"));
+    assert_eq!(doc.paste(u, "x"), KeyOutcome::Ignored);
+    // Taken out, the host is asked again.
+    doc.set_clipboard(None);
+    let name = type_into(&mut doc, u, "name", "");
+    assert_eq!(doc.input(u, with("v", "KeyV", ctrl())).outcome, KeyOutcome::Paste(name));
+}
+
 /// An input method's composition shows in the field, underlined, without being part of the value until it's
 /// committed; it can be taken back, starts over a selection by deleting it, stays off in passwords, and moves
 /// with another user's typing.

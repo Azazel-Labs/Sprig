@@ -547,6 +547,17 @@ pub struct TextInput {
     pub kind: FieldKind,
 }
 
+/// The system's clipboard, as a host reaches it: plugged into a document with [`Document::set_clipboard`], it
+/// takes what Ctrl+C and Ctrl+X copy (from a field, or text selected on the page) and gives Ctrl+V its text, so
+/// the host has nothing more to do for them. Wrap whatever the platform offers: a clipboard library, a game
+/// engine's, an app framework's. Its text is shared by every user.
+pub trait Clipboard: Send {
+    /// The text on the clipboard; `None` when it holds none (or something else, such as an image).
+    fn get_text(&mut self) -> Option<String>;
+    /// Puts `text` on the clipboard.
+    fn set_text(&mut self, text: &str);
+}
+
 /// Every user's input state beyond hover, press and focus.
 #[derive(Debug, Default)]
 pub(crate) struct InputState {
@@ -594,18 +605,10 @@ impl Document {
             Input::Gesture(g) => self.gesture(user, g),
             Input::Key(k) => self.key_event(user, k),
             Input::Nav { key, down, shift } => self.nav(user, key, down, shift),
-            Input::Text(text) => {
-                let Some(field) = self.editing(user) else {
-                    return Response::IGNORED;
-                };
-                self.end_compose(user);
-                let edited = self.insert_text(user, text);
-                Response::taken(if edited {
-                    KeyOutcome::Edited(field)
-                } else {
-                    KeyOutcome::Caret(field)
-                })
-            }
+            Input::Text(text) => match self.paste(user, text) {
+                KeyOutcome::Ignored => Response::IGNORED,
+                out => Response::taken(out),
+            },
             Input::Compose { text, cursor } => Response::key(self.compose(user, text, cursor)),
             Input::Pad { button, down } => self.pad_button(user, button, down),
             Input::Axis { axis, value } => self.pad_axis(user, axis, value),
@@ -739,10 +742,74 @@ impl Document {
         }
     }
 
-    /// The text last copied or cut from a field ([`KeyOutcome::Copied`], [`KeyOutcome::Cut`]), for the host to
-    /// put on its clipboard.
+    /// The text last copied or cut, from a field or the page ([`KeyOutcome::Copied`], [`KeyOutcome::Cut`]), for
+    /// the host to put on its clipboard when it hasn't plugged one in with [`Document::set_clipboard`].
     pub fn copied(&self) -> &str {
         &self.input.copied
+    }
+
+    /// Plugs in the system's clipboard (or takes it out, with `None`). With one, copying and cutting put their
+    /// text on it as well as in [`Document::copied`], and pasting types its text into the field being edited: the
+    /// outcome is then [`KeyOutcome::Edited`] (or [`KeyOutcome::Caret`] when nothing changed) rather than
+    /// [`KeyOutcome::Paste`]. Without one, the host acts on those outcomes itself, as a browser does with its
+    /// clipboard events.
+    pub fn set_clipboard(&mut self, clipboard: Option<Box<dyn Clipboard>>) {
+        self.clipboard = clipboard;
+    }
+
+    /// Copies what `user` has selected, in the field they're editing or on the page, as Ctrl+C does: for an app's
+    /// Edit menu or a context menu. [`KeyOutcome::Copied`], or [`KeyOutcome::Ignored`] with nothing selected.
+    pub fn copy(&mut self, user: User) -> KeyOutcome {
+        self.key_down(user, Key::Copy, false)
+    }
+
+    /// Cuts what `user` has selected in the field they're editing, as Ctrl+X does. [`KeyOutcome::Cut`], or
+    /// [`KeyOutcome::Caret`] with nothing selected; text selected on the page is copied, as it can't be cut.
+    pub fn cut(&mut self, user: User) -> KeyOutcome {
+        match self.key_down(user, Key::Cut, false) {
+            KeyOutcome::Ignored => self.key_down(user, Key::Copy, false),
+            out => out,
+        }
+    }
+
+    /// Types `text` into the field `user` is editing, over their selection, as a paste: for a paste that came
+    /// from somewhere else (a browser's paste event, an app's own clipboard). [`KeyOutcome::Edited`],
+    /// [`KeyOutcome::Caret`] when nothing changed, or [`KeyOutcome::Ignored`] when they aren't editing a field.
+    pub fn paste(&mut self, user: User, text: &str) -> KeyOutcome {
+        let Some(field) = self.editing(user) else {
+            return KeyOutcome::Ignored;
+        };
+        self.end_compose(user);
+        if self.insert_text(user, text) {
+            KeyOutcome::Edited(field)
+        } else {
+            KeyOutcome::Caret(field)
+        }
+    }
+
+    /// Selects everything in the field `user` is editing, or else all the text on the page they can select, as
+    /// Ctrl+A does.
+    pub fn select_all(&mut self, user: User) -> KeyOutcome {
+        self.key_down(user, Key::SelectAll, false)
+    }
+
+    /// Puts what was just copied on the clipboard, if one is plugged in.
+    pub(crate) fn send_copied(&mut self) {
+        if let Some(c) = &mut self.clipboard {
+            c.set_text(&self.input.copied);
+        }
+    }
+
+    /// Ctrl+V in `field`, which `user` is editing: the clipboard's text typed in, or with no clipboard plugged
+    /// in, [`KeyOutcome::Paste`] for the host.
+    pub(crate) fn paste_from_clipboard(&mut self, user: User, field: NodeId) -> KeyOutcome {
+        let Some(c) = &mut self.clipboard else {
+            return KeyOutcome::Paste(field);
+        };
+        match c.get_text() {
+            Some(text) => self.paste(user, &text),
+            None => KeyOutcome::Caret(field),
+        }
     }
 
     /// The pointer `user`'s pointer shows, as CSS names it: the `cursor` of the element under it, with `auto`

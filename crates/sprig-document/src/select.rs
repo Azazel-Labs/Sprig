@@ -438,6 +438,7 @@ impl Document {
         let ((first, _), _) = span(&frame.layout, &s)?;
         let owner = frame.layout.texts[first].owner;
         self.input.copied = text;
+        self.send_copied();
         Some(owner)
     }
 }

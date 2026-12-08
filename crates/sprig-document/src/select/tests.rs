@@ -134,6 +134,19 @@ fn the_page_is_unselectable_but_its_text_blocks() {
     assert_eq!(style(&doc, "d"), UserSelect::Text);
 }
 
+/// A clipboard the test reads.
+struct Board(std::sync::Arc<std::sync::Mutex<String>>);
+
+impl crate::Clipboard for Board {
+    fn get_text(&mut self) -> Option<String> {
+        Some(self.0.lock().unwrap().clone())
+    }
+
+    fn set_text(&mut self, text: &str) {
+        *self.0.lock().unwrap() = text.to_string();
+    }
+}
+
 #[test]
 fn dragging_selects_across_paragraphs_and_copies() {
     let mut doc = page();
@@ -151,6 +164,11 @@ fn dragging_selects_across_paragraphs_and_copies() {
     let out = doc.input(P1, ctrl("c", "KeyC")).outcome;
     assert_eq!(out, KeyOutcome::Copied(id(&doc, "one")));
     assert_eq!(doc.copied(), "Hello there world\nSecond line here");
+    // With a clipboard plugged in, it goes there too; it can't be cut, so cutting copies it.
+    let board = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    doc.set_clipboard(Some(Box::new(Board(board.clone()))));
+    assert_eq!(doc.cut(P1), KeyOutcome::Copied(id(&doc, "one")));
+    assert_eq!(*board.lock().unwrap(), "Hello there world\nSecond line here");
     // Dragging back up takes the second paragraph out again.
     step(&mut doc, |doc| {
         let pointer = mouse(from.0, from.1, 1.0);

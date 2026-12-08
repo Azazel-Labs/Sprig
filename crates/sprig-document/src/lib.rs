@@ -37,8 +37,8 @@ pub use events::{AnimationEvent, AnimationEventKind, Event, EventKind};
 pub use field::{KeyboardMode, Selection};
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use input::{
-    Button, FieldKind, Gesture, Input, KeyEvent, Modifiers, PadAxis, PadButton, Pointer, PointerKind, Response,
-    TextInput,
+    Button, Clipboard, FieldKind, Gesture, Input, KeyEvent, Modifiers, PadAxis, PadButton, Pointer, PointerKind,
+    Response, TextInput,
 };
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
 pub use sprig_jobs::{Jobs, Pool, Serial};
@@ -142,6 +142,8 @@ pub struct Document {
     animating: animate::Animating,
     /// Each user's selection on the page, outside text fields.
     selections: select::Selections,
+    /// The system's clipboard, when the host plugged it in.
+    clipboard: Option<Box<dyn Clipboard>>,
 }
 
 /// The lists an update fills, emptied after it so the next one reuses their memory: the changes it takes in
@@ -372,6 +374,7 @@ impl Document {
             events: Default::default(),
             animating: Default::default(),
             selections: Default::default(),
+            clipboard: None,
         };
         doc.find_fields(doc.tree.root(), true);
         doc

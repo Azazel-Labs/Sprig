@@ -24,14 +24,14 @@
 //! Sprig's on-screen keyboard instead. Escape leaves a field, or else closes the window.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use sprig_document::{
-    Button, Damage, DisplayList, Document, FieldKind, FrameDelta, Gesture, Input as PageInput, KeyEvent, KeyOutcome,
-    KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
+    Button, Clipboard, Damage, DisplayList, Document, FieldKind, FrameDelta, Gesture, Input as PageInput, KeyEvent,
+    KeyOutcome, KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
 };
 use sprig_wgpu::{Renderer, block_on, wgpu};
 use winit::application::ApplicationHandler;
@@ -40,6 +40,25 @@ use winit::event::{ElementState as Press, Ime, MouseButton, MouseScrollDelta, St
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey, SmolStr};
 use winit::window::{CursorIcon, ImePurpose, Window, WindowId};
+
+/// The window's own clipboard, which copying and pasting on the page go through (the system's needs a library of
+/// its own). It outlives a reload.
+#[derive(Clone, Default)]
+struct WindowClipboard(Arc<Mutex<String>>);
+
+impl Clipboard for WindowClipboard {
+    fn get_text(&mut self) -> Option<String> {
+        let text = self.0.lock().ok()?;
+        (!text.is_empty()).then(|| text.clone())
+    }
+
+    fn set_text(&mut self, text: &str) {
+        if let Ok(mut t) = self.0.lock() {
+            t.clear();
+            t.push_str(text);
+        }
+    }
+}
 
 /// How often the page's files are checked for changes.
 const POLL: Duration = Duration::from_millis(100);
@@ -306,8 +325,8 @@ struct Page {
     composing: bool,
     /// While fingers are down, how far the page was scrolled when the first came down.
     touch_scroll: Option<f32>,
-    /// What was last copied or cut, for pasting.
-    clipboard: String,
+    /// What was last copied or cut, for pasting: plugged into the page, which copies and pastes through it.
+    clipboard: WindowClipboard,
     /// When the page's animations started: when it was opened or last reloaded.
     started: Instant,
     /// Something changed that needs a frame.
@@ -319,7 +338,9 @@ struct Page {
 }
 
 impl Page {
-    fn new(path: PathBuf, options: Options, doc: Document) -> Page {
+    fn new(path: PathBuf, options: Options, mut doc: Document) -> Page {
+        let clipboard = WindowClipboard::default();
+        doc.set_clipboard(Some(Box::new(clipboard.clone())));
         Page {
             watched: watch_list(&path, &doc),
             path,
@@ -337,7 +358,7 @@ impl Page {
             shown_cursor: "default".to_owned(),
             composing: false,
             touch_scroll: None,
-            clipboard: String::new(),
+            clipboard,
             started: Instant::now(),
             redraw: true,
             exit: false,
@@ -363,6 +384,7 @@ impl Page {
                 // Watch what the new version links to, so fixing an error is noticed too.
                 self.watched = watch_list(&self.path, &doc);
                 if errors == 0 {
+                    doc.set_clipboard(Some(Box::new(self.clipboard.clone())));
                     self.doc = doc;
                     self.printed = 0;
                     self.started = Instant::now();
@@ -576,7 +598,7 @@ impl Page {
         self.respond(r);
     }
 
-    /// Takes in what an input did: prints what's the window's to act on, keeps what was copied, scrolls to
+    /// Takes in what an input did: prints what's the window's to act on, scrolls to
     /// what was focused and scrolls the page by what nothing on it took.
     fn respond(&mut self, r: Response) {
         let doc = &self.doc;
@@ -584,16 +606,6 @@ impl Page {
             KeyOutcome::Activated(n) => println!("activated {}", doc.selector(n)),
             KeyOutcome::Edited(n) => println!("edited {}: {:?}", doc.selector(n), doc.value(n).unwrap_or("")),
             KeyOutcome::Submitted(n) => println!("submitted {}: {:?}", doc.selector(n), doc.value(n).unwrap_or("")),
-            KeyOutcome::Copied(_) | KeyOutcome::Cut(_) => {
-                // The window keeps its own clipboard: the system's needs a library of its own.
-                self.clipboard.clear();
-                self.clipboard.push_str(doc.copied());
-            }
-            KeyOutcome::Paste(_) => {
-                let text = std::mem::take(&mut self.clipboard);
-                self.doc.input(User::FIRST, PageInput::Text(&text));
-                self.clipboard = text;
-            }
             KeyOutcome::Focused(n) => {
                 // The page scrolls as little as shows it.
                 let h = self.height();

@@ -107,9 +107,28 @@ the page, the caret's box, and its kind (`Text`, `Email`, `Url`, `Tel`, `Number`
   South presses one and East closes the keyboard; a real keyboard still types into the field while it's open
   (its arrows move the caret, not the keyboard's focus), so pass its `Input::Text` as always.
 
-**Clipboard.** `Copied` and `Cut` mean `doc.copied()` holds the text for your clipboard (never a password's).
-Text copied from the page, outside a field, comes the same way.
-`Paste` means the user asked to paste: send your clipboard's text as `Input::Text`.
+**Clipboard.** The easy way: plug yours in once, and Ctrl+C, Ctrl+X and Ctrl+V (and Shift+Delete, Shift+Insert)
+just work, in fields and for text selected on the page:
+
+```rust
+struct SystemClipboard(arboard::Clipboard); // or your engine's, or the browser's
+
+impl sprig::Clipboard for SystemClipboard {
+    fn get_text(&mut self) -> Option<String> { self.0.get_text().ok() }
+    fn set_text(&mut self, text: &str) { let _ = self.0.set_text(text); }
+}
+
+doc.set_clipboard(Some(Box::new(SystemClipboard(arboard::Clipboard::new()?))));
+```
+
+A paste then comes back as `Edited` (or `Caret` when the clipboard had nothing). An app's Edit menu or context
+menu calls `doc.copy(user)`, `doc.cut(user)`, `doc.select_all(user)` and `doc.paste(user, text)`, which do what the
+keys do (`cut` copies text selected on the page, which can't be cut).
+
+Without one plugged in, the outcomes tell you instead: `Copied` and `Cut` mean `doc.copied()` holds the text for
+your clipboard (never a password's), from a field or the page, and `Paste` means the user asked to paste: send
+your clipboard's text with `doc.paste(user, text)` (or as `Input::Text`). That suits a browser, whose clipboard
+comes in its own `copy` and `paste` events.
 
 ## Gamepads
 
