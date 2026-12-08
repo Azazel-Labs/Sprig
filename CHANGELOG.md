@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.34.0 — Structure edits
+
+- Elements can be added, moved and removed from Rust: `insert_html` parses markup into a parent, `insert_clone` copies an element, `move_node` moves one and `remove` takes one away, each refusing bad edits with an `EditError` that says why. Removing an element lets go of the hover, press and focus inside it, along with its fields, keyboards and scroll offsets. For now an edit redoes the whole page at the next update.
+- The benchmark has a new scene, Feed: a 200-row list that gains a row at the top and loses one at the bottom every frame.
+
 ## 0.33.2 — Layout scratch let go of
 
 - Laying out a container with thousands of children no longer leaves its working memory held for good. Layout keeps its scratch lists between passes, but now lets go of any over 256 KB. The 10,000-row list holds about 3 MB less, and the hover and live-numbers scenes about 0.5 MB less each.
