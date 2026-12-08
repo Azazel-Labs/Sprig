@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.42.2 — Texts that only moved
+
+- A text that only moved, such as one in a row pushed down by a row added above it, now has its glyph runs moved in place. Before, it was shaped and drawn again. Rows whose height isn't a whole number of pixels hit this every time they moved, because a group's corner snaps to the whole pixel and the text inside lands a fraction away from where it was.
+- A splice now looks up where each box and text went in a table rather than searching its seams, so matching a long list costs less.
+
 ## 0.42.1 — Fewer allocations at startup
 
 - Starting a Sprig im page now takes 20,000 allocations instead of 34,000. Frames after the first allocate what they did before, which for an idle UI is nothing.
