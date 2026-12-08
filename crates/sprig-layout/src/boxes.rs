@@ -1761,6 +1761,10 @@ where
         self.boxes.style_at(n)
     }
 
+    fn same_block_child_style(&self, a: NodeId, b: NodeId) -> bool {
+        self.boxes.style_of[index(a)] == self.boxes.style_of[index(b)]
+    }
+
     fn compute_block_child_layout(
         &mut self,
         n: NodeId,

@@ -346,6 +346,13 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
     fn may_have_floats(&self) -> bool {
         true
     }
+
+    /// Whether children `a` and `b` have the same styles, so that block layout reads what it needs of a run of
+    /// children styled alike once. `false` unless the tree knows.
+    fn same_block_child_style(&self, a: NodeId, b: NodeId) -> bool {
+        let _ = (a, b);
+        false
+    }
 }
 
 // --- PRIVATE TRAITS

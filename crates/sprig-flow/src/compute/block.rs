@@ -944,15 +944,36 @@ fn generate_item_list(
     node_inner_size: Size<Option<f32>>,
     items: &mut Vec<BlockItem>,
 ) {
-    // Room for every child at once: the filter below hides the count from `extend`, which would otherwise grow
-    // the list by doubling, up to twice the room it needs.
     items.reserve(tree.child_count(node));
-    let generated = tree
-        .child_ids(node)
-        .map(|child_node_id| (child_node_id, tree.get_block_child_style(child_node_id)))
-        .filter(|(_, style)| style.box_generation_mode() != BoxGenerationMode::None)
-        .enumerate()
-        .map(|(order, (child_node_id, child_style))| {
+    let start = items.len();
+    // The last child an item was made for, and where its item is: a child styled the same takes a copy.
+    let mut like: Option<(NodeId, usize)> = None;
+    for child_node_id in tree.child_ids(node) {
+        let order = (items.len() - start) as u32;
+        if let Some((prev, i)) = like
+            && tree.same_block_child_style(prev, child_node_id)
+        {
+            let item = &items[i];
+            let item = BlockItem {
+                node_id: child_node_id,
+                order,
+                computed_size: Size::zero(),
+                static_position: Point::zero(),
+                can_be_collapsed_through: false,
+                final_layout: None,
+                oof_candidates: OofCandidates::new(),
+                ..*item
+            };
+            like = Some((child_node_id, items.len()));
+            items.push(item);
+            continue;
+        }
+        let child_style = tree.get_block_child_style(child_node_id);
+        if child_style.box_generation_mode() == BoxGenerationMode::None {
+            continue;
+        }
+        like = Some((child_node_id, items.len()));
+        items.push({
             let aspect_ratio = child_style.aspect_ratio();
             let padding = child_style
                 .padding()
@@ -999,7 +1020,7 @@ fn generate_item_list(
 
             BlockItem {
                 node_id: child_node_id,
-                order: order as u32,
+                order,
                 is_table,
                 is_compressible_replaced,
                 min_content_width_cap,
@@ -1042,7 +1063,7 @@ fn generate_item_list(
                 oof_candidates: OofCandidates::new(),
             }
         });
-    items.extend(generated);
+    }
 }
 
 /// Resolve the `stretch` sizing keyword for an item's height style. In the block axis the
