@@ -50,6 +50,7 @@ button {
   font-size: 13.333px; cursor: default;
 }
 button:disabled { color: #6d6d6d; background-color: #f6f6f6; border-color: #c4c4c4 }
+a[href] { color: #0000ee; text-decoration: underline }
 a:focus-visible, button:focus-visible { outline: 2px solid #2f6fdf; outline-offset: 1px }
 input {
   display: block; width: 150px; overflow: hidden; padding: 2px 3px; border: 1px solid #767676; border-radius: 2px;

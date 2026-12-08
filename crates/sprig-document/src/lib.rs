@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use edit::{EditError, Template};
-pub use events::{Event, EventKind};
+pub use events::{AnimationEvent, AnimationEventKind, Event, EventKind};
 pub use field::{KeyboardMode, Selection};
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use input::{
@@ -794,6 +794,7 @@ impl Document {
                     sheets: &self.sheets,
                     tree: &self.tree,
                     viewport: (viewport.width, viewport.height),
+                    layout: &frame.layout,
                 },
                 changes.iter().map(|c| c.node),
                 translated,
@@ -944,6 +945,18 @@ impl Document {
                 }
                 None => {}
             }
+            // Transform animations of percentages of boxes that changed size are worked out again.
+            self.animating.resize(
+                &mut self.media,
+                &animate::Ctx {
+                    styles: &frame.styles,
+                    sheets: &self.sheets,
+                    tree: &self.tree,
+                    viewport: (viewport.width, viewport.height),
+                    layout: &frame.layout,
+                },
+                nodes,
+            );
         } else if !restyled {
             if scrolled.is_empty() {
                 return Damage::None;
@@ -1202,14 +1215,49 @@ impl Document {
     }
 
     /// The topmost element at a point of the live frame, in page pixels; `None` outside every box, or when
-    /// there's no frame yet. Elements with `pointer-events: none` or that aren't visible are passed over. A
-    /// transformed element is hit where it's drawn.
+    /// there's no frame yet. Over text, it's the innermost inline element the glyph there is in (a link, a
+    /// `span`). Elements with `pointer-events: none` or that aren't visible are passed over. A transformed
+    /// element is hit where it's drawn.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId> {
         let (frame, _) = self.current.as_ref()?;
+        /// The innermost inline element of text `t` whose glyph is at the point.
+        fn inline_at(frame: &Frame, t: usize, x: f32, y: f32) -> Option<NodeId> {
+            let t = &frame.layout.texts[t];
+            let spans = &t.content.spans;
+            if spans.is_empty() {
+                return None;
+            }
+            let p = &t.paragraph;
+            let (x, y) = (x - t.rect.x, y - t.rect.y);
+            let line = p.lines.iter().find(|l| y >= l.top && y < l.top + l.height)?;
+            let shift = t.shift(line);
+            let g = p.glyphs[line.glyphs.clone()]
+                .iter()
+                .find(|g| x >= g.x + shift && x < g.x + shift + g.advance)?;
+            let at = g.cluster as usize;
+            spans
+                .iter()
+                .rev()
+                .filter(|s| s.range.contains(&at))
+                .min_by_key(|s| s.range.len())
+                .map(|s| s.node)
+                .filter(|&n| {
+                    frame
+                        .styles
+                        .get(n)
+                        .is_some_and(|s| s.pointer_events != PointerEvents::None && s.visibility == Visibility::Visible)
+                })
+        }
         fn search(frame: &Frame, media: &Media, items: &[Item], x: f32, y: f32) -> Option<NodeId> {
             let viewport = (frame.viewport.width, frame.viewport.height);
             for &item in items.iter().rev() {
-                let Item::Box(i) = item else { continue };
+                let i = match item {
+                    Item::Box(i) => i,
+                    Item::Text(t) => match inline_at(frame, t, x, y) {
+                        Some(n) => return Some(n),
+                        None => continue,
+                    },
+                };
                 let b = &frame.layout.boxes[i];
                 let style = frame.styles.get(b.node);
                 // The point in the box's own coordinates.
@@ -1381,7 +1429,16 @@ impl Document {
             },
             &mut diagnostics,
         );
-        // Every element's animations, those already running going on as they were.
+        if live {
+            self.scrolled.clear();
+            self.translated.clear();
+            self.scroll_ranges.clear();
+        }
+        let mut aside = Layouter::default();
+        let layouter = if live { &mut self.layouter } else { &mut aside };
+        let layout = layouter.layout(&self.tree, &self.atoms, &styles, &mut self.engine, viewport, None);
+        // Every element's animations, those already running going on as they were (a transform's percentages of
+        // the boxes just laid out).
         if live {
             let tree = &self.tree;
             let mut nodes: Vec<NodeId> = tree
@@ -1399,21 +1456,14 @@ impl Document {
             nodes.dedup();
             let cx = animate::Ctx {
                 styles: &styles,
-                sheets,
+                sheets: &self.sheets,
                 tree,
                 viewport: (viewport.width, viewport.height),
+                layout: &layout,
             };
             self.animating
                 .sync(&mut self.media, &cx, nodes.into_iter(), &mut Vec::new());
         }
-        if live {
-            self.scrolled.clear();
-            self.translated.clear();
-            self.scroll_ranges.clear();
-        }
-        let mut aside = Layouter::default();
-        let layouter = if live { &mut self.layouter } else { &mut aside };
-        let layout = layouter.layout(&self.tree, &self.atoms, &styles, &mut self.engine, viewport, None);
         if live {
             clamp_scrolls(
                 &styles,
@@ -2002,6 +2052,110 @@ mod tests {
     /// when its name is set, keeps its start through restyles that still name it, ends without starting again,
     /// holds where it was while paused, is drawn over a transition of its property, and stops when its name goes.
     /// Every step draws as a fresh frame does.
+    /// With the event log on, each update reports where the page's animations got to since the last: each
+    /// animation once, however many properties it animates.
+    #[test]
+    fn animation_events_report_where_animations_got_to() {
+        use crate::{AnimationEvent, AnimationEventKind::*, FocusFrom};
+        let html = r#"<html><head><style>
+            body { margin: 0 }
+            @keyframes pulse { to { opacity: 0.5; background-color: #ff0000 } }
+            @keyframes fade { to { opacity: 0 } }
+            div { width: 20px; height: 20px; background: #0000ff }
+            #a.on { animation: pulse 1s linear 0.5s 3 }
+            #b.on { animation: fade 1s linear infinite }
+            #c.on { animation: fade 1s linear -0.25s forwards }
+            #d.on { animation: pulse 2s linear infinite }
+            #d.other { animation: fade 2s linear infinite }
+        </style></head><body><div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>
+        <input id="f"></body></html>"#;
+        let mut doc = Document::from_html("events.html", html);
+        let id = |doc: &Document, s| doc.element_by_id(s).unwrap();
+        let (a, b, c, d) = (id(&doc, "a"), id(&doc, "b"), id(&doc, "c"), id(&doc, "d"));
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let drain = |doc: &mut Document| {
+            let mut out = Vec::new();
+            doc.drain_animation_events(&mut out);
+            out.into_iter().map(|e| (e.node, e.kind, e.elapsed)).collect::<Vec<_>>()
+        };
+
+        // #d plays from before the log is on: it's taken as it is, its start unreported, but its next
+        // iteration is; then it's cancelled when its style names another animation in its place, and that
+        // one when its style names none.
+        step(&mut doc, |d_| _ = d_.set_class(d, "on", true));
+        step(&mut doc, |d_| d_.set_time(0.5));
+        doc.set_event_log(true);
+        assert!(drain(&mut doc).is_empty());
+        step(&mut doc, |d_| d_.set_time(2.25));
+        assert_eq!(drain(&mut doc), [(d, Iteration, 2.0)]);
+        step(&mut doc, |d_| _ = d_.set_class(d, "other", true));
+        let mut out = Vec::new();
+        doc.drain_animation_events(&mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.contains(&AnimationEvent {
+            node: d,
+            name: "pulse".into(),
+            kind: Cancel,
+            elapsed: 2.25
+        }));
+        assert!(out.contains(&AnimationEvent {
+            node: d,
+            name: "fade".into(),
+            kind: Start,
+            elapsed: 0.0
+        }));
+        step(&mut doc, |d_| d_.set_time(3.0));
+        step(&mut doc, |d_| {
+            d_.set_class(d, "on", false);
+            d_.set_class(d, "other", false);
+        });
+        assert_eq!(drain(&mut doc), [(d, Cancel, 0.75)]);
+
+        // #a waits out its delay, then starts, and each iteration after the first is reported once.
+        step(&mut doc, |d_| _ = d_.set_class(a, "on", true));
+        assert!(drain(&mut doc).is_empty(), "in its delay");
+        step(&mut doc, |d_| d_.set_time(3.6));
+        assert_eq!(drain(&mut doc), [(a, Start, 0.0)]);
+        step(&mut doc, |d_| d_.set_time(3.9));
+        assert!(drain(&mut doc).is_empty());
+        step(&mut doc, |d_| d_.set_time(4.6));
+        assert_eq!(drain(&mut doc), [(a, Iteration, 1.0)]);
+        step(&mut doc, |d_| d_.set_time(5.6));
+        assert_eq!(drain(&mut doc), [(a, Iteration, 2.0)]);
+        step(&mut doc, |d_| d_.set_time(7.0));
+        assert_eq!(drain(&mut doc), [(a, End, 3.0)]);
+        step(&mut doc, |d_| d_.set_time(8.0));
+        assert!(drain(&mut doc).is_empty(), "ended once");
+
+        // #c starts a quarter in, with a negative delay, and ends held where it ended, reported once.
+        step(&mut doc, |d_| _ = d_.set_class(c, "on", true));
+        assert_eq!(drain(&mut doc), [(c, Start, 0.25)]);
+        step(&mut doc, |d_| d_.set_time(9.0));
+        assert_eq!(drain(&mut doc), [(c, End, 1.0)]);
+        step(&mut doc, |d_| d_.set_time(10.0));
+        assert!(drain(&mut doc).is_empty(), "held, not ended again");
+
+        // #b is cancelled when its style stops naming it.
+        step(&mut doc, |d_| _ = d_.set_class(b, "on", true));
+        assert_eq!(drain(&mut doc), [(b, Start, 0.0)]);
+        step(&mut doc, |d_| d_.set_time(10.5));
+        step(&mut doc, |d_| _ = d_.set_class(b, "on", false));
+        assert_eq!(drain(&mut doc), [(b, Cancel, 0.5)]);
+
+        // The caret's blink is the user agent's, and reports nothing.
+        let f = id(&doc, "f");
+        step(&mut doc, |d_| _ = d_.focus(User::FIRST, Some(f), FocusFrom::Keyboard));
+        step(&mut doc, |d_| d_.set_time(12.0));
+        step(&mut doc, |d_| d_.set_time(14.3));
+        assert!(drain(&mut doc).is_empty());
+
+        // Off, nothing is kept.
+        doc.set_event_log(false);
+        step(&mut doc, |d_| d_.set_time(20.0));
+        assert!(drain(&mut doc).is_empty());
+    }
+
     #[test]
     fn keyframe_animations_run_from_the_lists_time() {
         let html = r#"<html><head><style>
@@ -2141,6 +2295,53 @@ mod tests {
         step(&mut doc, |d| d.set_time(4.0));
         assert!(doc.transitions().is_empty());
         assert_eq!(c_at(&mut doc), [white, white, white, green]);
+    }
+
+    /// A transform's keyframes run in the renderer as a transition's do, tied to the box's transform command:
+    /// moving the clock paints nothing. Percentages are of the box, worked out again when it changes size; a
+    /// turn goes all the way round. Every step draws as a fresh frame does.
+    #[test]
+    fn transform_keyframes_run_from_the_lists_time() {
+        let html = r#"<html><head><style>
+            body { margin: 0; height: 100px; background: #fff }
+            @keyframes slide { from { transform: translateX(0) } to { transform: translateX(100%) } }
+            @keyframes spin { to { transform: rotate(360deg) } }
+            div { position: absolute; left: 0 }
+            #a { top: 0; width: 20px; height: 20px; background: #ff0000; animation: slide 2s linear infinite }
+            #a.wide { width: 40px }
+            #b { top: 40px; left: 40px; width: 40px; height: 10px; background: #0000ff; animation: spin 4s linear infinite }
+        </style></head><body><div id="a"></div><div id="b"></div></body></html>"#;
+        let mut doc = Document::from_html("spin.html", html);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let a = doc.element_by_id("a").unwrap();
+        let pixel = |doc: &mut Document, x, y| {
+            let frame = doc.frame(viewport());
+            doc.render(&frame, 1.0).pixel(x, y)
+        };
+        let (white, red, blue) = ([255; 4], [255, 0, 0, 255], [0, 0, 255, 255]);
+        let tied = |doc: &Document| {
+            let list = &doc.current().unwrap().display_list;
+            list.animated
+                .iter()
+                .filter(|&&(cmd, _)| matches!(list.cmds[cmd as usize], Cmd::PushTransform(_)))
+                .count()
+        };
+        assert_eq!(doc.transitions().len(), 2);
+        assert_eq!(tied(&doc), 2);
+        assert_eq!((pixel(&mut doc, 5, 10), pixel(&mut doc, 44, 45)), (red, blue));
+        // Halfway, #a is half its width along; a quarter round, #b stands on end about its center.
+        assert_eq!(step(&mut doc, |d| d.set_time(1.0)), Damage::None);
+        assert_eq!((pixel(&mut doc, 5, 10), pixel(&mut doc, 25, 10)), (white, red));
+        assert_eq!((pixel(&mut doc, 60, 30), pixel(&mut doc, 44, 45)), (blue, white));
+        // Wider, #a's 100% is its new width, from the same start.
+        step(&mut doc, |d| _ = d.set_class(a, "wide", true));
+        assert_eq!((pixel(&mut doc, 15, 10), pixel(&mut doc, 55, 10)), (white, red));
+        // Half round, #b lies flat again: the turn goes the long way, as written.
+        assert_eq!(step(&mut doc, |d| d.set_time(2.0)), Damage::None);
+        assert_eq!((pixel(&mut doc, 44, 45), pixel(&mut doc, 60, 30)), (blue, white));
+        assert_eq!(step(&mut doc, |d| d.set_time(3.0)), Damage::None);
+        assert_eq!((pixel(&mut doc, 60, 60), pixel(&mut doc, 44, 45)), (blue, white));
     }
 
     /// Text only restyled is recolored from the runs and spans it drew from, kept current as it's laid out again
@@ -4909,7 +5110,8 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
-            if path.extension().is_none_or(|e| e != "html") {
+            // The stress page's thousands of tiles are all alike, and a fresh frame for each would take minutes.
+            if path.extension().is_none_or(|e| e != "html") || path.ends_with("stress.html") {
                 continue;
             }
             let mut doc = Document::open(&path).unwrap();

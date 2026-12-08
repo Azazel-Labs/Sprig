@@ -212,7 +212,11 @@ fn run(args: Args) -> Result<ExitCode, String> {
                 .ok_or_else(|| format!("{} needs a page\n\n{USAGE}", args.command))?;
             let mut doc = Document::open(&page).map_err(|e| format!("can't read {}: {e}", page.display()))?;
             doc.set_system_fonts(args.system_fonts);
-            doc.set_time(args.time);
+            // Loaded at 0 s, when its animations start, and drawn `--time` seconds on.
+            if args.time > 0.0 {
+                doc.update(args.viewport);
+                doc.set_time(args.time);
+            }
             let frame = doc.frame(args.viewport);
             let mut diagnostics = doc.diagnostics();
             diagnostics.extend(frame.diagnostics.iter().cloned());

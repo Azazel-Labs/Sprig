@@ -8,8 +8,8 @@ use crate::computed::ComputedStyle;
 use crate::props::{self, Decl};
 use crate::sheet::Declaration;
 use crate::token::tokenize;
-use crate::transition::{Animatable, AnimatedValue, AnimatedValues, Easing};
-use crate::values::Root;
+use crate::transition::{Animatable, AnimatedValue, AnimatedValues, Easing, Ops, transform_stops};
+use crate::values::{Root, TransformFn};
 
 /// `animation-direction`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -191,6 +191,8 @@ pub struct Animation {
     /// While it's paused (`animation-play-state: paused`), how far from its start it's held, in seconds
     /// (negative in its delay).
     pub held: Option<f32>,
+    /// For a transform whose keyframes have percentages, the size of the element's border box they're of.
+    pub size: Option<(f32, f32)>,
 }
 
 /// The most stops one animated property has on the GPU; past it, the stops in between are dropped (reported).
@@ -264,7 +266,9 @@ impl Animation {
 /// them: each keyframe that sets the property, its value worked out as the element's style with the keyframe's
 /// declarations on it (so `currentColor`, `em` and `var()` are the element's), in order. A missing `0%` or
 /// `100%` is the element's own value. `easing` is the animation's, for the keyframes that don't give their own.
-/// `None` if no keyframe sets the property.
+/// A transform's percentages are of `size`, the element's border box; with the stops comes whether any was (so
+/// they're worked out again when the box changes size). `None` if no keyframe sets the property.
+#[allow(clippy::too_many_arguments)]
 pub fn stops(
     keyframes: &Keyframes,
     property: Animatable,
@@ -273,10 +277,56 @@ pub fn stops(
     parent: &ComputedStyle,
     root: Root,
     viewport: (f32, f32),
-) -> Option<Arc<[Stop]>> {
-    // A transform's keyframes don't animate yet (`AnimatedValues` has no single value for one).
-    let own = AnimatedValues::of(style).get(property)?;
-    let mut stops: Vec<Stop> = Vec::new();
+    size: (f32, f32),
+) -> Option<(Arc<[Stop]>, bool)> {
+    if property != Animatable::Transform {
+        let stops = frames(keyframes, property, easing, style, parent, root, viewport, |s| {
+            AnimatedValues::of(s).get(property)
+        })?;
+        return Some((
+            stops
+                .into_iter()
+                .map(|(offset, value, easing)| Stop { offset, value, easing })
+                .collect(),
+            false,
+        ));
+    }
+    // A transform's are lined up with each other once they're all known, so each mixes with the next.
+    let mut relative = false;
+    let lists = frames(keyframes, property, easing, style, parent, root, viewport, |s| {
+        relative |= s
+            .transform
+            .iter()
+            .any(|f| matches!(f, TransformFn::Translate(x, y) if x.has_percent() || y.has_percent()));
+        Some(Ops::of(&s.transform, size, &s.length_ctx(root, viewport)))
+    })?;
+    let values = transform_stops(&lists.iter().map(|&(_, ops, _)| ops).collect::<Vec<_>>());
+    let stops = lists
+        .iter()
+        .zip(values)
+        .map(|(&(offset, _, easing), v)| Stop {
+            offset,
+            value: AnimatedValue::Transform(v),
+            easing,
+        })
+        .collect();
+    Some((stops, relative))
+}
+
+/// [`stops`]' work, with each style's value of the property from `value`: each stop's offset, value and easing.
+#[allow(clippy::too_many_arguments)]
+fn frames<V: Copy>(
+    keyframes: &Keyframes,
+    property: Animatable,
+    easing: Easing,
+    style: &ComputedStyle,
+    parent: &ComputedStyle,
+    root: Root,
+    viewport: (f32, f32),
+    mut value: impl FnMut(&ComputedStyle) -> Option<V>,
+) -> Option<Vec<(f32, V, Easing)>> {
+    let own = value(style)?;
+    let mut stops: Vec<(f32, V, Easing)> = Vec::new();
     for frame in &keyframes.frames {
         let mut set = frame
             .declarations
@@ -303,36 +353,21 @@ pub fn stops(
                 d => props::apply(&mut s, d, parent, root, viewport),
             }
         }
-        stops.push(Stop {
-            offset: frame.offset,
-            value: AnimatedValues::of(&s).get(property)?,
-            easing: frame.easing.unwrap_or(easing),
-        });
+        stops.push((frame.offset, value(&s)?, frame.easing.unwrap_or(easing)));
     }
     if stops.is_empty() {
         return None;
     }
     // In order, a later keyframe at the same offset winning.
-    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     stops.reverse();
-    stops.dedup_by(|later, earlier| later.offset == earlier.offset);
+    stops.dedup_by(|later, earlier| later.0 == earlier.0);
     stops.reverse();
-    if stops[0].offset > 0.0 {
-        stops.insert(
-            0,
-            Stop {
-                offset: 0.0,
-                value: own,
-                easing,
-            },
-        );
+    if stops[0].0 > 0.0 {
+        stops.insert(0, (0.0, own, easing));
     }
-    if stops[stops.len() - 1].offset < 1.0 {
-        stops.push(Stop {
-            offset: 1.0,
-            value: own,
-            easing,
-        });
+    if stops[stops.len() - 1].0 < 1.0 {
+        stops.push((1.0, own, easing));
     }
     // Past what the GPU holds, the ones in between go.
     if stops.len() > MAX_STOPS {
@@ -340,7 +375,7 @@ pub fn stops(
         stops.truncate(MAX_STOPS - 1);
         stops.push(last);
     }
-    Some(stops.into())
+    Some(stops)
 }
 
 /// The properties a `@keyframes` rule sets, each once.
@@ -472,7 +507,9 @@ mod tests {
                 &parent,
                 Root::default(),
                 (800.0, 600.0),
+                (100.0, 50.0),
             )
+            .map(|(s, _)| s)
         };
         // The later 50% wins; the ends are the element's.
         assert_eq!(
@@ -499,6 +536,7 @@ mod tests {
             direction,
             fill,
             held: None,
+            size: None,
         };
         let a = anim(2.0, Direction::Normal, Fill::None);
         assert_eq!(a.progress(-0.5, 1.0), None);
@@ -539,6 +577,7 @@ mod tests {
             direction: Direction::Normal,
             fill: Fill::None,
             held: None,
+            size: None,
         };
         let at = |t: f64| blink.value_at(blink.progress(t, 1.0).unwrap());
         assert_eq!(

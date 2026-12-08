@@ -446,6 +446,55 @@ fn typing_edits_the_string() {
     assert_eq!(doc.value(input), Some("xyz"));
 }
 
+/// The context takes the page's animation events each frame, so they don't pile up in the document, and offers
+/// them; the caret's blink reports nothing.
+#[test]
+fn animation_events_are_taken_each_frame() {
+    use sprig_document::AnimationEventKind;
+    let (mut doc, mut cx) = mounted();
+    doc.set_stylesheet(
+        "pulse",
+        "@keyframes pulse { to { opacity: 0.5 } } .pulse { animation: pulse 1s linear infinite }",
+    );
+    let mut name = String::from("ab");
+    let mut draw = |doc: &mut Document, cx: &mut Context| {
+        let mut field = None;
+        cx.frame(doc, |ui| {
+            ui.class("pulse");
+            ui.text("beat");
+            field = Some(ui.input_text("Name", &mut name).node());
+        });
+        doc.update(viewport());
+        field.unwrap()
+    };
+    let field = draw(&mut doc, &mut cx);
+    let input = doc.tree().children(field).next().unwrap();
+    doc.focus(User::FIRST, Some(input), sprig_document::FocusFrom::Script);
+    doc.set_time(0.25);
+    draw(&mut doc, &mut cx);
+    let kinds = |cx: &Context| {
+        cx.animation_events()
+            .iter()
+            .map(|e| (e.name.to_string(), e.kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&cx), [("pulse".to_string(), AnimationEventKind::Start)]);
+    for k in 1..=4 {
+        // A frame takes what the update before it reported: here, the update at this time.
+        doc.set_time(f64::from(k) + 0.25);
+        draw(&mut doc, &mut cx);
+        draw(&mut doc, &mut cx);
+        assert_eq!(
+            kinds(&cx),
+            [("pulse".to_string(), AnimationEventKind::Iteration)],
+            "and not the caret's"
+        );
+    }
+    let mut left = Vec::new();
+    doc.drain_animation_events(&mut left);
+    assert!(left.is_empty(), "the context took them");
+}
+
 #[test]
 fn duplicate_ids_are_reported_and_kept_apart() {
     let (mut doc, mut cx) = mounted();

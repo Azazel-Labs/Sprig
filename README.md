@@ -295,6 +295,14 @@ let mut events = Vec::new();
 doc.drain_events(&mut events); // Event { user, node, kind: EventKind::Activated | Press { x, y } | Drag { .. } | .. }
 ```
 
+The same log reports the page's keyframe animations as each update reaches them: their start, iterations, end and
+cancel, as `animationstart`, `animationiteration`, `animationend` and `animationcancel` do.
+
+```rust
+let mut animations = Vec::new();
+doc.drain_animation_events(&mut animations); // AnimationEvent { node, name, kind: Start | Iteration | End | Cancel, elapsed }
+```
+
 ### Immediate mode
 
 <img alt="Two windows drawn by sprig-im: Performance, with a frame-time plot, a progress bar and an inventory list in a collapsing section, and Settings, with a text field, a checkbox, a slider, radio buttons in a grid and two buttons" src="docs/readme/im.png" width="100%">

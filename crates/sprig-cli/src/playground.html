@@ -362,6 +362,7 @@ function drawInPage() {
   const key = req.name + "\0" + req.html;
   if (key !== loaded) {
     sprig.load(req.name, req.html);
+    animationStatus = "";
     loaded = key;
     setTyping(null);
     clockStart = performance.now();
@@ -416,7 +417,7 @@ ime.spellcheck = false;
 ime.setAttribute("autocapitalize", "off");
 ime.setAttribute("autocorrect", "off");
 ime.setAttribute("aria-label", "Text for the field being typed into");
-let typing = null, inputStatus = "", touchScroll = null;
+let typing = null, inputStatus = "", animationStatus = "", touchScroll = null;
 const touches = new Set();
 const utf8 = new TextEncoder();
 const bytes = (s) => utf8.encode(s).length;
@@ -644,10 +645,14 @@ function fail(message) {
 }
 
 function show(r, took) {
+  // The last animation event the page's keyframe animations reported, as a browser names it.
+  const last = (r.animations || []).at(-1);
+  if (last) animationStatus = `animation${last.kind} ${last.target} (${last.name}, ${last.elapsed.toFixed(2)} s)`;
   const renderer = r.renderer === "wasm" ? "WebAssembly (CPU)" : r.renderer === "webgpu" ? "WebGPU" : r.renderer.toUpperCase();
   status.textContent =
     `${renderer} · layout ${r.layout_ms.toFixed(1)} ms · draw ${r.draw_ms.toFixed(1)} ms` +
-    ` · ${r.width}×${r.height} · ${took}` + (inputStatus ? ` · ${inputStatus}` : "");
+    ` · ${r.width}×${r.height} · ${took}` + (inputStatus ? ` · ${inputStatus}` : "") +
+    (animationStatus ? ` · ${animationStatus}` : "");
   // In full on hover, when it's cut short.
   status.title = status.textContent;
   const items = [];

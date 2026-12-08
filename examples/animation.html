@@ -1,0 +1,106 @@
+<!doctype html>
+<html>
+<head>
+<title>Animation</title>
+<style>
+body { margin: 0; padding: 24px; background: #101423; font-family: inter; color: #e9ecf5 }
+h1 { font-size: 22px; margin: 0 0 4px }
+h2 { margin: 28px 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: #8f98b8 }
+.hint { margin: 0; color: #8f98b8; font-size: 14px }
+.stage { display: flex; flex-wrap: wrap; gap: 28px }
+.cell { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 130px }
+.slot {
+  width: 120px; height: 120px; border: 1px dashed #3a4262; border-radius: 10px; position: relative; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+}
+.label { font-size: 12px; color: #8f98b8; text-align: center }
+
+@keyframes spin { to { transform: rotate(360deg) } }
+@keyframes slide { from { transform: translateX(-100%) } to { transform: translateX(300%) } }
+@keyframes bounce { from { transform: translateY(24px) } to { transform: translateY(-24px) } }
+@keyframes pulse { 50% { transform: scale(1.3); opacity: 0.4 } }
+@keyframes cycle {
+  0%, 100% { background-color: #6a8cff }
+  33% { background-color: #b05cff }
+  66% { background-color: #ff6a8c }
+}
+@keyframes pop { from { transform: scale(0) rotate(-90deg); opacity: 0 } }
+@keyframes wobble {
+  25% { transform: rotate(-12deg) }
+  75% { transform: rotate(12deg) }
+}
+
+.ring {
+  width: 56px; height: 56px; border-radius: 50%; border: 6px solid #2a3150; border-top-color: #6a8cff;
+  animation: spin 0.9s linear infinite;
+}
+.bar {
+  position: absolute; left: 0; top: 54px; width: 30px; height: 12px; border-radius: 6px; background: #6a8cff;
+  animation: slide 1.6s ease-in-out infinite;
+}
+.ball {
+  width: 28px; height: 28px; border-radius: 50%; background: #ffb35c;
+  animation: bounce 0.45s cubic-bezier(0.3, 0, 0.7, 1) infinite alternate;
+}
+.dot { width: 44px; height: 44px; border-radius: 50%; background: #5cd6a4; animation: pulse 1.4s ease-in-out infinite }
+.face { width: 84px; height: 84px; border-radius: 50%; border: 3px solid #3a4262; position: relative }
+.hand {
+  position: absolute; left: 40px; top: 6px; width: 4px; height: 36px; border-radius: 2px; background: #e9ecf5;
+  transform-origin: 50% 100%; animation: spin 12s steps(12) infinite;
+}
+.swatch { width: 72px; height: 72px; border-radius: 14px; animation: cycle 3s linear infinite }
+.paws { width: 60px; height: 60px; border-radius: 12px; background: #b05cff; animation: wobble 1s ease-in-out infinite }
+.cell:hover .paws { animation-play-state: paused }
+.once {
+  width: 64px; height: 64px; border-radius: 12px; background: linear-gradient(135deg, #6a8cff, #b05cff);
+  animation: pop 0.7s cubic-bezier(0.2, 1.4, 0.4, 1) 0.4s both;
+}
+
+.buttons { display: flex; flex-wrap: wrap; gap: 12px }
+button {
+  height: 40px; padding: 0 18px; font-size: 14px; border-radius: 10px; color: #e9ecf5; background: #1d2338;
+  border: 1px solid #3a4262;
+  transition: background-color 160ms ease-out, border-color 160ms, transform 160ms ease-out, color 160ms;
+}
+button:hover { background: #2a3352; border-color: #6a8cff; transform: translateY(-3px) }
+button:active { transform: translateY(0) scale(0.96) }
+.primary { background: #6a8cff; border-color: #6a8cff; color: #101423 }
+.primary:hover { background: #8aa4ff }
+.cards { display: flex; flex-wrap: wrap; gap: 16px }
+.card {
+  width: 150px; height: 90px; border-radius: 12px; display: flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 700; background: #1d2338; border: 1px solid #3a4262; opacity: 0.75;
+  transition: transform 300ms cubic-bezier(0.2, 1.4, 0.4, 1), opacity 200ms, border-color 200ms;
+}
+.card:hover { transform: rotate(-4deg) scale(1.08); opacity: 1; border-color: #ffb35c }
+a { color: #8aa4ff; transition: color 150ms }
+a:hover { color: #ffb35c }
+</style>
+</head>
+<body>
+<h1>Animation</h1>
+<p class="hint">Keyframes and transitions run on the GPU's clock: nothing is laid out or painted again as they play.
+  The status line names each animation's start, iterations and end as they happen.</p>
+
+<h2>Keyframes</h2>
+<div class="stage">
+  <div class="cell"><div class="slot"><div class="ring"></div></div><div class="label">rotate, linear, forever</div></div>
+  <div class="cell"><div class="slot"><div class="bar"></div></div><div class="label">translateX(-100%) to (300%)</div></div>
+  <div class="cell"><div class="slot"><div class="ball"></div></div><div class="label">alternate, a cubic-bezier</div></div>
+  <div class="cell"><div class="slot"><div class="dot"></div></div><div class="label">scale and opacity at 50%</div></div>
+  <div class="cell"><div class="slot"><div class="face"><div class="hand"></div></div></div><div class="label">steps(12), about its base</div></div>
+  <div class="cell"><div class="slot"><div class="swatch"></div></div><div class="label">background-color stops</div></div>
+  <div class="cell"><div class="slot"><div class="paws"></div></div><div class="label">hover to pause</div></div>
+  <div class="cell"><div class="slot"><div class="once"></div></div><div class="label">once, after 0.4 s, fill both</div></div>
+</div>
+
+<h2>Transitions</h2>
+<div class="buttons">
+  <button class="primary">Hover me</button><button>Or me</button><button>Press and hold</button>
+</div>
+<p class="hint" style="margin: 16px 0">Hover the cards, or <a href="#top">this link</a>.</p>
+<div class="cards">
+  <div class="card">Springy</div><div class="card">Turn</div><div class="card">And fade in</div>
+</div>
+</body>
+</html>

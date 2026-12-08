@@ -1,17 +1,30 @@
 use super::*;
 
+/// The playground's samples but the stress page, whose thousands of animated tiles would take these tests
+/// minutes to draw again and again; `animation.html` animates the same properties.
+/// The pane the tests lay samples out in: what [`Page::update`] lays out in, 320 by 200.
+const PANE: Viewport = Viewport {
+    width: 320.0,
+    height: 200.0,
+    auto_height: true,
+};
+
+fn samples() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    samples::SAMPLES.iter().filter(|(name, _)| *name != "stress.html")
+}
+
 /// Each sample loaded, then brought up to date frame after frame as its clock runs, has the frame a fresh
 /// page has at that time.
 #[test]
 fn every_sample_updates_as_drawn_afresh() {
-    for (name, html) in samples::SAMPLES {
+    for (name, html) in samples() {
         let mut page = Page::new(name, html);
         for time in [0.0, 0.25, 0.5, 1.0, 1.75] {
             page.update(320.0, 200.0, time);
-            let mut fresh = Page::new(name, html);
-            fresh.update(320.0, 200.0, time);
-            let (live, fresh) = (page.doc.current().unwrap(), fresh.doc.current().unwrap());
-            assert_eq!(live.display_list, fresh.display_list, "{name} at {time}");
+            // Built afresh by the same page, whose animations started when it was first shown.
+            let fresh = page.doc.frame(PANE).display_list;
+            let live = &page.doc.current().unwrap().display_list;
+            assert_eq!(*live, fresh, "{name} at {time}");
         }
         let json = page.diagnostics_json();
         assert!(!json.contains('\n'), "{name}");
@@ -48,7 +61,7 @@ fn canvases_fill_the_pane_and_keep_within_the_largest_side() {
 
 #[test]
 fn cpu_drawings_are_the_canvas_size() {
-    for (name, html) in samples::SAMPLES {
+    for (name, html) in samples() {
         let mut page = Page::new(name, html);
         let damage = page.update(320.0, 200.0, 0.5);
         let size = page.doc.current().unwrap().layout.size;
@@ -64,7 +77,7 @@ fn cpu_drawings_are_the_canvas_size() {
 #[test]
 fn cpu_drawings_redrawn_in_part_match_fresh_ones() {
     let mut partial = 0;
-    for (name, html) in samples::SAMPLES {
+    for (name, html) in samples() {
         let mut page = Page::new(name, html);
         for frame in 0..8 {
             let damage = page.update(320.0, 200.0, f64::from(frame) * 0.1);
@@ -79,7 +92,7 @@ fn cpu_drawings_redrawn_in_part_match_fresh_ones() {
         }
     }
     // Most frames after the first redraw only what changed.
-    assert!(partial > samples::SAMPLES.len() * 4, "{partial} partial frames");
+    assert!(partial > samples().count() * 4, "{partial} partial frames");
 }
 
 /// What the screen keeps on the GPU, uploaded frame after frame as each sample's clock runs (the changed
@@ -92,7 +105,7 @@ fn screens_patched_frame_after_frame_draw_as_uploaded_afresh() {
         return;
     };
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    for (name, html) in samples::SAMPLES {
+    for (name, html) in samples() {
         let mut page = Page::new(name, html);
         let mut screen = Screen::new(&device, format);
         for time in [0.0, 0.1, 0.2, 0.4, 0.8, 1.5] {
@@ -101,10 +114,8 @@ fn screens_patched_frame_after_frame_draw_as_uploaded_afresh() {
             let canvas = Canvas::new(320.0, size, 200.0, 1.0, 2048);
             screen.upload(&device, &queue, &mut page, damage, canvas.scale);
             let live = screen.renderer.capture(&device, &queue, (canvas.width, canvas.height));
-            let mut fresh_page = Page::new(name, html);
-            fresh_page.update(320.0, 200.0, time);
             let mut fresh = Screen::new(&device, format);
-            fresh.upload(&device, &queue, &mut fresh_page, Damage::Full, canvas.scale);
+            fresh.upload(&device, &queue, &mut page, Damage::Full, canvas.scale);
             let want = fresh.renderer.capture(&device, &queue, (canvas.width, canvas.height));
             assert!(live.pixels == want.pixels, "{name} at {time}");
         }

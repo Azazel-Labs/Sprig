@@ -2,7 +2,10 @@
 //! (an immediate-mode layer, a widget toolkit) instead of acting on each [`crate::Response`] as it comes.
 //!
 //! It's off until [`Document::set_event_log`] turns it on, and costs nothing while off. Each [`Document::input`]
-//! adds what it did; [`Document::drain_events`] takes them.
+//! adds what it did; [`Document::drain_events`] takes them. Each [`Document::update`] adds where the page's keyframe
+//! animations got to; [`Document::drain_animation_events`] takes those.
+
+use std::sync::Arc;
 
 use sprig_dom::NodeId;
 
@@ -40,6 +43,35 @@ pub enum EventKind {
     Release,
 }
 
+/// Where a keyframe animation got to: see [`Document::drain_animation_events`]. As CSS's `animationstart`,
+/// `animationiteration`, `animationend` and `animationcancel`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationEvent {
+    /// The element it animates.
+    pub node: NodeId,
+    /// Its `@keyframes` rule's name.
+    pub name: Arc<str>,
+    pub kind: AnimationEventKind,
+    /// Seconds of it played then, not counting its delay (CSS's `elapsedTime`): 0 as it starts (or how far in a
+    /// negative delay starts it), where the iteration starting starts, its whole length as it ends, and where it
+    /// was as it's cancelled.
+    pub elapsed: f32,
+}
+
+/// What an [`AnimationEvent`] was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AnimationEventKind {
+    /// Its delay is over and it's playing (or it was applied partway, with a negative delay).
+    Start,
+    /// Another of its iterations began. One is reported for an update however many began since the last.
+    Iteration,
+    /// It played to its end (held there or not, by `animation-fill-mode`).
+    End,
+    /// It stopped before its end: the element's style no longer names it, or names another for each property.
+    Cancel,
+}
+
 /// The log, and whether it's kept.
 #[derive(Debug, Default)]
 pub(crate) struct EventLog {
@@ -55,12 +87,30 @@ impl Document {
         if !on {
             self.events.events.clear();
         }
+        self.animating.report(on, &self.media);
     }
 
     /// Moves the events logged since the last drain into `out`, oldest first (`out` isn't cleared first). Empty
     /// unless [`Document::set_event_log`] turned the log on.
     pub fn drain_events(&mut self, out: &mut Vec<Event>) {
         out.append(&mut self.events.events);
+    }
+
+    /// Moves where the page's keyframe animations got to since the last drain into `out`, oldest first (`out`
+    /// isn't cleared first). Each [`Document::update`] works out what passed since the one before, so events are as
+    /// timely as the updates. Empty unless [`Document::set_event_log`] turned the log on; animations already playing
+    /// then are reported from where they are, with no [`AnimationEventKind::Start`].
+    ///
+    /// Elements removed from the page since report nothing, and neither do the user agent's own animations (the
+    /// caret's blink).
+    pub fn drain_animation_events(&mut self, out: &mut Vec<AnimationEvent>) {
+        let tree = &self.tree;
+        out.extend(
+            self.animating
+                .events
+                .drain(..)
+                .filter(|e| tree.element(e.node).is_some()),
+        );
     }
 
     /// Logs what an input of `user`'s did: `pressed` is what their press was on before it (and `moved`, whether it

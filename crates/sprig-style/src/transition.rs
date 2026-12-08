@@ -41,6 +41,7 @@ impl Animatable {
             Decl::BackgroundColor(_) => Some(Animatable::BackgroundColor),
             Decl::BorderColor(..) => Some(Animatable::BorderColor),
             Decl::Opacity(_) => Some(Animatable::Opacity),
+            Decl::Transform(_) => Some(Animatable::Transform),
             Decl::Pending { name, .. } => Animatable::from_name(name),
             _ => None,
         }
@@ -509,6 +510,13 @@ pub enum Op {
 }
 
 impl Op {
+    fn prim(self) -> Option<Prim> {
+        match self {
+            Op::Prim(p) => Some(p),
+            Op::Matrix(_) => None,
+        }
+    }
+
     fn matrix(self) -> [f32; 6] {
         match self {
             Op::Prim(p) => p.matrix(),
@@ -569,6 +577,16 @@ impl Ops {
         &self.ops[..self.len]
     }
 
+    /// As a value on its own, drawn without mixing: its functions, or for a list a value can't hold (longer
+    /// than [`MAX_PRIMS`], or with a `matrix()`), its matrix taken apart.
+    pub fn value(&self) -> TransformValue {
+        let prims: Option<Vec<Prim>> = self.as_slice().iter().map(|o| o.prim()).collect();
+        match prims {
+            Some(p) if p.len() <= MAX_PRIMS => TransformValue::of(&p),
+            _ => TransformValue::of(&decompose(&self.matrix())),
+        }
+    }
+
     /// The functions composed.
     pub fn matrix(&self) -> [f32; 6] {
         self.as_slice().iter().fold(IDENTITY, |m, o| concat(&m, &o.matrix()))
@@ -613,6 +631,54 @@ pub fn transform_pair(from: &Ops, to: &Ops) -> (TransformValue, TransformValue) 
         }
     }
     (TransformValue::of(&pa), TransformValue::of(&pb))
+}
+
+/// A transform's keyframes, `lists`, as values an animation mixes from one to the next: all of the same kinds, so
+/// each mixes with the next function by function. Lists whose functions line up (each one's kinds the first of
+/// the longest's, as CSS pairs two, padded with ones doing nothing; `none` lines up with any) keep their
+/// functions; any others (or ones longer than [`MAX_PRIMS`], or with a `matrix()`) are taken apart as matrices,
+/// each turning the short way from the one before.
+pub fn transform_stops(lists: &[Ops]) -> Vec<TransformValue> {
+    let longest = lists.iter().max_by_key(|o| o.len).map_or(&[][..], Ops::as_slice);
+    let lined = longest.len() <= MAX_PRIMS
+        && lists.iter().all(|o| {
+            o.as_slice()
+                .iter()
+                .zip(longest)
+                .all(|(x, y)| x.prim().is_some() && x.prim().map(Prim::kind) == y.prim().map(Prim::kind))
+        });
+    if lined {
+        let none: Vec<Prim> = longest.iter().filter_map(|o| o.prim()).map(Prim::identity).collect();
+        return lists
+            .iter()
+            .map(|o| {
+                let mut p = none.clone();
+                for (k, op) in o.as_slice().iter().enumerate() {
+                    p[k] = op.prim().unwrap_or(p[k]);
+                }
+                TransformValue::of(&p)
+            })
+            .collect();
+    }
+    let mut turned: Option<f32> = None;
+    lists
+        .iter()
+        .map(|o| {
+            let mut p = decompose(&o.matrix());
+            if let Prim::Rotate(r) = &mut p[1] {
+                if let Some(before) = turned {
+                    while *r - before > 180.0 {
+                        *r -= 360.0;
+                    }
+                    while *r - before < -180.0 {
+                        *r += 360.0;
+                    }
+                }
+                turned = Some(*r);
+            }
+            TransformValue::of(&p)
+        })
+        .collect()
 }
 
 /// `m` taken apart: a translate, a rotate, a skew along x and a scale, which composed make it again (a matrix
@@ -741,6 +807,46 @@ mod tests {
     }
 
     /// The middle of a transform transition, from `from` to `to` (lists of functions, in a 100 by 50 box).
+    /// A transform's keyframes line up with each other, so each mixes with the next function by function: as
+    /// written when they pair as CSS pairs two, taken apart as matrices otherwise.
+    #[test]
+    fn transform_keyframes_line_up() {
+        use crate::values::Length;
+        use TransformFn as F;
+        let ctx = LengthCtx {
+            font_size: 16.0,
+            line_height: 20.0,
+            root_font_size: 16.0,
+            root_line_height: 20.0,
+            viewport: (800.0, 600.0),
+        };
+        let ops = |list: &[TransformFn]| Ops::of(list, (100.0, 50.0), &ctx);
+        let kinds = |v: &TransformValue| v.prims().iter().map(|p| p.kind()).collect::<Vec<_>>();
+        let lined = transform_stops(&[
+            ops(&[]),
+            ops(&[F::Translate(Length::Percent(10.0), Length::ZERO)]),
+            ops(&[F::Translate(Length::Px(20.0), Length::ZERO), F::Rotate(720.0)]),
+        ]);
+        assert!(lined.iter().all(|v| kinds(v) == [0, 2]), "{lined:?}");
+        assert_eq!(lined[0].prims(), [Prim::Translate(0.0, 0.0), Prim::Rotate(0.0)]);
+        assert_eq!(
+            lined[1].prims()[0],
+            Prim::Translate(10.0, 0.0),
+            "a percentage of the box"
+        );
+        assert_eq!(lined[2].prims()[1], Prim::Rotate(720.0), "turns as written");
+        let apart = transform_stops(&[ops(&[F::Rotate(170.0)]), ops(&[F::Scale(2.0, 2.0), F::Rotate(-170.0)])]);
+        assert!(apart.iter().all(|v| kinds(v) == [0, 2, 3, 1]), "{apart:?}");
+        let Prim::Rotate(turn) = apart[1].prims()[1] else {
+            unreachable!()
+        };
+        assert!((turn - 190.0).abs() < 1e-3, "the short way: {turn}");
+        assert_eq!(
+            Ops::value(&ops(&[F::Matrix([1.0, 0.0, 0.0, 1.0, 5.0, 6.0])])).prims()[0],
+            Prim::Translate(5.0, 6.0)
+        );
+    }
+
     fn halfway(from: &[TransformFn], to: &[TransformFn]) -> [f32; 6] {
         let ctx = LengthCtx {
             font_size: 16.0,

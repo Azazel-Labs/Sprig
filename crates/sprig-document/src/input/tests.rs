@@ -800,3 +800,31 @@ fn mice_drag_thumbs_and_page_with_lanes() {
     doc.input(u, at(x, r.y + 50.0));
     assert_eq!(doc.scroll_offset(list), (0.0, 7.5));
 }
+
+/// A link in a line of text is under the pointer where its glyphs are: it shows a pointer, takes `:hover`, and
+/// a click activates it; the text around it is its block's.
+#[test]
+fn links_in_text_are_hit_where_their_glyphs_are() {
+    let html = r#"<html><head><style>
+        body { margin: 0; font-size: 20px } a:hover { color: #ff0000 }
+    </style></head><body><p id="p">Go <a id="l" href="next.html">on <b id="b">now</b></a> please</p></body></html>"#;
+    let mut doc = Document::from_html("links.html", html);
+    doc.update(viewport());
+    let u = User::FIRST;
+    let (l, b) = (id(&doc, "l"), id(&doc, "b"));
+    let r = rect(&doc, "l");
+    let inner = rect(&doc, "b");
+    doc.input(u, at(r.x + 3.0, r.y + r.h / 2.0));
+    assert_eq!((doc.hovered(u), doc.cursor(u)), (Some(l), "pointer"));
+    assert!(doc.tree().node(l).state.contains(sprig_dom::ElementState::HOVER));
+    doc.input(u, at(inner.x + inner.w / 2.0, inner.y + inner.h / 2.0));
+    assert_eq!(
+        (doc.hovered(u), doc.cursor(u)),
+        (Some(b), "pointer"),
+        "the innermost, in the link"
+    );
+    let mid = center(&doc, "b");
+    assert_eq!(click(&mut doc, u, mid).outcome, KeyOutcome::Activated(l));
+    doc.input(u, at(2.0, r.y + r.h / 2.0));
+    assert_eq!((doc.hovered(u), doc.cursor(u)), (Some(id(&doc, "p")), "default"));
+}

@@ -11,6 +11,8 @@ pub const SAMPLES: &[(&str, &str)] = &[
     ("text-styles.html", include_str!("../../../examples/text-styles.html")),
     ("decoration.html", include_str!("../../../examples/decoration.html")),
     ("transforms.html", include_str!("../../../examples/transforms.html")),
+    ("animation.html", include_str!("../../../examples/animation.html")),
+    ("stress.html", include_str!("../../../examples/stress.html")),
     ("dashboard.html", include_str!("../../../examples/dashboard.html")),
     ("clips.html", include_str!("../../../examples/clips.html")),
     ("text.html", include_str!("../../../examples/text.html")),

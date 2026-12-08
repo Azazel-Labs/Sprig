@@ -52,7 +52,7 @@ use std::ops::RangeInclusive;
 use std::panic::Location;
 use std::sync::Arc;
 
-use sprig_document::{Document, EditError, ElementState, Event, EventKind, NodeId, Template};
+use sprig_document::{AnimationEvent, Document, EditError, ElementState, Event, EventKind, NodeId, Template};
 use sprig_hash::{FastHasher, FastMap, Packed};
 
 #[cfg(test)]
@@ -410,6 +410,8 @@ pub struct Context {
     pool: Vec<Vec<u32>>,
     frame: u64,
     events: Vec<Event>,
+    /// The page's animation events taken at the start of the frame.
+    animations: Vec<AnimationEvent>,
     /// The slots input landed on, to clear for the next frame.
     touched: Vec<u32>,
     state: FastMap<u64, Stored>,
@@ -475,6 +477,7 @@ impl Context {
             pool: Vec::new(),
             frame: 0,
             events: Vec::new(),
+            animations: Vec::new(),
             touched: Vec::new(),
             state: FastMap::default(),
             windows: 0,
@@ -501,6 +504,13 @@ impl Context {
         r
     }
 
+    /// Where the page's keyframe animations got to in the updates before this frame (see
+    /// [`Document::drain_animation_events`]), which the context takes at the start of each frame, since it keeps
+    /// the document's event log on.
+    pub fn animation_events(&self) -> &[AnimationEvent] {
+        &self.animations
+    }
+
     /// What was wrong in how the last frame was built.
     pub fn problems(&self) -> &[Problem] {
         &self.problems
@@ -523,6 +533,8 @@ impl Context {
                 slot.input = Input::default();
             }
         }
+        self.animations.clear();
+        doc.drain_animation_events(&mut self.animations);
         doc.drain_events(&mut self.events);
         for e in self.events.drain(..) {
             let mut at = Some(e.node);

@@ -365,7 +365,9 @@ worked out through it. Hit testing maps the pointer through each transform on th
 
 **Hit testing stays on the CPU,** from the laid-out boxes and a spatial index. When the pointer is over something
 that's animating, the CPU evaluates that element's tracks at the event's time (see Animation). There's no GPU
-readback anywhere in the frame loop, because a readback stalls the frame or answers a frame late.
+readback anywhere in the frame loop, because a readback stalls the frame or answers a frame late. Inside a line,
+the pointer is over the innermost inline element whose glyphs it's on, so a link in a paragraph takes the hover,
+the hand cursor and the click.
 
 ## Animation
 
@@ -411,7 +413,7 @@ Hit testing takes the transition's value at the document's time.
 
 **Keyframes.** `@keyframes` rules and the `animation` properties (`animation-name`, `-duration`,
 `-timing-function`, `-delay`, `-iteration-count`, `-direction`, `-fill-mode`, `-play-state`, and the shorthand)
-animate the same properties as transitions but `transform`, on the same tracks. Each property an animation's
+animate the same properties as transitions, on the same tracks. Each property an animation's
 keyframes set becomes a track holding its stops: each keyframe's value, worked out as the element's style with the
 keyframe's declarations applied (so `currentColor`, `em` and `var()` are the element's), and the element's own
 value at a missing `0%` or `100%`. A keyframe's `animation-timing-function` eases the way to the next one. The
@@ -423,8 +425,21 @@ several animations set one property, the last named wins. A restyle that still n
 one that finished without a fill isn't started again until its name goes away and comes back. A paused animation
 is held where it was. The caret blinks this way: `sprig-caret.on` plays the user agent's `sprig-caret-blink` (half
 a second shown, half hidden, forever), and the document restarts it from now each time the caret moves, so it
-stays solid while you type and blinks once it's still. Keyframes of
-`transform` aren't animated yet, and nothing reports animation events.
+stays solid while you type and blinks once it's still.
+
+Keyframes of `transform` resolve each stop's list against the element's border box from the last layout, so a
+`translateX(50%)` is half the box's width; when a relayout changes the size of a box whose stops have percentages,
+its track is worked out again. The stops' lists are lined up the way a transition's are: function by function when
+each stop has the same kinds, in the same order (missing ones counted as identities), and as matrices otherwise,
+each rotation the short way round. The renderer evaluates a transform track on the CPU, at the frame's time, as it
+does a transform transition.
+
+With the event log on, each update reports where the page's animations got to since the last
+(`drain_animation_events`): an animation's start, each iteration after the first, its end and its cancel (its
+name gone from the element's style before it ended), once an animation however many properties it animates. They
+come from each track's start and length, worked out at the update's time, so an update that jumps past several
+iterations reports the last; animations already playing when the log turns on aren't reported as starting, and the
+user agent's own (the caret's blink) aren't reported.
 
 Limits for now: a groove, ridge, inset or outset border changes color at once (its sides are shaded from the
 color); a `currentColor` border or background doesn't follow a color transition; a background drawn on the

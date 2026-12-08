@@ -16,8 +16,8 @@ use std::ops::Range;
 
 use sprig::gpu::{Renderer, wgpu};
 use sprig::{
-    Damage, DisplayList, Document, Input, KeyOutcome, KeyboardMode, Modifiers, Pointer, PointerKind, Response, User,
-    Viewport,
+    AnimationEvent, AnimationEventKind, Damage, DisplayList, Document, Event, Input, KeyOutcome, KeyboardMode,
+    Modifiers, Pointer, PointerKind, Response, User, Viewport,
 };
 
 #[path = "../../sprig-cli/src/samples.rs"]
@@ -39,6 +39,10 @@ pub struct Page {
     /// What the last update scrolled past what's on the page (a fling, a gamepad's stick): the pane scrolls by
     /// it.
     pub unscrolled: (f32, f32),
+    /// Where the page's keyframe animations got to in the last update.
+    pub animations: Vec<AnimationEvent>,
+    /// What input did, drained each update: each input answers for itself ([`Page::input`]).
+    events: Vec<Event>,
 }
 
 impl Page {
@@ -47,11 +51,14 @@ impl Page {
         let mut doc = Document::from_html(name, html);
         doc.load_links_with(|href| samples::file(href).map(|css| (href.to_string(), css.to_string())));
         doc.load_animations_with(|src| samples::file(src).map(str::to_string));
+        doc.set_event_log(true);
         Page {
             doc,
             cpu: sprig::paint::cpu::Renderer::new(),
             cpu_scale: 0.0,
             unscrolled: (0.0, 0.0),
+            animations: Vec::new(),
+            events: Vec::new(),
         }
     }
 
@@ -65,7 +72,36 @@ impl Page {
             auto_height: true,
         });
         self.unscrolled = self.doc.take_unscrolled();
+        self.animations.clear();
+        self.doc.drain_animation_events(&mut self.animations);
+        self.doc.drain_events(&mut self.events);
+        self.events.clear();
         damage
+    }
+
+    /// [`Page::animations`] as JSON: `[{"kind":"iteration","target":"#spin","name":"spin","elapsed":2}, ...]`,
+    /// `kind` as the event's name in a browser without its `animation` (`start`, `iteration`, `end`, `cancel`).
+    pub fn animations_json(&self) -> String {
+        let events: Vec<String> = self
+            .animations
+            .iter()
+            .map(|e| {
+                let kind = match e.kind {
+                    AnimationEventKind::Start => "start",
+                    AnimationEventKind::Iteration => "iteration",
+                    AnimationEventKind::End => "end",
+                    AnimationEventKind::Cancel => "cancel",
+                    _ => "other",
+                };
+                format!(
+                    "{{\"kind\":\"{kind}\",\"target\":{},\"name\":{},\"elapsed\":{}}}",
+                    samples::json_string(&self.doc.selector(e.node)),
+                    samples::json_string(&e.name),
+                    e.elapsed
+                )
+            })
+            .collect();
+        format!("[{}]", events.join(","))
     }
 
     /// The page's diagnostics and the live frame's, as JSON on one line.
@@ -286,16 +322,17 @@ impl Screen {
 /// What a drawing is, as JSON on one line, for the playground's status line and problems list: the canvas, the
 /// renderer that drew it (`webgpu`, or `wasm` for the CPU), whether the frame changed anything (`changed`), how
 /// long the update (`layout_ms`) and the drawing took, whether it animates, what it scrolled past the page
-/// (`unscrolled`), and the diagnostics.
+/// (`unscrolled`), the animation events since the last drawing (`animations`), and the diagnostics.
 pub fn drawn_json(canvas: &Canvas, renderer: &str, changed: bool, layout_ms: f64, draw_ms: f64, page: &Page) -> String {
     let notes: Vec<String> = canvas.notes.iter().map(|n| samples::json_string(n)).collect();
     format!(
         "{{\"width\":{},\"height\":{},\"scale\":{},\"renderer\":\"{renderer}\",\"changed\":{changed},\"layout_ms\":{layout_ms:.3},\
-         \"draw_ms\":{draw_ms:.3},\"animating\":{},\"unscrolled\":[{},{}],\"notes\":[{}],\"diagnostics\":{}}}",
+         \"draw_ms\":{draw_ms:.3},\"animating\":{},\"animations\":{},\"unscrolled\":[{},{}],\"notes\":[{}],\"diagnostics\":{}}}",
         canvas.width,
         canvas.height,
         canvas.scale,
         page.is_animating(),
+        page.animations_json(),
         page.unscrolled.0,
         page.unscrolled.1,
         notes.join(","),
