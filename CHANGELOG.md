@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.1 — Fewer allocations
+
+- Structure edits and full redraws allocate less. The renderer keeps its working lists between builds, and its instance buffers no longer shrink and regrow from one frame to the next. In the Feed scene a frame now allocates about 12 times instead of 23.
+
 ## 0.35.0 — Edits in place
 
 - Adding, moving and removing elements no longer redoes the whole page. The next update styles only what changed and splices it into the layout it kept, so only the new boxes and the ones holding them are measured again. In the Feed scene a frame now allocates 23 times instead of 110.
