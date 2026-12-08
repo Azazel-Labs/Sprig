@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.44.2 — Sliding windows
+
+- Scrolling into a chunk that shows other children slides the window along instead of rebuilding the paint. The commands of children that left the view are cut from the display list, and only children that came into view are drawn, each where it goes. On the 10,000-row list this draws about a third as much on the frames that cross a chunk, and those frames set the scene's p99. A child coming into view that holds a scroll container that clips still rebuilds the list, since its window would be new.
+- Fixed: when several children were drawn into a list at once (a splice adding rows next to each other), each one pushed back the end of the one drawn before it. A later change that cut those rows could then cut the wrong commands.
+
 ## 0.44.1 — Smaller node links
 
 - A node id keeps its generation as a `NonZeroU32`, so an `Option<NodeId>` takes 8 bytes instead of 12. Each DOM node keeps five of them for its links, so it shrinks from 176 to 152 bytes. A page of 10,000 rows parses into 9.3 MB instead of 10.5 MB.
