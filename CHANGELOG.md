@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.1 — Cheaper chunk changes
+
+- Scrolling a long list into another chunk is much cheaper. Rebuilding the paint used to reset index arrays sized to every box and text in the document: about 3 MB of writes for a 10,000-row list. Now it resets only the entries the last build wrote, so the cost follows the rows drawn, not the rows that exist.
+
 ## 0.40.0 — Transform transitions
 
 - `transform` transitions. A box can now transition its `transform` the same way it already transitioned colors and opacity: rotations, scales, translations and skews, including to and from `none`, about its `transform-origin`. Lists with the same functions in the same order mix one function at a time, so `rotate(0deg)` to `rotate(720deg)` turns twice. Other pairs mix as matrices taken apart into translate, rotate, skew and scale, and turn the short way. Turning back halfway returns from where it is, as quickly as it came.
