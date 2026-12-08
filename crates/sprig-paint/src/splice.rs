@@ -21,18 +21,32 @@ pub(crate) struct Seam {
     shift: i64,
 }
 
-/// Where box (or text) `x` of the old layout, one that's in both, is in the new.
+/// Where box (or text) `x` of the old layout, one that's in both, is in the new: from a map made by [`fill`].
 #[inline]
-fn mapped(seams: &[Seam], x: usize) -> usize {
-    match seams.partition_point(|s| s.at as usize <= x) {
-        0 => x,
-        k => (x as i64 + seams[k - 1].shift) as usize,
+fn mapped(map: &[u32], x: usize) -> usize {
+    map[x] as usize
+}
+
+/// Where each of the `len` boxes (or texts) of the old layout is in the new, by its `seams`, or [`NO_CMD`] for
+/// one taken out.
+fn fill(map: &mut Vec<u32>, seams: &[Seam], len: usize) {
+    map.clear();
+    map.reserve(len);
+    let (mut x, mut shift, mut s) = (0, 0i64, 0);
+    while x < len {
+        if let Some(seam) = seams.get(s).filter(|seam| seam.at as usize == x) {
+            map.extend(std::iter::repeat_n(NO_CMD, (seam.gone as usize).min(len - x)));
+            (x, shift, s) = (x + seam.gone as usize, seam.shift, s + 1);
+            continue;
+        }
+        map.push((x as i64 + shift) as u32);
+        x += 1;
     }
 }
 
 /// Where `item` of the old layout, one that's in both, is in the new.
 #[inline]
-fn mapped_item(boxes: &[Seam], texts: &[Seam], item: Item) -> Item {
+fn mapped_item(boxes: &[u32], texts: &[u32], item: Item) -> Item {
     match item {
         Item::Box(i) => Item::Box(mapped(boxes, i)),
         Item::Text(t) => Item::Text(mapped(texts, t)),
@@ -62,6 +76,9 @@ pub(crate) enum Was {
 pub(crate) struct Work {
     boxes: Vec<Seam>,
     texts: Vec<Seam>,
+    /// Where each old box and text is in the new layout (see [`fill`]).
+    box_map: Vec<u32>,
+    text_map: Vec<u32>,
     ops: Vec<Op>,
     /// The windows whose children changed, each with its run of `ops`.
     seamed: Vec<(u32, u32, u32)>,
@@ -315,6 +332,8 @@ fn diff(
     let Work {
         boxes: box_seams,
         texts: text_seams,
+        box_map,
+        text_map,
         ops,
         seamed,
         was,
@@ -340,7 +359,9 @@ fn diff(
     if !seams(old, new, box_seams, text_seams) {
         return false;
     }
-    let (box_seams, text_seams) = (&box_seams[..], &text_seams[..]);
+    fill(box_map, box_seams, old.boxes.len());
+    fill(text_map, text_seams, old.texts.len());
+    let (box_seams, text_seams, box_map, text_map) = (&box_seams[..], &text_seams[..], &box_map[..], &text_map[..]);
     was.clear();
     was.resize(index.units.len(), Was::Same);
     // The children holding what was restyled are reached again.
@@ -408,7 +429,7 @@ fn diff(
                 continue;
             }
             match (x, y) {
-                (Some(x), Some(y)) if mapped_item(box_seams, text_seams, x) == y => {
+                (Some(x), Some(y)) if mapped_item(box_map, text_map, x) == y => {
                     if scroller {
                         ops.push(Op::Kept(p as u32));
                     }
@@ -426,14 +447,11 @@ fn diff(
         }
         match culled_unit(&index.box_units, i) {
             Some((u, root)) => {
-                let (ra, rb) = (
-                    rect_of(old, root),
-                    rect_of(new, mapped_item(box_seams, text_seams, root)),
-                );
+                let (ra, rb) = (rect_of(old, root), rect_of(new, mapped_item(box_map, text_map, root)));
                 culled_change(was, u, root == Item::Box(i), a.rect, c.rect, ra, rb);
             }
             None => {
-                if index.drawn_box_moved(old, new, i, j, |g| mapped(box_seams, g as usize) as u32) {
+                if index.drawn_box_moved(old, new, i, j, |g| mapped(box_map, g as usize) as u32) {
                     nodes.push(c.node);
                     change(was, index.box_units[i]);
                 }
@@ -479,14 +497,11 @@ fn diff(
         match culled_unit(&index.text_units, t) {
             Some((unit, _)) if redrawn => change(was, unit),
             Some((unit, root)) => {
-                let (ra, rb) = (
-                    rect_of(old, root),
-                    rect_of(new, mapped_item(box_seams, text_seams, root)),
-                );
+                let (ra, rb) = (rect_of(old, root), rect_of(new, mapped_item(box_map, text_map, root)));
                 culled_change(was, unit, root == Item::Text(t), a.rect, c.rect, ra, rb);
             }
             None => {
-                if redrawn || index.drawn_text_moved(old, new, t, u, |g| mapped(box_seams, g as usize) as u32) {
+                if redrawn || index.drawn_text_moved(old, new, t, u, |g| mapped(box_map, g as usize) as u32) {
                     texts.push(u);
                     change(was, index.text_units[t]);
                 }
@@ -501,11 +516,11 @@ fn diff(
     map.resize(index.units.len(), NO_CMD);
     let mut next = seamed.iter().peekable();
     for (w, window) in index.windows.iter().enumerate() {
-        let scroller = mapped(box_seams, window.scroller as usize);
+        let scroller = mapped(box_map, window.scroller as usize);
         let first = units.len();
         let mut keep = |u: usize, units: &mut Vec<Unit>, from: &mut Vec<u32>| {
             let mut unit = index.units[u];
-            unit.item = mapped_item(box_seams, text_seams, unit.item);
+            unit.item = mapped_item(box_map, text_map, unit.item);
             unit.reach = match was[u] {
                 Was::Same => unit.reach,
                 Was::Moved([x, y]) => [
@@ -655,6 +670,8 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
     let Work {
         boxes: box_seams,
         texts: text_seams,
+        box_map,
+        text_map,
         units,
         windows,
         map,
@@ -755,12 +772,12 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
             .splice(r.clone(), std::iter::repeat_n((NO_CMD, false), n));
         index.glyph_room.splice(r, std::iter::repeat_n(0, n));
     }
-    let (box_seams, text_seams) = (&box_seams[..], &text_seams[..]);
+    let (box_map, text_map) = (&box_map[..], &text_map[..]);
     let to_box = |g: u32| {
         if g == NO_CMD {
             NO_CMD
         } else {
-            mapped(box_seams, g as usize) as u32
+            mapped(box_map, g as usize) as u32
         }
     };
     for i in index.drawn_boxes.iter_mut() {
@@ -769,12 +786,12 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
         bc.space = to_box(bc.space);
     }
     for t in index.drawn_texts.iter_mut() {
-        *t = mapped(text_seams, *t as usize) as u32;
+        *t = mapped(text_map, *t as usize) as u32;
         let s = &mut index.text_space[*t as usize];
         s.0 = to_box(s.0);
     }
     for (_, t) in index.node_texts.iter_mut() {
-        *t = mapped(text_seams, *t as usize) as u32;
+        *t = mapped(text_map, *t as usize) as u32;
     }
     for u in index.box_units.iter_mut().chain(index.text_units.iter_mut()) {
         if *u != NO_CMD {

@@ -2683,6 +2683,14 @@ fn patch_with(
         if lane && laid_out && lane_text(layout, index, list, t as usize, &mut origins, changed) {
             continue;
         }
+        // Text that only moved (a row pushed down, in a group whose whole-pixel corner moved by a fraction less
+        // or more) moves its glyph runs.
+        if laid_out {
+            b.origin = origins.of(layout, index.text_space.get(t as usize).map_or(NO_CMD, |s| s.0));
+            if moved_text_in_place(b, index, list, t as usize, changed) {
+                continue;
+            }
+        }
         let range = index.texts.get(t as usize)?.clone();
         // Text only restyled is where it was: when its color is all that changed, its runs are recolored.
         if !laid_out {
@@ -2807,6 +2815,85 @@ fn patch_with(
 }
 
 /// Draws text `t`, laid out again with nothing restyled, in place in `list`, as [`Builder::text`] and the edit
+/// Moves text `t`'s glyph runs in `list` to where it is now, from `b`'s origin, when it's the paragraph it was,
+/// drawn as glyph runs alone, as [`Builder::moved_text`] takes it into a new list. Pushes the commands that changed
+/// to `changed`; returns false, changing nothing, when it isn't drawn so.
+fn moved_text_in_place(
+    b: &Builder<'_>,
+    index: &PaintIndex,
+    list: &mut DisplayList,
+    t: usize,
+    changed: &mut Vec<Range<usize>>,
+) -> bool {
+    let (styles, text) = (b.styles, &b.layout.texts[t]);
+    let key = TextKey::of(text);
+    let (Some(range), Some(runs)) = (index.texts.get(t).cloned(), index.run_ranges.get(t).cloned()) else {
+        return false;
+    };
+    if key.paragraph == 0
+        || index.keys.get(t) != Some(&key)
+        || runs == STALE_RUNS
+        || runs.end as usize > index.text_runs.len()
+        || range.end > list.cmds.len()
+        || b.cut_limit(text).is_some()
+        || text
+            .content
+            .spans
+            .iter()
+            .any(|s| !s.range.is_empty() && styles.get(s.node).is_some_and(span_decorated))
+        || text
+            .content
+            .run_styles
+            .iter()
+            .any(|r| styles.get(r.node).is_some_and(adorned))
+        || !list.cmds[range.clone()].iter().all(|c| matches!(c, Cmd::Glyphs { .. }))
+    {
+        return false;
+    }
+    let runs = &index.text_runs[runs.start as usize..runs.end as usize];
+    let mut drawn = 0;
+    for r in runs {
+        match *r {
+            TextRun::Cut => return false,
+            TextRun::Span(_) => {}
+            TextRun::Glyphs { drawn: was, style, .. } => {
+                let now = text
+                    .content
+                    .run_styles
+                    .get(style as usize)
+                    .and_then(|r| styles.get(r.node));
+                if now.map(drawn_in) != Some(was) {
+                    return false;
+                }
+                drawn += usize::from(was);
+            }
+        }
+    }
+    if drawn != range.len() {
+        return false;
+    }
+    let local = [text.rect.x - b.origin.0, text.rect.y - b.origin.1];
+    let mut at = range.start;
+    for r in runs {
+        let &TextRun::Glyphs { drawn: true, style, .. } = r else {
+            continue;
+        };
+        let run = &text.content.run_styles[style as usize];
+        let Some(s) = styles.get(run.node) else { continue };
+        let now = (s.color, if run.synthetic_italic { ITALIC_SKEW } else { 0.0 }, local);
+        if let Cmd::Glyphs {
+            color, skew, origin, ..
+        } = &mut list.cmds[at]
+            && (*color, *skew, *origin) != now
+        {
+            (*color, *skew, *origin) = now;
+            changed.push(at..at + 1);
+        }
+        at += 1;
+    }
+    true
+}
+
 /// [`patch_with`] makes of it would, when it was drawn as one glyph run and is laid out as one again, in the same
 /// style, on one line with nothing cut: every other command it could draw depends on its style alone. Pushes its
 /// command to `changed` if it changed; returns false, changing nothing, when the text isn't drawn so.
