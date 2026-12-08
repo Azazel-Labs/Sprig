@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.36.2 — Tighter scroll windows
+
+- Scroll containers draw about half as much beyond their view: from the start of the chunk the scroll offset is in, through one view's height past that chunk's end. A chunk is now half the view, and at least 128 pixels. Redraws of long lists (adding or removing rows, scrolling into a chunk that shows new rows) draw and upload about half as much.
+
 ## 0.36.1 — Chunk changes kept cheap
 
 - Scrolling into the next chunk of a scroll container no longer redraws anything unless a child comes into view or leaves it. When one does, the redraw reuses where each child was last known to draw rather than working all of them out again. On the 10,000-row list this removes the occasional slow frame that 0.36.0 brought in.
