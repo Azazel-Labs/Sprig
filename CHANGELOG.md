@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.33.2 — Layout scratch let go of
+
+- Laying out a container with thousands of children no longer leaves its working memory held for good. Layout keeps its scratch lists between passes, but now lets go of any over 256 KB. The 10,000-row list holds about 3 MB less, and the hover and live-numbers scenes about 0.5 MB less each.
+
 ## 0.33.1 — Smaller patch work
 
 - A restyle that changes most of a page holds less: a patch keeps the list of edits it makes in half the room, 380 KB less on the dashboard.
