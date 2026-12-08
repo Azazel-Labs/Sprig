@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.36.1 — Chunk changes kept cheap
+
+- Scrolling into the next chunk of a scroll container no longer redraws anything unless a child comes into view or leaves it. When one does, the redraw reuses where each child was last known to draw rather than working all of them out again. On the 10,000-row list this removes the occasional slow frame that 0.36.0 brought in.
+
 ## 0.36.0 — Culled scroll containers
 
 - Scroll containers draw only the children near their view: the visible area, plus one chunk on each side. A chunk is the size of the visible area, and at least 256 pixels. Shadows, outlines and transforms are taken into account, so nothing that reaches into view is left out. In the Feed scene, the 200-row list now draws about 60 rows and uploads 37 KB a frame instead of 122 KB.
