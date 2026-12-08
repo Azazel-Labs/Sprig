@@ -152,7 +152,7 @@ pub enum Held<T> {
     Own(Box<T>),
     /// Handed on to the next layout, the same text there: only where it is is kept, for [`Held::ptr_eq`] to
     /// tell the next layout's text is the same. Found only in the layout before the last pass (see
-    /// [`Layouter::update`]), which can't be read for it: it [panics](Held::deref).
+    /// [`Layouter::update`]), where reading it panics.
     Lent(usize),
 }
 
