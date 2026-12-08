@@ -300,11 +300,11 @@ fn moved(was: &mut [Was], u: u32, by: [f32; 2]) {
     }
 }
 
-/// For a box or text at `a` in the old layout and `b` in the new, in a child of a scroll container that isn't
-/// drawn (unit `u`, whose item is `root`, at `ra` and `rb`): how the child changed, as [`PaintIndex::culled_moved`]
-/// tells it, but for the child only moving, its size the same, which moves its reach.
+/// For a box or text at `a` in the old layout and `b` in the new, in a child of a scroll container (unit `u`,
+/// whose item is `root`, at `ra` and `rb`): how the child changed, as [`PaintIndex::culled_moved`] tells it, but
+/// for the child only moving, its size the same, which moves its reach.
 #[inline]
-fn culled_change(was: &mut [Was], u: u32, is_root: bool, a: Rect, b: Rect, ra: Rect, rb: Rect) {
+fn unit_change(was: &mut [Was], u: u32, is_root: bool, a: Rect, b: Rect, ra: Rect, rb: Rect) {
     if is_root {
         if a != b {
             if (a.w, a.h) == (b.w, b.h) {
@@ -374,14 +374,6 @@ fn diff(
             change(was, index.text_units[t as usize]);
         }
     }
-    let culled_unit = |units: &[u32], i: usize| {
-        let u = units[i];
-        index
-            .units
-            .get(u as usize)
-            .filter(|unit| !unit.drawn)
-            .map(|unit| (u, unit.item))
-    };
     let rect_of = |l: &LayoutResult, item: Item| match item {
         Item::Box(r) => l.boxes[r].rect,
         Item::Text(r) => l.texts[r].rect,
@@ -445,17 +437,17 @@ fn diff(
         } else {
             ops.truncate(start);
         }
-        match culled_unit(&index.box_units, i) {
-            Some((u, root)) => {
-                let (ra, rb) = (rect_of(old, root), rect_of(new, mapped_item(box_map, text_map, root)));
-                culled_change(was, u, root == Item::Box(i), a.rect, c.rect, ra, rb);
-            }
-            None => {
-                if index.drawn_box_moved(old, new, i, j, |g| mapped(box_map, g as usize) as u32) {
-                    nodes.push(c.node);
-                    change(was, index.box_units[i]);
-                }
-            }
+        // A unit's reach moves with it when what's in it only moved with it; a box drawn that moved is moved.
+        let u = index.box_units[i];
+        let unit = index.units.get(u as usize);
+        if let Some(&Unit { item: root, .. }) = unit {
+            let (ra, rb) = (rect_of(old, root), rect_of(new, mapped_item(box_map, text_map, root)));
+            unit_change(was, u, root == Item::Box(i), a.rect, c.rect, ra, rb);
+        }
+        if unit.is_none_or(|unit| unit.drawn)
+            && index.drawn_box_moved(old, new, i, j, |g| mapped(box_map, g as usize) as u32)
+        {
+            nodes.push(c.node);
         }
         (i, j) = (i + 1, j + 1);
     }
@@ -494,18 +486,20 @@ fn diff(
             }
         }
         let redrawn = !same || !Held::ptr_eq(&a.paragraph, &c.paragraph) || TextKey::of(a) != TextKey::of(c);
-        match culled_unit(&index.text_units, t) {
-            Some((unit, _)) if redrawn => change(was, unit),
-            Some((unit, root)) => {
+        let k = index.text_units[t];
+        let unit = index.units.get(k as usize);
+        match unit {
+            Some(_) if redrawn => change(was, k),
+            Some(&Unit { item: root, .. }) => {
                 let (ra, rb) = (rect_of(old, root), rect_of(new, mapped_item(box_map, text_map, root)));
-                culled_change(was, unit, root == Item::Text(t), a.rect, c.rect, ra, rb);
+                unit_change(was, k, root == Item::Text(t), a.rect, c.rect, ra, rb);
             }
-            None => {
-                if redrawn || index.drawn_text_moved(old, new, t, u, |g| mapped(box_map, g as usize) as u32) {
-                    texts.push(u);
-                    change(was, index.text_units[t]);
-                }
-            }
+            None => {}
+        }
+        if unit.is_none_or(|unit| unit.drawn)
+            && (redrawn || index.drawn_text_moved(old, new, t, u, |g| mapped(box_map, g as usize) as u32))
+        {
+            texts.push(u);
         }
         (t, u) = (t + 1, u + 1);
     }
@@ -865,4 +859,5 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
     index.node_texts.dedup();
     index.dead += dead;
     index.splices += 1;
+    index.reached = true;
 }

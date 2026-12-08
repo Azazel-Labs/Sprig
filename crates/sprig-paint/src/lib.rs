@@ -1526,6 +1526,9 @@ pub struct PaintIndex {
     /// How many times the list was built whole, and spliced.
     builds: u64,
     splices: u64,
+    /// Set by a splice, which works out where every unit reaches and which are drawn, for the patch after it to
+    /// take as they are.
+    reached: bool,
 }
 
 impl PaintIndex {
@@ -3878,7 +3881,7 @@ impl<'a> Builder<'a> {
     /// in, draw the same children of them as the index says: the windows the same, and every child changed
     /// still reaching into its window.
     fn windows_hold(&self, index: &mut PaintIndex, nodes: &[NodeId], texts: &[usize]) -> bool {
-        if index.windows.is_empty() {
+        if std::mem::take(&mut index.reached) || index.windows.is_empty() {
             return true;
         }
         let mut units = std::mem::take(&mut index.changed_units);
