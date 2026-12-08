@@ -2000,7 +2000,13 @@ mod tests {
             let frame = doc.frame(viewport());
             doc.render(&frame, 1.0).pixel(x, y)
         };
-        let of = |doc: &Document, n| doc.transitions().iter().filter(|t| t.node == n).cloned().collect::<Vec<_>>();
+        let of = |doc: &Document, n| {
+            doc.transitions()
+                .iter()
+                .filter(|t| t.node == n)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         // #b fades back and forth forever, from the first update.
         let fade = of(&doc, b);
         assert_eq!(fade.len(), 1);
