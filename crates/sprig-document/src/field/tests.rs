@@ -335,21 +335,17 @@ fn field_text_is_centered_top_to_bottom() {
     assert!(inner.h > 10.0 && (above - below).abs() < 1.0, "{outer:?} {inner:?}");
 }
 
-/// The caret blinks: on for half a second, off for half, and on again at once when it moves. The page says when
-/// it next changes, for a host that sleeps between frames.
+/// The caret blinks: on for half a second, off for half, and on again at once when it moves.
 #[test]
 fn carets_blink_and_wake_when_they_move() {
     let mut doc = Document::from_html("form.html", FORM);
     step(&mut doc, |_| ());
-    assert_eq!(doc.wakes_at(), None);
     let a = id(&doc, "a");
     step(&mut doc, |d| d.focus(P1, Some(a), FocusFrom::Keyboard));
     let caret = field(&doc, a).marks[0].unwrap().caret;
     assert!(!has_class(&doc, caret, "off"));
-    assert_eq!(doc.wakes_at(), Some(0.5));
     step(&mut doc, |d| d.set_time(0.6));
     assert!(has_class(&doc, caret, "off"));
-    assert_eq!(doc.wakes_at(), Some(1.0));
     step(&mut doc, |d| d.set_time(1.1));
     assert!(!has_class(&doc, caret, "off"));
     step(&mut doc, |d| d.set_time(1.6));
@@ -357,10 +353,8 @@ fn carets_blink_and_wake_when_they_move() {
     // Typing moves the caret, which shows again from then.
     step(&mut doc, |d| d.insert_text(P1, "!"));
     assert!(!has_class(&doc, caret, "off"));
-    assert_eq!(doc.wakes_at(), Some(2.1));
     // Out of the field, nothing blinks.
     step(&mut doc, |d| d.focus(P1, None, FocusFrom::Keyboard));
-    assert_eq!(doc.wakes_at(), None);
     assert!(!has_class(&doc, caret, "off"));
 }
 

@@ -35,8 +35,9 @@ carets and keyboard.
 
 Call `Document::set_time` each frame as you already do: it also runs flings, a held gamepad direction's repeat
 and the right stick's scrolling. While any of those move, `is_animating` is true. What they scroll past the page
-comes from `take_unscrolled()`. A host that sleeps while nothing animates wakes at `doc.wakes_at()`, a time on
-the same clock, when there is one: a caret blinks then. Set the time and update.
+comes from `take_unscrolled()`. Update every frame, as a game does: a frame where nothing changed finds nothing
+to do and uploads nothing, so there's nothing to gain by sleeping, and a page that changes by itself (a caret
+blinking) needs no wake-up call.
 
 ## Pointers: mouse, touch, pen
 

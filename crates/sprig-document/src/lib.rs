@@ -491,12 +491,6 @@ impl Document {
             || self.input.moving()
     }
 
-    /// When the page next changes by itself while nothing animates (a caret blinks), as a time on the clock: a
-    /// host that sleeps while [`Document::is_animating`] is false wakes then to set the time and update.
-    pub fn wakes_at(&self) -> Option<f64> {
-        self.next_blink()
-    }
-
     /// The running transitions, in order of element and property.
     pub fn transitions(&self) -> &[Track] {
         &self.media.tracks

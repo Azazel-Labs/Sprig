@@ -660,16 +660,6 @@ function show(r, took) {
   problems.replaceChildren(...items);
   editor.mark(r.diagnostics.filter((d) => d.file === sample.value));
   serverAnimating = r.animating;
-  if (BACKEND === "server") wake(r.wakes);
-}
-
-// The server draws only when asked, so a page that changes by itself without animating (a caret blinking) is asked
-// for again when it does. In the browser every frame is drawn anyway.
-let wakeTimer = 0;
-function wake(at) {
-  clearTimeout(wakeTimer);
-  if (at === null || at === undefined || serverAnimating) return;
-  wakeTimer = setTimeout(draw, Math.max(0, (at - clock()) * 1000) + 1);
 }
 
 // The browser pane shows the markup as it is, but for fonts: the family names Sprig draws with its built-in Inter

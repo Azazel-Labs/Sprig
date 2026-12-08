@@ -682,16 +682,6 @@ impl Document {
         }
     }
 
-    /// When the carets next blink on or off, if anyone's editing a field.
-    pub(crate) fn next_blink(&self) -> Option<f64> {
-        if !self.fields.placing() {
-            return None;
-        }
-        let from = self.fields.blink_from;
-        let since = (self.media.time - from).max(0.0);
-        Some(from + ((since / BLINK).floor() + 1.0) * BLINK)
-    }
-
     /// Places the carets, selections and on-screen keyboards of the users editing fields, from the live frame's
     /// layout. Returns whether any moved, for the update to repaint.
     pub(crate) fn place_marks(&mut self) -> bool {

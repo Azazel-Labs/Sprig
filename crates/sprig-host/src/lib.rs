@@ -2,10 +2,10 @@
 //!
 //! [`run`] opens a page in a window. When the page or a style sheet it links to changes on disk, it's read
 //! again and the window shows the new version; if the new version has errors, they're printed and the
-//! window keeps showing the last version that had none. The window draws only when something changed:
-//! a reload, a resize, a scroll (one uniform write, no new upload), or the pointer moving onto another
-//! element. `:hover` and `:active` follow the mouse, and a change that only repaints (a hover color) costs a
-//! restyle of the elements involved and a rewrite of their GPU instances, not a new frame.
+//! window keeps showing the last version that had none. The window draws every frame, as a game does, and
+//! each frame costs what changed: nothing uploads when nothing did, a scroll is one uniform write, and
+//! `:hover` and `:active` follow the mouse, a change that only repaints (a hover color) costing a restyle of
+//! the elements involved and a rewrite of their GPU instances, not a new frame.
 //!
 //! With [`Options::threads`] (the default) the work is a pipeline of three threads, as an engine runs it: the
 //! window's thread only takes the system's events and passes them on; the page's thread runs the document
@@ -316,8 +316,6 @@ struct Page {
     exit: bool,
     /// The page was read again since the last frame: its text engine numbers its fonts afresh.
     reloaded: bool,
-    /// The system asked for the window to be drawn again, changed or not.
-    exposed: bool,
 }
 
 impl Page {
@@ -344,7 +342,6 @@ impl Page {
             redraw: true,
             exit: false,
             reloaded: false,
-            exposed: false,
         }
     }
 
@@ -472,10 +469,7 @@ impl Page {
                 let r = self.doc.input(User::FIRST, PageInput::Blur);
                 self.respond(r);
             }
-            Input::Redraw => {
-                self.redraw = true;
-                self.exposed = true;
-            }
+            Input::Redraw => self.redraw = true,
         }
         self.sync_window();
     }
@@ -483,12 +477,6 @@ impl Page {
     /// Seconds since the page's clock started: when each event happened, for double clicks and flings.
     fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
-    }
-
-    /// When the page next changes by itself without animating (a caret blinking), if it does.
-    fn wakes_at(&self) -> Option<Instant> {
-        let at = self.doc.wakes_at()?;
-        Some(self.started + Duration::from_secs_f64(at.max(0.0)))
     }
 
     /// A point on the window, in window pixels, on the page in CSS pixels, scrolled.
@@ -869,16 +857,13 @@ impl App {
         }
     }
 
+    /// Draws a frame and asks for the next: the page is drawn every frame, as a game draws, paced by the
+    /// surface's vsync. A frame where nothing changed uploads nothing.
     fn draw(&mut self) {
         self.prepare();
         let Some(g) = &mut self.gfx else { return };
-        if !g.present(self.page.view()) {
-            g.window.request_redraw();
-        }
-        // Playing animations draw every frame; the surface's vsync paces them.
-        if self.page.doc.is_animating() {
-            g.window.request_redraw();
-        }
+        g.present(self.page.view());
+        g.window.request_redraw();
     }
 
     /// Acts on what the page asked for.
@@ -898,13 +883,8 @@ impl ApplicationHandler for App {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if matches!(cause, StartCause::ResumeTimeReached { .. } | StartCause::Init) {
             self.page.poll_files();
-            if self.page.wakes_at().is_some_and(|at| Instant::now() >= at) {
-                self.page.redraw = true;
-            }
             self.settle(event_loop);
-            let next = Instant::now() + POLL;
-            let next = self.page.wakes_at().map_or(next, |at| at.max(Instant::now()).min(next));
-            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + POLL));
         }
     }
 
@@ -1054,25 +1034,21 @@ impl ApplicationHandler<Closed> for Piped {
 }
 
 /// The page's thread: takes in the window's input, watches the page's files, and records a frame delta for the
-/// render thread whenever something changed or an animation plays, as fast as the render thread hands deltas
-/// back (the display's refresh, through its vsync).
+/// render thread every frame, as fast as the render thread hands deltas back (the display's refresh, through its
+/// vsync). A frame where nothing changed records an empty delta: the render thread uploads nothing and presents.
 fn page_thread(mut page: Page, inbox: &Receiver<ToPage>, frames: &Sender<Frame>) {
     let mut spares: Vec<FrameDelta> = (0..DELTAS).map(|_| FrameDelta::new()).collect();
     let mut next_poll = Instant::now();
-    // What the render thread last got: its view and scale, and whether an animation was playing.
-    let mut sent: Option<(View, f32)> = None;
-    let mut animated = false;
+    // The scale the render thread last drew at.
+    let mut sent: Option<f32> = None;
     loop {
-        let woken = |page: &Page| page.wakes_at().is_some_and(|at| Instant::now() >= at);
-        let due = page.redraw || page.doc.is_animating() || animated || woken(&page);
-        let first = if due && !spares.is_empty() {
+        let first = if !spares.is_empty() {
             inbox.try_recv().map_err(|e| match e {
                 TryRecvError::Empty => RecvTimeoutError::Timeout,
                 TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
             })
         } else {
-            let until = page.wakes_at().map_or(next_poll, |at| at.min(next_poll));
-            inbox.recv_timeout(until.saturating_duration_since(Instant::now()))
+            inbox.recv_timeout(next_poll.saturating_duration_since(Instant::now()))
         };
         let mut message = match first {
             Ok(m) => Some(m),
@@ -1095,25 +1071,15 @@ fn page_thread(mut page: Page, inbox: &Receiver<ToPage>, frames: &Sender<Frame>)
             page.poll_files();
             next_poll = Instant::now() + POLL;
         }
-        let due = page.redraw || page.doc.is_animating() || animated || woken(&page);
-        if !due {
-            continue;
-        }
         let Some(mut delta) = spares.pop() else { continue };
         page.redraw = false;
         let mut damage = page.update();
         let view = page.view();
         let fresh = std::mem::take(&mut page.reloaded);
-        let exposed = std::mem::take(&mut page.exposed);
-        let scaled = sent.is_some_and(|(_, s)| s == page.scale);
-        if !scaled && let Damage::Paint(ranges) = std::mem::replace(&mut damage, Damage::Full) {
+        if sent != Some(page.scale)
+            && let Damage::Paint(ranges) = std::mem::replace(&mut damage, Damage::Full)
+        {
             page.doc.give_back(ranges);
-        }
-        let animating = page.doc.is_animating();
-        let unchanged = matches!(damage, Damage::None) && !fresh && sent.is_some_and(|(v, _)| v == view);
-        if unchanged && !exposed && !animating && !animated {
-            spares.push(delta);
-            continue;
         }
         page.doc.record_delta(&damage, page.scale, &mut delta);
         if let Damage::Paint(ranges) = damage {
@@ -1122,8 +1088,7 @@ fn page_thread(mut page: Page, inbox: &Receiver<ToPage>, frames: &Sender<Frame>)
         if frames.send(Frame { delta, view, fresh }).is_err() {
             return;
         }
-        sent = Some((view, page.scale));
-        animated = animating;
+        sent = Some(page.scale);
     }
 }
 
