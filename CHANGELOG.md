@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.43.0 — Moving keyframes
+
+- `@keyframes` can animate `transform` now. A percentage in a stop, as in `translateX(-100%)`, is of the element's own box, and is worked out again when the box changes size. Stops with different functions are blended as matrices, turning the short way round.
+- With the event log on, `Document::drain_animation_events` reports where each animation got to since the last update: its start, each new iteration, its end, and its cancel when its name leaves the element's style. Sprig im has `Context::animation_events` for the last frame's. The user agent's own animations, such as the caret's blink, aren't reported.
+- Links inside a line of text take the pointer: hovering one shows the hand cursor and its `:hover` style, and clicking it activates it. Before, the pointer was over the paragraph around it. Links are underlined by default, as in a browser.
+- `sprig render --time` draws animations at that time. Before, it drew each one at its start.
+- The playground has two new samples. Animation shows keyframes and transitions. Stress animates 4,800 tiles with 14,400 animations; turn on Compare with browser to see a browser draw the same page beside it. The status line shows the last animation event.
+
 ## 0.42.6 — Docs build
 
 - The API docs build again: 0.42.4 left a link in them that doesn't resolve.
