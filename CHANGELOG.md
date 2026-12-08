@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.0 — Edits in place
+
+- Adding, moving and removing elements no longer redoes the whole page. The next update styles only what changed and splices it into the layout it kept, so only the new boxes and the ones holding them are measured again. In the Feed scene a frame now allocates 23 times instead of 110.
+- Virtual lists add their rows the same way when the view grows taller.
+
 ## 0.34.0 — Structure edits
 
 - Elements can be added, moved and removed from Rust: `insert_html` parses markup into a parent, `insert_clone` copies an element, `move_node` moves one and `remove` takes one away, each refusing bad edits with an `EditError` that says why. Removing an element lets go of the hover, press and focus inside it, along with its fields, keyboards and scroll offsets. For now an edit redoes the whole page at the next update.
