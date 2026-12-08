@@ -29,7 +29,8 @@ flings and pinches, pens with pressure and tilt, keys on any layout, input metho
 ([`docs/input.md`](docs/input.md) shows how to wire up an engine's). The window runs as an engine does, on three threads: one takes the system's events, one runs the
 page, one draws (`--one-thread` puts them all on one). A live document updates incrementally: a change restyles
 only what it reaches, layout keeps its tree and its shaped text between frames, and paint rewrites only the GPU
-instances of what changed or moved. Transitions of colors and opacity run on the GPU from the clock alone.
+instances of what changed or moved. Transitions of colors, opacity and transforms run from the clock alone, with
+nothing repainted.
 Scripting comes next; see [`docs/design.md`](docs/design.md)
 for the plan and for what differs from a browser today. Rust 1.93 or later.
 
@@ -126,10 +127,12 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   moves them this way.
 - **Transitions:** `transition` and its longhands (`-property`, `-duration`, `-delay`, `-timing-function` with
   the named easings, `cubic-bezier()` and `steps()`, `-behavior`) on `color` (text that inherits it follows),
-  `background-color`, `border-color` and `opacity`. A transition that starts paints nothing more than the change
-  would have: the GPU draws every frame of it from the clock, and a frame where only time moved uploads four
-  bytes. One turned back halfway returns from where it is, as quickly as it came (CSS's reversing rules).
-  `transform` and the other properties come later; naming one in `transition-property` is a warning.
+  `background-color`, `border-color`, `opacity` and `transform`. A transition that starts paints nothing more than
+  the change would have: the GPU draws every frame of it from the clock, and a frame where only time moved uploads
+  four bytes, plus 64 for each transform that moved. Transforms with the same functions in the same order mix
+  function by function (a turn of 720deg turns twice); others mix as matrices, turning the short way. One turned
+  back halfway returns from where it is, as quickly as it came (CSS's reversing rules). The other properties come
+  later; naming one in `transition-property` is a warning.
 - **Text entry:** `<input>` (`value`, `placeholder`, `maxlength`, `type="password"`) is a one-line text field
   that up to eight users edit apart, even the same field at once: each has their own caret and selection, in
   their own color, and one user's typing shifts the others' carets rather than moving them. Arrow keys, Home,

@@ -428,6 +428,82 @@ fn transitions_match_the_cpu_reference() {
     assert!(!doc.is_animating(), "all over by the end");
 }
 
+/// Transform transitions, worked out on the CPU at each time and uploaded as the transform records they change
+/// (nothing else), match the CPU reference along them: a rounded box turning and growing about its origin, with a
+/// fading, turned child inside, and one only moving, with text; started, turned back halfway, and over.
+#[test]
+fn transform_transitions_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let html = r#"<html><head><style>body { margin: 0; background: white; font-size: 16px }
+        #t { width: 50px; height: 30px; margin: 12px; background: #36c; border-radius: 8px; overflow: hidden;
+             transition: transform 1s }
+        #t.on { transform: rotate(30deg) scale(1.4) }
+        #t i { display: block; width: 30px; height: 20px; background: #c63; opacity: 0.6; transform: rotate(10deg) }
+        #m { width: 40px; height: 20px; background: #393; color: #fff; transition: transform 0.5s linear }
+        #m.on { transform: translate(30px, 5px) }</style></head>
+        <body><div id="t"><i>A</i></div><div id="m">Ab</div></body></html>"#;
+    let mut doc = Document::from_html("transforms.html", html);
+    let viewport = Viewport {
+        width: 120.0,
+        height: 100.0,
+        auto_height: false,
+    };
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let scale = 1.5;
+    let mut list = doc.current().unwrap().display_list.scaled(scale);
+    gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    let (t, m) = (doc.element_by_id("t").unwrap(), doc.element_by_id("m").unwrap());
+    let steps: [(f64, Option<bool>); 8] = [
+        (0.0, Some(true)),
+        (0.2, None),
+        (0.4, None),
+        (0.5, Some(false)),
+        (0.6, None),
+        (0.8, None),
+        (1.2, None),
+        (2.0, None),
+    ];
+    let (mut clock_only, mut last): (usize, Option<Vec<u8>>) = (0, None);
+    for (time, turn) in steps {
+        doc.set_time(time);
+        if let Some(on) = turn {
+            doc.set_class(t, "on", on);
+            doc.set_class(m, "on", on);
+        }
+        let name = format!("transform-{time}");
+        match doc.update(viewport) {
+            Damage::None => {
+                gpu.renderer.set_time(doc.current().unwrap().display_list.time);
+                // The time, and the records of the transforms that moved: the boxes' and the child's.
+                let bytes = gpu.renderer.uploaded();
+                assert!((4..=4 + 3 * 64).contains(&bytes), "{name}: {bytes} bytes uploaded");
+                clock_only += 1;
+            }
+            Damage::Paint(ranges) => {
+                let frame = doc.current().unwrap();
+                list.patch_scaled(&frame.display_list, &ranges, scale);
+                gpu.renderer
+                    .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut());
+            }
+            Damage::Full => {
+                list = doc.current().unwrap().display_list.scaled(scale);
+                gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+            }
+        }
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, scale);
+        check(&name, &cpu, &gpu_image, scale);
+        if time > 0.0 && time < 1.0 {
+            assert!(last.as_ref() != Some(&gpu_image.pixels), "{name}: moved");
+        }
+        last = Some(gpu_image.pixels);
+    }
+    assert!(clock_only >= 3, "{clock_only} frames drawn from the clock alone");
+    assert!(!doc.is_animating(), "all over by the end");
+}
+
 /// Text that outgrows its room is uploaded again, with more room for it the next time, so it then grows in
 /// place, and still matches.
 #[test]

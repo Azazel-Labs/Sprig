@@ -383,7 +383,7 @@ fn declaration(
                             at(value_span),
                             format!("`{n}` doesn't transition in Sprig; it changes at once"),
                         )
-                        .with_help("Sprig transitions color, background-color, border-color and opacity"),
+                        .with_help("Sprig transitions color, background-color, border-color, opacity and transform"),
                     );
                 }
             }

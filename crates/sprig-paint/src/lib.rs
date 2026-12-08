@@ -607,7 +607,7 @@ impl DisplayList {
             cmds: self.cmds.iter().map(|c| c.scaled(s)).collect(),
             glyphs: self.glyphs.iter().map(|&g| scaled_glyph(g, s)).collect(),
             time: self.time,
-            tracks: self.tracks.clone(),
+            tracks: self.tracks.iter().map(|t| t.scaled(s)).collect(),
             animated: self.animated.clone(),
         }
     }
@@ -629,7 +629,8 @@ impl DisplayList {
         self.canvas = from.canvas;
         self.size = (from.size.0 * s, from.size.1 * s);
         self.time = from.time;
-        self.tracks.clone_from(&from.tracks);
+        self.tracks.clear();
+        self.tracks.extend(from.tracks.iter().map(|t| t.scaled(s)));
         self.animated.clone_from(&from.animated);
     }
 }
@@ -960,6 +961,12 @@ impl Media {
         self.track(node, Animatable::Opacity).is_some()
     }
 
+    /// Whether `node`'s transform is transitioning: it's then drawn through a transform, even at `none`.
+    #[inline]
+    fn moves(&self, node: NodeId) -> bool {
+        self.track(node, Animatable::Transform).is_some()
+    }
+
     /// The transition of `color` the text styled by `node` follows: `node`'s own, or that of the nearest
     /// element it inherits its color from (through elements that don't set theirs).
     fn color_track(&self, tree: &Tree, styles: &Styles, mut node: NodeId) -> Option<usize> {
@@ -978,7 +985,7 @@ impl Media {
     }
 }
 
-/// `cmd` as transition `track` draws it at `time`: its color or opacity the track's value then.
+/// `cmd` as transition `track` draws it at `time`: its color, opacity or transform the track's value then.
 pub fn animated(cmd: &Cmd, track: &Track, time: f64) -> Cmd {
     use sprig_style::transition::AnimatedValue as V;
     let mut c = cmd.clone();
@@ -993,6 +1000,7 @@ pub fn animated(cmd: &Cmd, track: &Track, time: f64) -> Cmd {
         ) => *color = v[0],
         (Cmd::Border { colors, .. }, V::Colors(v)) => *colors = Rgba8::pack4(v),
         (Cmd::PushLayer { opacity }, V::Opacity(o)) => *opacity = o,
+        (Cmd::PushTransform(m), V::Transform(v)) => *m = track.pivoted(&v.matrix()),
         _ => {}
     }
     c
@@ -1000,12 +1008,14 @@ pub fn animated(cmd: &Cmd, track: &Track, time: f64) -> Cmd {
 
 /// Ties the running transitions of `media` to the commands they change ([`DisplayList::animated`]), after a
 /// build or a patch, adding to `changed` each command whose tie changed (a renderer uploads it again).
+#[allow(clippy::too_many_arguments)]
 fn attach_tracks(
     list: &mut DisplayList,
     index: &PaintIndex,
     tree: &Tree,
     styles: &Styles,
     layout: &LayoutResult,
+    viewport: (f32, f32),
     media: &Media,
     changed: &mut Vec<usize>,
 ) {
@@ -1016,6 +1026,7 @@ fn attach_tracks(
     }
     list.tracks.clone_from(&media.tracks);
     let mut now: Vec<(u32, u32)> = Vec::with_capacity(list.animated.len());
+    let mut pinned = Vec::new();
     let cmds = &list.cmds;
     let tie = |now: &mut Vec<(u32, u32)>, c: usize, k: usize| now.push((cmd_index(c), k as u32));
     let texts_of = |node: NodeId| {
@@ -1037,6 +1048,26 @@ fn attach_tracks(
         if t.property == Animatable::Opacity {
             if let Some(l) = bc.and_then(|bc| bc.layer()) {
                 tie(&mut now, l, k);
+            }
+            continue;
+        }
+        // A transform's command turns about the box's origin, where the box is drawn.
+        if t.property == Animatable::Transform {
+            if let (Some(i), Some(at)) = (layout.box_index(t.node), bc.and_then(|bc| bc.transform())) {
+                let o = PaintIndex::origin(layout, index.boxes[i].space);
+                let r = layout.boxes[i].rect;
+                let rect = Rect::new(r.x - o.0, r.y - o.1, r.w, r.h);
+                let ctx = style.length_ctx(styles.root, viewport);
+                list.tracks[k].pivot = transform_pivot(style, rect, &ctx, media.translate(t.node));
+                // What a renderer can't move by rewriting the transform alone is drawn at the value now, and
+                // painted again each time the clock moves (see `Document::set_time`).
+                if pins_transform(cmds, at) {
+                    if let Some(m) = list.tracks[k].transform_at(media.time) {
+                        pinned.push((at, m));
+                    }
+                } else {
+                    tie(&mut now, at, k);
+                }
             }
             continue;
         }
@@ -1104,6 +1135,12 @@ fn attach_tracks(
                     tie(&mut now, c, k);
                 }
             }
+        }
+    }
+    for (at, m) in pinned {
+        if !matches!(&list.cmds[at], Cmd::PushTransform(t) if *t == m) {
+            list.cmds[at] = Cmd::PushTransform(m);
+            changed.push(at);
         }
     }
     now.sort_unstable();
@@ -2119,7 +2156,7 @@ pub fn rebuild(
     fit(&mut list.cmds);
     // A new list: every command's tie is new.
     list.animated.clear();
-    attach_tracks(list, index, tree, styles, layout, media, &mut Vec::new());
+    attach_tracks(list, index, tree, styles, layout, viewport, media, &mut Vec::new());
 }
 
 /// Repaints in place the boxes of `nodes` and the text they style, and the texts at `texts` (indices into the
@@ -2190,7 +2227,7 @@ pub fn patch(
     };
     if let Some(ranges) = &mut result {
         let mut tied = Vec::new();
-        attach_tracks(list, index, tree, styles, layout, media, &mut tied);
+        attach_tracks(list, index, tree, styles, layout, viewport, media, &mut tied);
         if !tied.is_empty() {
             ranges.extend(tied.into_iter().map(|c| c..c + 1));
             ranges.sort_unstable_by_key(|r| r.start);
@@ -2375,7 +2412,7 @@ fn patch_with(
         let ctx = b.ctx(style);
         b.origin = origins.of(layout, bc.space);
         let outer = b.local(&layout.boxes[i]);
-        let transform = element_transform(style, outer.rect, &ctx, b.media.translate(node));
+        let transform = drawn_transform(style, outer.rect, &ctx, b.media, node);
         if transform.is_some() != bc.transform().is_some() {
             return None;
         }
@@ -2959,6 +2996,74 @@ pub fn element_transform(
     m.iter().all(|v| v.is_finite()).then_some(m)
 }
 
+/// Whether the commands inside the transform opened at `at` hold something a renderer can't move by rewriting
+/// the transform alone (a mask, a clip path or a canvas, whose textures are where they're drawn): a transition of
+/// it then isn't tied to the command, which is painted again each frame instead.
+fn pins_transform(cmds: &[Cmd], at: usize) -> bool {
+    let mut depth = 0u32;
+    for c in &cmds[at..] {
+        match c {
+            Cmd::PushTransform(_) => depth += 1,
+            Cmd::PopTransform => {
+                depth -= 1;
+                if depth == 0 {
+                    return false;
+                }
+            }
+            Cmd::PushMask { .. } | Cmd::PushClipPath(_) | Cmd::Host { .. } => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Where a box's transform turns about, `[x, y, x', y']` as [`Track::pivot`] has it: its `transform-origin`,
+/// moved by the translate the host added (see [`element_transform`]).
+pub fn transform_pivot(style: &ComputedStyle, rect: Rect, ctx: &LengthCtx, translate: Option<(f32, f32)>) -> [f32; 4] {
+    let (ox, oy) = style.transform_origin;
+    let (x, y) = (rect.x + ox.resolve(rect.w, ctx), rect.y + oy.resolve(rect.h, ctx));
+    let (tx, ty) = translate.unwrap_or_default();
+    [x + tx, y + ty, x, y]
+}
+
+/// The transform box `node` is drawn through: [`element_transform`], or while its transform transitions, at
+/// least the host's translate (the transition's value takes the place of the transform, see [`animated`]).
+fn drawn_transform(
+    style: &ComputedStyle,
+    rect: Rect,
+    ctx: &LengthCtx,
+    media: &Media,
+    node: NodeId,
+) -> Option<vector::Transform> {
+    let translate = media.translate(node);
+    element_transform(style, rect, ctx, translate).or_else(|| {
+        media.moves(node).then(|| {
+            let (x, y) = translate.unwrap_or_default();
+            [1.0, 0.0, 0.0, 1.0, x, y]
+        })
+    })
+}
+
+/// [`element_transform`] as it's drawn at the media's time: a running transition's value in place of the
+/// transform. `rect` is the box in the page.
+pub fn transform_now(
+    style: &ComputedStyle,
+    rect: Rect,
+    ctx: &LengthCtx,
+    media: &Media,
+    node: NodeId,
+) -> Option<vector::Transform> {
+    let translate = media.translate(node);
+    match media.track(node, Animatable::Transform) {
+        Some(k) => Track {
+            pivot: transform_pivot(style, rect, ctx, translate),
+            ..media.tracks[k]
+        }
+        .transform_at(media.time),
+        None => element_transform(style, rect, ctx, translate),
+    }
+}
+
 /// CSS propagates the root's background to the canvas, or the body's when the root has none.
 fn canvas_background(tree: &Tree, atoms: &Atoms, styles: &Styles) -> (Color, Option<NodeId>) {
     let tag = |n: NodeId, name: &str| tree.element(n).is_some_and(|e| Some(e.tag) == atoms.get(name));
@@ -3026,7 +3131,7 @@ impl<'a> Builder<'a> {
         }
         let outer = self.local(&layout.boxes[i]);
         let b = &outer;
-        let transform = element_transform(style, b.rect, &self.ctx(style), self.media.translate(b.node));
+        let transform = drawn_transform(style, b.rect, &self.ctx(style), self.media, b.node);
         let transform_at = self.cmds.len();
         if let Some(t) = transform {
             self.cmds.push(Cmd::PushTransform(t));

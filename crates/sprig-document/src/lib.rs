@@ -62,7 +62,7 @@ use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
 use sprig_paint::lottie::Animation;
 use sprig_paint::{Media, PaintIndex, Playing};
 use sprig_style::computed::{PointerEvents, Visibility};
-use sprig_style::transition::{Animatable, AnimatedValues, Track};
+use sprig_style::transition::{Animatable, AnimatedValue, AnimatedValues, Ops, Track, transform_pair};
 use sprig_style::{CascadeInput, Feature, Origin, RestyleRoot, RuleIndex, StyleSheet, USER_AGENT_CSS, parse_sheet};
 
 /// A style sheet's name and the diagnostics parsing it produced.
@@ -458,9 +458,17 @@ impl Document {
             moved.then_some(n)
         });
         self.svgs_changed.extend(moved);
-        // Transitions run in the renderers, from the list's time: nothing is painted again for them.
+        // Transitions run in the renderers, from the list's time: nothing is painted again for them, but for a
+        // transform with something inside that rewriting it alone can't move (paint doesn't tie it).
         if let Some((frame, _)) = &mut self.current {
             frame.display_list.time = seconds;
+            if seconds != before {
+                let list = &frame.display_list;
+                let pinned = self.media.tracks.iter().enumerate().filter(|(k, t)| {
+                    t.property == Animatable::Transform && !list.animated.iter().any(|a| a.1 as usize == *k)
+                });
+                self.translated.extend(pinned.map(|(_, t)| t.node));
+            }
         }
         self.advance_input(seconds, seconds - before);
     }
@@ -786,6 +794,8 @@ impl Document {
             && transition(
                 &mut self.media,
                 &frame.styles,
+                &frame.layout,
+                (viewport.width, viewport.height),
                 &mut from,
                 !changes.is_empty(),
                 translated,
@@ -1167,7 +1177,7 @@ impl Document {
                 let (mut x, mut y) = (x, y);
                 if let Some(t) = style.and_then(|s| {
                     let ctx = s.length_ctx(frame.styles.root, viewport);
-                    sprig_paint::element_transform(s, b.rect, &ctx, media.translate(b.node))
+                    sprig_paint::transform_now(s, b.rect, &ctx, media, b.node)
                 }) {
                     // A transform that flattens it leaves nothing to hit.
                     let Some(inv) = sprig_paint::vector::invert(&t) else {
@@ -1673,49 +1683,76 @@ fn layout_moves(
 
 /// Starts, turns and stops transitions after a restyle (`from`, each changed element's animatable values before
 /// it, taken), and ends those whose time is up, pushing to `repaint` the elements whose drawing that changes.
-/// `restyled` says whether styles changed, so tracks are checked against them. Returns whether any did.
+/// `restyled` says whether styles changed, so tracks are checked against them. A transform's lengths are resolved
+/// against the box `layout` has for its element (the one drawn until now). Returns whether any did.
 fn transition(
     media: &mut Media,
     styles: &Styles,
+    layout: &LayoutResult,
+    viewport: (f32, f32),
     from: &mut Vec<(NodeId, AnimatedValues)>,
     restyled: bool,
     repaint: &mut Vec<NodeId>,
 ) -> bool {
     let time = media.time;
     let before = repaint.len();
+    let size = |node: NodeId| {
+        layout
+            .box_index(node)
+            .map_or((0.0, 0.0), |i| (layout.boxes[i].rect.w, layout.boxes[i].rect.h))
+    };
     for (node, was) in from.drain(..) {
         let Some(style) = styles.get(node) else { continue };
         let now = AnimatedValues::of(style);
         for p in Animatable::ALL {
-            let (a, b) = (was.get(p), now.get(p));
-            if a == b {
-                continue;
-            }
             let running = media.track(node, p);
-            let timing = style.transitions.as_ref().and_then(|t| t.of(p));
-            let track = timing.and_then(|tm| {
-                let old = running.map(|k| media.tracks[k]);
-                // From where it is: a running transition's value now, or the value before.
-                let start = old.map_or(a, |t| t.at(time));
-                if start == b {
-                    return None;
+            let old = running.map(|k| media.tracks[k]);
+            // The ends, from where it is (a running transition's value now, or the value before), and whether a
+            // running one is going back to where it started.
+            let ends = match (was.get(p), now.get(p)) {
+                (Some(a), Some(b)) => {
+                    if a == b {
+                        continue;
+                    }
+                    let start = old.map_or(a, |t| t.at(time));
+                    (start != b).then(|| (start, b, old.is_some_and(|t| t.from == b)))
                 }
+                _ => {
+                    if was.transform == now.transform {
+                        continue;
+                    }
+                    let ctx = style.length_ctx(styles.root, viewport);
+                    let to = Ops::of(&now.transform, size(node), &ctx);
+                    let start = match old.map(|t| t.at(time)) {
+                        Some(AnimatedValue::Transform(v)) => Ops::from_value(&v),
+                        _ => Ops::of(&was.transform, size(node), &ctx),
+                    };
+                    let (a, b) = transform_pair(&start, &to);
+                    let back = old.is_some_and(
+                        |t| matches!(t.from, AnimatedValue::Transform(f) if same_matrix(&f.matrix(), &to.matrix())),
+                    );
+                    (a != b).then_some((AnimatedValue::Transform(a), AnimatedValue::Transform(b), back))
+                }
+            };
+            let timing = style.transitions.as_ref().and_then(|t| t.of(p));
+            let track = timing.zip(ends).map(|(tm, (start, to, back))| {
                 // Going back to where a running transition started takes as long as it took to get here (CSS's
                 // reversing shortening).
                 let factor = match old {
-                    Some(t) if t.from == b && time >= t.start => t.progress(time).clamp(0.0, 1.0),
+                    Some(t) if back && time >= t.start => t.progress(time).clamp(0.0, 1.0),
                     _ => 1.0,
                 };
                 let delay = if tm.delay < 0.0 { tm.delay * factor } else { tm.delay };
-                Some(Track {
+                Track {
                     node,
                     property: p,
                     from: start,
-                    to: b,
+                    to,
                     start: time + f64::from(delay),
                     duration: tm.duration * factor,
                     easing: tm.easing,
-                })
+                    pivot: [0.0; 4],
+                }
             });
             match (running, track) {
                 (Some(k), Some(t)) => media.tracks[k] = t,
@@ -1737,8 +1774,17 @@ fn transition(
         let stays = time < t.end()
             && (!restyled
                 || styles.get(t.node).is_some_and(|s| {
-                    AnimatedValues::of(s).get(t.property) == t.to
-                        && s.transitions.as_ref().is_some_and(|tr| tr.of(t.property).is_some())
+                    let target = match AnimatedValues::of(s).get(t.property) {
+                        Some(v) => v == t.to,
+                        None => match t.to {
+                            AnimatedValue::Transform(to) => {
+                                let ctx = s.length_ctx(styles.root, viewport);
+                                same_matrix(&Ops::of(&s.transform, size(t.node), &ctx).matrix(), &to.matrix())
+                            }
+                            _ => false,
+                        },
+                    };
+                    target && s.transitions.as_ref().is_some_and(|tr| tr.of(t.property).is_some())
                 }));
         if !stays {
             repaint.push(t.node);
@@ -1746,6 +1792,13 @@ fn transition(
         stays
     });
     repaint.len() > before
+}
+
+/// Whether two transforms are the same but for rounding.
+fn same_matrix(a: &[f32; 6], b: &[f32; 6]) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(x, y)| (x - y).abs() <= 1e-4 * x.abs().max(y.abs()).max(1.0))
 }
 
 #[cfg(test)]
@@ -1880,6 +1933,72 @@ mod tests {
         assert_eq!(props(&doc), [Animatable::Opacity, Animatable::BorderColor]);
         step(&mut doc, |d| _ = d.set_attr(b, "style", Some("transition: none")));
         assert_eq!(props(&doc), [Animatable::Opacity]);
+    }
+
+    /// A transform's transition runs in the renderer too, tied to the box's transform command and turning about
+    /// its origin: moving the clock paints nothing. One with a clip path inside isn't tied, and is painted again
+    /// as the clock moves. Every step draws as a fresh frame does.
+    #[test]
+    fn transform_transitions_run_from_the_lists_time() {
+        let html = r#"<html><head><style>
+            body { margin: 0; background: #fff }
+            div { width: 20px; height: 20px; position: absolute; left: 0 }
+            #a { top: 0; background: #ff0000; transition: transform 1s linear }
+            #a.on { transform: translateX(40px) }
+            #b { top: 40px; left: 40px; width: 40px; height: 10px; background: #0000ff; transform: rotate(0deg); transition: transform 1s linear }
+            #b.on { transform: rotate(90deg) }
+            #c { top: 80px; transition: transform 1s linear }
+            #c.on { transform: translateX(40px) }
+            #c i { display: block; width: 20px; height: 20px; background: #00ff00; clip-path: polygon(0 0, 100% 0, 0 100%) }
+        </style></head><body><div id="a"></div><div id="b"></div><div id="c"><i></i></div></body></html>"#;
+        let mut doc = Document::from_html("move.html", html);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let [a, b, c] = ["a", "b", "c"].map(|id| doc.element_by_id(id).unwrap());
+        let pixel = |doc: &mut Document, x, y| {
+            let frame = doc.frame(viewport());
+            doc.render(&frame, 1.0).pixel(x, y)
+        };
+        let (white, red, blue, green) = ([255; 4], [255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]);
+        let tied = |doc: &Document| {
+            let list = &doc.current().unwrap().display_list;
+            list.animated
+                .iter()
+                .filter(|&&(cmd, _)| matches!(list.cmds[cmd as usize], Cmd::PushTransform(_)))
+                .count()
+        };
+        // From none, through a transform the box is drawn through while it moves.
+        step(&mut doc, |d| _ = d.set_class(a, "on", true));
+        assert_eq!(doc.transitions().len(), 1);
+        assert_eq!(tied(&doc), 1);
+        assert_eq!(pixel(&mut doc, 10, 10), red);
+        assert_eq!(step(&mut doc, |d| d.set_time(0.5)), Damage::None);
+        assert_eq!((pixel(&mut doc, 10, 10), pixel(&mut doc, 30, 10)), (white, red));
+        // Turning about its center: halfway, the bar is on a diagonal (as the first ends, painted again).
+        step(&mut doc, |d| _ = d.set_class(b, "on", true));
+        assert_eq!(tied(&doc), 2);
+        step(&mut doc, |d| d.set_time(1.0));
+        assert_eq!(tied(&doc), 1);
+        assert_eq!((pixel(&mut doc, 60, 45), pixel(&mut doc, 44, 45)), (blue, white));
+        assert_eq!((pixel(&mut doc, 52, 37), pixel(&mut doc, 68, 53)), (blue, blue));
+        step(&mut doc, |d| d.set_time(1.6));
+        assert_eq!((pixel(&mut doc, 60, 60), pixel(&mut doc, 44, 45)), (blue, white));
+        // Back, from where it ended, to none.
+        step(&mut doc, |d| _ = d.set_class(a, "on", false));
+        step(&mut doc, |d| d.set_time(2.1));
+        assert_eq!(pixel(&mut doc, 30, 10), red);
+        step(&mut doc, |d| d.set_time(2.7));
+        assert!(doc.transitions().is_empty() && !doc.is_animating());
+        assert_eq!((pixel(&mut doc, 10, 10), pixel(&mut doc, 50, 10)), (red, white));
+        // A clip path inside: painted again each time, at the transition's value then.
+        step(&mut doc, |d| _ = d.set_class(c, "on", true));
+        assert_eq!(tied(&doc), 0);
+        assert!(matches!(step(&mut doc, |d| d.set_time(3.2)), Damage::Paint(_)));
+        let c_at = |doc: &mut Document| [(10, 90), (24, 84), (36, 96), (44, 84)].map(|(x, y)| pixel(doc, x, y));
+        assert_eq!(c_at(&mut doc), [white, green, white, white]);
+        step(&mut doc, |d| d.set_time(4.0));
+        assert!(doc.transitions().is_empty());
+        assert_eq!(c_at(&mut doc), [white, white, white, green]);
     }
 
     /// Text only restyled is recolored from the runs and spans it drew from, kept current as it's laid out again

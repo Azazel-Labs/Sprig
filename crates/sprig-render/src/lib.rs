@@ -213,6 +213,8 @@ impl TrackRecord {
         let value = |v: AnimatedValue| match v {
             AnimatedValue::Colors(c) => c.map(pack),
             AnimatedValue::Opacity(o) => [o.to_bits(), 0, 0, 0],
+            // A transform's is evaluated here, not in the shader (see `RenderCore::set_time`).
+            AnimatedValue::Transform(_) => [0; 4],
         };
         let (kind, steps, ease) = match t.easing {
             Easing::CubicBezier(p) => (0, 0, p),
@@ -245,6 +247,20 @@ fn track_of(list: &DisplayList, cmd: usize) -> u32 {
         Ok(k) if list.animated[k].1 < KIND => list.animated[k].1 + 1,
         _ => 0,
     }
+}
+
+/// The transition that moves transform command `cmd` of `list` (a `PushTransform`), if one does: the renderer
+/// evaluates it each frame, rewriting the transform's record (see [`RenderCore::set_time`]).
+fn motion_of(list: &DisplayList, cmd: usize) -> Option<usize> {
+    if list.animated.is_empty() || !matches!(list.cmds.get(cmd), Some(Cmd::PushTransform(_))) {
+        return None;
+    }
+    let k = list.animated.binary_search_by_key(&(cmd as u32), |a| a.0).ok()?;
+    let t = list.animated[k].1 as usize;
+    list.tracks
+        .get(t)
+        .is_some_and(|t| matches!(t.to, AnimatedValue::Transform(_)))
+        .then_some(t)
 }
 
 /// Sets the transition instances follow (see [`track_of`]) in their kind's high bits, and returns whether that
@@ -395,6 +411,10 @@ struct XfInfo {
     /// canvas with a texture of its own, whose bounds were worked out through it. (A canvas drawn straight into
     /// its pass is moved along with it.)
     simple: bool,
+    /// Whether a transition moves it, each frame, with nothing else rewritten ([`RenderCore::set_time`]): the
+    /// clips and layers inside it are bounded by those around it, not through it, and it's never
+    /// [`XfInfo::relative`]. A mask, clip path or canvas inside one pins it where it is (paint repaints those).
+    moving: bool,
 }
 
 #[repr(C)]
@@ -1217,6 +1237,10 @@ pub struct RenderCore {
     /// rewrites, kept for the next.
     patch_visit: Vec<Range<usize>>,
     patch_clips: Vec<usize>,
+    /// The transforms transitions move ([`XfInfo::moving`]), in order, and their transitions; and those
+    /// [`RenderCore::set_time`] last moved.
+    motions: Vec<(u32, u32)>,
+    moved: Vec<u32>,
     /// The root target's size and the page pixel at its top-left corner, when set with
     /// [`RenderCore::set_view`]; otherwise the target is the page's size, at the origin.
     view: Option<((u32, u32), (f32, f32))>,
@@ -1268,6 +1292,8 @@ impl RenderCore {
             patch_colors: Vec::new(),
             patch_colds: Vec::new(),
             patch_visit: Vec::new(),
+            motions: Vec::new(),
+            moved: Vec::new(),
             patch_clips: Vec::new(),
             view: None,
             cpu_tracks: Vec::new(),
@@ -1621,6 +1647,70 @@ impl RenderCore {
         self.xf_info = xf_info;
         self.records = records;
         self.cpu_globals = globals;
+        self.find_motions(list);
+    }
+
+    /// Finds the transforms `list`'s transitions move, built moving ([`XfInfo::moving`]).
+    fn find_motions(&mut self, list: &DisplayList) {
+        self.motions.clear();
+        for &(cmd, _) in &list.animated {
+            let Some(track) = motion_of(list, cmd as usize) else {
+                continue;
+            };
+            let k = self.records[cmd as usize].first;
+            if self.xf_info.get(k as usize).is_some_and(|x| x.moving) {
+                self.motions.push((k, track as u32));
+            }
+        }
+        self.motions.sort_unstable();
+    }
+
+    /// Moves the transforms transitions move to where they are at `seconds`, rewriting the records of those that
+    /// moved and the transforms inside them that aren't relative.
+    fn move_transforms(&mut self, seconds: f64) {
+        self.moved.clear();
+        for &(k, track) in &self.motions {
+            let Some(m) = self
+                .cpu_tracks
+                .get(track as usize)
+                .and_then(|t| t.transform_at(seconds))
+            else {
+                continue;
+            };
+            let info = &mut self.xf_info[k as usize];
+            if info.local != m {
+                info.local = m;
+                self.moved.push(k);
+            }
+        }
+        // Transforms are numbered in order, so those inside one follow it, with parents from it on.
+        let mut done = 0;
+        for i in 0..self.moved.len() {
+            let k = self.moved[i] as usize;
+            if k < done {
+                continue;
+            }
+            let (mut from, mut to) = (usize::MAX, 0);
+            let mut j = k;
+            while j < self.xf_info.len() && (j == k || self.xf_info[j].parent as usize >= k) {
+                let info = self.xf_info[j];
+                if !info.relative {
+                    let xf = compose(&self.xf_info[info.parent as usize].xf, &info.local);
+                    self.xf_info[j].xf = xf;
+                    let record = XformRecord::of(&xf);
+                    if record != self.cpu_xforms[j] {
+                        self.cpu_xforms[j] = record;
+                        (from, to) = (from.min(j), to.max(j + 1));
+                    }
+                }
+                j += 1;
+            }
+            done = j;
+            if from < to {
+                self.write(Src::Xforms, from..to);
+                self.uploaded += ((to - from) * size_of::<XformRecord>()) as u64;
+            }
+        }
     }
 
     /// Updates the commands in `ranges` (indices into `list.cmds`) after they changed in place, with the list's
@@ -1676,6 +1766,8 @@ impl RenderCore {
             index: 0,
             run_key: 0,
             run_whole: NOT_WHOLE,
+            moving: false,
+            any_moving: false,
         };
         let mut writes = std::mem::take(&mut self.patch_writes);
         writes.clear();
@@ -1769,9 +1861,19 @@ impl RenderCore {
                 }
                 Cmd::PushTransform(t) => {
                     // Everything inside refers to its record: rewriting that moves it all. One that's relative
-                    // stays so only while it only moves.
+                    // stays so only while it only moves. One a transition moves is its value now, and one that
+                    // starts or stops moving is built again.
                     let k = rec.first as usize;
+                    let motion = motion_of(list, i);
+                    let t = &match motion {
+                        Some(m) => list.tracks[m].transform_at(list.time).unwrap_or(*t),
+                        None => *t,
+                    };
                     match b.xf_info.get_mut(k) {
+                        Some(info) if info.moving != motion.is_some() => {
+                            ok = false;
+                            break;
+                        }
                         // One the same (a range joined across it) changes nothing.
                         Some(info) if info.local == *t => {}
                         Some(info) if info.simple && k > 0 && (!info.relative || vector::is_translation(t)) => {
@@ -2030,12 +2132,13 @@ impl RenderCore {
             self.fit(Buffer::Stops, size_of_val(self.cpu_stops.as_slice()));
             self.write(Src::Stops, 0..self.cpu_stops.len());
         }
+        self.find_motions(list);
         if retrack {
             let bytes = self.make_track_records(list);
             self.write(Src::Tracks, 0..self.track_records.len());
             self.uploaded += bytes as u64;
         } else {
-            self.set_time(list.time);
+            self.advance(list.time);
         }
         self.canvas = list.canvas;
         // A page that grew or shrank: the root pass covers it, and is its size when no view was set.
@@ -2074,15 +2177,27 @@ impl RenderCore {
     }
 
     /// Sets the time transitions are drawn at, in seconds on the document's clock ([`DisplayList::time`]): a
-    /// write of four bytes, with nothing else uploaded. A host calls it each frame a transition runs, when the
-    /// display list didn't change (prepare and patch take the time from the list).
+    /// write of four bytes, and for a transform that moves, its record and those inside it that aren't relative
+    /// (the shader evaluates colors and opacities; transforms are worked out here, once each). A host calls it
+    /// each frame a transition runs, when the display list didn't change (prepare and patch take the time from
+    /// the list).
     pub fn set_time(&mut self, seconds: f64) {
+        self.uploaded = 0;
+        self.advance(seconds);
+    }
+
+    /// [`RenderCore::set_time`], adding what it writes to [`RenderCore::uploaded`].
+    fn advance(&mut self, seconds: f64) {
         if seconds == self.track_time || self.cpu_tracks.is_empty() {
             self.track_time = seconds;
             return;
         }
         self.track_time = seconds;
+        if !self.motions.is_empty() {
+            self.move_transforms(seconds);
+        }
         self.time = ((seconds - self.track_base) as f32).to_bits();
+        self.uploaded += size_of::<u32>() as u64;
         if !matches!(self.writes.last(), Some(w) if matches!(w.src, Src::Time)) {
             self.writes.push(Write {
                 src: Src::Time,
@@ -2100,8 +2215,8 @@ impl RenderCore {
         self.prepared = false;
     }
 
-    /// Bytes the last [`RenderCore::prepare`] or [`RenderCore::patch`] wrote to buffers (not counting glyphs
-    /// added to the atlas).
+    /// Bytes the last [`RenderCore::prepare`], [`RenderCore::patch`] or [`RenderCore::set_time`] wrote to buffers
+    /// (not counting glyphs added to the atlas).
     pub fn uploaded(&self) -> u64 {
         self.uploaded
     }
@@ -2197,6 +2312,10 @@ struct Build {
     index: usize,
     run_key: u64,
     run_whole: u32,
+    /// Whether the command being built is a transform a transition moves (see [`XfInfo::moving`]), and whether
+    /// one was built yet (until then, nothing is inside one).
+    moving: bool,
+    any_moving: bool,
 }
 
 /// The instances and records last uploaded, and the atlas epoch their glyphs are from, if all are: a full build
@@ -2366,6 +2485,7 @@ impl Build {
             xf: Xf::IDENTITY,
             relative: false,
             simple: false,
+            moving: false,
         });
         passes.push(Pass {
             bounds: page,
@@ -2401,6 +2521,8 @@ impl Build {
             index: 0,
             run_key: 0,
             run_whole: NOT_WHOLE,
+            moving: false,
+            any_moving: false,
         };
         if b.prev.epoch != Some(atlas.epoch) {
             b.prev.records.clear();
@@ -2417,7 +2539,20 @@ impl Build {
                 Cmd::PopLayer => b.open.last().map_or(i, |o| o.3),
                 _ => i,
             };
-            b.cmd(cmd, &list.glyphs, atlas, engine);
+            // A transform a transition moves is drawn through its value now (`set_time` moves it from there).
+            let motion = motion_of(list, i);
+            b.moving = motion.is_some();
+            b.any_moving |= b.moving;
+            match motion {
+                Some(k) => b.cmd(
+                    &sprig_paint::animated(cmd, &list.tracks[k], list.time),
+                    &list.glyphs,
+                    atlas,
+                    engine,
+                ),
+                None => b.cmd(cmd, &list.glyphs, atlas, engine),
+            }
+            b.moving = false;
             let track = track_of(list, owner);
             if track != 0 {
                 let end = b.hot.len();
@@ -2506,6 +2641,34 @@ impl Build {
     /// The open transform.
     fn xf(&self) -> Xf {
         xf_at(&self.xf_info, self.xform as usize)
+    }
+
+    /// Whether a transition moves an open transform.
+    fn in_motion(&self) -> bool {
+        if !self.any_moving {
+            return false;
+        }
+        let mut x = self.xform as usize;
+        while x != 0 {
+            if self.xf_info[x].moving {
+                return true;
+            }
+            x = self.xf_info[x].parent as usize;
+        }
+        false
+    }
+
+    /// Pins the open transforms a transition moves where they are now: something inside them can't be moved by
+    /// rewriting their records (paint repaints it each frame instead).
+    fn pin_motions(&mut self) {
+        if !self.any_moving {
+            return;
+        }
+        let mut x = self.xform as usize;
+        while x != 0 {
+            self.xf_info[x].moving = false;
+            x = self.xf_info[x].parent as usize;
+        }
     }
 
     /// Marks the open transforms as ones a patch can't change alone: something inside them has bounds that were
@@ -3095,9 +3258,15 @@ impl Build {
                 self.push(inst, [x, y, x + w, y + h]);
             }
             Cmd::PushClip(c) => {
-                let r = c.rect;
-                let device = self.xf().device_bounds([r.x, r.y, r.right(), r.bottom()]);
-                let bounds = intersect(self.clip_bounds(), device);
+                // Inside a transform that moves, its bounds are those around it: the shader clips to its rect.
+                let moving = self.in_motion();
+                let bounds = if moving {
+                    self.clip_bounds()
+                } else {
+                    let r = c.rect;
+                    let device = self.xf().device_bounds([r.x, r.y, r.right(), r.bottom()]);
+                    intersect(self.clip_bounds(), device)
+                };
                 self.clips.push(ClipRecord {
                     rect: rect4(c),
                     radii: c.radii,
@@ -3107,9 +3276,12 @@ impl Build {
                     _pad: [0; 2],
                 });
                 self.clip = self.clips.len() as u32 - 1;
-                self.bounds_through_transforms();
+                if !moving {
+                    self.bounds_through_transforms();
+                }
             }
             Cmd::PushClipPath(c) => {
+                self.pin_motions();
                 let record = self.mask_clip(c, atlas);
                 self.clips.push(record);
                 self.clip = self.clips.len() as u32 - 1;
@@ -3127,13 +3299,18 @@ impl Build {
                     xf,
                     relative: false,
                     simple: true,
+                    moving: self.moving,
                 });
                 self.xform = self.xf_info.len() as u32 - 1;
             }
             Cmd::PopTransform => {
                 let k = self.xform as usize;
-                // One that only moves, with no transform inside, moves from its parent.
-                if self.patch.is_none() && k + 1 == self.xf_info.len() && vector::is_translation(&self.xf_info[k].local)
+                // One that only moves, with no transform inside, moves from its parent (unless a transition
+                // moves it otherwise).
+                if self.patch.is_none()
+                    && k + 1 == self.xf_info.len()
+                    && !self.xf_info[k].moving
+                    && vector::is_translation(&self.xf_info[k].local)
                 {
                     self.xf_info[k].relative = true;
                     self.xforms[k] = XformRecord::at(&self.xf_info, k);
@@ -3144,7 +3321,10 @@ impl Build {
                 self.clip = self.clips[self.clip as usize].parent;
             }
             Cmd::PushLayer { opacity } => {
-                self.bounds_through_transforms();
+                // Inside a transform that moves, it covers its clips (see `pop_layer`).
+                if !self.in_motion() {
+                    self.bounds_through_transforms();
+                }
                 let index = self.passes.len();
                 // Bounded by its parent until it closes and its contents are known.
                 let bounds = self.passes[self.open.last().expect("the root pass is open").0].bounds;
@@ -3159,6 +3339,7 @@ impl Build {
                 self.open.push((index, *opacity, [0.0; 4], self.records.len()));
             }
             Cmd::PushMask { luminance, inverted } => {
+                self.pin_motions();
                 self.bounds_through_transforms();
                 // A mask's passes cover its clip, not just what they drew, so what's in them can move when a
                 // tick patches it.
@@ -3190,6 +3371,7 @@ impl Build {
         if self.patch.is_some() {
             return;
         }
+        self.pin_motions();
         let shape = &host_shape(&self.xf(), shape);
         let parent = self.open.last().expect("the root pass is open").0;
         let bounds = host_bounds(shape, self.clip_bounds(), self.passes[parent].bounds);
@@ -3350,12 +3532,20 @@ impl Build {
             return;
         }
         let parent_bounds = self.passes[self.open.last().expect("the root pass is open").0].bounds;
-        let b = [
-            (drawn[0].floor() as i32).max(parent_bounds[0]),
-            (drawn[1].floor() as i32).max(parent_bounds[1]),
-            (drawn[2].ceil() as i32).min(parent_bounds[2]),
-            (drawn[3].ceil() as i32).min(parent_bounds[3]),
-        ];
+        // Inside a transform that moves, what it draws can be anywhere in its clips.
+        let b = if self.in_motion() {
+            match self.clip_pass_bounds() {
+                Some(b) => b,
+                None => return,
+            }
+        } else {
+            [
+                (drawn[0].floor() as i32).max(parent_bounds[0]),
+                (drawn[1].floor() as i32).max(parent_bounds[1]),
+                (drawn[2].ceil() as i32).min(parent_bounds[2]),
+                (drawn[3].ceil() as i32).min(parent_bounds[3]),
+            ]
+        };
         if b[2] <= b[0] || b[3] <= b[1] {
             return;
         }
