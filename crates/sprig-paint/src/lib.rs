@@ -1147,13 +1147,14 @@ pub fn scrolls(style: &ComputedStyle) -> bool {
     style.overflow_x == Overflow::Scroll || style.overflow_y == Overflow::Scroll
 }
 
-/// Whether what draws in `reach` (on the page, or anywhere when `None`) draws into `window`, which is from `at`.
+/// Whether what draws in `reach` draws into `window`, both from the same point.
 #[inline]
-fn into_window(reach: Option<[f32; 4]>, at: (f32, f32), window: [f32; 4]) -> bool {
-    reach.is_none_or(|r| {
-        r[2] - at.0 > window[0] && r[0] - at.0 < window[2] && r[3] - at.1 > window[1] && r[1] - at.1 < window[3]
-    })
+fn into_window(r: [f32; 4], window: [f32; 4]) -> bool {
+    r[2] > window[0] && r[0] < window[2] && r[3] > window[1] && r[1] < window[3]
 }
+
+/// A reach for what may draw anywhere.
+const ANYWHERE: [f32; 4] = [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY];
 
 /// Puts `item` and all it holds in unit `u`, a scroll container's child that isn't drawn.
 fn mark_culled(layout: &LayoutResult, index: &mut PaintIndex, item: Item, u: u32) {
@@ -1251,8 +1252,8 @@ const CHUNK: f32 = 256.0;
 
 /// What of a scroll container's content is drawn: its scrollport and a chunk beyond it on each side, a chunk
 /// being the scrollport's size (or [`CHUNK`], when that's smaller), placed by which chunk its scroll offset is
-/// in. A child whose drawing is all outside isn't drawn; scrolling within a chunk only moves the content, and
-/// scrolling into the next draws the list again. Being a function of the scroll offset alone, a list patched
+/// in. A child whose drawing is all outside isn't drawn; scrolling only moves the content, unless it's into a
+/// chunk where other children are drawn: then the list is drawn again, from the children's reaches. Being a function of the scroll offset alone, a list patched
 /// and one built afresh at the same offset draw the same children.
 #[derive(Clone, Copy, Debug)]
 struct Window {
@@ -1260,6 +1261,9 @@ struct Window {
     scroller: u32,
     /// What's drawn, `[x0, y0, x1, y1]` from the top left of its padding box, unscrolled.
     rect: [f32; 4],
+    /// Its children's units, one after another in [`PaintIndex::units`].
+    first: u32,
+    count: u32,
 }
 
 /// A child of a scroll container, drawn when its drawing reaches into the container's [`Window`]: a patch that
@@ -1270,6 +1274,9 @@ struct Unit {
     /// Its container's window, in [`PaintIndex::windows`].
     window: u32,
     drawn: bool,
+    /// Where it and what it holds may draw, `[x0, y0, x1, y1]` from the top left of the container's padding box
+    /// ([`ANYWHERE`] when that can't be told): worked out when it's built, and again when a patch changes it.
+    reach: [f32; 4],
 }
 
 /// Where each box's and each text's commands are in a display list, so that a change to an element that
@@ -1285,6 +1292,9 @@ pub struct PaintIndex {
     text_units: Vec<u32>,
     /// The units a patch changed, kept for the next.
     changed_units: Vec<u32>,
+    /// Set by [`scroll`] when a scroll container scrolled into a chunk that draws other children: nothing else
+    /// changed since the list was built or patched, so the next build takes its children's reaches from this one.
+    reaches_hold: bool,
     /// Parallel to the layout's boxes.
     boxes: Vec<BoxCmds>,
     /// Parallel to the layout's texts: all of a text's commands (inline decorations, then glyph runs).
@@ -1418,11 +1428,17 @@ impl PaintIndex {
             .is_some_and(|u| !u.drawn)
     }
 
-    /// The window of the scroll container at box `i`, if it's one that clips.
+    /// Where the window of the scroll container at box `i` is in `windows`, if it's one that clips.
     #[inline]
-    fn window(&self, i: usize) -> Option<&Window> {
-        let at = self.windows.binary_search_by_key(&(i as u32), |w| w.scroller).ok()?;
-        self.windows.get(at)
+    fn window(&self, i: usize) -> Option<usize> {
+        self.windows.binary_search_by_key(&(i as u32), |w| w.scroller).ok()
+    }
+
+    /// Whether window `w`, moved to `rect`, draws the same children as it does.
+    fn window_holds(&self, w: usize, rect: [f32; 4]) -> bool {
+        let w = &self.windows[w];
+        let units = &self.units[w.first as usize..(w.first + w.count) as usize];
+        units.iter().all(|u| into_window(u.reach, rect) == u.drawn)
     }
 
     /// The boxes whose drawing reads an element outside their own svg: a `use` of a symbol in another svg, a
@@ -1561,6 +1577,10 @@ impl TextKey {
 /// The list a rebuild replaces and where its texts' commands are (see [`PaintIndex`]), to move them from.
 #[derive(Clone, Debug, Default)]
 struct Prev {
+    /// The scroll containers' windows and units, and whether their reaches hold for this build.
+    windows: Vec<Window>,
+    units: Vec<Unit>,
+    reaches_hold: bool,
     cmds: Vec<Cmd>,
     glyphs: Vec<GlyphPos>,
     texts: Vec<Range<usize>>,
@@ -1887,6 +1907,9 @@ pub fn rebuild(
     index_now.text_space.clear();
     index_now.text_space.resize(layout.texts.len(), (NO_CMD, false));
     index_now.node_texts.clear();
+    std::mem::swap(&mut prev.windows, &mut index_now.windows);
+    std::mem::swap(&mut prev.units, &mut index_now.units);
+    prev.reaches_hold = std::mem::take(&mut index_now.reaches_hold);
     index_now.windows.clear();
     index_now.units.clear();
     index_now.box_units.clear();
@@ -1941,6 +1964,9 @@ pub fn rebuild(
     let mut prev = b.prev.take().unwrap_or_default();
     recycle_paths(&mut b.lottie, &mut prev.cmds);
     prev.glyphs.clear();
+    prev.windows.clear();
+    prev.units.clear();
+    prev.reaches_hold = false;
     prev.texts.clear();
     prev.run_ranges.clear();
     prev.text_runs.clear();
@@ -1987,7 +2013,9 @@ pub fn patch(
     media: &Media,
 ) -> Option<Vec<Range<usize>>> {
     let (canvas, propagated) = canvas_background(tree, atoms, styles);
-    if propagated != index.propagated
+    // A scroll container scrolled into a chunk that draws other children: built again, from its reaches.
+    if index.reaches_hold
+        || propagated != index.propagated
         || index.boxes.len() != layout.boxes.len()
         || index.texts.len() != layout.texts.len()
         || index.dead > DEAD_GLYPHS.max(list.glyphs.len().saturating_sub(index.dead))
@@ -2057,7 +2085,8 @@ pub fn patch(
 
 /// Moves the content of the scroll containers `nodes` to their offsets in `media`, rewriting each one's scroll
 /// transform and nothing else. Returns the commands that changed, in order, or `None` if one isn't a scroll
-/// container in the list (then [`patch`] them instead).
+/// container in the list, or one scrolled so far that other children of it are drawn: then [`patch`] them
+/// instead, or [`rebuild`], with nothing else changed since the list was built or patched.
 pub fn scroll(
     list: &mut DisplayList,
     index: &mut PaintIndex,
@@ -2065,16 +2094,25 @@ pub fn scroll(
     media: &Media,
     nodes: &[NodeId],
 ) -> Option<Vec<Range<usize>>> {
-    // Every one is checked first, so nothing changes when one can't be scrolled in place: nor when one scrolled
-    // into another chunk, which [`patch`] checks draws the same children.
+    index.reaches_hold = false;
+    // Every one is checked first, so nothing changes when one can't be scrolled in place.
     for &node in nodes {
         let b = layout.box_index(node)?;
         let i = index.boxes.get(b)?.scroll()?;
         matches!(list.cmds.get(i), Some(Cmd::PushTransform(_))).then_some(())?;
-        if let Some(w) = index.window(b)
-            && w.rect != window_rect(layout, media, b)
-        {
-            return None;
+        if let Some(w) = index.window(b) {
+            let rect = window_rect(layout, media, b);
+            if index.windows[w].rect != rect && !index.window_holds(w, rect) {
+                index.reaches_hold = true;
+                return None;
+            }
+        }
+    }
+    // Scrolled into another chunk that draws the same children: the window is the new one from now on.
+    for &node in nodes {
+        let b = layout.box_index(node)?;
+        if let Some(w) = index.window(b) {
+            index.windows[w].rect = window_rect(layout, media, b);
         }
     }
     let mut changed = std::mem::take(&mut index.work.spare);
@@ -2875,36 +2913,35 @@ impl<'a> Builder<'a> {
             self.cmds.push(scroll_transform(self.media.scroll_offset(b.node)));
         }
         let layout = self.layout;
-        // A scroll container that clips draws only the children that reach into its window.
+        // A scroll container that clips draws only the children that reach into its window: all of them are
+        // units first, one after another, then those drawn are.
         let unit = self.unit;
-        let window = match &mut self.index {
+        let children = layout.children(b);
+        let first = match &mut self.index {
             Some(index) if scrolled && clip => {
                 let rect = window_rect(layout, self.media, i);
+                let first = index.units.len() as u32;
                 index.windows.push(Window {
                     scroller: i as u32,
                     rect,
+                    first,
+                    count: children.len() as u32,
                 });
-                Some((index.windows.len() as u32 - 1, rect))
+                Some((first, index.windows.len() as u32 - 1, rect))
             }
             _ => None,
         };
-        let at = layout.boxes[i].padding_box();
-        for &child in layout.children(b) {
-            if let Some((w, rect)) = window {
-                let drawn = self.reaches(child, (at.x, at.y), rect);
-                if let Some(index) = &mut self.index {
-                    let u = index.units.len() as u32;
-                    index.units.push(Unit {
-                        item: child,
-                        window: w,
-                        drawn,
-                    });
-                    if !drawn {
-                        mark_culled(layout, index, child, u);
-                        continue;
-                    }
-                    self.unit = u;
+        if let Some((_, w, rect)) = first {
+            self.units(i, children, w, rect);
+        }
+        let first = first.map(|(first, ..)| first);
+        for (k, &child) in children.iter().enumerate() {
+            if let (Some(first), Some(index)) = (first, &self.index) {
+                let u = first + k as u32;
+                if !index.units[u as usize].drawn {
+                    continue;
                 }
+                self.unit = u;
             }
             self.item(child);
         }
@@ -3167,20 +3204,42 @@ impl<'a> Builder<'a> {
         Some(out)
     }
 
-    /// Whether `item`, a child of a scroll container whose padding box starts at `at`, draws into `window`.
-    fn reaches(&self, item: Item, at: (f32, f32), window: [f32; 4]) -> bool {
-        into_window(self.reach(item), at, window)
+    /// [`Builder::reach`] from the top left of the padding box of the scroll container at box `i`.
+    fn reach_in(&self, item: Item, i: usize) -> [f32; 4] {
+        let p = self.layout.boxes[i].padding_box();
+        self.reach(item)
+            .map_or(ANYWHERE, |r| [r[0] - p.x, r[1] - p.y, r[2] - p.x, r[3] - p.y])
     }
 
-    /// Whether the scroll container at box `i` draws the same children in window `new` as in `old`.
-    fn same_children(&self, i: usize, old: [f32; 4], new: [f32; 4]) -> bool {
-        let b = &self.layout.boxes[i];
-        let p = b.padding_box();
-        let at = (p.x, p.y);
-        self.layout.children(b).iter().all(|&c| {
-            let r = self.reach(c);
-            into_window(r, at, old) == into_window(r, at, new)
-        })
+    /// Adds the units of `children`, those of the scroll container at box `i` with window `w` at `rect`, and
+    /// puts what's in each one not drawn in it. Each one's reach is the last build's when only scrolling
+    /// changed since, the children the same.
+    fn units(&mut self, i: usize, children: &[Item], w: u32, rect: [f32; 4]) {
+        let layout = self.layout;
+        let held = self.prev.as_ref().filter(|p| p.reaches_hold).and_then(|p| {
+            let at = p.windows.binary_search_by_key(&(i as u32), |w| w.scroller).ok()?;
+            let old = &p.windows[at];
+            p.units.get(old.first as usize..(old.first + old.count) as usize)
+        });
+        let held = held.filter(|old| old.len() == children.len());
+        for (k, &child) in children.iter().enumerate() {
+            let reach = match held.map(|old| old[k]) {
+                Some(old) if old.item == child => old.reach,
+                _ => self.reach_in(child, i),
+            };
+            let drawn = into_window(reach, rect);
+            let Some(index) = &mut self.index else { return };
+            let u = index.units.len() as u32;
+            index.units.push(Unit {
+                item: child,
+                window: w,
+                drawn,
+                reach,
+            });
+            if !drawn {
+                mark_culled(layout, index, child, u);
+            }
+        }
     }
 
     /// Whether the scroll containers among `nodes`, and the containers' children that `nodes` and `texts` are
@@ -3202,18 +3261,6 @@ impl<'a> Builder<'a> {
         let layout = self.layout;
         for &node in nodes {
             if let Some(i) = layout.box_index(node) {
-                // A window that moved (scrolled into another chunk, or resized) holds when every child is drawn
-                // or not as it was, and is the new one from then on.
-                if let Some(w) = index.window(i) {
-                    let (old, new) = (w.rect, window_rect(layout, self.media, i));
-                    if old != new {
-                        if !self.same_children(i, old, new) {
-                            return false;
-                        }
-                        let at = index.windows.binary_search_by_key(&(i as u32), |w| w.scroller);
-                        index.windows[at.expect("the window found")].rect = new;
-                    }
-                }
                 units.extend(index.box_units.get(i).filter(|&&u| u != NO_CMD));
             }
             let at = index.node_texts.partition_point(|&(n, _)| n < node);
@@ -3231,11 +3278,30 @@ impl<'a> Builder<'a> {
         );
         units.sort_unstable();
         units.dedup();
+        // The units changed reach where they do now, kept for the windows' next moves.
+        for &u in units.iter() {
+            let unit = index.units[u as usize];
+            let scroller = index.windows[unit.window as usize].scroller as usize;
+            index.units[u as usize].reach = self.reach_in(unit.item, scroller);
+        }
+        // A window that moved (scrolled into another chunk, or resized) holds when every child is drawn or not
+        // as it was, and is the new one from then on.
+        for &node in nodes {
+            if let Some(i) = layout.box_index(node)
+                && let Some(w) = index.window(i)
+            {
+                let rect = window_rect(layout, self.media, i);
+                if index.windows[w].rect != rect {
+                    if !index.window_holds(w, rect) {
+                        return false;
+                    }
+                    index.windows[w].rect = rect;
+                }
+            }
+        }
         units.iter().all(|&u| {
             let unit = index.units[u as usize];
-            let w = index.windows[unit.window as usize];
-            let p = layout.boxes[w.scroller as usize].padding_box();
-            self.reaches(unit.item, (p.x, p.y), w.rect) == unit.drawn
+            into_window(unit.reach, index.windows[unit.window as usize].rect) == unit.drawn
         })
     }
 

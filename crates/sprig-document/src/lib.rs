@@ -3146,6 +3146,7 @@ mod tests {
             .hot {{ background: #fee }}
             .push {{ margin-top: 300px }}
             .far {{ box-shadow: 0 -1200px 4px #000 }}
+            .near {{ box-shadow: 0 -400px 4px #000 }}
             .moved {{ transform: translate(0px, -1200px) }}
         </style></head><body><div class="list" id="list">{rows}</div></body></html>"#
         );
@@ -3166,6 +3167,14 @@ mod tests {
             step(&mut doc, class(70, c, false));
             assert!(doc.current().unwrap().display_list.cmds.len() < cmds, "{c}");
         }
+        // A far row whose shadow grows, still not drawn, isn't drawn again; scrolled near, the shadow it has now is.
+        assert!(!matches!(step(&mut doc, class(70, "near", true)), Damage::Full));
+        assert!(matches!(
+            step(&mut doc, |d| _ = d.scroll_to(list, (0.0, 700.0))),
+            Damage::Full
+        ));
+        step(&mut doc, |d| _ = d.scroll_to(list, (0.0, 0.0)));
+        step(&mut doc, class(70, "near", false));
         // Scrolled a little, by a chunk, and back, every frame is a fresh one.
         for y in [10.0, 150.0, 300.0, 700.0, 1200.0, 0.0] {
             step(&mut doc, |d| _ = d.scroll_to(list, (0.0, y)));
