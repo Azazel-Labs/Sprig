@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.36.0 — Culled scroll containers
+
+- Scroll containers draw only the children near their view: the visible area, plus one chunk on each side. A chunk is the size of the visible area, and at least 256 pixels. Shadows, outlines and transforms are taken into account, so nothing that reaches into view is left out. In the Feed scene, the 200-row list now draws about 60 rows and uploads 37 KB a frame instead of 122 KB.
+- Scrolling into another chunk draws the list again only when a child comes into view or leaves it, so virtual lists never redraw this way. Changes to children that stay out of view aren't drawn at all.
+
 ## 0.35.1 — Fewer allocations
 
 - Structure edits and full redraws allocate less. The renderer keeps its working lists between builds, and its instance buffers no longer shrink and regrow from one frame to the next. In the Feed scene a frame now allocates about 12 times instead of 23.
