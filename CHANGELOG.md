@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.36.3 — Rows kept culled
+
+- Scrolling a long list into a chunk that shows other rows no longer marks every row it doesn't draw again: rows that stay hidden keep the marks they had, and only rows drawn or hidden anew are marked. For a 10,000-row list this was the biggest part of each such frame.
+
 ## 0.36.2 — Tighter scroll windows
 
 - Scroll containers draw about half as much beyond their view: from the start of the chunk the scroll offset is in, through one view's height past that chunk's end. A chunk is now half the view, and at least 128 pixels. Redraws of long lists (adding or removing rows, scrolling into a chunk that shows new rows) draw and upload about half as much.
