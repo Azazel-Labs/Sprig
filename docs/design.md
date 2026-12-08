@@ -639,8 +639,8 @@ from a browser today:
   its content through a transform of its own, so scrolling rewrites that one transform on the GPU and uploads
   nothing else; `sprig view` scrolls the innermost one under the pointer with the wheel, and the page when none can
   move. Of its children, only those whose drawing (with shadows and outlines; anywhere, when transformed) reaches
-  its window are drawn: the scrollport and a chunk on each side, a chunk being the scrollport's size and at least
-  256 pixels, placed by the chunk the offset is in. Scrolling into another chunk draws the list again only when
+  its window are drawn: from the start of the chunk the offset is in to a scrollport past its end, a chunk being
+  half the scrollport and at least 128 pixels. Scrolling into another chunk draws the list again only when
   some child comes into the window or leaves it, so a virtual list never does, and a change that moves a child in
   or out does too; a change to a child that stays out isn't drawn (GPU compute culling, M3's, is still to come).
   Content that shrinks scrolls back with it at the next layout. There are no scrollbars, `overflow: auto` always

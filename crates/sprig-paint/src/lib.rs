@@ -1174,9 +1174,9 @@ fn window_rect(layout: &LayoutResult, media: &Media, i: usize) -> [f32; 4] {
     let b = &layout.boxes[i];
     let p = b.padding_box();
     let (x, y) = media.scroll_offset(b.node);
-    let (cx, cy) = (p.w.max(CHUNK), p.h.max(CHUNK));
-    let (kx, ky) = ((x / cx).floor(), (y / cy).floor());
-    [(kx - 1.0) * cx, (ky - 1.0) * cy, (kx + 2.0) * cx, (ky + 2.0) * cy]
+    let (cx, cy) = ((p.w / 2.0).max(CHUNK), (p.h / 2.0).max(CHUNK));
+    let (x0, y0) = ((x / cx).floor() * cx, (y / cy).floor() * cy);
+    [x0, y0, x0 + cx + p.w, y0 + cy + p.h]
 }
 
 /// The transform a scroll container draws its content through, scrolled by `offset`.
@@ -1248,13 +1248,14 @@ fn recycle_paths(paths: &mut lottie::Scratch, cmds: &mut Vec<Cmd>) {
 }
 
 /// The least a scroll container's culling chunk is, in CSS pixels: see [`Window`].
-const CHUNK: f32 = 256.0;
+const CHUNK: f32 = 128.0;
 
-/// What of a scroll container's content is drawn: its scrollport and a chunk beyond it on each side, a chunk
-/// being the scrollport's size (or [`CHUNK`], when that's smaller), placed by which chunk its scroll offset is
-/// in. A child whose drawing is all outside isn't drawn; scrolling only moves the content, unless it's into a
-/// chunk where other children are drawn: then the list is drawn again, from the children's reaches. Being a function of the scroll offset alone, a list patched
-/// and one built afresh at the same offset draw the same children.
+/// What of a scroll container's content is drawn: from the start of the chunk its scroll offset is in, as far
+/// as the scrollport reaches from the end of that chunk, a chunk being half the scrollport (or [`CHUNK`], when
+/// that's larger). The scrollport is always inside, with at most a chunk more. A child whose drawing is all
+/// outside isn't drawn; scrolling only moves the content, unless it's into a chunk where other children are
+/// drawn: then the list is drawn again, from the children's reaches. Being a function of the scroll offset
+/// alone, a list patched and one built afresh at the same offset draw the same children.
 #[derive(Clone, Copy, Debug)]
 struct Window {
     /// The scroll container's box.
