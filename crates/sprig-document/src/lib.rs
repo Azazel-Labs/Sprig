@@ -3374,6 +3374,49 @@ mod tests {
         }
     }
 
+    /// Counters whose glyphs change in number every frame draw as fresh frames do: each run grows and shrinks in
+    /// the room it was moved to, and moves again past it, and none of that piles up glyphs until the list is built
+    /// again.
+    #[test]
+    fn counters_change_length_in_place() {
+        let mut cells = String::new();
+        for i in 0..40 {
+            cells.push_str(&format!(r#"<span id="n{i}">{i}</span>"#));
+        }
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; font-size: 12px }}
+            .grid {{ display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px }}
+            span {{ text-align: right }}
+        </style></head><body><div class="grid">{cells}</div></body></html>"#
+        );
+        let mut doc = Document::from_html("counters.html", &html);
+        doc.update(viewport());
+        let texts: Vec<NodeId> = (0..40)
+            .map(|i| {
+                let n = doc.element_by_id(&format!("n{i}")).unwrap();
+                doc.tree().children(n).next().unwrap()
+            })
+            .collect();
+        // Up to five digits and down to one, then to twelve, past any room a run was given.
+        let width = |frame: usize, k: usize| match frame {
+            0..40 => 1 + (frame * 7 + k * 3) % 5,
+            40 => 12,
+            _ => 1 + (frame + k) % 3,
+        };
+        for frame in 0..60 {
+            let damage = step(&mut doc, |d| {
+                for (k, &t) in texts.iter().enumerate() {
+                    let digits: String = (0..width(frame, k))
+                        .map(|j| char::from(b'0' + ((frame + j) % 10) as u8))
+                        .collect();
+                    d.set_text(t, &digits);
+                }
+            });
+            assert!(matches!(damage, Damage::Paint(_)), "frame {frame}: {damage:?}");
+        }
+    }
+
     /// Scrolled into other chunks, a scroll container's children keep the units they were in, and every patch
     /// after draws as a fresh frame does: through a hidden span in a row drawn anew, rows that hold scroll
     /// containers of their own (which gain and lose their windows), and rows culled again.
@@ -4388,8 +4431,9 @@ mod tests {
         step(&mut doc, |d| _ = d.set_attr(s, "style", Some("display: none")));
     }
 
-    /// A patch that redraws a run with more or fewer glyphs puts them after the list's others, leaving the old
-    /// ones in no run: when enough are, the list is built again, without them.
+    /// A patch that redraws a run with more glyphs than its room puts them after the list's others, with room to
+    /// grow, leaving the old ones in no run: when enough are, the list is built again, without them. A run that
+    /// changes in number inside its room stays where it is.
     #[test]
     fn patches_leave_few_glyphs_in_no_run() {
         let html = r#"<html><head><style>
@@ -4409,8 +4453,21 @@ mod tests {
             }
             most = most.max(doc.current().unwrap().display_list.glyphs.len());
         }
-        assert!(patched > 60 && built >= 1, "{patched} patched, {built} built");
-        assert!(most < 20_000, "{most} glyphs at most");
+        assert!(patched == 80 && built == 0, "{patched} patched, {built} built");
+        assert!(most < 1_000, "{most} glyphs at most");
+        // Growing past its room again and again, it leaves enough behind to be built again.
+        (patched, built, most) = (0, 0, 0);
+        for i in 0..60 {
+            let text = "y".repeat(400 + 200 * i);
+            match step(&mut doc, |d| _ = d.set_text(t, &text)) {
+                Damage::Paint(_) => patched += 1,
+                Damage::Full => built += 1,
+                Damage::None => panic!("{i}: unchanged"),
+            }
+            most = most.max(doc.current().unwrap().display_list.glyphs.len());
+        }
+        assert!(patched > 40 && built >= 1, "{patched} patched, {built} built");
+        assert!(most < 40_000, "{most} glyphs at most");
     }
 
     #[test]

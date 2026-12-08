@@ -1492,6 +1492,10 @@ pub struct PaintIndex {
     /// Parallel to `texts`: the box of the group each text is drawn in (or [`NO_CMD`]), and whether its
     /// container may cut it short with an ellipsis (so its width counts, see [`Builder::cut_limit`]).
     text_space: Vec<(u32, bool)>,
+    /// Parallel to `texts`: where the room a patch gave a text's one glyph run ends in the list's glyphs, past the
+    /// run's end, or 0 when it has none: its glyphs change in number in place, inside that room (see
+    /// [`lane_text`]), so a text that keeps changing (a counter, a clock) doesn't leave glyphs behind each time.
+    glyph_room: Vec<u32>,
 }
 
 impl PaintIndex {
@@ -2086,13 +2090,16 @@ pub fn rebuild(
     }
     older.clear();
     index_now.drawn_texts = older;
-    if index_now.text_space.len() == n {
+    if index_now.text_space.len() == n && index_now.glyph_room.len() == n {
         for &t in &prev.drawn_texts {
             index_now.text_space[t as usize] = (NO_CMD, false);
+            index_now.glyph_room[t as usize] = 0;
         }
     } else {
         index_now.text_space.clear();
         index_now.text_space.resize(n, (NO_CMD, false));
+        index_now.glyph_room.clear();
+        index_now.glyph_room.resize(n, 0);
     }
     if index_now.boxes.len() == layout.boxes.len() {
         for &i in &index_now.drawn_boxes {
@@ -2758,21 +2765,46 @@ fn lane_text(
         y: g.y,
     };
     let mut same = *font == first.font && *size == first.size && *origin == now;
-    if glyphs.len() == p.glyphs.len() {
+    // The glyphs past the run's end that are its room, in no run (and so counted dead).
+    let n = p.glyphs.len();
+    let room = match index.glyph_room.get(t) {
+        Some(&end) if end > glyphs.end => end,
+        _ => glyphs.end,
+    };
+    if glyphs.len() == n {
         // Written whether or not it's the same, without a branch on each: most change when any do.
         for (old, g) in all[glyphs.range()].iter_mut().zip(&p.glyphs) {
             let new = place(g);
             same &= *old == new;
             *old = new;
         }
+    } else if (room - glyphs.start) as usize >= n {
+        // More or fewer, in its room: what it no longer draws is dead, what it draws again isn't.
+        index.dead = (index.dead + glyphs.len()).saturating_sub(n);
+        let start = glyphs.start as usize;
+        for (old, g) in all[start..start + n].iter_mut().zip(&p.glyphs) {
+            *old = place(g);
+        }
+        glyphs.end = glyphs.start + n as u32;
+        if let Some(r) = index.glyph_room.get_mut(t) {
+            *r = room;
+        }
+        same = false;
     } else {
-        index.dead += glyphs.len();
+        // Moved to the end of the list with room to grow by half again: its room before is all dead now, and
+        // its room after.
+        let spare = (n / 2).max(2);
+        index.dead += (room - glyphs.start) as usize + spare;
         let start = all.len() as u32;
         all.extend(p.glyphs.iter().map(place));
+        all.resize(all.len() + spare, GlyphPos::default());
         *glyphs = GlyphRun {
             start,
-            end: all.len() as u32,
+            end: start + n as u32,
         };
+        if let Some(r) = index.glyph_room.get_mut(t) {
+            *r = all.len() as u32;
+        }
         same = false;
     }
     // Drawn now from a layout its key may not say, as [`patch_with`] has it.
