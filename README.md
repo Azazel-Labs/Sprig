@@ -20,11 +20,13 @@ Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (in
 `sprig-flow`, grown from [taffy](https://github.com/DioxusLabs/taffy)), shaped text (through Glyphux), a display list, a CPU reference
 renderer, and a GPU renderer on wgpu that draws the same pixels, checked against the reference in CI.
 `sprig view` opens a page in a window, reloads it as you edit, and shows `:hover` and `:active` as you point and
-click, and scrolls scroll containers with the wheel. Tab and Shift+Tab move the focus, the arrow keys move it by
+click, and scrolls scroll containers with the wheel or a finger. Tab and Shift+Tab move the focus, the arrow keys move it by
 direction (as a gamepad's d-pad would), Enter activates the focused button or link, and Space a button. Text
-fields take typing from each user apart, each with their own caret and selection, from the machine's keyboard or
-from Sprig's own on-screen keyboard (`--on-screen-keyboard`), which opens for one player without pausing anyone
-else's input. The window runs as an engine does, on three threads: one takes the system's events, one runs the
+fields take typing from each user apart, each with their own caret and selection, from the machine's keyboard and
+its input method or from Sprig's own on-screen keyboard (`--on-screen-keyboard`), which opens for one player
+without pausing anyone else's input. Every host hands Sprig its input through one call: the mouse, touch with
+flings and pinches, pens with pressure and tilt, keys on any layout, input methods, the clipboard, and gamepads
+([`docs/input.md`](docs/input.md) shows how to wire up an engine's). The window runs as an engine does, on three threads: one takes the system's events, one runs the
 page, one draws (`--one-thread` puts them all on one). A live document updates incrementally: a change restyles
 only what it reaches, layout keeps its tree and its shaped text between frames, and paint rewrites only the GPU
 instances of what changed or moved. Transitions of colors and opacity run on the GPU from the clock alone.
@@ -131,12 +133,22 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   that up to eight users edit apart, even the same field at once: each has their own caret and selection, in
   their own color, and one user's typing shifts the others' carets rather than moving them. Arrow keys, Home,
   End, Backspace, Delete and select-all edit; a click puts the caret by the point; the field scrolls to keep the
-  caret in view. `Document::insert_text` takes typed text from the host. Or set a user's keyboard to
+  caret in view; Ctrl or Alt with the arrows moves by word, a double click selects one, and copy, cut and paste
+  go through the host's clipboard. Typed text and an input method's composition come from the host
+  (`Input::Text`, `Input::Compose`), the composition shown underlined in the field until it's committed;
+  `Document::text_input` says where the field and its caret are, and what it takes, for a system keyboard or
+  prompt to open with. Or set a user's keyboard to
   `KeyboardMode::OnScreen` and Enter or a click on a field opens Sprig's on-screen keyboard for that user alone,
   driven by their d-pad, with shift and a symbols page: what a console's own keyboard would pause everyone for.
   Carets, selections and keys are elements (`sprig-caret`, `sprig-selection`, `sprig-key`), so a page restyles
   them with CSS, and a caret moving repaints only itself. `examples/players.html` is a character select with a
-  name field per player. No `textarea`, IME composition or clipboard yet.
+  name field per player. No `textarea` yet.
+- **Input:** `Document::input(user, Input)` takes every host's input and answers with what it did and what it
+  left (taken or not, what was activated or edited, what scrolled past the page, a pinch). Mouse, touch (taps, drags that
+  scroll and fling, two-finger pans and pinches, `touch-action`), pens (pressure, tilt, twist, the eraser), the
+  wheel and touchpad gestures, keys named as the web names them, on any layout, input methods, the clipboard and
+  gamepads (d-pad and stick navigation with repeat, the right stick scrolling), for up to eight users at once.
+  See [`docs/input.md`](docs/input.md).
 - **Vector drawing:** inline `<svg>` with `path` (all of SVG's path data, arcs included), `rect`, `circle`,
   `ellipse`, `line`, `polyline`, `polygon` and `g`; `viewBox` and `preserveAspectRatio`; fills (nonzero and
   even-odd), strokes with every join and cap and dashes, `linearGradient` and `radialGradient` (focal points,

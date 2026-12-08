@@ -81,7 +81,14 @@ textarea {
 #view, #browser { flex: 1; min-height: 0 }
 /* The drawing is as wide as the pane, so it never scrolls sideways; the vertical scrollbar's room is kept
    whether or not it shows, so a page that grows taller doesn't narrow the pane and draw again. */
-#view { overflow: hidden auto; scrollbar-gutter: stable; background: var(--panel) }
+#view { position: relative; overflow: hidden auto; scrollbar-gutter: stable; background: var(--panel) }
+/* The text box a field being typed into has over it, for the browser's input method and a phone's keyboard:
+   there, but not seen. 16px keeps a phone from zooming in to it. */
+#ime {
+  position: absolute; z-index: 1; margin: 0; padding: 0; border: 0; border-radius: 0; outline: none;
+  opacity: 0; background: transparent; color: transparent; caret-color: transparent; font-size: 16px;
+  pointer-events: none;
+}
 /* Checks behind the drawing show where a page leaves its canvas see-through. */
 #view img, #view canvas { display: block; background: repeating-conic-gradient(var(--line) 0 25%, transparent 0 50%) 0 0 / 16px 16px }
 #view .empty { padding: 24px; color: var(--muted) }
@@ -104,6 +111,7 @@ textarea {
   <label id="cpu-label" title="Draw with the CPU reference renderer instead of the GPU"><input id="cpu" type="checkbox"> CPU</label>
   <label id="system-label" title="Find font families among the fonts installed on this machine, as the browser does, instead of drawing with the built-in Inter"><input id="system" type="checkbox"> System fonts</label>
   <label title="Show the same markup as this browser draws it, beside Sprig's drawing"><input id="compare" type="checkbox"> Compare with browser</label>
+  <label id="osk-label" hidden title="Type into fields on Sprig's own keyboard, drawn in the page, instead of this browser's"><input id="osk" type="checkbox"> Sprig keyboard</label>
   <a id="conform-link" href="conform/" hidden title="Which layout tests Sprig passes, box by box against Chrome">Conformance</a>
   <span id="status"></span>
 </header>
@@ -136,6 +144,7 @@ const $ = (id) => document.getElementById(id);
 const code = $("code"), view = $("view"), problems = $("problems"), status = $("status");
 const sample = $("sample"), main = $("main"), time = $("time"), cpu = $("cpu");
 const compare = $("compare"), browser = $("browser"), browserPane = $("browser-pane"), system = $("system");
+const osk = $("osk");
 const KEY = "sprig-playground:";
 const original = new Map(SAMPLES);
 const store = {
@@ -149,6 +158,8 @@ if (BACKEND === "wasm") {
   // The web build has only the built-in font.
   $("system-label").hidden = true;
   $("conform-link").hidden = false;
+  $("osk-label").hidden = false;
+  osk.checked = !!store.get("osk");
 }
 
 for (const [name, html] of SAMPLES) {
@@ -354,6 +365,8 @@ function drawInPage() {
       .then(async (m) => {
         await m.default();
         sprig = await m.playground(gpuCanvas);
+        sprig.set_on_screen_keyboard(osk.checked);
+        startInput();
         drawInPage();
       })
       .catch((e) => {
@@ -370,6 +383,7 @@ function drawInPage() {
   if (key !== loaded) {
     sprig.load(req.name, req.html);
     loaded = key;
+    setTyping(null);
   }
   const started = performance.now();
   let r;
@@ -381,6 +395,11 @@ function drawInPage() {
     return;
   }
   status.classList.remove("busy", "failed");
+  // A fling, or a gamepad's stick, past the page's end scrolls the pane.
+  if (r.unscrolled[0] || r.unscrolled[1]) {
+    view.scrollLeft += r.unscrolled[0];
+    view.scrollTop += r.unscrolled[1];
+  }
   let canvas = gpuCanvas;
   if (r.renderer !== "webgpu") {
     canvas = cpuCanvas;
@@ -391,13 +410,244 @@ function drawInPage() {
     if (r.width && r.height) canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(px.buffer, px.byteOffset, px.length), r.width, r.height), 0, 0);
   }
   fit(canvas, r, req);
-  if (canvas.parentNode !== view) view.replaceChildren(canvas);
+  if (canvas.parentNode !== view) view.replaceChildren(canvas, ime);
   show(r, `in this page ${(performance.now() - started).toFixed(1)} ms`);
   if (r.renderer !== "webgpu") status.title += ` (on the CPU: ${sprig.cpu_reason()})`;
   nextFrame();
 }
 
 const draw = BACKEND === "wasm" ? drawInPage : drawOnServer;
+
+// Input, in this page: Sprig takes the canvas's pointer events (mouse, touch, pen, with pressure and tilt), the
+// wheel and trackpad pinches (the wheel with Control), keys as the browser names them, and gamepads, as a game or
+// an app hands Sprig its own. A field being typed into on this browser's keyboard has a hidden text box over it,
+// at its caret: the browser's input method composes there and its candidates show by the caret, a phone's
+// keyboard comes up with the keys the field's type wants, and the clipboard's events go through it. What the page
+// scrolls past its end scrolls the pane.
+const USER = 1;
+const ime = document.createElement("input");
+ime.id = "ime";
+ime.hidden = true;
+ime.autocomplete = "off";
+ime.spellcheck = false;
+ime.setAttribute("autocapitalize", "off");
+ime.setAttribute("autocorrect", "off");
+ime.setAttribute("aria-label", "Text for the field being typed into");
+let typing = null, inputStatus = "", touchScroll = null, redrawing = false;
+const touches = new Set();
+const utf8 = new TextEncoder();
+const bytes = (s) => utf8.encode(s).length;
+
+function drawn() { return view.querySelector("canvas"); }
+
+// Draws once more on the next frame, however many inputs come before it; playing draws every frame anyway.
+function redraw() {
+  if (redrawing || playing) return;
+  redrawing = true;
+  requestAnimationFrame(() => { redrawing = false; draw(); });
+}
+
+// Takes in what an input did: the pane scrolls by what the page didn't, the status line says what was activated
+// or edited, the canvas shows the pointer's cursor, and the text box follows the field being typed into.
+function answer(json, user = USER) {
+  if (!json) return null;
+  const r = JSON.parse(json);
+  if (r.unscrolled[0] || r.unscrolled[1]) {
+    view.scrollLeft += r.unscrolled[0];
+    view.scrollTop += r.unscrolled[1];
+  }
+  if (!["ignored", "caret", "pressed"].includes(r.outcome)) {
+    const value = r.value !== null && ["edited", "submitted"].includes(r.outcome) ? " " + JSON.stringify(r.value) : "";
+    inputStatus = `${r.outcome}${r.target ? " " + r.target : ""}${value}`;
+  }
+  if (r.gesture && !r.taken) inputStatus = `pinch ×${r.gesture.scale.toFixed(2)} (the host's to zoom by)`;
+  if (user === USER) {
+    const canvas = drawn();
+    if (canvas) canvas.style.cursor = r.cursor;
+    setTyping(r.typing);
+  }
+  redraw();
+  return r;
+}
+
+// Puts the text box over the field being typed into, at its caret, typed as the field is so a phone's keyboard
+// shows the right keys; with no field, the canvas has the keyboard.
+function setTyping(t) {
+  typing = t;
+  if (!t) {
+    ime.hidden = true;
+    if (document.activeElement === ime) drawn()?.focus({ preventScroll: true });
+    return;
+  }
+  ime.hidden = false;
+  const type = t.kind === "password" ? "password" : "text";
+  if (ime.type !== type) ime.type = type;
+  ime.inputMode = { email: "email", url: "url", tel: "tel", number: "decimal", search: "search" }[t.kind] || "text";
+  ime.enterKeyHint = t.kind === "search" ? "search" : "done";
+  const [cx, cy, ch] = t.caret;
+  const left = Math.min(Math.max(cx, t.x), t.x + t.width - 1);
+  Object.assign(ime.style, {
+    left: left + "px", top: cy + "px", height: ch + "px", width: Math.max(1, t.x + t.width - left) + "px",
+  });
+  if (document.activeElement !== ime) ime.focus({ preventScroll: true });
+}
+
+// A pointer's place on the page. While fingers are down they're on the page as the pane was scrolled when the
+// first came down, so the pane scrolling under a finger doesn't read as the finger moving.
+function pointerAt(e, canvas) {
+  const c = canvas.getBoundingClientRect();
+  const y = e.clientY - c.top;
+  return [e.clientX - c.left, touchScroll === null ? y : y + touchScroll - view.scrollTop];
+}
+
+function onPointer(phase, e) {
+  const canvas = e.currentTarget;
+  if (!sprig || (phase === "leave" && e.pointerType === "touch")) return;
+  if (phase === "down") {
+    if (e.pointerType === "touch") {
+      if (!touches.size) touchScroll = view.scrollTop;
+      touches.add(e.pointerId);
+    }
+    canvas.setPointerCapture?.(e.pointerId);
+    if (!typing) canvas.focus({ preventScroll: true });
+  }
+  // A pen drawing fast moves more often than the screen shows: every move goes in.
+  let events = phase === "move" && e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+  if (!events.length) events = [e];
+  for (const p of events) {
+    const [x, y] = pointerAt(p, canvas);
+    answer(sprig.pointer(USER, phase, p.pointerType || "mouse", p.pointerId, x, y, p.button, p.buttons,
+      p.pressure, p.tiltX || 0, p.tiltY || 0, p.twist || 0, p.width || 1, p.height || 1, p.timeStamp / 1000));
+  }
+  if (e.pointerType === "touch" && (phase === "up" || phase === "cancel")) {
+    touches.delete(e.pointerId);
+    if (!touches.size) touchScroll = null;
+  }
+}
+
+function onWheel(e) {
+  if (!sprig) return;
+  e.preventDefault();
+  const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? view.clientHeight : 1;
+  if (e.ctrlKey) {
+    const [x, y] = pointerAt(e, e.currentTarget);
+    answer(sprig.gesture(USER, x, y, 0, 0, Math.exp(-e.deltaY * k / 100)));
+  } else {
+    answer(sprig.wheel(USER, e.deltaX * k, e.deltaY * k));
+  }
+}
+
+// Keys go to Sprig as the browser names them, on whatever layout is on. What Sprig takes the browser doesn't also
+// do (Tab, Space on a button, arrows in a field), but a key that types still types into the text box, a dead key
+// still waits for its letter, and copy, cut and paste still reach the clipboard's events.
+function onKey(e) {
+  if (!sprig || e.isComposing || e.keyCode === 229) return;
+  const mods = (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0) |
+    (e.getModifierState?.("AltGraph") ? 16 : 0);
+  const r = answer(sprig.key(USER, e.key, e.code, e.type === "keydown", mods, e.repeat));
+  if (!r || !r.taken) return;
+  const shortcut = (e.ctrlKey || e.metaKey) && !e.altKey && !e.getModifierState?.("AltGraph");
+  const types = ([...e.key].length === 1 && !shortcut) || e.key === "Dead";
+  if (!types && !["copied", "cut", "paste"].includes(r.outcome)) e.preventDefault();
+}
+
+function onCompose(e) {
+  if (!sprig) return;
+  const v = ime.value, s = ime.selectionStart ?? v.length, end = ime.selectionEnd ?? s;
+  answer(sprig.compose(USER, e.data ?? v, bytes(v.slice(0, s)), bytes(v.slice(0, end))));
+}
+
+function startInput() {
+  for (const c of [gpuCanvas, cpuCanvas]) {
+    c.tabIndex = 0;
+    c.style.touchAction = "none";
+    c.style.outline = "none";
+    for (const phase of ["move", "down", "up", "leave", "cancel"]) {
+      c.addEventListener("pointer" + phase, (e) => onPointer(phase, e));
+    }
+    // Sprig moves the keyboard between the canvas and the text box itself.
+    c.addEventListener("mousedown", (e) => e.preventDefault());
+    c.addEventListener("wheel", onWheel, { passive: false });
+    c.addEventListener("keydown", onKey);
+    c.addEventListener("keyup", onKey);
+  }
+  ime.addEventListener("keydown", onKey);
+  ime.addEventListener("keyup", onKey);
+  ime.addEventListener("compositionstart", onCompose);
+  ime.addEventListener("compositionupdate", onCompose);
+  ime.addEventListener("compositionend", (e) => {
+    answer(sprig.text(USER, e.data ?? ime.value));
+    ime.value = "";
+  });
+  ime.addEventListener("input", (e) => {
+    if (e.isComposing) return;
+    if (ime.value) answer(sprig.text(USER, ime.value));
+    ime.value = "";
+  });
+  // A phone's keyboard deletes without a key the page can read: it comes as the text box's edit.
+  ime.addEventListener("beforeinput", (e) => {
+    const key = { deleteContentBackward: "Backspace", deleteContentForward: "Delete" }[e.inputType];
+    if (!key || e.isComposing) return;
+    e.preventDefault();
+    answer(sprig.key(USER, key, key, true, 0, false));
+    answer(sprig.key(USER, key, key, false, 0, false));
+  });
+  const copy = (e) => {
+    e.preventDefault();
+    e.clipboardData.setData("text/plain", sprig.copied());
+  };
+  ime.addEventListener("copy", copy);
+  ime.addEventListener("cut", copy);
+  ime.addEventListener("paste", (e) => {
+    e.preventDefault();
+    answer(sprig.text(USER, e.clipboardData.getData("text/plain")));
+  });
+  // The keyboard gone to something else: presses let go, a composition is taken back.
+  for (const el of [gpuCanvas, cpuCanvas, ime]) {
+    el.addEventListener("blur", (e) => {
+      if (sprig && ![gpuCanvas, cpuCanvas, ime].includes(e.relatedTarget)) answer(sprig.blur(USER));
+    });
+  }
+  addEventListener("gamepadconnected", () => {
+    if (!polling) { polling = true; requestAnimationFrame(pollPads); }
+  });
+  osk.addEventListener("change", () => {
+    store.set("osk", osk.checked ? "1" : "");
+    sprig?.set_on_screen_keyboard(osk.checked);
+    setTyping(null);
+    redraw();
+  });
+}
+
+// Gamepads, as the browser's standard mapping numbers their buttons and axes: the first plays as the keyboard
+// and mouse's user, the next as users 2 and on, each with a focus of their own.
+const pads = new Map();
+let polling = false;
+function pollPads() {
+  let any = false;
+  for (const gp of navigator.getGamepads?.() ?? []) {
+    if (!gp || !sprig) continue;
+    any = true;
+    const user = Math.min(8, gp.index + 1);
+    const was = pads.get(gp.index) ?? { buttons: [], axes: [] };
+    gp.buttons.forEach((b, i) => {
+      const down = b.pressed || b.value > 0.5;
+      if (down !== !!was.buttons[i]) {
+        was.buttons[i] = down;
+        answer(sprig.pad_button(user, i, down), user);
+      }
+    });
+    gp.axes.forEach((v, i) => {
+      if (Math.abs(v - (was.axes[i] ?? 0)) > 0.01) {
+        was.axes[i] = v;
+        answer(sprig.pad_axis(user, i, v), user);
+      }
+    });
+    pads.set(gp.index, was);
+  }
+  if (any) requestAnimationFrame(pollPads);
+  else polling = false;
+}
 
 function fail(message) {
   // A renderer that fails fails every frame; stop rather than retry each one.
@@ -410,7 +660,7 @@ function show(r, took) {
   const renderer = r.renderer === "wasm" ? "WebAssembly (CPU)" : r.renderer === "webgpu" ? "WebGPU" : r.renderer.toUpperCase();
   status.textContent =
     `${renderer} · layout ${r.layout_ms.toFixed(1)} ms · draw ${r.draw_ms.toFixed(1)} ms` +
-    ` · ${r.width}×${r.height} · ${took}`;
+    ` · ${r.width}×${r.height} · ${took}` + (inputStatus ? ` · ${inputStatus}` : "");
   // In full on hover, when it's cut short.
   status.title = status.textContent;
   const items = [];

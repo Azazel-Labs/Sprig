@@ -58,9 +58,11 @@ input:disabled { color: #6d6d6d; background-color: #f6f6f6; border-color: #c4c4c
 input:focus { outline: 2px solid #2f6fdf; outline-offset: 0 }
 input:placeholder-shown sprig-text { color: #757575 }
 sprig-text { display: block; position: relative; white-space: pre; min-height: 1.2em }
-sprig-caret, sprig-selection {
+sprig-caret, sprig-selection, sprig-preedit {
   position: absolute; left: 0; top: 0; bottom: 0; visibility: hidden; pointer-events: none;
 }
+sprig-preedit { top: auto; width: 0; height: 1px; background-color: currentColor }
+sprig-preedit.on { visibility: visible }
 sprig-caret { width: 1px; background-color: currentColor }
 sprig-selection { width: 0; background-color: rgba(47, 111, 223, 0.35) }
 sprig-caret.on, sprig-selection.on { visibility: visible }

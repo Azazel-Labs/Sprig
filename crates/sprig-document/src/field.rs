@@ -9,6 +9,9 @@
 //! `sprig-key`s per user, placed by the field being edited, which the page styles with CSS like any other
 //! element. While a user's keyboard is open their focus moves through its keys alone, and nobody else's focus
 //! can reach them, so several players can type at once without the system keyboard taking everyone's input.
+//!
+//! An input method's composition (see [`crate::Input::Compose`]) is shown in the field, underlined by a
+//! `sprig-preedit` box, but isn't part of the value until it's committed.
 
 use std::ops::Range;
 
@@ -86,6 +89,25 @@ struct Field {
     scroll: f32,
     /// The user whose caret it keeps in view: the one who last moved theirs.
     follow: Option<User>,
+    /// An input method's composition in it, if a user is composing.
+    preedit: Preedit,
+    /// Where each editing user's caret was placed last, in pixels from the text box's left edge, scrolled.
+    carets: [f32; USER_COUNT],
+}
+
+/// An input method's composition in a field: text shown at a place in the value, not yet in it. One user
+/// composes in a field at a time.
+#[derive(Debug, Default)]
+struct Preedit {
+    /// Whose it is; `None` while nobody composes.
+    user: Option<User>,
+    /// The byte of the value it's shown at.
+    at: usize,
+    text: String,
+    /// The part of `text` the input method has selected, in bytes (the caret, when empty).
+    cursor: (usize, usize),
+    /// The `sprig-preedit` box that underlines it, made the first time it's shown.
+    mark: Option<NodeId>,
 }
 
 /// What an on-screen key does.
@@ -166,6 +188,39 @@ fn prev(s: &str, at: usize) -> usize {
 
 fn next(s: &str, at: usize) -> usize {
     s[at..].chars().next().map_or(at, |c| at + c.len_utf8())
+}
+
+/// Whether `c` is part of a word, for moving and deleting by words.
+fn wordy(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The start of the word before byte `at` of `s`: back over what isn't a word, then over the word.
+pub(crate) fn word_start(s: &str, at: usize) -> usize {
+    let mut chars = s[..at].char_indices().rev().peekable();
+    while chars.next_if(|&(_, c)| !wordy(c)).is_some() {}
+    let mut start = chars.peek().map_or(0, |&(i, c)| i + c.len_utf8());
+    for (i, c) in chars {
+        if !wordy(c) {
+            break;
+        }
+        start = i;
+    }
+    start
+}
+
+/// The end of the word after byte `at` of `s`: on over what isn't a word, then over the word.
+pub(crate) fn word_end(s: &str, at: usize) -> usize {
+    let mut chars = s[at..].char_indices().peekable();
+    while chars.next_if(|&(_, c)| !wordy(c)).is_some() {}
+    let mut end = chars.peek().map_or(s.len() - at, |&(i, _)| i);
+    for (i, c) in chars {
+        if !wordy(c) {
+            break;
+        }
+        end = i + c.len_utf8();
+    }
+    at + end
 }
 
 /// `at`, moved back to a char boundary of `s` and into it.
@@ -270,6 +325,8 @@ impl Document {
                 marks: [None; USER_COUNT],
                 scroll: 0.0,
                 follow: None,
+                preedit: Preedit::default(),
+                carets: [0.0; USER_COUNT],
             });
             let i = self.fields.list.len() - 1;
             self.read_type(i);
@@ -330,12 +387,20 @@ impl Document {
         shown.clear();
         let f = &self.fields.list[i];
         let (node, text) = (f.node, f.text);
-        let placeholder = f.value.is_empty().then(|| self.attr(node, "placeholder")).flatten();
+        let composing = f.preedit.user.is_some();
+        let placeholder = (f.value.is_empty() && !composing)
+            .then(|| self.attr(node, "placeholder"))
+            .flatten();
         let shows_placeholder = placeholder.is_some();
         if let Some(p) = placeholder {
             shown.push_str(p);
         } else if f.password {
             shown.extend(f.value.chars().map(|_| DOT));
+        } else if composing {
+            let at = f.preedit.at;
+            shown.push_str(&f.value[..at]);
+            shown.push_str(&f.preedit.text);
+            shown.push_str(&f.value[at..]);
         } else {
             shown.push_str(&f.value);
         }
@@ -344,24 +409,29 @@ impl Document {
         self.set_state(node, ElementState::PLACEHOLDER_SHOWN, shows_placeholder);
     }
 
-    /// Where byte `at` of field `f`'s value is in what it shows.
+    /// Where byte `at` of field `f`'s value is in what it shows: a composition shown at `at` comes after it.
     fn shown_at(f: &Field, at: usize) -> usize {
         if f.value.is_empty() {
             0
         } else if f.password {
             f.value[..at].chars().count() * DOT.len_utf8()
+        } else if f.preedit.user.is_some() && at > f.preedit.at {
+            at + f.preedit.text.len()
         } else {
             at
         }
     }
 
-    /// The byte of field `f`'s value at byte `at` of what it shows.
+    /// The byte of field `f`'s value at byte `at` of what it shows: in a composition, where it's shown.
     fn value_at(f: &Field, at: usize) -> usize {
+        let p = &f.preedit;
         if f.value.is_empty() {
             0
         } else if f.password {
             let n = at / DOT.len_utf8();
             f.value.char_indices().nth(n).map_or(f.value.len(), |(i, _)| i)
+        } else if p.user.is_some() && at > p.at {
+            floor(&f.value, at.saturating_sub(p.text.len()).max(p.at))
         } else {
             floor(&f.value, at)
         }
@@ -408,6 +478,7 @@ impl Document {
             return false;
         }
         let end = clean.len();
+        self.fields.list[i].preedit.user = None;
         self.fields.list[i].value = clean;
         for e in self.fields.edits.iter_mut().flatten().filter(|e| e.field == field) {
             e.anchor = end;
@@ -447,6 +518,9 @@ impl Document {
         };
         let v = &self.fields.list[i].value;
         let (anchor, caret) = (floor(v, anchor), floor(v, caret));
+        if (anchor, caret) != (e.anchor, e.caret) {
+            self.end_compose(user);
+        }
         self.fields.list[i].follow = Some(user);
         let new = Selection { anchor, caret, ..e };
         self.fields.edits[user.index()] = Some(new);
@@ -487,6 +561,10 @@ impl Document {
             self.fields.shown = shown;
             return false;
         }
+        // An edit of the composing user's own ends their composition; another's moves it with the text.
+        if f.preedit.user == Some(user) {
+            f.preedit.user = None;
+        }
         f.value.replace_range(at.clone(), &shown);
         f.follow = Some(user);
         let end = at.start + shown.len();
@@ -497,6 +575,9 @@ impl Document {
                 c.min(at.start)
             }
         };
+        if f.preedit.user.is_some() {
+            f.preedit.at = moved(f.preedit.at);
+        }
         for (u, edit) in self.fields.edits.iter_mut().enumerate() {
             let Some(o) = edit.as_mut().filter(|o| o.field == e.field) else {
                 continue;
@@ -526,6 +607,7 @@ impl Document {
         }
         self.show_keyboard(user, false);
         if let Some(field) = editing {
+            self.end_compose(user);
             self.fields.edits[u] = None;
             if let Some(m) = self.field_index(field).and_then(|i| self.fields.list[i].marks[u]) {
                 self.set_class(m.caret, "on", false);
@@ -589,12 +671,30 @@ impl Document {
         };
         let mut places: Places = [None; USER_COUNT];
         let mut end = 0.0;
+        // A composition: its underline from start to end, and its user's caret at its cursor.
+        let p = &f.preedit;
+        let mut underline = None;
+        if let Some(pu) = p.user {
+            let x = |b: usize| text_x(layout, f.inner, b).0;
+            let start = Self::shown_at(f, p.at);
+            underline = Some((x(start), x(start + p.text.len())));
+            let caret = x(start + p.cursor.1);
+            let (x0, x1) = (
+                x(start + p.cursor.0.min(p.cursor.1)),
+                x(start + p.cursor.0.max(p.cursor.1)),
+            );
+            places[pu.index()] = Some((caret.round(), x0, x1));
+        }
         for (u, e) in self.fields.edits.iter().enumerate() {
             let Some(e) = e.filter(|e| e.field == f.node) else {
                 continue;
             };
             let at = |b: usize| text_x(layout, f.inner, Self::shown_at(f, b));
             let (caret, text_end) = at(e.caret);
+            end = text_end;
+            if places[u].is_some() {
+                continue;
+            }
             let r = e.range();
             let (x0, x1) = if r.is_empty() {
                 (caret, caret)
@@ -602,7 +702,6 @@ impl Document {
                 (at(r.start).0, at(r.end).0)
             };
             places[u] = Some((caret.round(), x0, x1));
-            end = text_end;
         }
         // The followed caret in view, with room for it at the end, and no further than the text needs.
         let mut scroll = f.scroll;
@@ -617,10 +716,23 @@ impl Document {
         let scroll = scroll.min(end + 1.0 - width).max(0.0).round();
         let inner = f.inner;
         let marks = f.marks;
+        let mark = f.preedit.mark;
         self.fields.list[i].scroll = scroll;
         let mut moved = self.set_translate(inner, (scroll != 0.0).then_some((-scroll, 0.0)));
+        if let Some(m) = mark {
+            if let Some((x0, x1)) = underline {
+                moved |= self.set_translate(m, Some((x0, 0.0)));
+                let style = format!("width: {}px", x1 - x0);
+                moved |= self.set_attr(m, "style", Some(&style));
+            }
+            moved |= self.set_class(m, "on", underline.is_some());
+        }
         for (u, place) in places.iter().enumerate() {
-            let (Some((caret, x0, x1)), Some(m)) = (*place, marks[u]) else {
+            let Some((caret, x0, x1)) = *place else {
+                continue;
+            };
+            self.fields.list[i].carets[u] = caret - scroll;
+            let Some(m) = marks[u] else {
                 continue;
             };
             moved |= self.set_translate(m.caret, Some((caret, 0.0)));
@@ -927,19 +1039,47 @@ impl Document {
     /// Takes a press of `user`'s pointer at a point on the field they just focused there: puts their caret at
     /// the nearest character boundary, and opens their on-screen keyboard if they type on it.
     pub(crate) fn pointer_in_field(&mut self, user: User, field: NodeId, x: f32) {
-        let Some(i) = self.field_index(field) else { return };
-        let inner = self.fields.list[i].inner;
-        let Some(rect) = self.element_rect(inner) else { return };
-        let Some((frame, _)) = self.current.as_ref() else {
-            return;
-        };
-        let f = &self.fields.list[i];
-        let shown = text_at(&frame.layout, inner, x - rect.x + f.scroll);
-        let at = Self::value_at(f, shown);
+        let Some(at) = self.field_byte_at(field, x) else { return };
         self.select(user, at, at);
         if self.keyboard_mode(user) == KeyboardMode::OnScreen {
             self.open_keyboard(user, false);
         }
+    }
+
+    /// Takes `user`'s pointer dragging over the field they pressed it in: their selection runs from where it went
+    /// down to the nearest character boundary by `x`. Returns whether it moved.
+    pub(crate) fn pointer_drag_in_field(&mut self, user: User, field: NodeId, x: f32) -> bool {
+        let Some(e) = self.selection(user).filter(|e| e.field == field) else {
+            return false;
+        };
+        let Some(at) = self.field_byte_at(field, x) else {
+            return false;
+        };
+        self.select(user, e.anchor, at)
+    }
+
+    /// Selects the word at `user`'s caret in the field they're editing (a double click), or the whole value
+    /// (`all`, a triple click).
+    pub(crate) fn select_word(&mut self, user: User, all: bool) -> bool {
+        let Some(e) = self.selection(user) else { return false };
+        let Some(v) = self.value(e.field) else { return false };
+        let (start, end) = if all {
+            (0, v.len())
+        } else {
+            let end = word_end(v, e.caret);
+            (word_start(v, end), end)
+        };
+        self.select(user, start, end)
+    }
+
+    /// The byte of text field `field`'s value nearest `x` on the page, at a character's start or the end.
+    fn field_byte_at(&self, field: NodeId, x: f32) -> Option<usize> {
+        let i = self.field_index(field)?;
+        let inner = self.fields.list[i].inner;
+        let rect = self.element_rect(inner)?;
+        let (frame, _) = self.current.as_ref()?;
+        let f = &self.fields.list[i];
+        Some(Self::value_at(f, text_at(&frame.layout, inner, x - rect.x + f.scroll)))
     }
 
     /// What a key of `user`'s does to the field they're editing or their on-screen keyboard, if anything.
@@ -969,10 +1109,50 @@ impl Document {
                     (_, _, false) => next(v, e.caret),
                 })
             }
+            Key::WordLeft if on_field => to(if shift || r.is_empty() {
+                word_start(v, e.caret)
+            } else {
+                r.start
+            }),
+            Key::WordRight if on_field => to(if shift || r.is_empty() {
+                word_end(v, e.caret)
+            } else {
+                r.end
+            }),
             Key::Home if on_field => to(0),
             Key::End if on_field => to(len),
             Key::SelectAll => (0, len),
             Key::Backspace | Key::Delete => return Some(self.delete(user, key == Key::Backspace, field)),
+            Key::BackspaceWord | Key::DeleteWord => {
+                let at = if !r.is_empty() {
+                    r
+                } else if key == Key::BackspaceWord {
+                    word_start(v, e.caret)..e.caret
+                } else {
+                    e.caret..word_end(v, e.caret)
+                };
+                return Some(if self.replace(user, at, "") {
+                    KeyOutcome::Edited(field)
+                } else {
+                    KeyOutcome::Caret(field)
+                });
+            }
+            Key::Copy | Key::Cut => {
+                // A password isn't copied; nor is nothing.
+                let i = self.field_index(field)?;
+                if r.is_empty() || self.fields.list[i].password {
+                    return Some(KeyOutcome::Caret(field));
+                }
+                let copied = &mut self.input.copied;
+                copied.clear();
+                copied.push_str(&self.fields.list[i].value[r.clone()]);
+                if key == Key::Copy {
+                    return Some(KeyOutcome::Copied(field));
+                }
+                self.replace(user, r, "");
+                return Some(KeyOutcome::Cut(field));
+            }
+            Key::Paste => return Some(KeyOutcome::Paste(field)),
             Key::Enter if on_field => {
                 return Some(match self.keyboard_mode(user) {
                     KeyboardMode::Host => KeyOutcome::Submitted(field),
@@ -1013,5 +1193,6 @@ pub(crate) fn join(a: Damage, b: Damage) -> Damage {
     }
 }
 
+mod compose;
 #[cfg(test)]
 mod tests;

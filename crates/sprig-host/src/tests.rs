@@ -135,9 +135,11 @@ fn the_page_thread_sends_what_changed_and_only_then() {
 
     // Escape with no field to leave closes the window: the page's thread ends.
     pipe.send(Input::Key {
-        key: Key::Named(NamedKey::Escape),
+        key: "Escape".to_owned(),
+        code: "Escape".to_owned(),
         text: None,
         down: true,
+        repeat: false,
     });
     pipe.thread.join().unwrap();
 }

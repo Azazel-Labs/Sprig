@@ -3,6 +3,11 @@
 //! a playing animation moves the clock, and only what that repaints is uploaded and drawn. Sprig's GPU renderer
 //! draws it into the page's canvas with WebGPU where the browser has it; elsewhere it's drawn on the CPU.
 //!
+//! The page takes the browser's input as a game or an app would hand it its own: pointer events (mouse, touch,
+//! pen, with pressure and tilt), the wheel and trackpad pinches, keys as the browser names them, text and
+//! input-method compositions from a hidden text box over the field being typed into, the clipboard's events,
+//! and gamepads. Each answers with what it did ([`Page::input`]).
+//!
 //! The browser side is in `web` (wasm32 only). What's here builds anywhere, and is what the tests run: the page
 //! kept between frames ([`Page`]), the display list kept on the GPU ([`Screen`]), and the size drawn at
 //! ([`Canvas`]).
@@ -10,7 +15,10 @@
 use std::ops::Range;
 
 use sprig::gpu::{Renderer, wgpu};
-use sprig::{Damage, DisplayList, Document, Viewport};
+use sprig::{
+    Damage, DisplayList, Document, Input, KeyOutcome, KeyboardMode, Modifiers, Pointer, PointerKind, Response, User,
+    Viewport,
+};
 
 #[path = "../../sprig-cli/src/samples.rs"]
 #[allow(dead_code)]
@@ -28,6 +36,9 @@ pub struct Page {
     /// What it was drawn on the CPU as last, at what scale: drawn again where it changed.
     cpu: sprig::paint::cpu::Renderer,
     cpu_scale: f32,
+    /// What the last update scrolled past what's on the page (a fling, a gamepad's stick): the pane scrolls by
+    /// it.
+    pub unscrolled: (f32, f32),
 }
 
 impl Page {
@@ -40,6 +51,7 @@ impl Page {
             doc,
             cpu: sprig::paint::cpu::Renderer::new(),
             cpu_scale: 0.0,
+            unscrolled: (0.0, 0.0),
         }
     }
 
@@ -47,11 +59,13 @@ impl Page {
     /// pane `height` tall (the page as tall as it is), and returns what changed in its display list.
     pub fn update(&mut self, width: f32, height: f32, time: f64) -> Damage {
         self.doc.set_time(time);
-        self.doc.update(Viewport {
+        let damage = self.doc.update(Viewport {
             width,
             height,
             auto_height: true,
-        })
+        });
+        self.unscrolled = self.doc.take_unscrolled();
+        damage
     }
 
     /// The page's diagnostics and the live frame's, as JSON on one line.
@@ -68,6 +82,113 @@ impl Page {
     pub fn is_animating(&self) -> bool {
         self.doc.is_animating()
     }
+
+    /// Types into fields on Sprig's on-screen keyboard (`true`) or the browser's own.
+    pub fn set_on_screen_keyboard(&mut self, on: bool) {
+        let mode = if on { KeyboardMode::OnScreen } else { KeyboardMode::Host };
+        for n in 1..=8 {
+            if let Some(user) = User::new(n) {
+                self.doc.set_keyboard_mode(user, mode);
+            }
+        }
+    }
+
+    /// Hands `input` to user `user` (1 to 8) and says what it did, as JSON on one line: whether the page took
+    /// it, what it did (`outcome`, on `target`, with `value` the field's value after an edit), what scrolled past
+    /// what's on the page (`unscrolled`, for the pane to scroll by) and a pinch the page left to the host
+    /// (`gesture`); then what the browser shows for the user: the pointer's `cursor`, and `typing`, the field the
+    /// user types into on the browser's keyboard (its box, caret and kind) or `null`.
+    pub fn input(&mut self, user: u8, input: Input<'_>) -> String {
+        let user = User::new(user).unwrap_or(User::FIRST);
+        let r = self.doc.input(user, input);
+        response_json(&self.doc, user, &r)
+    }
+}
+
+/// A pointer as a browser's `PointerEvent` has it: `pointerType` (`mouse`, `touch`, `pen`), the pen's eraser
+/// from its buttons, and tilt, twist and contact size where it says them.
+#[allow(clippy::too_many_arguments)]
+pub fn pointer(
+    kind: &str,
+    eraser: bool,
+    id: u64,
+    (x, y): (f32, f32),
+    pressure: f32,
+    tilt: (f32, f32),
+    twist: f32,
+    size: (f32, f32),
+    seconds: f64,
+) -> Pointer {
+    let kind = match kind {
+        "mouse" => PointerKind::Mouse,
+        "touch" => PointerKind::Touch,
+        "pen" if eraser => PointerKind::Eraser,
+        "pen" => PointerKind::Pen,
+        _ => PointerKind::Other,
+    };
+    Pointer::new(kind, id, x, y)
+        .with_pressure(pressure)
+        .with_tilt(tilt.0, tilt.1)
+        .with_twist(twist)
+        .with_size(size.0.max(1.0), size.1.max(1.0))
+        .at_time(seconds)
+}
+
+/// Modifier keys from bits: 1 Shift, 2 Control, 4 Alt, 8 Meta, 16 AltGraph.
+pub fn modifiers(bits: u32) -> Modifiers {
+    let on = |b: u32| bits & b != 0;
+    Modifiers::new(on(1), on(2), on(4), on(8)).with_alt_graph(on(16))
+}
+
+/// What an input did, and what the browser shows after it, as JSON on one line (see [`Page::input`]).
+pub fn response_json(doc: &Document, user: User, r: &Response) -> String {
+    let (outcome, target) = match r.outcome {
+        KeyOutcome::Ignored => ("ignored", None),
+        KeyOutcome::Pressed => ("pressed", None),
+        KeyOutcome::Focused(n) => ("focused", Some(n)),
+        KeyOutcome::Activated(n) => ("activated", Some(n)),
+        KeyOutcome::Edited(n) => ("edited", Some(n)),
+        KeyOutcome::Caret(n) => ("caret", Some(n)),
+        KeyOutcome::Submitted(n) => ("submitted", Some(n)),
+        KeyOutcome::Copied(n) => ("copied", Some(n)),
+        KeyOutcome::Cut(n) => ("cut", Some(n)),
+        KeyOutcome::Paste(n) => ("paste", Some(n)),
+        KeyOutcome::Scrolled(n) => ("scrolled", Some(n)),
+        _ => ("other", None),
+    };
+    let string = |s: Option<String>| s.map_or_else(|| "null".to_string(), |s| samples::json_string(&s));
+    let gesture = r.gesture.map_or_else(
+        || "null".to_string(),
+        |g| format!("{{\"scale\":{},\"rotation\":{}}}", g.scale, g.rotation),
+    );
+    let typing = doc.text_input(user).map_or_else(
+        || "null".to_string(),
+        |t| {
+            let (b, c) = (t.rect, t.caret);
+            format!(
+                "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"caret\":[{},{},{}],\"kind\":\"{}\",\"value\":{}}}",
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                c.x,
+                c.y,
+                c.h,
+                t.kind.name(),
+                samples::json_string(doc.value(t.field).unwrap_or(""))
+            )
+        },
+    );
+    format!(
+        "{{\"taken\":{},\"outcome\":\"{outcome}\",\"target\":{},\"value\":{},\"unscrolled\":[{},{}],\
+         \"gesture\":{gesture},\"cursor\":\"{}\",\"typing\":{typing}}}",
+        r.taken,
+        string(target.map(|n| doc.selector(n))),
+        string(target.and_then(|n| doc.value(n)).map(str::to_string)),
+        r.unscrolled.0,
+        r.unscrolled.1,
+        doc.cursor(user),
+    )
 }
 
 /// The size a page is drawn at, in device pixels, and the scale it's drawn at.
@@ -164,16 +285,18 @@ impl Screen {
 
 /// What a drawing is, as JSON on one line, for the playground's status line and problems list: the canvas, the
 /// renderer that drew it (`webgpu`, or `wasm` for the CPU), how long the update (`layout_ms`) and the drawing took, whether it
-/// animates, and the diagnostics.
+/// animates, what it scrolled past the page (`unscrolled`), and the diagnostics.
 pub fn drawn_json(canvas: &Canvas, renderer: &str, layout_ms: f64, draw_ms: f64, page: &Page) -> String {
     let notes: Vec<String> = canvas.notes.iter().map(|n| samples::json_string(n)).collect();
     format!(
         "{{\"width\":{},\"height\":{},\"scale\":{},\"renderer\":\"{renderer}\",\"layout_ms\":{layout_ms:.3},\
-         \"draw_ms\":{draw_ms:.3},\"animating\":{},\"notes\":[{}],\"diagnostics\":{}}}",
+         \"draw_ms\":{draw_ms:.3},\"animating\":{},\"unscrolled\":[{},{}],\"notes\":[{}],\"diagnostics\":{}}}",
         canvas.width,
         canvas.height,
         canvas.scale,
         page.is_animating(),
+        page.unscrolled.0,
+        page.unscrolled.1,
         notes.join(","),
         page.diagnostics_json()
     )

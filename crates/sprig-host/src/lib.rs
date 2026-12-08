@@ -13,11 +13,15 @@
 //! thread keeps a [`Mirror`] of the display list, uploads what changed and presents. A long restyle or layout
 //! never holds up the window's events, and the GPU's work never holds up the next frame's layout.
 //!
-//! Tab and Shift+Tab move the focus, the arrow keys move it by direction once something's focused (and scroll
-//! the page otherwise), and a click focuses what it lands on. Enter, Space let go or a click activates the
-//! focused button or link; the window prints which. Typing goes into the focused text field, with the arrow
-//! keys, Home, End, Backspace, Delete and Ctrl+A editing it; with [`Options::on_screen_keyboard`], Enter or a
-//! click on a field opens Sprig's on-screen keyboard instead. Escape leaves a field, or else closes the window.
+//! The window's input goes to the page through [`Document::input`] as it comes: the mouse (every button), touch
+//! (taps, drags that scroll and fling, pinches), a touchpad's gestures, keys named as a browser names them on
+//! whatever layout is on, and the system's input method, which is turned on while a field's being typed into
+//! (off for a password) with its candidates by the caret. Tab and Shift+Tab move the focus, the arrow keys move
+//! it by direction once something's focused, and a click focuses what it lands on. Enter, Space let go or a
+//! click activates the focused button or link; the window prints which. What the page doesn't take scrolls the
+//! page: the wheel past a scroll container's end, the arrow and page keys, a fling. Copy, cut and paste use a
+//! clipboard of the window's own. With [`Options::on_screen_keyboard`], Enter or a click on a field opens
+//! Sprig's on-screen keyboard instead. Escape leaves a field, or else closes the window.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,21 +30,23 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use sprig_document::{
-    Damage, DisplayList, Document, FrameDelta, Key as NavKey, KeyOutcome, KeyboardMode, Mirror, NodeId, Severity, User,
-    Viewport,
+    Button, Damage, DisplayList, Document, FieldKind, FrameDelta, Gesture, Input as PageInput, KeyEvent, KeyOutcome,
+    KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
 };
 use sprig_wgpu::{Renderer, block_on, wgpu};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState as Press, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState as Press, Ime, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, ModifiersState, NamedKey, SmolStr};
-use winit::window::{Window, WindowId};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey, SmolStr};
+use winit::window::{CursorIcon, ImePurpose, Window, WindowId};
 
 /// How often the page's files are checked for changes.
 const POLL: Duration = Duration::from_millis(100);
-/// CSS pixels per mouse-wheel line.
+/// CSS pixels per mouse-wheel line, and per arrow key.
 const LINE: f32 = 40.0;
+/// How much of the window's height Page Up and Page Down scroll by: what's left shows what came before.
+const PAGE: f32 = 0.875;
 /// Frame deltas in flight between the page's thread and the render thread: the page's thread records the next
 /// frame while the render thread draws this one, and waits when it's that far ahead.
 const DELTAS: usize = 2;
@@ -150,16 +156,42 @@ enum Input {
         scale: f32,
     },
     Modifiers(ModifiersState),
+    /// A key, named as a browser names it: `key` for what it means on the layout, `code` for where it is.
     Key {
-        key: Key,
+        key: String,
+        code: String,
+        /// What it types, if anything.
         text: Option<SmolStr>,
         down: bool,
+        repeat: bool,
     },
     Wheel(MouseScrollDelta),
-    /// The pointer, in window pixels, or `None` when it left the window.
+    /// The mouse, in window pixels, or `None` when it left the window.
     Cursor(Option<(f32, f32)>),
-    /// The left button going down or up.
-    Button(bool),
+    /// A mouse button going down or up.
+    Button {
+        button: Button,
+        down: bool,
+    },
+    /// A finger on a touch screen, in window pixels, and how hard it presses (0 to 1) if the system knows.
+    Touch {
+        id: u64,
+        phase: TouchPhase,
+        at: (f32, f32),
+        force: Option<f32>,
+    },
+    /// A touchpad's gesture, in window pixels: a pan, a pinch's scale, a rotation clockwise in degrees.
+    Gesture {
+        pan: (f32, f32),
+        scale: f32,
+        rotation: f32,
+    },
+    /// An input method's composition so far, and the bytes of it its cursor selects.
+    Preedit(String, Option<(usize, usize)>),
+    /// What an input method committed.
+    Commit(String),
+    /// The window lost the keyboard: presses let go unclicked.
+    Blur,
     /// The system wants the window drawn again.
     Redraw,
 }
@@ -167,30 +199,78 @@ enum Input {
 impl Input {
     /// What `event` tells the page, if anything.
     fn of(event: &WindowEvent, window: &Window) -> Option<Input> {
-        let resized = |size: winit::dpi::PhysicalSize<u32>, scale: f64| Input::Resized {
+        let resized = |size: PhysicalSize<u32>, scale: f64| Input::Resized {
             size: (size.width.max(1), size.height.max(1)),
             scale: scale as f32,
         };
+        let gesture = |pan: (f32, f32), scale: f32, rotation: f32| Input::Gesture { pan, scale, rotation };
         Some(match event {
             WindowEvent::Resized(size) => resized(*size, window.scale_factor()),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => resized(window.inner_size(), *scale_factor),
             WindowEvent::ModifiersChanged(m) => Input::Modifiers(m.state()),
             WindowEvent::KeyboardInput { event, .. } => Input::Key {
-                key: event.logical_key.clone(),
+                key: key_name(&event.logical_key),
+                code: code_name(event.physical_key),
                 text: event.text.clone(),
                 down: event.state == Press::Pressed,
+                repeat: event.repeat,
             },
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => Input::Preedit(text.clone(), *cursor),
+            WindowEvent::Ime(Ime::Commit(text)) => Input::Commit(text.clone()),
+            WindowEvent::Ime(Ime::Disabled) => Input::Preedit(String::new(), None),
             WindowEvent::MouseWheel { delta, .. } => Input::Wheel(*delta),
             WindowEvent::CursorMoved { position, .. } => Input::Cursor(Some((position.x as f32, position.y as f32))),
             WindowEvent::CursorLeft { .. } => Input::Cursor(None),
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => Input::Button(*state == Press::Pressed),
+            WindowEvent::MouseInput { state, button, .. } => Input::Button {
+                button: match button {
+                    MouseButton::Left => Button::Primary,
+                    MouseButton::Right => Button::Secondary,
+                    MouseButton::Middle => Button::Middle,
+                    MouseButton::Back => Button::Back,
+                    MouseButton::Forward => Button::Forward,
+                    MouseButton::Other(_) => return None,
+                },
+                down: *state == Press::Pressed,
+            },
+            WindowEvent::Touch(t) => Input::Touch {
+                id: t.id,
+                phase: t.phase,
+                at: (t.location.x as f32, t.location.y as f32),
+                force: t.force.map(|f| f.normalized().clamp(0.0, 1.0) as f32),
+            },
+            WindowEvent::PinchGesture { delta, .. } if delta.is_finite() => {
+                gesture((0.0, 0.0), 1.0 + *delta as f32, 0.0)
+            }
+            // The system's rotations are counterclockwise; the page's, clockwise.
+            WindowEvent::RotationGesture { delta, .. } => gesture((0.0, 0.0), 1.0, -*delta),
+            WindowEvent::PanGesture { delta, .. } => gesture((delta.x, delta.y), 1.0, 0.0),
+            WindowEvent::Focused(false) => Input::Blur,
             WindowEvent::RedrawRequested => Input::Redraw,
             _ => return None,
         })
+    }
+}
+
+/// A key's meaning as a browser's `KeyboardEvent.key` names it.
+fn key_name(key: &Key) -> String {
+    match key {
+        Key::Named(NamedKey::Space) => " ".to_owned(),
+        Key::Named(NamedKey::Super | NamedKey::Meta) => "Meta".to_owned(),
+        // The system's names are the web's.
+        Key::Named(named) => format!("{named:?}"),
+        Key::Character(c) => c.to_string(),
+        Key::Dead(_) => "Dead".to_owned(),
+        Key::Unidentified(_) => "Unidentified".to_owned(),
+    }
+}
+
+/// Where a key is, as a browser's `KeyboardEvent.code` names it.
+fn code_name(key: PhysicalKey) -> String {
+    match key {
+        PhysicalKey::Code(KeyCode::SuperLeft) => "MetaLeft".to_owned(),
+        PhysicalKey::Code(KeyCode::SuperRight) => "MetaRight".to_owned(),
+        PhysicalKey::Code(code) => format!("{code:?}"),
+        PhysicalKey::Unidentified(_) => String::new(),
     }
 }
 
@@ -213,14 +293,21 @@ struct Page {
     printed: usize,
     /// The pointer, in window pixels, while it's over the window.
     cursor: Option<(f32, f32)>,
-    /// The element under the pointer.
-    hovered: Option<NodeId>,
-    /// Whether the left button is down (`:active`).
-    pressed: bool,
-    /// What the left button went down on, to activate if it comes up there too.
-    press_target: Option<NodeId>,
     /// The modifier keys held (Shift+Tab moves the focus back).
     modifiers: ModifiersState,
+    /// The window, once it's open, for what the page wants of it (its input method, its cursor).
+    window: Option<Arc<Window>>,
+    /// What the window was last asked of its input method: on (off for a password) and where the caret is,
+    /// while a field's being typed into.
+    asked_ime: Option<(bool, (i32, i32, u32, u32))>,
+    /// The cursor the window shows.
+    shown_cursor: String,
+    /// An input method is composing: the keys it takes type nothing of their own.
+    composing: bool,
+    /// While fingers are down, how far the page was scrolled when the first came down.
+    touch_scroll: Option<f32>,
+    /// What was last copied or cut, for pasting.
+    clipboard: String,
     /// When the page's animations started: when it was opened or last reloaded.
     started: Instant,
     /// Something changed that needs a frame.
@@ -246,10 +333,13 @@ impl Page {
             page_height: 0.0,
             printed: 0,
             cursor: None,
-            hovered: None,
-            pressed: false,
-            press_target: None,
             modifiers: ModifiersState::empty(),
+            window: None,
+            asked_ime: None,
+            shown_cursor: "default".to_owned(),
+            composing: false,
+            touch_scroll: None,
+            clipboard: String::new(),
             started: Instant::now(),
             redraw: true,
             exit: false,
@@ -278,8 +368,6 @@ impl Page {
                 if errors == 0 {
                     self.doc = doc;
                     self.printed = 0;
-                    self.hovered = None;
-                    self.pressed = false;
                     self.started = Instant::now();
                     self.reloaded = true;
                     self.redraw = true;
@@ -301,7 +389,13 @@ impl Page {
     fn update(&mut self) -> Damage {
         // Changes made through the document (hover, active) are found by its update, so it runs every frame;
         // with nothing changed it returns at once.
-        self.doc.set_time(self.started.elapsed().as_secs_f64());
+        self.doc.set_time(self.now());
+        // A fling or a gamepad's stick scrolling the page, past what's on it.
+        let (_, dy) = self.doc.take_unscrolled();
+        if dy != 0.0 {
+            self.scroll += dy;
+            self.redraw = true;
+        }
         let damage = self.doc.update(Viewport {
             width: self.size.0 as f32 / self.scale,
             height: self.height(),
@@ -314,6 +408,7 @@ impl Page {
         self.printed = frame.diagnostics.len();
         self.page_height = frame.layout.size.1;
         self.clamp_scroll();
+        self.sync_window();
         damage
     }
 
@@ -330,107 +425,184 @@ impl Page {
                 self.redraw = true;
             }
             Input::Modifiers(m) => self.modifiers = m,
-            Input::Key { key, text, down } => self.key(&key, text.as_deref(), down),
+            Input::Key {
+                key,
+                code,
+                text,
+                down,
+                repeat,
+            } => self.key(&key, &code, text.as_deref(), down, repeat),
             Input::Wheel(delta) => self.wheel(delta),
             Input::Cursor(at) => {
                 self.cursor = at;
                 self.hover();
             }
-            Input::Button(down) => self.button(down),
+            Input::Button { button, down } => {
+                let Some(pointer) = self.mouse() else { return };
+                let r = if down {
+                    self.doc.input(User::FIRST, PageInput::PointerDown { pointer, button })
+                } else {
+                    self.doc.input(User::FIRST, PageInput::PointerUp { pointer, button })
+                };
+                self.respond(r);
+            }
+            Input::Touch { id, phase, at, force } => self.touch(id, phase, at, force),
+            Input::Gesture { pan, scale, rotation } => {
+                let Some(p) = self.mouse() else { return };
+                let s = self.scale;
+                let g = Gesture::at(p.x, p.y)
+                    .with_pan(pan.0 / s, pan.1 / s)
+                    .with_scale(scale)
+                    .with_rotation(rotation);
+                let r = self.doc.input(User::FIRST, PageInput::Gesture(g));
+                self.respond(r);
+            }
+            Input::Preedit(text, cursor) => {
+                let r = self.doc.input(User::FIRST, PageInput::Compose { text: &text, cursor });
+                self.composing = !text.is_empty() && r.taken;
+                self.respond(r);
+            }
+            Input::Commit(text) => {
+                self.composing = false;
+                let r = self.doc.input(User::FIRST, PageInput::Text(&text));
+                self.respond(r);
+            }
+            Input::Blur => {
+                self.composing = false;
+                let r = self.doc.input(User::FIRST, PageInput::Blur);
+                self.respond(r);
+            }
             Input::Redraw => {
                 self.redraw = true;
                 self.exposed = true;
             }
         }
+        self.sync_window();
     }
 
-    /// Moves `:hover` to the element under the pointer, if that changed.
+    /// Seconds since the page's clock started: when each event happened, for double clicks and flings.
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    /// A point on the window, in window pixels, on the page in CSS pixels, scrolled.
+    fn on_page(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        (x / self.scale, y / self.scale + self.scroll)
+    }
+
+    /// The mouse on the page, now, if it's over the window.
+    fn mouse(&self) -> Option<Pointer> {
+        let (x, y) = self.on_page(self.cursor?);
+        Some(Pointer::mouse(x, y).at_time(self.now()))
+    }
+
+    /// Tells the page where the mouse is on it; it moves `:hover` (and `:active`, with a button down, or a text
+    /// selection being dragged) to what's under it.
     fn hover(&mut self) {
-        let scale = self.scale;
-        let target = self
-            .cursor
-            .and_then(|(x, y)| self.doc.hit_test(x / scale, y / scale + self.scroll));
-        if target == self.hovered {
-            return;
-        }
-        self.redraw = true;
-        self.doc.set_hovered(User::FIRST, target);
-        if self.pressed {
-            self.doc.set_pressed(User::FIRST, target);
-        }
-        self.hovered = target;
+        let r = match self.mouse() {
+            Some(p) => self.doc.input(User::FIRST, PageInput::PointerMove(p)),
+            None => self
+                .doc
+                .input(User::FIRST, PageInput::PointerLeave(Pointer::mouse(0.0, 0.0))),
+        };
+        self.respond(r);
     }
 
-    /// A key going down or up: one that moves the focus or acts on it, or edits the focused text field; or else
-    /// what it types, into the field.
-    fn key(&mut self, logical: &Key, text: Option<&str>, down: bool) {
-        let ctrl = self.modifiers.control_key();
-        let key = match logical {
-            Key::Named(named) => match named {
-                NamedKey::Tab => Some(NavKey::Tab),
-                NamedKey::Enter => Some(NavKey::Enter),
-                NamedKey::Space => Some(NavKey::Space),
-                NamedKey::ArrowUp => Some(NavKey::Up),
-                NamedKey::ArrowDown => Some(NavKey::Down),
-                NamedKey::ArrowLeft => Some(NavKey::Left),
-                NamedKey::ArrowRight => Some(NavKey::Right),
-                NamedKey::Backspace => Some(NavKey::Backspace),
-                NamedKey::Delete => Some(NavKey::Delete),
-                NamedKey::Home => Some(NavKey::Home),
-                NamedKey::End => Some(NavKey::End),
-                NamedKey::Escape => Some(NavKey::Escape),
-                _ => None,
-            },
-            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("a") => Some(NavKey::SelectAll),
-            _ => None,
+    /// A finger: it presses and taps, drags to scroll (the page too, with what no scroll container under it
+    /// takes) and flings, and two of them pinch.
+    fn touch(&mut self, id: u64, phase: TouchPhase, at: (f32, f32), force: Option<f32>) {
+        // While fingers are down they're on the page as it was scrolled when the first came down: the page
+        // scrolling under a finger mustn't read as the finger moving.
+        let scroll = *self.touch_scroll.get_or_insert(self.scroll);
+        let (x, y) = (at.0 / self.scale, at.1 / self.scale + scroll);
+        let mut pointer = Pointer::touch(id, x, y).at_time(self.now());
+        if let Some(f) = force {
+            pointer = pointer.with_pressure(f);
+        }
+        let button = Button::Primary;
+        let r = match phase {
+            TouchPhase::Started => self.doc.input(User::FIRST, PageInput::PointerDown { pointer, button }),
+            TouchPhase::Moved => self.doc.input(User::FIRST, PageInput::PointerMove(pointer)),
+            TouchPhase::Ended => self.doc.input(User::FIRST, PageInput::PointerUp { pointer, button }),
+            TouchPhase::Cancelled => self.doc.input(User::FIRST, PageInput::PointerCancel(pointer)),
         };
-        let outcome = match key {
-            Some(k) if down => self.doc.key_down(User::FIRST, k, self.modifiers.shift_key()),
-            Some(k) => self.doc.key_up(User::FIRST, k),
-            None => KeyOutcome::Ignored,
+        if self
+            .doc
+            .pointers(User::FIRST)
+            .all(|(p, _)| p.kind != PointerKind::Touch)
+        {
+            self.touch_scroll = None;
+        }
+        self.respond(r);
+    }
+
+    /// A key going down or up: the page takes what moves the focus, acts on it or edits a field, and then what
+    /// it types goes in; the window scrolls the page with what's left, and Escape closes it.
+    fn key(&mut self, key: &str, code: &str, text: Option<&str>, down: bool, repeat: bool) {
+        let m = self.modifiers;
+        let mods = Modifiers::new(m.shift_key(), m.control_key(), m.alt_key(), m.super_key());
+        let event = if down {
+            KeyEvent::down(key, code)
+        } else {
+            KeyEvent::up(key, code)
         };
-        if down && outcome == KeyOutcome::Ignored {
-            if key == Some(NavKey::Escape) {
-                // Out of a field, or else out of the window.
-                if self.doc.editing(User::FIRST).is_none() {
+        let r = self
+            .doc
+            .input(User::FIRST, PageInput::Key(event.with_mods(mods).repeated(repeat)));
+        // Text comes after its key, unless the key was a shortcut or is part of an input method's composition
+        // (which commits its own).
+        let typed = text.filter(|t| {
+            down && !mods.shortcut() && !self.composing && key != "Process" && !t.chars().any(char::is_control)
+        });
+        if let Some(text) = typed {
+            let typed = self.doc.input(User::FIRST, PageInput::Text(text));
+            self.respond(typed);
+        }
+        if down && !r.taken && typed.is_none() {
+            let h = self.height();
+            let page = (self.page_height - h).max(0.0);
+            let shift = mods.shift;
+            self.scroll = match key {
+                "Escape" => {
                     self.exit = true;
                     return;
                 }
-                self.doc.focus(User::FIRST, None, sprig_document::FocusFrom::Keyboard);
-            } else if let Some(text) = text.filter(|_| !ctrl)
-                && self.doc.insert_text(User::FIRST, text)
-                && let Some(n) = self.doc.editing(User::FIRST)
-            {
-                self.outcome(KeyOutcome::Edited(n));
+                "ArrowUp" => self.scroll - LINE,
+                "ArrowDown" => self.scroll + LINE,
+                "PageUp" => self.scroll - PAGE * h,
+                "PageDown" => self.scroll + PAGE * h,
+                " " if shift => self.scroll - PAGE * h,
+                " " => self.scroll + PAGE * h,
+                "Home" => 0.0,
+                "End" => page,
+                _ => self.scroll,
+            };
+            self.scrolled();
+        }
+        self.respond(r);
+    }
+
+    /// Takes in what an input did: prints what's the window's to act on, keeps what was copied, scrolls to
+    /// what was focused and scrolls the page by what nothing on it took.
+    fn respond(&mut self, r: Response) {
+        let doc = &self.doc;
+        match r.outcome {
+            KeyOutcome::Activated(n) => println!("activated {}", doc.selector(n)),
+            KeyOutcome::Edited(n) => println!("edited {}: {:?}", doc.selector(n), doc.value(n).unwrap_or("")),
+            KeyOutcome::Submitted(n) => println!("submitted {}: {:?}", doc.selector(n), doc.value(n).unwrap_or("")),
+            KeyOutcome::Copied(_) | KeyOutcome::Cut(_) => {
+                // The window keeps its own clipboard: the system's needs a library of its own.
+                self.clipboard.clear();
+                self.clipboard.push_str(doc.copied());
             }
-            self.redraw = true;
-        }
-        if let Some(key) = key {
-            self.outcome_of(key, down, outcome);
-        }
-    }
-
-    /// Prints what a key or click did that's the host's to act on.
-    fn outcome(&self, outcome: KeyOutcome) {
-        match outcome {
-            KeyOutcome::Activated(n) => println!("activated {}", self.doc.selector(n)),
-            KeyOutcome::Edited(n) => println!("edited {}: {:?}", self.doc.selector(n), self.doc.value(n).unwrap_or("")),
-            KeyOutcome::Submitted(n) => println!(
-                "submitted {}: {:?}",
-                self.doc.selector(n),
-                self.doc.value(n).unwrap_or("")
-            ),
-            _ => {}
-        }
-    }
-
-    /// Takes in what a key did: scrolls to what it focused, or scrolls the page with an arrow key nothing took.
-    fn outcome_of(&mut self, key: NavKey, down: bool, outcome: KeyOutcome) {
-        self.outcome(outcome);
-        let h = self.height();
-        match outcome {
+            KeyOutcome::Paste(_) => {
+                let text = std::mem::take(&mut self.clipboard);
+                self.doc.input(User::FIRST, PageInput::Text(&text));
+                self.clipboard = text;
+            }
             KeyOutcome::Focused(n) => {
                 // The page scrolls as little as shows it.
+                let h = self.height();
                 if let Some(r) = self.doc.element_rect(n) {
                     if r.y < self.scroll {
                         self.scroll = r.y;
@@ -438,60 +610,85 @@ impl Page {
                         self.scroll = (r.bottom() - h).min(r.y);
                     }
                 }
+                self.scrolled();
             }
-            KeyOutcome::Ignored if down => match key {
-                NavKey::Up => self.scroll -= LINE,
-                NavKey::Down => self.scroll += LINE,
-                _ => return,
-            },
             _ => {}
         }
-        self.redraw = true;
+        if r.unscrolled.1 != 0.0 {
+            self.scroll += r.unscrolled.1;
+            self.scrolled();
+        }
+        if r.taken || r.outcome != KeyOutcome::Ignored {
+            self.redraw = true;
+        }
+    }
+
+    /// The page scrolled (or may have): it's kept in bounds, and the mouse is over whatever scrolled under it.
+    fn scrolled(&mut self) {
         self.clamp_scroll();
-        self.hover();
+        self.redraw = true;
+        if self.touch_scroll.is_none()
+            && let Some(p) = self.mouse()
+        {
+            self.doc.input(User::FIRST, PageInput::PointerMove(p));
+        }
     }
 
     fn wheel(&mut self, delta: MouseScrollDelta) {
         let scale = self.scale;
+        // The system's deltas are positive up; the page's, down.
         let (dx, dy) = match delta {
-            MouseScrollDelta::LineDelta(x, y) => (x * LINE, y * LINE),
-            MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale, p.y as f32 / scale),
+            MouseScrollDelta::LineDelta(x, y) => (-x * LINE, -y * LINE),
+            MouseScrollDelta::PixelDelta(p) => (-p.x as f32 / scale, -p.y as f32 / scale),
         };
         // The innermost scroll container under the pointer that can move takes the wheel, or else the page does.
-        let scroller = self
-            .cursor
-            .and_then(|(x, y)| self.doc.scroller_at(x / scale, y / scale + self.scroll, (-dx, -dy)));
-        if let Some(n) = scroller {
-            if self.doc.scroll_by(n, (-dx, -dy)) {
-                self.redraw = true;
-                self.hover();
-            }
-            return;
-        }
-        let before = self.scroll;
-        self.scroll -= dy;
-        self.clamp_scroll();
-        if self.scroll != before {
-            self.redraw = true;
-            self.hover();
-        }
+        let r = self.doc.input(User::FIRST, PageInput::Wheel { dx, dy });
+        self.respond(r);
     }
 
-    fn button(&mut self, down: bool) {
-        self.pressed = down;
-        self.doc.set_pressed(User::FIRST, self.hovered.filter(|_| down));
-        // A click: let go over what it went down on.
-        if down {
-            self.press_target = self.hovered;
-            if let Some((x, y)) = self.cursor {
-                self.doc
-                    .focus_at(User::FIRST, x / self.scale, y / self.scale + self.scroll);
+    /// Tells the window what the page wants of it: the system's input method on (and where its caret is, for
+    /// the candidates) while a field is being typed into, and the pointer's cursor.
+    fn sync_window(&mut self) {
+        let typing = self.doc.text_input(User::FIRST).map(|t| {
+            let s = self.scale;
+            let c = t.caret;
+            let area = (
+                (c.x * s).round() as i32,
+                ((c.y - self.scroll) * s).round() as i32,
+                (c.w * s).ceil().max(1.0) as u32,
+                (c.h * s).ceil().max(1.0) as u32,
+            );
+            (t.kind != FieldKind::Password, area)
+        });
+        let cursor = self.doc.cursor(User::FIRST);
+        let Some(window) = &self.window else { return };
+        if typing != self.asked_ime {
+            let (was, now) = (self.asked_ime.map(|t| t.0), typing.map(|t| t.0));
+            if was != now {
+                window.set_ime_allowed(now == Some(true));
+                if now.is_some() {
+                    window.set_ime_purpose(if now == Some(true) {
+                        ImePurpose::Normal
+                    } else {
+                        ImePurpose::Password
+                    });
+                }
             }
-        } else if let Some(n) = self.press_target.take().filter(|&n| Some(n) == self.hovered) {
-            let outcome = self.doc.activate(User::FIRST, n);
-            self.outcome(outcome);
+            if let Some((true, (x, y, w, h))) = typing {
+                window.set_ime_cursor_area(PhysicalPosition::new(x, y), PhysicalSize::new(w, h));
+            }
+            self.asked_ime = typing;
         }
-        self.redraw = true;
+        if cursor != self.shown_cursor {
+            if cursor == "none" {
+                window.set_cursor_visible(false);
+            } else {
+                window.set_cursor_visible(true);
+                window.set_cursor(cursor.parse::<CursorIcon>().unwrap_or_default());
+            }
+            self.shown_cursor.clear();
+            self.shown_cursor.push_str(cursor);
+        }
     }
 
     fn clamp_scroll(&mut self) {
@@ -706,6 +903,7 @@ impl ApplicationHandler for App {
         }
         match Gfx::open(event_loop, &self.page.path, &self.page.options) {
             Ok(g) => {
+                self.page.window = Some(g.window.clone());
                 self.page.input(g.opened());
                 self.gfx = Some(g);
                 self.settle(event_loop);
@@ -776,6 +974,7 @@ impl Piped {
     fn start(&mut self, mut page: Page, gfx: Gfx) -> Result<(), String> {
         let (inbox, page_inbox) = mpsc::channel();
         let (frames, render_frames) = mpsc::channel();
+        page.window = Some(gfx.window.clone());
         page.input(gfx.opened());
         self.window = Some(gfx.window.clone());
         let back = inbox.clone();

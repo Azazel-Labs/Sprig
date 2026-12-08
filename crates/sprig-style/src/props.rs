@@ -275,6 +275,11 @@ pub const PROPERTIES: &[PropSpec] = &[
         "auto | default | pointer | text | move | grab | not-allowed | ...",
     ),
     inh("pointer-events", "interaction", "auto | none"),
+    p(
+        "touch-action",
+        "interaction",
+        "auto | none | [pan-x || pan-y || pinch-zoom] | manipulation",
+    ),
     // Svg: also presentation attributes of svg elements.
     inh("fill", "svg", "none | <color> | url(#id) [none | <color>]?"),
     inh("fill-rule", "svg", "nonzero | evenodd"),
@@ -482,6 +487,7 @@ pub enum Decl {
     Visibility(Visibility),
     Cursor(Arc<str>),
     PointerEvents(PointerEvents),
+    TouchAction(TouchAction),
     Fill(SvgFill),
     FillRule(FillRule),
     FillOpacity(f32),
@@ -1499,6 +1505,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             out,
             Decl::PointerEvents(kw!("auto" => PointerEvents::Auto, "none" => PointerEvents::None)),
         ),
+        "touch-action" => push(out, Decl::TouchAction(touch_action(i)?)),
         _ => return Err(None),
     }
     Ok(())
@@ -2158,6 +2165,40 @@ fn decoration_lines_opt(i: &mut Input<'_, '_>) -> Result<Option<DecorationLines>
     Ok(any.then_some(lines))
 }
 
+/// A `touch-action` value.
+fn touch_action(i: &mut Input<'_, '_>) -> Result<TouchAction, Option<DeclError>> {
+    if i.eat_ident("auto") {
+        return Ok(TouchAction::AUTO);
+    }
+    if i.eat_ident("manipulation") {
+        return Ok(TouchAction::AUTO);
+    }
+    if i.eat_ident("none") {
+        return Ok(TouchAction::NONE);
+    }
+    let mut t = TouchAction::NONE;
+    let mut any = false;
+    while let Some(Tok::Ident(s)) = i.peek() {
+        let slot = match lowercase(s).as_str() {
+            "pan-x" => &mut t.pan_x,
+            "pan-y" => &mut t.pan_y,
+            "pinch-zoom" => &mut t.pinch_zoom,
+            "pan-left" | "pan-right" | "pan-up" | "pan-down" => {
+                return Err(Some(DeclError::UnsupportedValue {
+                    reason: "Sprig lets a touch pan both ways along an axis or neither; use `pan-x` or `pan-y`",
+                }));
+            }
+            _ => break,
+        };
+        if std::mem::replace(slot, true) {
+            return Err(None);
+        }
+        any = true;
+        i.next();
+    }
+    if any { Ok(t) } else { Err(None) }
+}
+
 /// A decoration style, consumed, if one is next.
 fn decoration_style_opt(i: &mut Input<'_, '_>) -> Option<DecorationStyle> {
     let Some(Tok::Ident(s)) = i.peek() else {
@@ -2346,6 +2387,7 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::Visibility(v) => s.visibility = *v,
         Decl::Cursor(v) => s.cursor = v.clone(),
         Decl::PointerEvents(v) => s.pointer_events = *v,
+        Decl::TouchAction(v) => s.touch_action = *v,
         Decl::Fill(v) => Arc::make_mut(&mut s.svg).fill = v.clone(),
         Decl::FillRule(v) => Arc::make_mut(&mut s.svg).fill_rule = *v,
         Decl::FillOpacity(v) => Arc::make_mut(&mut s.svg).fill_opacity = *v,
@@ -2404,6 +2446,7 @@ mod tests {
             ("border-width", "1px"),
             ("font-family", "\"Inter\", sans-serif"),
             ("cursor", "pointer"),
+            ("touch-action", "pan-y pinch-zoom"),
             ("background", "red"),
             ("box-shadow", "none"),
             ("position", "absolute"),

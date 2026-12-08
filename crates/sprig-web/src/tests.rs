@@ -110,3 +110,88 @@ fn screens_patched_frame_after_frame_draw_as_uploaded_afresh() {
         }
     }
 }
+
+/// The browser's input goes in and says what it did: a click activates, a field being typed into says where it
+/// is for the hidden text box, text goes in, and the wheel past a list's end scrolls the pane.
+#[test]
+fn input_answers_for_the_browser() {
+    let html = samples::SAMPLES.iter().find(|(n, _)| *n == "input.html").unwrap().1;
+    let mut page = Page::new("input.html", html);
+    page.update(800.0, 600.0, 0.0);
+    let center = |page: &Page, id: &str| {
+        let r = page.doc.element_rect(page.doc.element_by_id(id).unwrap()).unwrap();
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    };
+    let mouse = |at: (f32, f32), t: f64| pointer("mouse", false, 1, at, 0.0, (0.0, 0.0), 0.0, (1.0, 1.0), t);
+    let save = center(&page, "save");
+    let json = page.input(1, Input::PointerMove(mouse(save, 0.0)));
+    assert!(
+        json.contains("\"taken\":true") && json.contains("\"cursor\":\"default\""),
+        "{json}"
+    );
+    page.input(
+        1,
+        Input::PointerDown {
+            pointer: mouse(save, 0.1),
+            button: sprig::Button::Primary,
+        },
+    );
+    let json = page.input(
+        1,
+        Input::PointerUp {
+            pointer: mouse(save, 0.2),
+            button: sprig::Button::Primary,
+        },
+    );
+    assert!(
+        json.contains("\"outcome\":\"activated\"") && json.contains("button#save"),
+        "{json}"
+    );
+    assert!(json.contains("\"typing\":null"), "{json}");
+    let email = center(&page, "email");
+    page.input(1, Input::PointerMove(mouse(email, 1.0)));
+    page.input(
+        1,
+        Input::PointerDown {
+            pointer: mouse(email, 1.1),
+            button: sprig::Button::Primary,
+        },
+    );
+    let json = page.input(
+        1,
+        Input::PointerUp {
+            pointer: mouse(email, 1.2),
+            button: sprig::Button::Primary,
+        },
+    );
+    assert!(json.contains("\"cursor\":\"text\""), "{json}");
+    assert!(json.contains("\"kind\":\"email\""), "{json}");
+    let json = page.input(1, Input::Text("me@here"));
+    assert!(
+        json.contains("\"outcome\":\"edited\"") && json.contains("\"value\":\"me@here\""),
+        "{json}"
+    );
+    // Ctrl+A on a Cyrillic layout, then copy: the clipboard's event takes what was copied.
+    page.input(
+        1,
+        Input::Key(sprig::KeyEvent::down("ф", "KeyA").with_mods(modifiers(2))),
+    );
+    let json = page.input(
+        1,
+        Input::Key(sprig::KeyEvent::down("c", "KeyC").with_mods(modifiers(2))),
+    );
+    assert!(json.contains("\"outcome\":\"copied\""), "{json}");
+    assert_eq!(page.doc.copied(), "me@here");
+    // On Sprig's keyboard, the browser's isn't asked for.
+    page.set_on_screen_keyboard(true);
+    let json = page.input(1, Input::Text("x"));
+    assert!(json.contains("\"typing\":null"), "{json}");
+    assert_eq!(
+        pointer("pen", true, 2, (0.0, 0.0), 0.5, (0.0, 0.0), 0.0, (0.0, 0.0), 0.0).kind,
+        PointerKind::Eraser
+    );
+    assert_eq!(
+        modifiers(16 | 1),
+        Modifiers::new(true, false, false, false).with_alt_graph(true)
+    );
+}

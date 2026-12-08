@@ -2,10 +2,11 @@
 //! into it, and draws a frame each time the markup, the pane or the clock changes.
 
 use sprig::gpu::wgpu;
+use sprig::{Button, Gesture, Input, KeyEvent, PadAxis, PadButton};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::{CPU_MAX_SIDE, Canvas, Page, Screen, draw_on_cpu, drawn_json};
+use crate::{CPU_MAX_SIDE, Canvas, Page, Screen, draw_on_cpu, drawn_json, modifiers, pointer};
 
 /// Sprig on the playground's canvas.
 #[wasm_bindgen]
@@ -14,6 +15,8 @@ pub struct Playground {
     page: Option<Page>,
     /// The last CPU drawing, RGBA, row by row.
     pixels: Vec<u8>,
+    /// Fields are typed into on Sprig's on-screen keyboard, not the browser's.
+    on_screen_keyboard: bool,
 }
 
 /// Makes a [`Playground`] that draws into `canvas` with WebGPU, or on the CPU where the browser has no WebGPU
@@ -25,6 +28,7 @@ pub async fn playground(canvas: HtmlCanvasElement) -> Playground {
         gpu: Gpu::open(canvas).await,
         page: None,
         pixels: Vec::new(),
+        on_screen_keyboard: false,
     }
 }
 
@@ -42,7 +46,9 @@ impl Playground {
 
     /// Takes a new page, named `name` in diagnostics: what's drawn of the one before is let go.
     pub fn load(&mut self, name: &str, html: &str) {
-        self.page = Some(Page::new(name, html));
+        let mut page = Page::new(name, html);
+        page.set_on_screen_keyboard(self.on_screen_keyboard);
+        self.page = Some(page);
         if let Ok(gpu) = &mut self.gpu {
             gpu.screen.forget();
         }
@@ -80,6 +86,149 @@ impl Playground {
     /// The last CPU drawing, RGBA, row by row.
     pub fn pixels(&self) -> Vec<u8> {
         self.pixels.clone()
+    }
+
+    /// Types into fields on Sprig's on-screen keyboard (`true`) or the browser's.
+    pub fn set_on_screen_keyboard(&mut self, on: bool) {
+        self.on_screen_keyboard = on;
+        if let Some(page) = &mut self.page {
+            page.set_on_screen_keyboard(on);
+        }
+    }
+
+    /// Hands the page an input of user `user`'s, and says what it did (see [`Page::input`]).
+    fn input(&mut self, user: u8, input: Input<'_>) -> Result<String, String> {
+        Ok(self.page.as_mut().ok_or("no page loaded")?.input(user, input))
+    }
+
+    /// A pointer event, on the page in CSS pixels: `phase` is `move`, `down`, `up`, `leave` or `cancel`, and
+    /// `button` the event's `button` (0 primary, 1 middle, 2 secondary, 3 back, 4 forward).
+    #[allow(clippy::too_many_arguments)]
+    pub fn pointer(
+        &mut self,
+        user: u8,
+        phase: &str,
+        kind: &str,
+        id: f64,
+        x: f32,
+        y: f32,
+        button: i32,
+        buttons: u32,
+        pressure: f32,
+        tilt_x: f32,
+        tilt_y: f32,
+        twist: f32,
+        width: f32,
+        height: f32,
+        seconds: f64,
+    ) -> Result<String, String> {
+        // A pen's eraser end has the eraser button (32) down, or is the button that changed (5).
+        let eraser = buttons & 32 != 0 || button == 5;
+        let p = pointer(
+            kind,
+            eraser,
+            id as u64,
+            (x, y),
+            pressure,
+            (tilt_x, tilt_y),
+            twist,
+            (width, height),
+            seconds,
+        );
+        let button = match button {
+            1 => Button::Middle,
+            2 => Button::Secondary,
+            3 => Button::Back,
+            4 => Button::Forward,
+            _ => Button::Primary,
+        };
+        let input = match phase {
+            "down" => Input::PointerDown { pointer: p, button },
+            "up" => Input::PointerUp { pointer: p, button },
+            "leave" => Input::PointerLeave(p),
+            "cancel" => Input::PointerCancel(p),
+            _ => Input::PointerMove(p),
+        };
+        self.input(user, input)
+    }
+
+    /// The wheel, in CSS pixels, positive down and right.
+    pub fn wheel(&mut self, user: u8, dx: f32, dy: f32) -> Result<String, String> {
+        self.input(user, Input::Wheel { dx, dy })
+    }
+
+    /// A trackpad's pinch (which the browser sends as the wheel with Control) or pan, about a point on the page.
+    pub fn gesture(&mut self, user: u8, x: f32, y: f32, dx: f32, dy: f32, scale: f32) -> Result<String, String> {
+        self.input(
+            user,
+            Input::Gesture(Gesture::at(x, y).with_pan(dx, dy).with_scale(scale)),
+        )
+    }
+
+    /// A key as the browser's `KeyboardEvent` has it, with its modifiers as bits (see [`modifiers`]).
+    pub fn key(
+        &mut self,
+        user: u8,
+        key: &str,
+        code: &str,
+        down: bool,
+        mods: u32,
+        repeat: bool,
+    ) -> Result<String, String> {
+        let event = if down {
+            KeyEvent::down(key, code)
+        } else {
+            KeyEvent::up(key, code)
+        };
+        self.input(user, Input::Key(event.with_mods(modifiers(mods)).repeated(repeat)))
+    }
+
+    /// Text typed, pasted or committed by an input method.
+    pub fn text(&mut self, user: u8, text: &str) -> Result<String, String> {
+        self.input(user, Input::Text(text))
+    }
+
+    /// An input method's composition so far, and the bytes of it its cursor selects (`start` below 0: none).
+    pub fn compose(&mut self, user: u8, text: &str, start: i32, end: i32) -> Result<String, String> {
+        let cursor = (start >= 0).then(|| (start as usize, end.max(start) as usize));
+        self.input(user, Input::Compose { text, cursor })
+    }
+
+    /// A gamepad's button by its index in the browser's standard mapping, going down or up.
+    pub fn pad_button(&mut self, user: u8, index: usize, down: bool) -> Result<String, String> {
+        let Some(button) = PadButton::standard(index) else {
+            return Ok(String::new());
+        };
+        self.input(user, Input::Pad { button, down })
+    }
+
+    /// A gamepad's stick axis by its index in the browser's standard mapping, from -1 to 1.
+    pub fn pad_axis(&mut self, user: u8, index: usize, value: f32) -> Result<String, String> {
+        let Some(axis) = PadAxis::standard(index) else {
+            return Ok(String::new());
+        };
+        self.input(user, Input::Axis { axis, value })
+    }
+
+    /// The canvas lost the keyboard: presses let go unclicked.
+    pub fn blur(&mut self, user: u8) -> Result<String, String> {
+        self.input(user, Input::Blur)
+    }
+
+    /// A value a system prompt or a form of the browser's gave a field user `user` types into, submitted or not.
+    pub fn commit_text(&mut self, user: u8, value: &str, submit: bool) -> Result<String, String> {
+        let page = self.page.as_mut().ok_or("no page loaded")?;
+        let user = sprig::User::new(user).unwrap_or(sprig::User::FIRST);
+        let outcome = page.doc.commit_text(user, value, submit);
+        let r = sprig::Response::key(outcome);
+        Ok(crate::response_json(&page.doc, user, &r))
+    }
+
+    /// What was last copied or cut, for the clipboard.
+    pub fn copied(&self) -> String {
+        self.page
+            .as_ref()
+            .map_or_else(String::new, |p| p.doc.copied().to_string())
     }
 }
 

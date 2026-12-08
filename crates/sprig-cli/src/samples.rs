@@ -15,6 +15,7 @@ pub const SAMPLES: &[(&str, &str)] = &[
     ("clips.html", include_str!("../../../examples/clips.html")),
     ("text.html", include_str!("../../../examples/text.html")),
     ("loader.html", include_str!("../../../examples/loader.html")),
+    ("input.html", include_str!("../../../examples/input.html")),
 ];
 
 /// The files pages can link to by name: style sheets and animations.

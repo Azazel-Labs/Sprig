@@ -35,6 +35,10 @@ use std::sync::Arc;
 pub use edit::EditError;
 pub use field::{KeyboardMode, Selection};
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
+pub use input::{
+    Button, FieldKind, Gesture, Input, KeyEvent, Modifiers, PadAxis, PadButton, Pointer, PointerKind, Response,
+    TextInput,
+};
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
 pub use sprig_jobs::{Jobs, Pool, Serial};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
@@ -48,6 +52,7 @@ mod edit;
 mod extent;
 mod field;
 mod focus;
+mod input;
 mod virtual_list;
 
 use extent::Extent;
@@ -123,6 +128,8 @@ pub struct Document {
     users: focus::Users,
     /// The text fields, and each user's editing and on-screen keyboard.
     fields: field::Fields,
+    /// Each user's pointers, gamepad and the rest of their input.
+    input: input::InputState,
 }
 
 /// The lists an update fills, emptied after it so the next one reuses their memory: the changes it takes in
@@ -327,6 +334,7 @@ impl Document {
             layouter: Layouter::default(),
             users: Default::default(),
             fields: Default::default(),
+            input: Default::default(),
         };
         doc.find_fields(doc.tree.root(), true);
         doc
@@ -425,6 +433,7 @@ impl Document {
         if let Some((frame, _)) = &mut self.current {
             frame.display_list.time = seconds;
         }
+        self.advance_input(seconds, seconds - before);
     }
 
     /// The clock's time.
@@ -433,7 +442,8 @@ impl Document {
     }
 
     /// Whether an animation is still playing at the current time: one that loops, or hasn't reached its end, or a
-    /// transition that hasn't. A host keeps advancing the clock and drawing frames while it is.
+    /// transition that hasn't; or input moves on by itself (a held direction repeating, a fling, a gamepad's
+    /// stick scrolling). A host keeps advancing the clock and drawing frames while it is.
     pub fn is_animating(&self) -> bool {
         let time = self.media.time;
         self.media
@@ -441,6 +451,7 @@ impl Document {
             .values()
             .any(|p| p.looping || time < p.animation.duration())
             || !self.media.tracks.is_empty()
+            || self.input.moving()
     }
 
     /// The running transitions, in order of element and property.
@@ -1225,7 +1236,13 @@ impl Document {
     /// The innermost scroll container at a point of the live frame that can scroll some way by `delta`: what a
     /// wheel there scrolls. `None` when none can, and the page scrolls instead.
     pub fn scroller_at(&mut self, x: f32, y: f32, delta: (f32, f32)) -> Option<NodeId> {
-        let mut at = self.hit_test(x, y);
+        let at = self.hit_test(x, y);
+        self.scroller_from(at, delta)
+    }
+
+    /// The innermost scroll container from `node` out that can scroll some way by `delta`.
+    pub(crate) fn scroller_from(&mut self, node: Option<NodeId>, delta: (f32, f32)) -> Option<NodeId> {
+        let mut at = node;
         while let Some(n) = at {
             if let Some((w, h)) = self.kept_scroll_range(n) {
                 let (sx, sy) = self.media.scroll_offset(n);

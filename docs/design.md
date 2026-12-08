@@ -148,7 +148,7 @@ nodes.
 | Paint | `background` / `background-image` (any number of layers) / `background-color`, `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values), `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `conic-gradient()` (`from`, `at`, stops at angles or percentages), `repeating-conic-gradient()`, `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `dotted`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
 | Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style`: `solid`, `double`, `dotted`, `dashed`, `wavy`), `text-shadow` |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` (`-property`, `-duration`, `-delay`, `-timing-function`, `-behavior`) on `color`, `background-color`, `border-color` and `opacity`; later on the other properties that don't change layout: `transform`, `box-shadow`, gradient stops, `border-radius` (see Animation) |
-| Misc | `cursor`, `pointer-events`, `z-index`, `visibility` |
+| Misc | `cursor`, `pointer-events`, `touch-action` (`auto`, `none`, `pan-x`, `pan-y`, `pinch-zoom`, `manipulation`), `z-index`, `visibility` |
 
 Values: every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `cap`, `ic`, `lh`, `rlh`, `vw`, `vh`, `vmin`,
 `vmax` and their `s`/`l`/`d`/container forms, the absolute units), `fr` (grid), `auto`, numbers; `calc()`, `min()`,
@@ -480,7 +480,7 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 | **M0** | Headless pipeline: markup and CSS parsing with diagnostics, cascade, sprig-flow layout, display list (fills, gradients, borders, box shadows, clips, opacity layers), CPU reference renderer, text through Glyphux; `sprig render`, `check`, `dump`, `spec`. |
 | **M1** | The GPU scene in wgpu: resident instance records with transform, clip and track indices, per-node uploads, analytic AA and Glyphux MSDF text, image-compared against the CPU reference. Incremental style, layout and paint from the dirty bits. A winit host with live reload. The benchmark workspace with the idle, restyle, resize and cold-start scenes. |
 | **M2** | Input: hit testing, hover/active/focus, keyboard navigation, events; the script protocol and a first language. |
-| **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (single-line fields and the on-screen keyboard came early, see Status; `textarea` and IME left). |
+| **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (single-line fields, the on-screen keyboard and IME composition came early, see Status; `textarea` left). |
 | **M4** | Hosts: C ABI, Godot and Unreal plugins sharing the engine's GPU device, wasm/WebGPU. |
 | **M5** | `<scene>`: Speedline scenes as elements. |
 | **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` and `backdrop-filter` as GPU passes the size of the element (blur as two separable passes, color filters as one matrix folded into the instance's color where nothing else needs a pass). `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
@@ -546,9 +546,20 @@ from a browser today:
   the host's (typing through `Document::insert_text`; Enter is `KeyOutcome::Submitted`) or Sprig's on-screen
   keyboard (`KeyboardMode::OnScreen`): rows of `sprig-key` elements in a `sprig-keyboard` opened below the field
   for that user alone, keeping their focus among its keys and other users out of it, so local players type at
-  once without the console's keyboard pausing all input. `sprig view --on-screen-keyboard` uses it. Still to
-  come: `textarea`, IME composition, clipboard in the host, a blinking caret, caret steps by grapheme rather than
-  character, and the input types beyond text.
+  once without the console's keyboard pausing all input. `sprig view --on-screen-keyboard` uses it. An input
+  method's composition is kept per field beside the value: shown spliced into the field's text, underlined by a
+  `sprig-preedit` element, with the composing user's caret at its cursor; it ends when it's committed, taken
+  back, or the user edits or moves their caret, and another user's edit before it moves it along. Still to come:
+  `textarea`, a blinking caret, caret steps by grapheme rather than character, and the input types beyond text
+  (which `TextInput::kind` already tells a system keyboard).
+- **All input goes through `Document::input`** (see [`input.md`](input.md)): pointers of every kind, with the
+  gestures a touch screen makes (taps, drags with a slop, flings with exponential decay, two-finger pans and
+  pinches, `touch-action` intersected up to the nearest scroll container as browsers do), keys named as
+  `KeyboardEvent` names them (shortcuts by the letter's place on non-Latin layouts, AltGr typing, word moves),
+  text and compositions, the clipboard through the host, and gamepads by the W3C standard mapping (a held
+  direction repeats after 0.4 s every 0.1 s, the left stick turns on at 0.5 and off at 0.3, the right stick
+  scrolls). Each answers with a `Response`: whether the page took it, the outcome, what scrolled past the page
+  and a pinch, so a game passes on what the UI didn't use. Flings and a held direction run from `set_time`.
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their
   backgrounds and borders line by line, but their padding, borders and margins don't move the text. `display:
   inline` on anything else makes it block-level, as positioning or floating an inline element does.

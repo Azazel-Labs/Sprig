@@ -254,6 +254,43 @@ pub enum PointerEvents {
     None,
 }
 
+/// `touch-action`: what a touch that starts on the element may do by itself. A drag it doesn't allow (or a
+/// pinch) is the page's pointer drag instead, as a game's on-screen stick or a drawing canvas wants. An element's
+/// own value narrows what its ancestors allow, up to the scroll container the touch would move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TouchAction {
+    /// A sideways drag scrolls.
+    pub pan_x: bool,
+    /// An up-and-down drag scrolls.
+    pub pan_y: bool,
+    /// Two fingers pinch to zoom (the host's to do).
+    pub pinch_zoom: bool,
+}
+
+impl TouchAction {
+    /// `auto`: everything.
+    pub const AUTO: TouchAction = TouchAction {
+        pan_x: true,
+        pan_y: true,
+        pinch_zoom: true,
+    };
+    /// `none`: nothing.
+    pub const NONE: TouchAction = TouchAction {
+        pan_x: false,
+        pan_y: false,
+        pinch_zoom: false,
+    };
+
+    /// What both allow.
+    pub fn and(self, other: TouchAction) -> TouchAction {
+        TouchAction {
+            pan_x: self.pan_x && other.pan_x,
+            pan_y: self.pan_y && other.pan_y,
+            pinch_zoom: self.pinch_zoom && other.pinch_zoom,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FillRule {
     NonZero,
@@ -541,6 +578,8 @@ pub struct ComputedStyle {
     pub visibility: Visibility,
     pub cursor: Arc<str>,
     pub pointer_events: PointerEvents,
+    /// The element's own `touch-action` (not inherited).
+    pub touch_action: TouchAction,
     // Svg (inherited).
     pub svg: Arc<SvgPaint>,
     /// Custom properties (`--name`), inherited.
@@ -646,6 +685,7 @@ impl ComputedStyle {
             visibility: Visibility::Visible,
             cursor: Arc::from("auto"),
             pointer_events: PointerEvents::Auto,
+            touch_action: TouchAction::AUTO,
             svg: Arc::new(SvgPaint::initial()),
             custom: Arc::from([]),
         }

@@ -48,6 +48,7 @@ pub enum FocusFrom {
 
 /// A key that moves a user's focus or acts on what it's on: see [`Document::key_down`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Key {
     /// Moves the focus along the Tab order; with Shift, back.
     Tab,
@@ -71,10 +72,28 @@ pub enum Key {
     Escape,
     /// In a text field: selects the whole value (Ctrl+A, for a host to map).
     SelectAll,
+    /// Scroll the nearest scroll container of the user's focus (or pointer) by most of its height.
+    PageUp,
+    PageDown,
+    /// In a text field: moves the caret to the start of the word before it, or past the end of the word after it
+    /// (with Shift, the selection's end): Ctrl+Left and Ctrl+Right, or Option on a Mac.
+    WordLeft,
+    WordRight,
+    /// In a text field: deletes the selection, or else back to the start of the word before the caret
+    /// (Ctrl+Backspace) or on past the end of the word after it (Ctrl+Delete).
+    BackspaceWord,
+    DeleteWord,
+    /// In a text field: copies the selection, for the host to put on its clipboard ([`KeyOutcome::Copied`]).
+    Copy,
+    /// In a text field: copies the selection and deletes it ([`KeyOutcome::Cut`]).
+    Cut,
+    /// In a text field: asks the host for its clipboard's text ([`KeyOutcome::Paste`]), which it types in.
+    Paste,
 }
 
 /// What a key did: see [`Document::key_down`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyOutcome {
     /// Nothing: the key is the host's (an arrow key with nothing focused, or nothing that way, can scroll the
     /// page).
@@ -94,6 +113,17 @@ pub enum KeyOutcome {
     /// Enter in this text field, for a user typing on the host's keyboard: what submitting does is the host's to
     /// do.
     Submitted(NodeId),
+    /// The user copied their selection in this text field: [`Document::copied`] has the text, for the host to
+    /// put on its clipboard.
+    Copied(NodeId),
+    /// The user cut their selection from this text field: copied, as [`KeyOutcome::Copied`], and deleted.
+    Cut(NodeId),
+    /// The user asked to paste into this text field: the host sends its clipboard's text as
+    /// [`crate::Input::Text`] (a browser does as its paste event comes in).
+    Paste(NodeId),
+    /// A key scrolled this scroll container: an arrow key with nowhere to move the focus, Page Up or Down, Home
+    /// or End, or Space off a button.
+    Scrolled(NodeId),
 }
 
 /// One user's input state.
@@ -110,6 +140,11 @@ pub(crate) struct UserInput {
     pointer_focus: bool,
     /// The button Space pressed, to activate when it's let go.
     space_pressed: Option<NodeId>,
+    /// Where the user's pointer is on the page, while it's on it (see [`Document::input`]).
+    pub(crate) pointer: Option<(f32, f32)>,
+    /// What the user's primary button went down on, while it's down: a click when it comes up there too.
+    pub(crate) press_target: Option<NodeId>,
+    pub(crate) button_down: bool,
 }
 
 /// Every user's input state.
@@ -300,11 +335,7 @@ impl Document {
             return false;
         }
         // A button pressed with Space that loses the focus isn't activated.
-        if let Some(p) = self.users[user.index()].space_pressed.take() {
-            let pressed = self.users[user.index()].pressed;
-            self.set_user_chain(Some(p), user, ElementState::ACTIVE, false);
-            self.set_user_chain(pressed, user, ElementState::ACTIVE, true);
-        }
+        self.release_space(user);
         if let Some(o) = old {
             self.set_user_state(o, user, ElementState::FOCUS, false);
             self.set_user_state(o, user, ElementState::FOCUS_VISIBLE, false);
@@ -317,6 +348,15 @@ impl Document {
         self.users[user.index()].focused = node;
         self.focus_moved(user, node);
         true
+    }
+
+    /// Lets go of the button Space pressed for `user`, if any, without activating it.
+    pub(crate) fn release_space(&mut self, user: User) {
+        if let Some(p) = self.users[user.index()].space_pressed.take() {
+            let pressed = self.users[user.index()].pressed;
+            self.set_user_chain(Some(p), user, ElementState::ACTIVE, false);
+            self.set_user_chain(pressed, user, ElementState::ACTIVE, true);
+        }
     }
 
     /// Takes every user's pointer, press and focus off `node` and what's under it, before they're removed from
@@ -614,9 +654,10 @@ impl Document {
             Key::Tab => self
                 .focus_next(user, shift)
                 .map_or(KeyOutcome::Ignored, KeyOutcome::Focused),
-            Key::Up | Key::Down | Key::Left | Key::Right => self
-                .focus_toward(user, key)
-                .map_or(KeyOutcome::Ignored, KeyOutcome::Focused),
+            Key::Up | Key::Down | Key::Left | Key::Right => match self.focus_toward(user, key) {
+                Some(n) => KeyOutcome::Focused(n),
+                None => self.scroll_key(user, key, shift),
+            },
             Key::Enter => match focused {
                 Some(n) if focused_tag == Some(t.button) || focused_tag == Some(t.a) => KeyOutcome::Activated(n),
                 _ => KeyOutcome::Ignored,
@@ -630,10 +671,67 @@ impl Document {
                     }
                     KeyOutcome::Pressed
                 }
-                _ => KeyOutcome::Ignored,
+                // Space in a text field types.
+                Some(n) if self.is_text_field(n) => KeyOutcome::Ignored,
+                _ => self.scroll_key(user, key, shift),
             },
-            Key::Backspace | Key::Delete | Key::Home | Key::End | Key::Escape | Key::SelectAll => KeyOutcome::Ignored,
+            Key::PageUp | Key::PageDown | Key::Home | Key::End => self.scroll_key(user, key, shift),
+            Key::Backspace
+            | Key::Delete
+            | Key::Escape
+            | Key::SelectAll
+            | Key::WordLeft
+            | Key::WordRight
+            | Key::BackspaceWord
+            | Key::DeleteWord
+            | Key::Copy
+            | Key::Cut
+            | Key::Paste => KeyOutcome::Ignored,
         }
+    }
+
+    /// Scrolls the nearest scroll container of `user`'s focus (or else of their pointer) that can move as `key`
+    /// asks: an arrow key by 40 pixels, Page Up and Down (and Space, back with `shift`) by most of its height,
+    /// Home and End to its start and end. [`KeyOutcome::Ignored`] when none can, for the host to scroll the page.
+    fn scroll_key(&mut self, user: User, key: Key, shift: bool) -> KeyOutcome {
+        const STEP: f32 = 40.0;
+        let Some(from) = self.focused(user).or(self.hovered(user)) else {
+            return KeyOutcome::Ignored;
+        };
+        let mut at = Some(from);
+        while let Some(n) = at {
+            at = self.tree.node(n).parent();
+            let Some((w, h)) = self.kept_scroll_range(n) else {
+                continue;
+            };
+            let Some(view) = self
+                .current
+                .as_ref()
+                .and_then(|(f, _)| f.layout.box_of(n))
+                .map(|b| b.padding_box())
+            else {
+                continue;
+            };
+            let (sx, sy) = self.media.scroll_offset(n);
+            let page = 0.875 * view.h;
+            let delta = match key {
+                Key::Up => (0.0, -STEP),
+                Key::Down => (0.0, STEP),
+                Key::Left => (-STEP, 0.0),
+                Key::Right => (STEP, 0.0),
+                Key::PageUp => (0.0, -page),
+                Key::Space if shift => (0.0, -page),
+                Key::PageDown | Key::Space => (0.0, page),
+                Key::Home => (-sx, -sy),
+                Key::End => (w - sx, h - sy),
+                _ => return KeyOutcome::Ignored,
+            };
+            let moves = |d: f32, s: f32, range: f32| (d < 0.0 && s > 0.0) || (d > 0.0 && s < range);
+            if (moves(delta.0, sx, w) || moves(delta.1, sy, h)) && self.scroll_by(n, delta) {
+                return KeyOutcome::Scrolled(n);
+            }
+        }
+        KeyOutcome::Ignored
     }
 
     /// Handles a key of `user`'s coming up: Space activates the button it pressed, if that's still focused.
