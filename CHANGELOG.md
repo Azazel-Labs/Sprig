@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.44.3 — Spans walked
+
+- Fixed: sliding a window, or splicing rows into a list, walked every child of every scroll container once for each child drawn in, as well as the children above it to find where it goes. On the 10,000-row list that made 0.44.2's chunk crossings slower than the rebuilds they replaced. Now only the children of each window's span are walked, since none outside it can be drawn.
+
 ## 0.44.2 — Sliding windows
 
 - Scrolling into a chunk that shows other children slides the window along instead of rebuilding the paint. The commands of children that left the view are cut from the display list, and only children that came into view are drawn, each where it goes. On the 10,000-row list this draws about a third as much on the frames that cross a chunk, and those frames set the scene's p99. A child coming into view that holds a scroll container that clips still rebuilds the list, since its window would be new.
