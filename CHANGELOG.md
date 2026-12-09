@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.50.0 — Named grid areas
+
+- Grid lines can be named: `grid-template-columns: [full-start] 1fr [main-start] 60ch [main-end] 1fr [full-end]`,
+  inside `repeat()` too. Items are placed by name (`grid-column: main-start / main-end`), by the nth line of a
+  name (`2 col`, `-1 col`), or by spanning to a name (`span col`).
+- `grid-template-areas` lays a grid out as named areas, one string per row (`"head head" "side main"`, `.` for an
+  empty cell), and `grid-area: side` places an item in one. Each area also names its edge lines (`side-start`,
+  `side-end`). A template whose areas aren't rectangles is invalid and reported, as in a browser.
+- `grid-template` sets the rows, the columns and the areas together: `none`, `<rows> / <columns>`, or the area
+  strings, each with its row's height and line names, then `/ <columns>`.
+- `grid-row` and `grid-column` given just a name use it for both ends, as `grid-area` does, so `grid-row: side`
+  covers the side area's rows.
+- 11 more of the browser layout tests pass: the named line, named span and named area cases.
+
 ## 0.49.0 — Shared inline styles
 
 - Faster: elements with equal `style` attributes now share one computed style, as elements matching the same
