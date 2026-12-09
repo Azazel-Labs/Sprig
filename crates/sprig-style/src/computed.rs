@@ -3,8 +3,8 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::values::{
-    BgRepeat, BgSize, Color, ColorValue, Gradient, GridLine, Length, LengthAuto, LengthCtx, Root, Shadow, Size, Track,
-    TrackSize, TransformFn,
+    BgRepeat, BgSize, Color, ColorValue, Gradient, GridAreas, GridLine, Length, LengthAuto, LengthCtx, Root, Shadow,
+    Size, Track, TrackSize, TransformFn,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -540,6 +540,8 @@ pub struct ComputedStyle {
     pub justify_self: Option<ItemAlign>,
     pub grid_template_columns: Arc<[Track]>,
     pub grid_template_rows: Arc<[Track]>,
+    /// `grid-template-areas`; `None` is `none`.
+    pub grid_template_areas: Option<Arc<GridAreas>>,
     /// Implicit tracks' sizes, used in turn; none is `auto`.
     pub grid_auto_columns: Arc<[TrackSize]>,
     pub grid_auto_rows: Arc<[TrackSize]>,
@@ -674,6 +676,7 @@ impl ComputedStyle {
             justify_self: None,
             grid_template_columns: Arc::from([]),
             grid_template_rows: Arc::from([]),
+            grid_template_areas: None,
             grid_auto_columns: Arc::from([]),
             grid_auto_rows: Arc::from([]),
             grid_column: (GridLine::Auto, GridLine::Auto),
@@ -874,6 +877,7 @@ pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         || a.justify_self != b.justify_self
         || a.grid_template_columns != b.grid_template_columns
         || a.grid_template_rows != b.grid_template_rows
+        || a.grid_template_areas != b.grid_template_areas
         || a.grid_auto_columns != b.grid_auto_columns
         || a.grid_auto_rows != b.grid_auto_rows
         || a.grid_column != b.grid_column

@@ -108,7 +108,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   `:last-child`, `:only-child`, `:root`; and for one of up to eight users (players at one screen), `:hover-by(n)`,
   `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)`.
 - **Layout:** `display: block | flow-root | flex | grid | none`, sizes (with `fit-content` and `stretch`) and limits, `box-sizing`, margins, padding, gaps, every
-  flex and alignment property, grid templates with `repeat()`, `minmax()` and `fr`, implicit track sizes, line placement and spans,
+  flex and alignment property, grid templates with `repeat()`, `minmax()` and `fr`, named lines and areas (`grid-template-areas`, `grid-template`,
+  `grid-area`), implicit track sizes, line placement and spans,
   `position: relative | absolute`, `overflow`, `float: left | right` and `clear` (blocks and formatting contexts
   go around floats; text doesn't wrap around them yet), `contain: layout | paint | content`. A change inside an absolutely positioned box with a set width and
   height lays out that box alone, however much else the page holds. A scroll container (`overflow: scroll` or `auto`) scrolls by

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sprig_dom::{Atom, Atoms, NodeId, NodeKind, Tree};
-use sprig_flow::{AvailableSpace, CheapCloneStr};
+use sprig_flow::AvailableSpace;
 use sprig_jobs::{Jobs, Pool};
 use sprig_style::Styles;
 use sprig_style::computed::{
@@ -26,7 +26,7 @@ use sprig_style::computed::{
     ItemAlign, Overflow, Position, TextAlign, TextTransform, WhiteSpace,
 };
 use sprig_style::values::{
-    Breadth, Calc, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
+    Breadth, Calc, GridAreas, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
 };
 use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextEngine, TextRun};
 
@@ -3506,23 +3506,75 @@ impl Lengths<'_> {
         }
     }
 
-    fn tracks<S: CheapCloneStr>(&mut self, list: &[Track]) -> Vec<sprig_flow::GridTemplateComponent<S>> {
-        list.iter()
-            .map(|t| match t {
+    /// A track list's tracks, and the names of its lines: one set before each track (or `repeat()`) and one
+    /// after the last, or none when no line is named.
+    fn tracks(&mut self, list: &[Track]) -> (Vec<sprig_flow::GridTemplateComponent<String>>, Vec<Vec<String>>) {
+        let mut tracks = Vec::new();
+        let names = line_name_sets(list, |t| {
+            tracks.push(match t {
                 Track::Single(s) => sprig_flow::GridTemplateComponent::Single(self.track_size(*s)),
-                Track::Repeat(r, sizes) => {
+                Track::Repeat(r, inner) => {
+                    let mut sizes = Vec::new();
+                    let line_names = line_name_sets(inner, |t| {
+                        if let Track::Single(s) = t {
+                            sizes.push(self.track_size(*s));
+                        }
+                    });
                     sprig_flow::GridTemplateComponent::Repeat(sprig_flow::GridTemplateRepetition {
                         count: match *r {
                             Repeat::Count(n) => sprig_flow::RepetitionCount::Count(n),
                             Repeat::AutoFill => sprig_flow::RepetitionCount::AutoFill,
                             Repeat::AutoFit => sprig_flow::RepetitionCount::AutoFit,
                         },
-                        tracks: sizes.iter().map(|s| self.track_size(*s)).collect(),
-                        line_names: Vec::new(),
+                        tracks: sizes,
+                        line_names,
                     })
                 }
+                Track::Names(_) => unreachable!("names aren't tracks"),
             })
-            .collect()
+        });
+        (tracks, names)
+    }
+}
+
+/// Calls `track` for each track of `list` (each entry but its names), and gives the names of the lines: one set
+/// before each track and one after the last, or none when no line is named.
+fn line_name_sets(list: &[Track], mut track: impl FnMut(&Track)) -> Vec<Vec<String>> {
+    let mut sets = vec![Vec::new()];
+    for t in list {
+        match t {
+            Track::Names(n) => {
+                let last = sets.len() - 1;
+                sets[last].extend(n.iter().map(|n| n.to_string()));
+            }
+            t => {
+                track(t);
+                sets.push(Vec::new());
+            }
+        }
+    }
+    if sets.iter().all(Vec::is_empty) {
+        sets.clear();
+    }
+    sets
+}
+
+/// `grid-template-areas` as sprig-flow takes it.
+fn areas(a: &GridAreas) -> sprig_flow::GridTemplateAreas<String> {
+    sprig_flow::GridTemplateAreas {
+        areas: a
+            .areas
+            .iter()
+            .map(|a| sprig_flow::GridTemplateArea {
+                name: a.name.to_string(),
+                row_start: a.row_start,
+                row_end: a.row_end,
+                column_start: a.column_start,
+                column_end: a.column_end,
+            })
+            .collect(),
+        row_count: a.rows,
+        column_count: a.columns,
     }
 }
 
@@ -3571,11 +3623,13 @@ fn overflow(o: Overflow) -> sprig_flow::Overflow {
     }
 }
 
-fn placement<S: CheapCloneStr>(l: GridLine) -> sprig_flow::GridPlacement<S> {
+fn placement(l: &GridLine) -> sprig_flow::GridPlacement<String> {
     match l {
         GridLine::Auto => sprig_flow::GridPlacement::Auto,
-        GridLine::Line(n) => sprig_flow::GridPlacement::Line(n.into()),
-        GridLine::Span(n) => sprig_flow::GridPlacement::Span(n),
+        GridLine::Line(n) => sprig_flow::GridPlacement::Line((*n).into()),
+        GridLine::Span(n) => sprig_flow::GridPlacement::Span(*n),
+        GridLine::Named(n) if n.span => sprig_flow::GridPlacement::NamedSpan(n.name.to_string(), n.index.max(1) as u16),
+        GridLine::Named(n) => sprig_flow::GridPlacement::NamedLine(n.name.to_string(), n.index),
     }
 }
 
@@ -3588,6 +3642,8 @@ fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative
         width: l.dimension(s.width),
         height: l.dimension(s.height),
     };
+    let (grid_template_columns, grid_template_column_names) = l.tracks(&s.grid_template_columns);
+    let (grid_template_rows, grid_template_row_names) = l.tracks(&s.grid_template_rows);
     sprig_flow::Style {
         display: match s.display {
             Display::None => sprig_flow::Display::None,
@@ -3654,8 +3710,11 @@ fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative
         flex_basis: l.dimension(s.flex_basis),
         flex_grow: s.flex_grow,
         flex_shrink: s.flex_shrink,
-        grid_template_columns: l.tracks(&s.grid_template_columns),
-        grid_template_rows: l.tracks(&s.grid_template_rows),
+        grid_template_columns,
+        grid_template_rows,
+        grid_template_column_names,
+        grid_template_row_names,
+        grid_template_areas: s.grid_template_areas.as_deref().map(areas),
         grid_auto_columns: s.grid_auto_columns.iter().map(|t| l.track_size(*t)).collect(),
         grid_auto_rows: s.grid_auto_rows.iter().map(|t| l.track_size(*t)).collect(),
         grid_auto_flow: match s.grid_auto_flow {
@@ -3665,12 +3724,12 @@ fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative
             GridAutoFlow::ColumnDense => sprig_flow::GridAutoFlow::ColumnDense,
         },
         grid_column: sprig_flow::Line {
-            start: placement(s.grid_column.0),
-            end: placement(s.grid_column.1),
+            start: placement(&s.grid_column.0),
+            end: placement(&s.grid_column.1),
         },
         grid_row: sprig_flow::Line {
-            start: placement(s.grid_row.0),
-            end: placement(s.grid_row.1),
+            start: placement(&s.grid_row.0),
+            end: placement(&s.grid_row.1),
         },
         contain: {
             let mut c = sprig_flow::Contain::NONE;

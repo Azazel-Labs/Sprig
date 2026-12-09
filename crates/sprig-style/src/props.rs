@@ -55,8 +55,8 @@ const ITEMS: &str = "start | end | flex-start | flex-end | center | baseline | s
 
 const BORDER_STYLE: &str = "none | solid | dashed | dotted | double | groove | ridge | inset | outset";
 const AUTO_TRACKS: &str = "<track-size>+ where <track-size> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>)";
-const TRACKS: &str = "none | <track>+ where <track> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>) | repeat(<count> | auto-fill | auto-fit, <track>+)";
-const LINE: &str = "auto | <integer> | span <integer>";
+const TRACKS: &str = "none | [<line-names>? <track>]+ <line-names>? where <track> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>) | repeat(<count> | auto-fill | auto-fit, [<line-names>? <track>]+ <line-names>?), and <line-names> = [<custom-ident>*]";
+const LINE: &str = "auto | <integer> <custom-ident>? | <custom-ident> | span [<integer> || <custom-ident>]";
 
 /// Every property Sprig knows, supported or planned.
 pub const PROPERTIES: &[PropSpec] = &[
@@ -126,6 +126,17 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("grid-template-rows", "grid", TRACKS),
     p("grid-auto-columns", "grid", AUTO_TRACKS),
     p("grid-auto-rows", "grid", AUTO_TRACKS),
+    p(
+        "grid-template-areas",
+        "grid",
+        "none | <string>+, each a row of cells: an area's name or . for none",
+    ),
+    p(
+        "grid-template",
+        "grid",
+        "none | <rows> / <columns> | [<line-names>? <string> <track-size>? <line-names>?]+ [/ <columns>]?",
+    ),
+    p("grid-area", "grid", "<line> [/ <line>]{0,3}"),
     p("grid-column", "grid", "<line> [/ <line>]?"),
     p("grid-row", "grid", "<line> [/ <line>]?"),
     p("grid-column-start", "grid", LINE),
@@ -368,14 +379,6 @@ pub const UNSUPPORTED: &[(&str, &str)] = &[
         "list-style",
         "list markers aren't drawn; use a real element for the marker",
     ),
-    (
-        "grid-template-areas",
-        "named grid areas aren't supported; place items with grid-column and grid-row",
-    ),
-    (
-        "grid-area",
-        "named grid areas aren't supported; use grid-column and grid-row",
-    ),
     ("table-layout", "tables aren't supported; use display: grid"),
 ];
 
@@ -459,6 +462,7 @@ pub enum Decl {
     JustifySelf(Option<ItemAlign>),
     GridTemplateColumns(Arc<[Track]>),
     GridTemplateRows(Arc<[Track]>),
+    GridTemplateAreas(Option<Arc<GridAreas>>),
     GridAutoColumns(Arc<[TrackSize]>),
     GridAutoRows(Arc<[TrackSize]>),
     GridColumnStart(GridLine),
@@ -870,12 +874,36 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
         "grid-template-rows" => push(out, Decl::GridTemplateRows(track_list(i).ok_or(None)?.into())),
         "grid-auto-columns" => push(out, Decl::GridAutoColumns(track_sizes(i).ok_or(None)?.into())),
         "grid-auto-rows" => push(out, Decl::GridAutoRows(track_sizes(i).ok_or(None)?.into())),
+        "grid-template-areas" => push(out, Decl::GridTemplateAreas(grid_areas(i).ok_or(None)?)),
+        "grid-template" => {
+            let t = grid_template(i).ok_or(None)?;
+            push(out, Decl::GridTemplateRows(t.rows.into()));
+            push(out, Decl::GridTemplateColumns(t.columns.into()));
+            push(out, Decl::GridTemplateAreas(t.areas));
+        }
+        "grid-area" => {
+            let mut lines = vec![grid_line(i).ok_or(None)?];
+            while lines.len() < 4 && i.eat(Tok::Delim('/')) {
+                lines.push(grid_line(i).ok_or(None)?);
+            }
+            // A side left out copies a name given for the side opposite (rows from rows, columns from columns,
+            // the column start from the row start), and is auto otherwise.
+            let copy = |l: &GridLine| l.ident().cloned().unwrap_or(GridLine::Auto);
+            let row_start = lines[0].clone();
+            let column_start = lines.get(1).cloned().unwrap_or_else(|| copy(&row_start));
+            let row_end = lines.get(2).cloned().unwrap_or_else(|| copy(&row_start));
+            let column_end = lines.get(3).cloned().unwrap_or_else(|| copy(&column_start));
+            push(out, Decl::GridRowStart(row_start));
+            push(out, Decl::GridColumnStart(column_start));
+            push(out, Decl::GridRowEnd(row_end));
+            push(out, Decl::GridColumnEnd(column_end));
+        }
         "grid-column" | "grid-row" => {
             let start = grid_line(i).ok_or(None)?;
             let end = if i.eat(Tok::Delim('/')) {
                 grid_line(i).ok_or(None)?
             } else {
-                GridLine::Auto
+                start.ident().cloned().unwrap_or(GridLine::Auto)
             };
             if name == "grid-column" {
                 push(out, Decl::GridColumnStart(start));
@@ -2494,10 +2522,11 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::GridTemplateRows(v) => s.grid_template_rows = v.clone(),
         Decl::GridAutoColumns(v) => s.grid_auto_columns = v.clone(),
         Decl::GridAutoRows(v) => s.grid_auto_rows = v.clone(),
-        Decl::GridColumnStart(v) => s.grid_column.0 = *v,
-        Decl::GridColumnEnd(v) => s.grid_column.1 = *v,
-        Decl::GridRowStart(v) => s.grid_row.0 = *v,
-        Decl::GridRowEnd(v) => s.grid_row.1 = *v,
+        Decl::GridTemplateAreas(v) => s.grid_template_areas = v.clone(),
+        Decl::GridColumnStart(v) => s.grid_column.0 = v.clone(),
+        Decl::GridColumnEnd(v) => s.grid_column.1 = v.clone(),
+        Decl::GridRowStart(v) => s.grid_row.0 = v.clone(),
+        Decl::GridRowEnd(v) => s.grid_row.1 = v.clone(),
         Decl::GridAutoFlow(v) => s.grid_auto_flow = *v,
         Decl::BackgroundColor(v) => s.background_color = *v,
         Decl::BackgroundImage(v) => s.background_image = v.clone(),

@@ -3674,6 +3674,52 @@ mod tests {
         assert!(!doc.set_translate(a, None));
     }
 
+    /// Items placed in named grid areas move when they change area and when the grid's template does, and draw as
+    /// a fresh frame does.
+    #[test]
+    fn grid_areas_place_items() {
+        let html = r#"<html><head><style>
+            body { margin: 0 }
+            #g { display: grid; width: 300px;
+                 grid-template: [top] "head head" 20px [mid] "side main" 50px / [left] 100px [split] 1fr [right] }
+            #g.flip { grid-template-areas: "head side" "main main" }
+            #h { grid-area: head; background: red }
+            #s { grid-area: side; background: green }
+            #m { grid-area: main; background: blue }
+            #f { grid-row: mid / -1; grid-column: split / right; background: gray }
+            #m.top { grid-area: head }
+        </style></head><body><div id="g"><div id="h"></div><div id="s"></div><div id="m"></div><div id="f"></div>
+        </div></body></html>"#;
+        let mut doc = Document::from_html("areas.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        let rect = |doc: &Document, id: &str| {
+            let node = doc.element_by_id(id).unwrap();
+            let b = doc
+                .current()
+                .unwrap()
+                .layout
+                .boxes
+                .iter()
+                .find(|b| b.node == node)
+                .unwrap();
+            (b.rect.x, b.rect.y, b.rect.w, b.rect.h)
+        };
+        assert_eq!(rect(&doc, "h"), (0.0, 0.0, 300.0, 20.0));
+        assert_eq!(rect(&doc, "s"), (0.0, 20.0, 100.0, 50.0));
+        assert_eq!(rect(&doc, "m"), (100.0, 20.0, 200.0, 50.0));
+        assert_eq!(rect(&doc, "f"), (100.0, 20.0, 200.0, 50.0));
+        let (g, m) = (doc.element_by_id("g").unwrap(), doc.element_by_id("m").unwrap());
+        step(&mut doc, |d| assert!(d.set_class(m, "top", true)));
+        assert_eq!(rect(&doc, "m"), (0.0, 0.0, 300.0, 20.0));
+        step(&mut doc, |d| assert!(d.set_class(m, "top", false)));
+        step(&mut doc, |d| assert!(d.set_class(g, "flip", true)));
+        assert_eq!(rect(&doc, "h"), (0.0, 0.0, 100.0, 20.0));
+        assert_eq!(rect(&doc, "s"), (100.0, 0.0, 200.0, 20.0));
+        assert_eq!(rect(&doc, "m"), (0.0, 20.0, 300.0, 50.0));
+        step(&mut doc, |d| assert!(d.set_class(g, "flip", false)));
+        assert_eq!(rect(&doc, "m"), (100.0, 20.0, 200.0, 50.0));
+    }
+
     #[test]
     fn scrolling_rewrites_one_transform() {
         let mut rows = String::new();

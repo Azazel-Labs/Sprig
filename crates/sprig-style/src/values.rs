@@ -418,18 +418,62 @@ pub enum Repeat {
     AutoFit,
 }
 
+/// One entry of a track list: a track, tracks repeated, or the names of the line between two tracks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Track {
     Single(TrackSize),
-    Repeat(Repeat, Vec<TrackSize>),
+    /// `repeat()`: its entries are [`Track::Single`] and [`Track::Names`] only.
+    Repeat(Repeat, Vec<Track>),
+    /// `[a b]`: names for the line here.
+    Names(Arc<[Arc<str>]>),
 }
 
-/// A grid line: `auto`, a line number, or `span n`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A grid line: `auto`, a line number, `span n`, or one found by name.
+#[derive(Clone, Debug, PartialEq)]
 pub enum GridLine {
     Auto,
     Line(i16),
     Span(u16),
+    Named(Arc<NamedLine>),
+}
+
+impl GridLine {
+    /// The line a bare `<custom-ident>` names, if it's one: what the other half of `grid-row`, `grid-column` and
+    /// `grid-area` copies when left out.
+    pub fn ident(&self) -> Option<&GridLine> {
+        match self {
+            GridLine::Named(n) if n.index == 0 && !n.span => Some(self),
+            _ => None,
+        }
+    }
+}
+
+/// A grid line found by name: the `index`th line named `name` (the first when 0, counting back from the end when
+/// negative), or with `span`, the `index`th such line from the item's other edge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedLine {
+    pub name: Arc<str>,
+    pub index: i16,
+    pub span: bool,
+}
+
+/// `grid-template-areas`: its size in cells, and each named area's lines, numbered from 1, each end the line past
+/// it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridAreas {
+    pub rows: u16,
+    pub columns: u16,
+    pub areas: Vec<GridArea>,
+}
+
+/// A named area of [`GridAreas`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridArea {
+    pub name: Arc<str>,
+    pub row_start: u16,
+    pub row_end: u16,
+    pub column_start: u16,
+    pub column_end: u16,
 }
 
 impl<'a> Iterator for Input<'_, 'a> {
@@ -534,6 +578,26 @@ impl<'t, 'a> Input<'t, 'a> {
                 Tok::Function(_) | Tok::LParen => depth += 1,
                 Tok::RParen => depth -= 1,
                 Tok::Comma if depth == 0 => {
+                    let part = Input::new(&self.toks[start..self.pos]);
+                    self.pos += 1;
+                    return part;
+                }
+                _ => {}
+            }
+            self.pos += 1;
+        }
+        Input::new(&self.toks[start..self.pos])
+    }
+
+    /// Splits off the tokens up to the next top-level `/` (consumed) or the end.
+    pub fn until_slash(&mut self) -> Input<'t, 'a> {
+        let start = self.pos;
+        let mut depth = 0;
+        while self.pos < self.toks.len() {
+            match self.toks[self.pos].tok {
+                Tok::Function(_) | Tok::LParen => depth += 1,
+                Tok::RParen => depth -= 1,
+                Tok::Delim('/') if depth == 0 => {
                     let part = Input::new(&self.toks[start..self.pos]);
                     self.pos += 1;
                     return part;
@@ -1052,9 +1116,22 @@ pub fn track_list(input: &mut Input<'_, '_>) -> Option<Vec<Track>> {
     }
     let mut out = Vec::new();
     while !input.at_end() {
-        if let Some(Tok::Function(f)) = input.peek()
-            && f.eq_ignore_ascii_case("repeat")
-        {
+        track_list_entry(input, &mut out, true)?;
+    }
+    out.iter().any(|t| !matches!(t, Track::Names(_))).then_some(out)
+}
+
+/// The next entry of a track list onto `out`: a track, `[names]` (never two in a row), or with `repeat`,
+/// `repeat()`.
+fn track_list_entry(input: &mut Input<'_, '_>, out: &mut Vec<Track>, repeat: bool) -> Option<()> {
+    match input.peek()? {
+        Tok::LBracket => {
+            if matches!(out.last(), Some(Track::Names(_))) {
+                return None;
+            }
+            out.push(Track::Names(line_names(input)?));
+        }
+        Tok::Function(f) if repeat && f.eq_ignore_ascii_case("repeat") => {
             input.next();
             let mut a = input.args()?;
             let mut count = a.until_comma();
@@ -1064,19 +1141,197 @@ pub fn track_list(input: &mut Input<'_, '_>) -> Option<Vec<Track>> {
                 Tok::Ident(s) if s.eq_ignore_ascii_case("auto-fit") => Repeat::AutoFit,
                 _ => return None,
             };
-            let mut sizes = Vec::new();
-            while !a.at_end() {
-                sizes.push(track_size(&mut a)?);
-            }
-            if sizes.is_empty() {
+            if !count.at_end() {
                 return None;
             }
-            out.push(Track::Repeat(rep, sizes));
-        } else {
-            out.push(Track::Single(track_size(input)?));
+            let mut inner = Vec::new();
+            while !a.at_end() {
+                track_list_entry(&mut a, &mut inner, false)?;
+            }
+            if !inner.iter().any(|t| matches!(t, Track::Single(_))) {
+                return None;
+            }
+            out.push(Track::Repeat(rep, inner));
+        }
+        _ => out.push(Track::Single(track_size(input)?)),
+    }
+    Some(())
+}
+
+/// `[a b]`: the names of one grid line (none is allowed).
+fn line_names(input: &mut Input<'_, '_>) -> Option<Arc<[Arc<str>]>> {
+    if !input.eat(Tok::LBracket) {
+        return None;
+    }
+    let mut names = Vec::new();
+    while !input.eat(Tok::RBracket) {
+        names.push(Arc::from(custom_ident(input.ident()?)?));
+    }
+    Some(names.into())
+}
+
+/// A name a grid line or area can have: an identifier other than `span`, `auto` and the CSS-wide keywords.
+fn custom_ident(s: &str) -> Option<&str> {
+    let reserved = [
+        "span",
+        "auto",
+        "initial",
+        "inherit",
+        "unset",
+        "revert",
+        "revert-layer",
+        "default",
+    ];
+    (!reserved.iter().any(|r| s.eq_ignore_ascii_case(r))).then_some(s)
+}
+
+/// `grid-template-areas`: `none`, or one string per row of cells, each cell an area's name or `.` (any run of
+/// dots) for none, every row as long, and every name filling a rectangle.
+pub fn grid_areas(input: &mut Input<'_, '_>) -> Option<Option<Arc<GridAreas>>> {
+    if input.eat_ident("none") {
+        return input.at_end().then_some(None);
+    }
+    let mut rows = Vec::new();
+    while let Some(Tok::Str(s)) = input.peek() {
+        input.next();
+        rows.push(s);
+    }
+    (input.at_end() && !rows.is_empty()).then_some(())?;
+    area_rows(&rows).map(|a| Some(Arc::new(a)))
+}
+
+/// The `grid-template` shorthand: `none`, `<rows> / <columns>`, or the rows as area strings, each with its line
+/// names and height (`auto` if left out), then `/ <columns>` (no `auto-fill` or `auto-fit` there). Gives the rows,
+/// the columns and the areas.
+pub fn grid_template(input: &mut Input<'_, '_>) -> Option<GridTemplate> {
+    if input.eat_ident("none") {
+        return input.at_end().then(GridTemplate::default);
+    }
+    let mut rows_part = input.until_slash();
+    if !rows_part.clone().any(|t| matches!(t, Tok::Str(_))) {
+        let rows = track_list(&mut rows_part)?;
+        let columns = track_list(input)?;
+        return Some(GridTemplate {
+            rows,
+            columns,
+            areas: None,
+        });
+    }
+    let mut rows = Vec::new();
+    let mut strings = Vec::new();
+    loop {
+        // Names after one row's height and before the next row's string name the same line.
+        if rows_part.peek() == Some(Tok::LBracket) {
+            let names = line_names(&mut rows_part)?;
+            match rows.last_mut() {
+                Some(Track::Names(before)) => *before = before.iter().chain(names.iter()).cloned().collect(),
+                _ => rows.push(Track::Names(names)),
+            }
+        }
+        let Some(Tok::Str(s)) = rows_part.next() else {
+            return None;
+        };
+        strings.push(s);
+        let size = match rows_part.peek() {
+            None | Some(Tok::Str(_) | Tok::LBracket) => TrackSize::single(Breadth::Auto),
+            Some(_) => track_size(&mut rows_part)?,
+        };
+        rows.push(Track::Single(size));
+        if rows_part.peek() == Some(Tok::LBracket) {
+            rows.push(Track::Names(line_names(&mut rows_part)?));
+        }
+        if rows_part.at_end() {
+            break;
         }
     }
-    Some(out)
+    let areas = area_rows(&strings)?;
+    let columns = if input.at_end() {
+        Vec::new()
+    } else {
+        let columns = track_list(input)?;
+        let auto = |t: &Track| matches!(t, Track::Repeat(Repeat::AutoFill | Repeat::AutoFit, _));
+        (!columns.iter().any(auto)).then_some(columns)?
+    };
+    Some(GridTemplate {
+        rows,
+        columns,
+        areas: Some(Arc::new(areas)),
+    })
+}
+
+/// What [`grid_template`] sets.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GridTemplate {
+    pub rows: Vec<Track>,
+    pub columns: Vec<Track>,
+    pub areas: Option<Arc<GridAreas>>,
+}
+
+/// The areas `rows` (one string each) make: see [`grid_areas`].
+pub fn area_rows(rows: &[&str]) -> Option<GridAreas> {
+    let mut areas: Vec<GridArea> = Vec::new();
+    let mut cells = Vec::new();
+    let mut columns = None;
+    for (r, row) in rows.iter().enumerate() {
+        let r = u16::try_from(r + 1).ok()?;
+        let mut c = 0u16;
+        for cell in area_cells(row)? {
+            c += 1;
+            let Some(name) = cell else { continue };
+            match areas.iter().position(|a| *a.name == *name) {
+                Some(i) => {
+                    let a = &mut areas[i];
+                    a.row_end = r + 1;
+                    a.column_start = a.column_start.min(c);
+                    a.column_end = a.column_end.max(c + 1);
+                    cells[i] += 1;
+                }
+                None => {
+                    areas.push(GridArea {
+                        name: Arc::from(name),
+                        row_start: r,
+                        row_end: r + 1,
+                        column_start: c,
+                        column_end: c + 1,
+                    });
+                    cells.push(1u32);
+                }
+            }
+        }
+        if c == 0 || *columns.get_or_insert(c) != c {
+            return None;
+        }
+    }
+    // Every cell named so lies inside its area's bounds, so it fills them if there are as many cells as they hold.
+    let filled = areas
+        .iter()
+        .zip(&cells)
+        .all(|(a, &n)| n == u32::from(a.row_end - a.row_start) * u32::from(a.column_end - a.column_start));
+    filled.then_some(GridAreas {
+        rows: u16::try_from(rows.len()).ok()?,
+        columns: columns?,
+        areas,
+    })
+}
+
+/// The cells of one row of `grid-template-areas`: a name, or `None` for a run of dots (`a...b` is three cells);
+/// `None` overall for anything else in it.
+fn area_cells(row: &str) -> Option<impl Iterator<Item = Option<&str>>> {
+    let name_char = |c: char| c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii();
+    let mut cells = Vec::new();
+    let mut rest = row.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    while let Some(c) = rest.chars().next() {
+        let end = if c == '.' {
+            rest.find(|c| c != '.').unwrap_or(rest.len())
+        } else if name_char(c) {
+            rest.find(|c| !name_char(c)).unwrap_or(rest.len())
+        } else {
+            return None;
+        };
+        cells.push((c != '.').then_some(&rest[..end]));
+        rest = rest[end..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+    }
+    Some(cells.into_iter())
 }
 
 /// The sizes of implicit tracks (`grid-auto-rows`, `grid-auto-columns`): one or more, used in turn.
@@ -1088,17 +1343,44 @@ pub fn track_sizes(input: &mut Input<'_, '_>) -> Option<Vec<TrackSize>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// One grid line: `auto`, `3`, `-1`, `span 2`.
+/// One grid line: `auto`, `3`, `-1`, `span 2`, `side`, `2 side`, `span side`, `span 2 side` (`span`, the number
+/// and the name in any order).
 pub fn grid_line(input: &mut Input<'_, '_>) -> Option<GridLine> {
     if input.eat_ident("auto") {
         return Some(GridLine::Auto);
     }
-    if input.eat_ident("span") {
-        let n = input.number()?;
-        return (n >= 1.0 && n.fract() == 0.0).then_some(GridLine::Span(n as u16));
+    let (mut span, mut n, mut name) = (false, None, None);
+    loop {
+        match input.peek() {
+            Some(Tok::Ident(s)) if !span && s.eq_ignore_ascii_case("span") => {
+                input.next();
+                span = true;
+            }
+            Some(Tok::Ident(s)) if name.is_none() => {
+                name = Some(custom_ident(s)?);
+                input.next();
+            }
+            Some(Tok::Number(_) | Tok::Function(_)) if n.is_none() => {
+                let v = input.number()?;
+                (v.fract() == 0.0 && v != 0.0 && v.abs() <= f32::from(i16::MAX)).then_some(())?;
+                n = Some(v as i16);
+            }
+            _ => break,
+        }
     }
-    let n = input.number()?;
-    (n != 0.0 && n.fract() == 0.0).then_some(GridLine::Line(n as i16))
+    if span && n.is_some_and(|n| n < 0) {
+        return None;
+    }
+    Some(match (span, n, name) {
+        (true, Some(n), None) => GridLine::Span(n as u16),
+        (false, Some(n), None) => GridLine::Line(n),
+        (span, n, Some(name)) => GridLine::Named(Arc::new(NamedLine {
+            name: Arc::from(name),
+            index: n.unwrap_or(0),
+            span,
+        })),
+        _ => return None,
+    })
 }
 
 /// The CSS named colors.
@@ -1351,9 +1633,133 @@ mod tests {
             t[1],
             Track::Repeat(
                 Repeat::AutoFill,
-                vec![TrackSize::MinMax(Breadth::Length(Length::Px(100.0)), Breadth::Fr(1.0))]
+                vec![Track::Single(TrackSize::MinMax(
+                    Breadth::Length(Length::Px(100.0)),
+                    Breadth::Fr(1.0)
+                ))]
             )
         );
         assert_eq!(with("span 2", grid_line), Some(GridLine::Span(2)));
+    }
+
+    #[test]
+    fn line_names() {
+        let names = |n: &[&str]| Track::Names(n.iter().map(|&s| Arc::from(s)).collect());
+        let t = with(
+            "[full-start] 1fr [main-start main] repeat(2, [col] 10px) [full-end]",
+            track_list,
+        )
+        .unwrap();
+        assert_eq!(t.len(), 5);
+        assert_eq!(t[0], names(&["full-start"]));
+        assert_eq!(t[2], names(&["main-start", "main"]));
+        let Track::Repeat(Repeat::Count(2), inner) = &t[3] else {
+            panic!("{:?}", t[3])
+        };
+        assert_eq!(inner[0], names(&["col"]));
+        assert_eq!(with("[a] 1fr [] 1fr", track_list).map(|t| t.len()), Some(4));
+        for v in [
+            "[a] [b] 1fr",
+            "[a]",
+            "[span] 1fr",
+            "[a 1fr",
+            "1fr [auto]",
+            "repeat(2, [a])",
+        ] {
+            assert!(with(v, track_list).is_none(), "{v}");
+        }
+    }
+
+    #[test]
+    fn named_grid_lines() {
+        let named = |name: &str, index, span| {
+            Some(GridLine::Named(Arc::new(NamedLine {
+                name: Arc::from(name),
+                index,
+                span,
+            })))
+        };
+        assert_eq!(with("side", grid_line), named("side", 0, false));
+        assert_eq!(with("2 side", grid_line), named("side", 2, false));
+        assert_eq!(with("side -1", grid_line), named("side", -1, false));
+        assert_eq!(with("span side", grid_line), named("side", 0, true));
+        assert_eq!(with("span 2 side", grid_line), named("side", 2, true));
+        assert_eq!(with("3 span", grid_line), Some(GridLine::Span(3)));
+        assert_eq!(with("-2", grid_line), Some(GridLine::Line(-2)));
+        for v in [
+            "span",
+            "0",
+            "span -1",
+            "span 0 a",
+            "a b",
+            "span span 1",
+            "1 2",
+            "1.5",
+            "0 a",
+            "inherit",
+        ] {
+            assert!(with(v, grid_line).is_none(), "{v}");
+        }
+        assert!(with("side", grid_line).unwrap().ident().is_some());
+        assert!(with("2 side", grid_line).unwrap().ident().is_none());
+    }
+
+    #[test]
+    fn grid_template_areas() {
+        let a = area_rows(&["head head", "side main", "side ."]).unwrap();
+        assert_eq!((a.rows, a.columns), (3, 2));
+        let find = |n: &str| {
+            a.areas
+                .iter()
+                .find(|a| &*a.name == n)
+                .map(|a| (a.row_start, a.row_end, a.column_start, a.column_end))
+        };
+        assert_eq!(find("head"), Some((1, 2, 1, 3)));
+        assert_eq!(find("side"), Some((2, 4, 1, 2)));
+        assert_eq!(find("main"), Some((2, 3, 2, 3)));
+        assert_eq!(a.areas.len(), 3);
+        let a = area_rows(&["a...b", " a  ...  b "]).unwrap();
+        assert_eq!((a.rows, a.columns), (2, 3));
+        for rows in [
+            &["a b", "a"][..],
+            &["a b a"],
+            &["a a", "b a"],
+            &["a a", "a b"],
+            &["a b", "b a"],
+            &["a #"],
+            &[""],
+            &["a b c", "a b c", "c c c"],
+        ] {
+            assert!(area_rows(rows).is_none(), "{rows:?}");
+        }
+        assert!(with("none", grid_areas).unwrap().is_none());
+        assert!(with("'a b' 'c d'", grid_areas).unwrap().is_some());
+        assert!(with("'a b' 1px", grid_areas).is_none());
+    }
+
+    #[test]
+    fn grid_template_shorthand() {
+        let t = with("100px 1fr / [a] 200px", grid_template).unwrap();
+        assert_eq!((t.rows.len(), t.columns.len(), t.areas), (2, 2, None));
+        let GridTemplate { rows, columns, areas } = with(
+            "[top] 'head head' 60px [mid] [body] 'side main' / 200px 1fr",
+            grid_template,
+        )
+        .unwrap();
+        let names = |n: &[&str]| Track::Names(n.iter().map(|&s| Arc::from(s)).collect());
+        let px = |v| Track::Single(TrackSize::single(Breadth::Length(Length::Px(v))));
+        let auto = Track::Single(TrackSize::single(Breadth::Auto));
+        assert_eq!(rows, vec![names(&["top"]), px(60.0), names(&["mid", "body"]), auto]);
+        assert_eq!(columns.len(), 2);
+        assert_eq!(areas.map(|a| (a.rows, a.columns)), Some((2, 2)));
+        assert!(with("none", grid_template).is_some());
+        for v in [
+            "'a' / repeat(auto-fill, 10px)",
+            "'a b' 'c' / 1fr",
+            "60px 'a'",
+            "'a' 1px 2px",
+        ] {
+            assert!(with(v, grid_template).is_none(), "{v}");
+        }
     }
 }
