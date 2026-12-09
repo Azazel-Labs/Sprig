@@ -159,6 +159,8 @@ pub enum Size {
     FitContent,
     /// As wide or high as the space it's in, less its margins.
     Stretch,
+    /// `content`, for flex bases only: the item's content size, ignoring its width or height.
+    Content,
 }
 
 /// A margin or inset.

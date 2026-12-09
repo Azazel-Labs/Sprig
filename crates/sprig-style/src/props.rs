@@ -111,7 +111,11 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("flex-line-count", "flex", "<integer [1,inf]>"),
     p("flex-grow", "flex", "<number>"),
     p("flex-shrink", "flex", "<number>"),
-    p("flex-basis", "flex", SIZE),
+    p(
+        "flex-basis",
+        "flex",
+        "content | <length> | <percentage> | auto | min-content | max-content | fit-content | stretch",
+    ),
     p("justify-content", "flex", CONTENT),
     p("align-content", "flex", CONTENT),
     p("align-items", "flex", ITEMS),
@@ -818,11 +822,11 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 let b = if i.at_end() {
                     Size::Length(Length::Percent(0.0))
                 } else {
-                    i.size(false).ok_or(None)?
+                    flex_basis(i).ok_or(None)?
                 };
                 (g, s, b)
             } else {
-                (1.0, 1.0, i.size(false).ok_or(None)?)
+                (1.0, 1.0, flex_basis(i).ok_or(None)?)
             };
             push(out, Decl::FlexGrow(g));
             push(out, Decl::FlexShrink(s));
@@ -849,7 +853,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
         }
         "flex-grow" => push(out, Decl::FlexGrow(i.number().filter(|v| *v >= 0.0).ok_or(None)?)),
         "flex-shrink" => push(out, Decl::FlexShrink(i.number().filter(|v| *v >= 0.0).ok_or(None)?)),
-        "flex-basis" => push(out, Decl::FlexBasis(i.size(false).ok_or(None)?)),
+        "flex-basis" => push(out, Decl::FlexBasis(flex_basis(i).ok_or(None)?)),
         "justify-content" => push(out, Decl::JustifyContent(content_align(i)?)),
         "align-content" => push(out, Decl::AlignContent(content_align(i)?)),
         "align-items" => push(out, Decl::AlignItems(item_align(i)?)),
@@ -2395,6 +2399,14 @@ fn content_align(i: &mut Input<'_, '_>) -> Result<Option<Aligned<ContentAlign>>,
     }
 }
 
+/// A flex basis: a size, or `content`.
+fn flex_basis(i: &mut Input<'_, '_>) -> Option<Size> {
+    if i.eat_ident("content") {
+        return Some(Size::Content);
+    }
+    i.size(false)
+}
+
 fn item_align(i: &mut Input<'_, '_>) -> Result<Option<Aligned<ItemAlign>>, Option<DeclError>> {
     let safety = align_safety(i);
     let positional = |keyword| Ok(Some(Aligned { keyword, safety }));
@@ -3227,6 +3239,12 @@ mod tests {
                 Decl::FlexBasis(Size::Length(Length::Percent(0.0)))
             ]
         );
+        assert_eq!(parse_str("flex", "content").unwrap()[2], Decl::FlexBasis(Size::Content));
+        assert_eq!(
+            parse_str("flex-basis", "content").unwrap(),
+            [Decl::FlexBasis(Size::Content)]
+        );
+        assert!(parse_str("width", "content").is_err());
         assert_eq!(
             parse_str("border-top-left-radius", "4px").unwrap(),
             [Decl::BorderRadius(0, Length::Px(4.0))]
