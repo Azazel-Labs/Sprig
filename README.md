@@ -513,8 +513,8 @@ only after a present, so the page records frames as fast as the display shows th
 
 An engine with a renderer of its own (a console's, Unreal's, a custom one on Vulkan or D3D12) draws Sprig with
 `sprig::render`, the core under the wgpu renderer, with no GPU API attached. A `RenderCore` turns display lists
-into draw data and patches it as they change; a backend owns nine buffers, an atlas texture and a texture per
-layer, and after each call copies what the core lists, then replays its passes with one pipeline:
+into draw data and patches it as they change; a backend owns nine buffers, an atlas texture, an image atlas texture
+and a texture per layer, and after each call copies what the core lists, then replays its passes with one pipeline:
 
 ```rust
 let mut core = sprig::render::RenderCore::new(max_texture_size);
@@ -590,8 +590,10 @@ for (;;) {
 
 `my_backend_draw` is yours, and it's short:
 
-1. Grow nine buffers to `sprig_core_capacity` and an R8 atlas texture to `sprig_core_atlas_size`.
-2. Copy `sprig_core_atlas_writes` and `sprig_core_writes`, then call `sprig_core_clear_writes`.
+1. Grow nine buffers to `sprig_core_capacity` and an R8 atlas texture to `sprig_core_atlas_size`, and, once a
+   page draws an image, an RGBA8 image atlas to `sprig_core_image_atlas_size`.
+2. Copy `sprig_core_atlas_writes`, `sprig_core_image_writes` and `sprig_core_writes`, then call
+   `sprig_core_clear_writes`.
 3. Make a texture for each of `sprig_core_targets`.
 4. Draw each target's passes (`sprig_core_pass`, `sprig_core_pass_items`) with one pipeline running
    `sprig_shader_wgsl`. Translate the shader with naga or Tint if your API doesn't take WGSL.

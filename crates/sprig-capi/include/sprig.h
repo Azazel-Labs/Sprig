@@ -91,6 +91,9 @@ typedef uint32_t SprigStatus;
 // panic left unusable.
 #define SPRIG_ERROR_STATE 6u
 
+// Bytes weren't what they were meant to be: an image file it can't read, or pixels of the wrong size.
+#define SPRIG_ERROR_FORMAT 7u
+
 // A string length that means the string ends at its first NUL byte, for C strings.
 #define SPRIG_NUL SIZE_MAX
 
@@ -122,15 +125,18 @@ SprigStatus sprig_last_status(void);
 //
 // The backend's contract: what the buffers hold, how the shader binds them, and the numbers it reads.
 //
-// A backend owns nine buffers (`SPRIG_BUFFER_INSTANCES` to `SPRIG_BUFFER_EFFECT_GLOBALS`), an atlas texture
-// and the layer passes' textures. After each `sprig_core_update` (and `sprig_core_set_view`, `sprig_core_set_time`)
+// A backend owns nine buffers (`SPRIG_BUFFER_INSTANCES` to `SPRIG_BUFFER_EFFECT_GLOBALS`), an atlas texture,
+// an image atlas texture and the layer passes' textures. After each `sprig_core_update` (and `sprig_core_set_view`, `sprig_core_set_time`)
 // it:
 //
 // 1. makes each buffer at least `sprig_core_capacity` bytes, replacing a smaller one (its contents are written
 //    whole after any growth, so the new one can start empty), and the atlas texture `sprig_core_atlas_size`
-//    texels square, R8 unorm (one replaced starts empty, and the core sends every mask again);
-// 2. copies `sprig_core_atlas_writes` (rows of `width` bytes, tightly packed) and `sprig_core_writes` in order (a
-//    later write may cover an earlier one), then calls `sprig_core_clear_writes`;
+//    texels square, R8 unorm (one replaced starts empty, and the core sends every mask again), and, once
+//    `sprig_core_image_writes` has any, the image atlas texture `sprig_core_image_atlas_size` texels square, RGBA8
+//    unorm (likewise);
+// 2. copies `sprig_core_atlas_writes` (rows of `width` bytes, tightly packed), `sprig_core_image_writes` (rows of
+//    `width * 4` bytes) and `sprig_core_writes` in order (a later write may cover an earlier one), then calls
+//    `sprig_core_clear_writes`;
 // 3. makes a texture of each of `sprig_core_targets`' sizes for the layer passes to draw into, in the target
 //    format, after any update that rebuilt the passes (it may simply do so whenever the sizes change);
 // 4. draws the targets from the last to the first, then its own target (target 0): each is one render pass,
@@ -165,7 +171,8 @@ SprigStatus sprig_last_status(void);
 //   `SPRIG_GLOBALS_SIZE` bytes at a time at a dynamic offset (`SprigGlobals`); `SPRIG_BINDING_CLIPS`,
 //   `SPRIG_BINDING_STOPS`, `SPRIG_BINDING_XFORMS` and `SPRIG_BINDING_COLDS` are the read-only storage
 //   buffers `SPRIG_BUFFER_CLIPS`, `SPRIG_BUFFER_STOPS`, `SPRIG_BUFFER_XFORMS` and `SPRIG_BUFFER_COLDS`;
-//   `SPRIG_BINDING_ATLAS` is the atlas, a 2D float texture read with `textureLoad` (no sampler).
+//   `SPRIG_BINDING_ATLAS` is the atlas and `SPRIG_BINDING_IMAGES` the image atlas (a 1 by 1 texture before
+//   there's one), 2D float textures read with `textureLoad` (no sampler).
 // - Group `SPRIG_GROUP_LAYER`: `SPRIG_BINDING_LAYER` and `SPRIG_BINDING_MASK_LAYER`, 2D float textures read
 //   with `textureLoad`.
 //
@@ -258,6 +265,10 @@ typedef uint32_t SprigBuffer;
 // square.
 #define SPRIG_ATLAS_BUDGET (1ull << 24)
 
+// The bytes the image atlas may take to begin with (see `sprig_core_set_image_atlas_budget`): 64 MiB, a texture
+// 4096 texels square.
+#define SPRIG_IMAGE_ATLAS_BUDGET (1ull << 26)
+
 // The texels a frame's layers may have to begin with (see `sprig_core_set_layer_budget`).
 #define SPRIG_LAYER_BUDGET (1ull << 25)
 
@@ -287,6 +298,9 @@ typedef uint32_t SprigBuffer;
 
 // `SPRIG_BUFFER_COLDS`' binding: a read-only storage buffer.
 #define SPRIG_BINDING_COLDS 5u
+
+// The image atlas' binding: a 2D float texture (RGBA8 unorm), read with `textureLoad`.
+#define SPRIG_BINDING_IMAGES 6u
 
 // In `SPRIG_GROUP_LAYER`: the texture a composite draws (a layer's, what a mask masks, a rounded canvas').
 #define SPRIG_BINDING_LAYER 0u
@@ -341,6 +355,14 @@ typedef uint32_t SprigBuffer;
 // radians clockwise from up).
 #define SPRIG_KIND_CONIC 10u
 
+// A rounded rectangle filled with an image level from the image atlas. `SprigCold::aux0` is the image's tile:
+// its origin (x, y) and texels per pixel (z, w); `SprigCold::aux1` is the level's top-left texel in the image
+// atlas (u in the low 16 bits, v in the high), its size (width low, height high), and its flags
+// (`SPRIG_IMAGE_NEAREST` and the rest). A texel is `floor((p - origin) * texels)` for the nearest, or
+// bilinear between the four around `(p - origin) * texels - 0.5`; clamped to the level, or wrapped on an axis that
+// repeats.
+#define SPRIG_KIND_IMAGE 11u
+
 // A glyph with nothing but its atlas corner, in `SprigInstance::more`, and no cold record: most of what a page
 // draws.
 #define SPRIG_KIND_BARE_GLYPH 16u
@@ -383,6 +405,15 @@ typedef uint32_t SprigBuffer;
 // A clip record's `SprigClip::flags`: it fades what's drawn in it by its opacity, in `rect[0]`, instead of
 // clipping.
 #define SPRIG_CLIP_FADES 1u
+
+// An image's flag in `aux1[2]`: it samples the nearest texel, not bilinear.
+#define SPRIG_IMAGE_NEAREST 1u
+
+// An image's flag in `aux1[2]`: it repeats across.
+#define SPRIG_IMAGE_REPEAT_X 2u
+
+// An image's flag in `aux1[2]`: it repeats down.
+#define SPRIG_IMAGE_REPEAT_Y 4u
 
 // A transition record's flag in `head[0]`: it's a keyframe animation.
 #define SPRIG_TRACK_ANIMATION (1u << 16)
@@ -812,6 +843,41 @@ SprigStatus sprig_document_set_stylesheet(
     const char *css,
     size_t css_len);
 
+// Decodes an image file's `len` bytes (PNG, QOI, BMP, TGA, DDS or KTX2, told apart by their first bytes) and
+// shows it in every `img` whose `src` is `src`, replacing one given before under that name. Fails with
+// `SPRIG_ERROR_FORMAT` when the bytes aren't an image it reads. The bytes are copied (or decoded) before it
+// returns.
+//
+// Safety:
+// `doc` is null or a live document; `src` and `bytes` point to as many readable bytes as their lengths say.
+SprigStatus sprig_document_load_image(
+    SprigDocument *doc,
+    const char *src,
+    size_t src_len,
+    const uint8_t *bytes,
+    size_t len);
+
+// Shows `width` by `height` straight-alpha RGBA8 pixels, rows top to bottom (`width * height * 4` bytes at
+// `pixels`, copied before it returns), in every `img` whose `src` is `src`: for an image the host made or decoded
+// itself.
+//
+// Safety:
+// `doc` is null or a live document; `src` points to as many readable bytes as `src_len` says, and `pixels` to
+// `width * height * 4`.
+SprigStatus sprig_document_set_image_rgba(
+    SprigDocument *doc,
+    const char *src,
+    size_t src_len,
+    uint32_t width,
+    uint32_t height,
+    const uint8_t *pixels);
+
+// Forgets the image given under `src`: the `img`s showing it are empty until another is.
+//
+// Safety:
+// `doc` is null or a live document; `src` points to as many readable bytes as `src_len` says.
+SprigStatus sprig_document_remove_image(SprigDocument *doc, const char *src, size_t src_len);
+
 // Sets the document's clock, in seconds: what transitions, animations and carets run on. A host sets it every
 // frame, before `sprig_document_update`.
 //
@@ -1040,8 +1106,9 @@ typedef struct SprigBufferWrite {
     size_t len;
 } SprigBufferWrite;
 
-// A mask to copy into the atlas texture: `width` by `height` texels at (`x`, `y`), one byte each, rows tightly
-// packed.
+// Texels to copy into an atlas texture: `width` by `height` of them at (`x`, `y`), rows tightly packed, `len`
+// bytes in all. A mask for the atlas has one byte a texel; an image level for the image atlas four (premultiplied
+// RGBA8, sRGB-encoded).
 typedef struct SprigAtlasWrite {
     uint32_t x;
     uint32_t y;
@@ -1198,6 +1265,22 @@ uint32_t sprig_core_atlas_size(SprigCore *core);
 // `core` is null or a live core; `count` is null or writable.
 const SprigAtlasWrite *sprig_core_atlas_writes(SprigCore *core, size_t *count);
 
+// The side of the image atlas texture, in texels: RGBA8 unorm (not sRGB), square. A backend makes it once
+// `sprig_core_image_writes` has any (until then a 1 by 1 texture will do at
+// `SPRIG_BINDING_IMAGES`), and makes it again when this changes (the new
+// one starts empty; the core sends every image again).
+//
+// Safety:
+// `core` is null or a live core.
+uint32_t sprig_core_image_atlas_size(SprigCore *core);
+
+// The image levels waiting to be copied into the image atlas texture, in order, four bytes a texel, and their
+// count at `count`. Each points into the image itself, good until the next call that changes the core.
+//
+// Safety:
+// `core` is null or a live core; `count` is null or writable.
+const SprigAtlasWrite *sprig_core_image_writes(SprigCore *core, size_t *count);
+
 // Forgets the writes waiting, once the backend copied them.
 //
 // Safety:
@@ -1289,6 +1372,15 @@ SprigStatus sprig_core_set_time(SprigCore *core, double seconds);
 // `core` is null or a live core.
 SprigStatus sprig_core_set_atlas_budget(SprigCore *core, uint64_t bytes);
 
+// Caps the bytes the image atlas may take, four a texel,
+// `SPRIG_IMAGE_ATLAS_BUDGET` to begin with: past it, the pages of
+// images a frame doesn't draw are let go of, least recently used first, and an image bigger than the whole atlas
+// draws from a smaller mip level.
+//
+// Safety:
+// `core` is null or a live core.
+SprigStatus sprig_core_set_image_atlas_budget(SprigCore *core, uint64_t bytes);
+
 // Caps the texels a frame's layers may have, `SPRIG_LAYER_BUDGET` to begin
 // with: a layer opened past it fades each thing it draws on its own. It takes effect from the next full build.
 //
@@ -1301,6 +1393,12 @@ SprigStatus sprig_core_set_layer_budget(SprigCore *core, uint64_t texels);
 // Safety:
 // `core` is null or a live core.
 SprigAtlasStats sprig_core_atlas_stats(SprigCore *core);
+
+// How the image atlas is doing: its `masks` count image levels.
+//
+// Safety:
+// `core` is null or a live core.
+SprigAtlasStats sprig_core_image_atlas_stats(SprigCore *core);
 
 // Forgets the glyphs and paths the atlas holds, for a page whose fonts changed. A core given another document
 // does this by itself.

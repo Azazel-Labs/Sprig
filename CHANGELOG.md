@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.63.0 — Embedding from C
+
+- `sprig-capi` embeds Sprig in C, C++ or anything that calls C: a static and a shared library, and a header,
+  `crates/sprig-capi/include/sprig.h`, generated from the crate's own source (`cargo run -p sprig-capi-gen`; CI
+  fails when it's stale). Its 67 functions make and update documents (from HTML or a file, style sheets, the
+  clock, element edits, values, diagnostics, the CPU renderer), take every kind of input (pointers, the wheel,
+  keys, text, gamepads, users) and answer with what it did, and drive the render core: `sprig_core_update` does only
+  the work a document's change needs (nothing, a patch, a splice or a full build), and the backend copies the
+  writes and draws the passes.
+- The backend contract is written out in the header: every buffer, record (with its size asserted in C and Rust),
+  binding, vertex location, instance kind and flag, and the four steps a backend takes each frame. A test reads
+  the shaders and checks every number against them.
+- Images reach C too: `sprig_document_load_image` decodes a file's bytes, `sprig_document_set_image_rgba` takes
+  pixels the host has, and the core's `sprig_core_image_writes`, `sprig_core_image_atlas_size`,
+  `sprig_core_set_image_atlas_budget` and `sprig_core_image_atlas_stats` fill the image atlas at binding 6.
+- Every call checks its pointers and strings, catches panics (the handle a panic left is refused after, with
+  `SPRIG_ERROR_STATE`), and reports why it failed through `sprig_last_error`. `unsafe` is allowed in this crate
+  alone, each block with its reason.
+- `examples/c/main.c` is a complete backend in plain C99: it drives a page through hover, a click, typing,
+  scrolling and a scale change, draws each frame on the CPU from the core's records, and checks it against
+  Sprig's CPU renderer. A new CI job builds it with gcc and clang and runs it.
+- `README.md` says how: link the library, make a document and a core, update both each frame, draw.
+
 ## 0.62.0 — Layout conformance
 
 - Conformance passes 6472 of its 6800 Chrome-measured cases, up from 5838, with none going down: block +66, flex

@@ -14,8 +14,8 @@ use sprig::{
 };
 
 use crate::ffi::{
-    Fail, Handle, SPRIG_ERROR_IO, SPRIG_ERROR_STATE, SprigStatus, SprigStr, free, guard, keep, put, status, utf8, with,
-    with_status,
+    Fail, Handle, SPRIG_ERROR_FORMAT, SPRIG_ERROR_IO, SPRIG_ERROR_STATE, SprigStatus, SprigStr, free, guard, keep, put,
+    status, utf8, with, with_status,
 };
 
 /// A page: its markup, style sheets, fonts, layout, input state and the frame its last update made. Make one with
@@ -365,6 +365,103 @@ pub unsafe extern "C" fn sprig_document_set_stylesheet(
             d.doc.set_stylesheet(name, css);
             Ok(())
         })
+    }
+}
+
+/// Decodes an image file's `len` bytes (PNG, QOI, BMP, TGA, DDS or KTX2, told apart by their first bytes) and
+/// shows it in every `img` whose `src` is `src`, replacing one given before under that name. Fails with
+/// [`SPRIG_ERROR_FORMAT`] when the bytes aren't an image it reads. The bytes are copied (or decoded) before it
+/// returns.
+///
+/// # Safety
+///
+/// `doc` is null or a live document; `src` and `bytes` point to as many readable bytes as their lengths say.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_document_load_image(
+    doc: *mut SprigDocument,
+    src: *const c_char,
+    src_len: usize,
+    bytes: *const u8,
+    len: usize,
+) -> SprigStatus {
+    // SAFETY: the caller promises `doc` is null or live, and `src` and `bytes` readable.
+    unsafe {
+        with_status(doc, |d| {
+            let src = utf8(src, src_len, "src")?;
+            let bytes = byte_slice(bytes, len, "bytes")?;
+            d.doc
+                .load_image(src, bytes)
+                .map_err(|e| Fail::new(SPRIG_ERROR_FORMAT, format!("{src}: {e}")))
+        })
+    }
+}
+
+/// Shows `width` by `height` straight-alpha RGBA8 pixels, rows top to bottom (`width * height * 4` bytes at
+/// `pixels`, copied before it returns), in every `img` whose `src` is `src`: for an image the host made or decoded
+/// itself.
+///
+/// # Safety
+///
+/// `doc` is null or a live document; `src` points to as many readable bytes as `src_len` says, and `pixels` to
+/// `width * height * 4`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_document_set_image_rgba(
+    doc: *mut SprigDocument,
+    src: *const c_char,
+    src_len: usize,
+    width: u32,
+    height: u32,
+    pixels: *const u8,
+) -> SprigStatus {
+    // SAFETY: the caller promises `doc` is null or live, `src` readable and `pixels` as many bytes as its size.
+    unsafe {
+        with_status(doc, |d| {
+            let src = utf8(src, src_len, "src")?;
+            let len = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| Fail::new(SPRIG_ERROR_FORMAT, format!("{width} by {height} is too big")))?;
+            let pixels = byte_slice(pixels, len, "pixels")?.to_vec();
+            let image = sprig::sprig_image::Image::from_rgba8(width, height, pixels)
+                .map_err(|e| Fail::new(SPRIG_ERROR_FORMAT, format!("{src}: {e}")))?;
+            d.doc.set_image(src, std::sync::Arc::new(image));
+            Ok(())
+        })
+    }
+}
+
+/// Forgets the image given under `src`: the `img`s showing it are empty until another is.
+///
+/// # Safety
+///
+/// `doc` is null or a live document; `src` points to as many readable bytes as `src_len` says.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_document_remove_image(
+    doc: *mut SprigDocument,
+    src: *const c_char,
+    src_len: usize,
+) -> SprigStatus {
+    // SAFETY: the caller promises `doc` is null or live, and `src` readable.
+    unsafe {
+        with_status(doc, |d| {
+            let src = utf8(src, src_len, "src")?;
+            d.doc.remove_image(src);
+            Ok(())
+        })
+    }
+}
+
+/// `len` bytes at `ptr`, which may be null only when `len` is 0.
+///
+/// # Safety
+///
+/// `ptr` is null or points to `len` readable bytes that stay unchanged while they're used.
+unsafe fn byte_slice<'a>(ptr: *const u8, len: usize, what: &str) -> Result<&'a [u8], Fail> {
+    match ptr.is_null() {
+        true if len == 0 => Ok(&[]),
+        true => Err(Fail::null(what)),
+        // SAFETY: the caller promises `len` readable bytes at `ptr`.
+        false => Ok(unsafe { std::slice::from_raw_parts(ptr, len) }),
     }
 }
 

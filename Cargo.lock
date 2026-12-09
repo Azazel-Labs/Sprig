@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-capi"
-version = "0.60.0"
+version = "0.62.0"
 dependencies = [
  "sprig-capi-gen",
  "sprig-ui",
@@ -1812,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-capi-gen"
-version = "0.60.0"
+version = "0.62.0"
 dependencies = [
  "proc-macro2",
  "quote",

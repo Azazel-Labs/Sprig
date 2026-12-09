@@ -1,14 +1,17 @@
 //! The backend's contract: what the buffers hold, how the shader binds them, and the numbers it reads.
 //!
-//! A backend owns nine buffers ([`SPRIG_BUFFER_INSTANCES`] to [`SPRIG_BUFFER_EFFECT_GLOBALS`]), an atlas texture
-//! and the layer passes' textures. After each `sprig_core_update` (and `sprig_core_set_view`, `sprig_core_set_time`)
+//! A backend owns nine buffers ([`SPRIG_BUFFER_INSTANCES`] to [`SPRIG_BUFFER_EFFECT_GLOBALS`]), an atlas texture,
+//! an image atlas texture and the layer passes' textures. After each `sprig_core_update` (and `sprig_core_set_view`, `sprig_core_set_time`)
 //! it:
 //!
 //! 1. makes each buffer at least `sprig_core_capacity` bytes, replacing a smaller one (its contents are written
 //!    whole after any growth, so the new one can start empty), and the atlas texture `sprig_core_atlas_size`
-//!    texels square, R8 unorm (one replaced starts empty, and the core sends every mask again);
-//! 2. copies `sprig_core_atlas_writes` (rows of `width` bytes, tightly packed) and `sprig_core_writes` in order (a
-//!    later write may cover an earlier one), then calls `sprig_core_clear_writes`;
+//!    texels square, R8 unorm (one replaced starts empty, and the core sends every mask again), and, once
+//!    `sprig_core_image_writes` has any, the image atlas texture `sprig_core_image_atlas_size` texels square, RGBA8
+//!    unorm (likewise);
+//! 2. copies `sprig_core_atlas_writes` (rows of `width` bytes, tightly packed), `sprig_core_image_writes` (rows of
+//!    `width * 4` bytes) and `sprig_core_writes` in order (a later write may cover an earlier one), then calls
+//!    `sprig_core_clear_writes`;
 //! 3. makes a texture of each of `sprig_core_targets`' sizes for the layer passes to draw into, in the target
 //!    format, after any update that rebuilt the passes (it may simply do so whenever the sizes change);
 //! 4. draws the targets from the last to the first, then its own target (target 0): each is one render pass,
@@ -43,7 +46,8 @@
 //!   [`SPRIG_GLOBALS_SIZE`] bytes at a time at a dynamic offset ([`SprigGlobals`]); [`SPRIG_BINDING_CLIPS`],
 //!   [`SPRIG_BINDING_STOPS`], [`SPRIG_BINDING_XFORMS`] and [`SPRIG_BINDING_COLDS`] are the read-only storage
 //!   buffers [`SPRIG_BUFFER_CLIPS`], [`SPRIG_BUFFER_STOPS`], [`SPRIG_BUFFER_XFORMS`] and [`SPRIG_BUFFER_COLDS`];
-//!   [`SPRIG_BINDING_ATLAS`] is the atlas, a 2D float texture read with `textureLoad` (no sampler).
+//!   [`SPRIG_BINDING_ATLAS`] is the atlas and [`SPRIG_BINDING_IMAGES`] the image atlas (a 1 by 1 texture before
+//!   there's one), 2D float textures read with `textureLoad` (no sampler).
 //! - Group [`SPRIG_GROUP_LAYER`]: [`SPRIG_BINDING_LAYER`] and [`SPRIG_BINDING_MASK_LAYER`], 2D float textures read
 //!   with `textureLoad`.
 //!
@@ -115,6 +119,9 @@ pub const SPRIG_FX_VERTICES_PER_INSTANCE: u32 = 6;
 /// The bytes the atlas may take to begin with (see `sprig_core_set_atlas_budget`): 16 MiB, a texture 4096 texels
 /// square.
 pub const SPRIG_ATLAS_BUDGET: u64 = 1 << 24;
+/// The bytes the image atlas may take to begin with (see `sprig_core_set_image_atlas_budget`): 64 MiB, a texture
+/// 4096 texels square.
+pub const SPRIG_IMAGE_ATLAS_BUDGET: u64 = 1 << 26;
 /// The texels a frame's layers may have to begin with (see `sprig_core_set_layer_budget`).
 pub const SPRIG_LAYER_BUDGET: u64 = 1 << 25;
 /// The side of an atlas page in texels: the atlas grows, and lets masks go, a page at a time.
@@ -136,6 +143,8 @@ pub const SPRIG_BINDING_ATLAS: u32 = 3;
 pub const SPRIG_BINDING_XFORMS: u32 = 4;
 /// [`SPRIG_BUFFER_COLDS`]' binding: a read-only storage buffer.
 pub const SPRIG_BINDING_COLDS: u32 = 5;
+/// The image atlas' binding: a 2D float texture (RGBA8 unorm), read with `textureLoad`.
+pub const SPRIG_BINDING_IMAGES: u32 = 6;
 /// In [`SPRIG_GROUP_LAYER`]: the texture a composite draws (a layer's, what a mask masks, a rounded canvas').
 pub const SPRIG_BINDING_LAYER: u32 = 0;
 /// In [`SPRIG_GROUP_LAYER`]: the mask's texture, for [`SPRIG_ITEM_MASKED`].
@@ -173,6 +182,13 @@ pub const SPRIG_KIND_MASKED: u32 = 9;
 /// A rounded rectangle filled with a conic gradient: [`SprigCold::aux0`] is its center (x, y) and start angle (z,
 /// radians clockwise from up).
 pub const SPRIG_KIND_CONIC: u32 = 10;
+/// A rounded rectangle filled with an image level from the image atlas. [`SprigCold::aux0`] is the image's tile:
+/// its origin (x, y) and texels per pixel (z, w); [`SprigCold::aux1`] is the level's top-left texel in the image
+/// atlas (u in the low 16 bits, v in the high), its size (width low, height high), and its flags
+/// ([`SPRIG_IMAGE_NEAREST`] and the rest). A texel is `floor((p - origin) * texels)` for the nearest, or
+/// bilinear between the four around `(p - origin) * texels - 0.5`; clamped to the level, or wrapped on an axis that
+/// repeats.
+pub const SPRIG_KIND_IMAGE: u32 = 11;
 /// A glyph with nothing but its atlas corner, in [`SprigInstance::more`], and no cold record: most of what a page
 /// draws.
 pub const SPRIG_KIND_BARE_GLYPH: u32 = 16;
@@ -204,6 +220,12 @@ pub const SPRIG_MASKED_INVERTED: u32 = 2;
 /// A clip record's [`SprigClip::flags`]: it fades what's drawn in it by its opacity, in `rect[0]`, instead of
 /// clipping.
 pub const SPRIG_CLIP_FADES: u32 = 1;
+/// An image's flag in `aux1[2]`: it samples the nearest texel, not bilinear.
+pub const SPRIG_IMAGE_NEAREST: u32 = 1;
+/// An image's flag in `aux1[2]`: it repeats across.
+pub const SPRIG_IMAGE_REPEAT_X: u32 = 2;
+/// An image's flag in `aux1[2]`: it repeats down.
+pub const SPRIG_IMAGE_REPEAT_Y: u32 = 4;
 /// A transition record's flag in `head[0]`: it's a keyframe animation.
 pub const SPRIG_TRACK_ANIMATION: u32 = 1 << 16;
 
@@ -411,6 +433,7 @@ const _: () = assert!(size_of::<SprigFxInstance>() == size_of::<sprig::fx::Insta
 const _: () = assert!(SPRIG_FX_GLOBALS_SIZE as usize == size_of::<SprigFxGlobals>());
 const _: () = assert!(SPRIG_ATLAS_BUDGET == sprig::render::ATLAS_BUDGET);
 const _: () = assert!(SPRIG_LAYER_BUDGET == sprig::render::LAYER_BUDGET);
+const _: () = assert!(SPRIG_IMAGE_ATLAS_BUDGET == sprig::render::IMAGE_ATLAS_BUDGET);
 const _: () = assert!(SPRIG_ATLAS_PAGE == sprig::render::ATLAS_PAGE);
 const _: () = assert!(SPRIG_BUFFER_COUNT as usize == sprig::render::Buffer::ALL.len());
 

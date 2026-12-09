@@ -33,6 +33,7 @@ pub struct SprigCore {
     target: (u32, u32),
     writes: Vec<SprigBufferWrite>,
     atlas_writes: Vec<SprigAtlasWrite>,
+    image_writes: Vec<SprigAtlasWrite>,
     targets: Vec<SprigSize>,
     items: Vec<SprigPassItem>,
     poisoned: bool,
@@ -67,8 +68,9 @@ pub struct SprigBufferWrite {
     pub len: usize,
 }
 
-/// A mask to copy into the atlas texture: `width` by `height` texels at (`x`, `y`), one byte each, rows tightly
-/// packed.
+/// Texels to copy into an atlas texture: `width` by `height` of them at (`x`, `y`), rows tightly packed, `len`
+/// bytes in all. A mask for the atlas has one byte a texel; an image level for the image atlas four (premultiplied
+/// RGBA8, sRGB-encoded).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct SprigAtlasWrite {
@@ -206,6 +208,7 @@ pub extern "C" fn sprig_core_new(max_texture: u32) -> *mut SprigCore {
             target: (0, 0),
             writes: Vec::new(),
             atlas_writes: Vec::new(),
+            image_writes: Vec::new(),
             targets: Vec::new(),
             items: Vec::new(),
             poisoned: false,
@@ -256,10 +259,11 @@ pub unsafe extern "C" fn sprig_core_update(core: *mut SprigCore, doc: *mut Sprig
                     c.core.forget_glyphs();
                 }
                 c.list = None;
-            } else if c.seen == d.seq {
+            } else if c.seen == d.seq && c.core.is_prepared() {
                 return Ok(());
             }
-            let next = c.doc == d.id && c.seen + 1 == d.seq && c.scale == d.scale;
+            // A core a budget change emptied builds whole, document changed or not.
+            let next = c.doc == d.id && c.seen + 1 == d.seq && c.scale == d.scale && c.core.is_prepared();
             let scale = d.scale;
             let (frame, engine) = d
                 .doc
@@ -367,6 +371,48 @@ pub unsafe extern "C" fn sprig_core_atlas_writes(core: *mut SprigCore, count: *m
             }));
             put(count, atlas_writes.len());
             Ok(atlas_writes.as_ptr())
+        })
+    }
+}
+
+/// The side of the image atlas texture, in texels: RGBA8 unorm (not sRGB), square. A backend makes it once
+/// [`sprig_core_image_writes`] has any (until then a 1 by 1 texture will do at
+/// [`SPRIG_BINDING_IMAGES`](crate::records::SPRIG_BINDING_IMAGES)), and makes it again when this changes (the new
+/// one starts empty; the core sends every image again).
+///
+/// # Safety
+///
+/// `core` is null or a live core.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_core_image_atlas_size(core: *mut SprigCore) -> u32 {
+    // SAFETY: the caller promises `core` is null or live.
+    unsafe { with(core, 0, |c| Ok(c.core.image_atlas_size())) }
+}
+
+/// The image levels waiting to be copied into the image atlas texture, in order, four bytes a texel, and their
+/// count at `count`. Each points into the image itself, good until the next call that changes the core.
+///
+/// # Safety
+///
+/// `core` is null or a live core; `count` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_core_image_writes(core: *mut SprigCore, count: *mut usize) -> *const SprigAtlasWrite {
+    // SAFETY: the caller promises `core` is null or live, and `count` null or writable.
+    unsafe {
+        put(count, 0);
+        with(core, std::ptr::null(), |c| {
+            let SprigCore { core, image_writes, .. } = c;
+            image_writes.clear();
+            image_writes.extend(core.image_writes().map(|w| SprigAtlasWrite {
+                x: w.x,
+                y: w.y,
+                width: w.width,
+                height: w.height,
+                pixels: w.pixels.as_ptr(),
+                len: w.pixels.len(),
+            }));
+            put(count, image_writes.len());
+            Ok(image_writes.as_ptr())
         })
     }
 }
@@ -736,6 +782,25 @@ pub unsafe extern "C" fn sprig_core_set_atlas_budget(core: *mut SprigCore, bytes
     }
 }
 
+/// Caps the bytes the image atlas may take, four a texel,
+/// [`SPRIG_IMAGE_ATLAS_BUDGET`](crate::records::SPRIG_IMAGE_ATLAS_BUDGET) to begin with: past it, the pages of
+/// images a frame doesn't draw are let go of, least recently used first, and an image bigger than the whole atlas
+/// draws from a smaller mip level.
+///
+/// # Safety
+///
+/// `core` is null or a live core.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_core_set_image_atlas_budget(core: *mut SprigCore, bytes: u64) -> SprigStatus {
+    // SAFETY: the caller promises `core` is null or live.
+    unsafe {
+        with_status(core, |c| {
+            c.core.set_image_atlas_budget(bytes);
+            Ok(())
+        })
+    }
+}
+
 /// Caps the texels a frame's layers may have, [`SPRIG_LAYER_BUDGET`](crate::records::SPRIG_LAYER_BUDGET) to begin
 /// with: a layer opened past it fades each thing it draws on its own. It takes effect from the next full build.
 ///
@@ -761,19 +826,33 @@ pub unsafe extern "C" fn sprig_core_set_layer_budget(core: *mut SprigCore, texel
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sprig_core_atlas_stats(core: *mut SprigCore) -> SprigAtlasStats {
     // SAFETY: the caller promises `core` is null or live.
+    unsafe { with(core, SprigAtlasStats::default(), |c| Ok(stats(c.core.atlas_stats()))) }
+}
+
+/// How the image atlas is doing: its `masks` count image levels.
+///
+/// # Safety
+///
+/// `core` is null or a live core.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_core_image_atlas_stats(core: *mut SprigCore) -> SprigAtlasStats {
+    // SAFETY: the caller promises `core` is null or live.
     unsafe {
         with(core, SprigAtlasStats::default(), |c| {
-            let s = c.core.atlas_stats();
-            Ok(SprigAtlasStats {
-                size: s.size,
-                limit: s.limit,
-                pages: s.pages,
-                used_pages: s.used_pages,
-                masks: s.masks as u64,
-                evicted_pages: s.evicted_pages,
-                clears: s.clears,
-            })
+            Ok(stats(c.core.image_atlas_stats()))
         })
+    }
+}
+
+fn stats(s: sprig::render::AtlasStats) -> SprigAtlasStats {
+    SprigAtlasStats {
+        size: s.size,
+        limit: s.limit,
+        pages: s.pages,
+        used_pages: s.used_pages,
+        masks: s.masks as u64,
+        evicted_pages: s.evicted_pages,
+        clears: s.clears,
     }
 }
 

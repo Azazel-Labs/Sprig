@@ -24,6 +24,8 @@ pub const SPRIG_ERROR_PANIC: SprigStatus = 5;
 /// The call doesn't fit the handle's state: a core updated from a document that was never updated, or a handle a
 /// panic left unusable.
 pub const SPRIG_ERROR_STATE: SprigStatus = 6;
+/// Bytes weren't what they were meant to be: an image file it can't read, or pixels of the wrong size.
+pub const SPRIG_ERROR_FORMAT: SprigStatus = 7;
 
 /// A string length that means the string ends at its first NUL byte, for C strings.
 pub const SPRIG_NUL: usize = usize::MAX;

@@ -340,6 +340,10 @@ fn the_contract_matches_the_shaders() {
         ("HOST", SPRIG_KIND_HOST),
         ("MASKED", SPRIG_KIND_MASKED),
         ("CONIC", SPRIG_KIND_CONIC),
+        ("IMAGE", SPRIG_KIND_IMAGE),
+        ("IMAGE_NEAREST", SPRIG_IMAGE_NEAREST),
+        ("IMAGE_REPEAT_X", SPRIG_IMAGE_REPEAT_X),
+        ("IMAGE_REPEAT_Y", SPRIG_IMAGE_REPEAT_Y),
         ("BARE_GLYPH", SPRIG_KIND_BARE_GLYPH),
         ("ONE_COLOR", SPRIG_BORDER_ONE_COLOR),
         ("DOTTED", SPRIG_BORDER_DOTTED),
@@ -361,6 +365,7 @@ fn the_contract_matches_the_shaders() {
         ("atlas", SPRIG_GROUP_PAINT, SPRIG_BINDING_ATLAS),
         ("xforms", SPRIG_GROUP_PAINT, SPRIG_BINDING_XFORMS),
         ("colds", SPRIG_GROUP_PAINT, SPRIG_BINDING_COLDS),
+        ("images", SPRIG_GROUP_PAINT, SPRIG_BINDING_IMAGES),
         ("layer", SPRIG_GROUP_LAYER, SPRIG_BINDING_LAYER),
         ("mask_layer", SPRIG_GROUP_LAYER, SPRIG_BINDING_MASK_LAYER),
     ] {
@@ -369,7 +374,7 @@ fn the_contract_matches_the_shaders() {
             "{name} isn't at {group}/{binding}: {bindings:?}"
         );
     }
-    assert_eq!(bindings.len(), 8, "{bindings:?}");
+    assert_eq!(bindings.len(), 9, "{bindings:?}");
     for (location, field) in [
         (SPRIG_LOCATION_RECT, "rect"),
         (SPRIG_LOCATION_HEAD, "head"),
@@ -661,5 +666,75 @@ fn the_cpu_renderer_draws_the_frame() {
         assert!(image.pixels.is_null() && image.len == 0);
         sprig_image_free(&mut image);
         sprig_document_free(doc);
+    }
+}
+
+#[test]
+fn images_load_draw_and_reach_the_image_atlas() {
+    let html = r#"<html><head><style>body { margin: 0 }</style></head><body>
+        <img src="file.png"><img id="m" src="mine" style="width: 8px; image-rendering: pixelated"></body></html>"#;
+    let doc = page(html);
+    let qoi = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../sprig-image/tests/fixtures/rgb.png"
+    ))
+    .unwrap();
+    // A 2 by 1 image of the host's own: red, then blue.
+    let mine = [255u8, 0, 0, 255, 0, 0, 255, 255];
+    // SAFETY: every handle is live until freed, and every pointer readable for its length.
+    unsafe {
+        assert_eq!(
+            sprig_document_load_image(doc, c"bad".as_ptr(), SPRIG_NUL, b"nope".as_ptr(), 4),
+            SPRIG_ERROR_FORMAT
+        );
+        assert_eq!(
+            sprig_document_set_image_rgba(doc, c"mine".as_ptr(), SPRIG_NUL, 2, 1, std::ptr::null()),
+            SPRIG_ERROR_NULL
+        );
+        assert_eq!(
+            sprig_document_load_image(doc, c"file.png".as_ptr(), SPRIG_NUL, qoi.as_ptr(), qoi.len()),
+            SPRIG_OK,
+            "{}",
+            text(sprig_last_error())
+        );
+        assert_eq!(
+            sprig_document_set_image_rgba(doc, c"mine".as_ptr(), SPRIG_NUL, 2, 1, mine.as_ptr()),
+            SPRIG_OK
+        );
+        sprig_document_update(doc, 400, 240, 1.0);
+        let core = sprig_core_new(8192);
+        assert_eq!(sprig_core_update(core, doc), SPRIG_OK);
+        assert_eq!(sprig_core_set_image_atlas_budget(core, 512 * 512 * 4), SPRIG_OK);
+        assert_eq!(sprig_core_update(core, doc), SPRIG_OK);
+        let size = sprig_core_image_atlas_size(core);
+        assert!((SPRIG_ATLAS_PAGE..=512).contains(&size), "{size}");
+        let mut count = 0;
+        let writes = array(sprig_core_image_writes(core, &mut count), count);
+        assert_eq!(writes.len(), 2, "one level of each image");
+        for w in &writes {
+            assert_eq!(w.len, (w.width * w.height * 4) as usize);
+            assert!(w.x + w.width <= size && w.y + w.height <= size);
+        }
+        let own = writes.iter().find(|w| (w.width, w.height) == (2, 1)).unwrap();
+        assert_eq!(std::slice::from_raw_parts(own.pixels, own.len), mine);
+        assert_eq!(sprig_core_image_atlas_stats(core).masks, 2);
+        // The pixelated one draws red then blue, four pixels each.
+        let mut image = SprigImage {
+            width: 0,
+            height: 0,
+            pixels: std::ptr::null_mut(),
+            len: 0,
+        };
+        assert_eq!(sprig_document_render_cpu(doc, &mut image), SPRIG_OK);
+        let (_, x, y) = middle(doc, "m");
+        let px = std::slice::from_raw_parts(image.pixels, image.len);
+        let at = |x: f32| ((y as usize) * 400 + x as usize) * 4;
+        assert_eq!(&px[at(x - 3.0)..][..4], &[255, 0, 0, 255]);
+        assert_eq!(&px[at(x + 2.0)..][..4], &[0, 0, 255, 255]);
+        sprig_image_free(&mut image);
+        // Taken back, it's empty.
+        assert_eq!(sprig_document_remove_image(doc, c"mine".as_ptr(), SPRIG_NUL), SPRIG_OK);
+        sprig_document_free(doc);
+        sprig_core_free(core);
     }
 }
