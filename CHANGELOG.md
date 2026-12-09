@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.59.2 — Exact edge coverage
+
+- Rounded rectangles' edges are anti-aliased with the exact area of the pixel inside a straight edge, on the CPU
+  and the GPU alike, rather than a one-pixel ramp along the distance to it. Edges at an angle (a rotated card) get
+  what a box filter gives them; level edges are as before. Through a transform, the edge's distance and
+  direction are taken into device pixels with the inverse matrix, not scaled by one factor.
+- The bench draws frames that only move the clock: the `effects` scene measured idle frames until now.
+
 ## 0.59.1 — Faster effect strokes
 
 - Effect strokes cost less to make each frame. `Fx` measures a polyline's segments once (twice only for a
