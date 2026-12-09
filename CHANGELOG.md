@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.48.0 — Splices on the GPU
+
+- Faster: when a scroll container's window slides into another chunk, the GPU renderer now splices instead of building every instance again. `Document::update` returns the new `Damage::Splice`, which lists the commands cut, the commands added and the commands changed in place. The renderer takes the cut rows out of the draw order, builds only the rows that came, appends them, and uploads only what it appended. A chunk crossing now costs as much as the rows that moved, not the whole list. Rows wrapped in their own transforms splice too.
+- What splices leave behind is compacted by a full build once it outgrows what's drawn, or 4096 instances. A row that came in holding a clip, a layer or a canvas is still built whole.
+- New: `Renderer::splice` (and `RenderCore::splice`), and `DisplayList::splice_scaled`, which applies a splice to your scaled copy of the list. Frame deltas carry splices to a renderer on another thread, and `Mirror` applies them. `sprig-host` and `sprig-web` use splices on their own.
+- Breaking: `Damage` has a new variant. A host that matches on it should handle `Damage::Splice` with `splice_scaled` and `splice`, or treat it as `Damage::Full`. `Document::give_back_damage` returns any of a damage's buffers.
+
 ## 0.47.0 — No built-in find and replace
 
 - Removed: `Document::delete`, `find`, `replace_next`, `replace_all` and `FindOptions`, added in 0.46.0. An app's Find and Replace are its own to build, on `Document::select`, `selection`, `value` and `insert_text`. Copy, cut, paste and select all stay.
