@@ -1,7 +1,7 @@
 name: CI
 
 # Formatting, clippy, the API docs, conformance, the tests on Linux and Windows (they render and check
-# examples/), and the minimum Rust version Cargo.toml declares. Auto release runs after this passes on main.
+# examples/), the C API and its example, and the minimum Rust version Cargo.toml declares. Auto release runs after this passes on main.
 
 on:
   push:
@@ -92,6 +92,36 @@ jobs:
             cargo run --quiet --locked -p sprig-cli -- render "$page" -o "$RUNNER_TEMP/$(basename "$page" .html).png"
             cargo run --quiet --locked -p sprig-cli -- render "$page" --gpu -o "$RUNNER_TEMP/$(basename "$page" .html)-gpu.png"
           done
+
+  # The C API: the committed sprig.h must be what sprig-capi-gen writes, it must compile as C99 and C++, and the C
+  # example, linked against the static library, must draw every frame as Sprig's CPU renderer does.
+  c-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Check that include/sprig.h is current
+        run: cargo run --locked -p sprig-capi-gen -- --check
+      - run: cargo build --release --locked -p sprig-capi
+      - name: Compile the header as C++
+        run: echo '#include "sprig.h"' | g++ -x c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsyntax-only -Icrates/sprig-capi/include -
+      - name: Build and run the C example with gcc and clang
+        run: |
+          for cc in gcc clang; do
+            "$cc" -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/c/main.c -Icrates/sprig-capi/include \
+              target/release/libsprig_capi.a -lpthread -ldl -lm -o "$RUNNER_TEMP/sprig-c-$cc"
+            mkdir -p "$RUNNER_TEMP/frames-$cc"
+            "$RUNNER_TEMP/sprig-c-$cc" "$RUNNER_TEMP/frames-$cc"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: c-example-frames
+          path: ${{ runner.temp }}/frames-gcc
 
   msrv:
     runs-on: ubuntu-latest
