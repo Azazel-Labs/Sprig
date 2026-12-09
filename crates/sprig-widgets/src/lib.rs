@@ -74,7 +74,8 @@ pub use sprig_widgets_macros::ui as __ui;
 /// - Plain elements: `div.card(id = "hp", title = name.get(), class:low = health.get() < 20) { .. }`. Classes
 ///   after dots and attributes given as string literals are written into the element's markup; other attributes
 ///   follow their expressions, and `class:name = on` keeps a class while `on` is true. `=> handler` after one
-///   runs on activation.
+///   runs on activation. A tag that's also a widget's name (`button`, `label`, `progress`) is the element when
+///   a class follows it: `button.line { .. }` is a plain `<button>`, `button("Go")` the widget.
 /// - Text: a string literal is a text node.
 /// - `if cond { .. }`: built while `cond` is true ([`Ui::show_if`]).
 /// - `for item in items by key { .. }`: a row per item of a `Var<Vec<T>>`, keyed by `key` computed from `item` as

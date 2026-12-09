@@ -1,0 +1,17 @@
+[package]
+name = "sprig-reflector"
+description = "Part of Sprig, a fast UI system styled with HTML and CSS conventions: its inspector, a page's outline, each element's box, attributes and computed style, and its problems, as data and as a panel built with Sprig's widgets. Depend on sprig-ui with its `reflector` feature, which brings in all of Sprig."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords = ["ui", "gui", "inspector", "devtools", "gamedev"]
+categories = ["gui", "game-development", "development-tools::debugging"]
+
+[dependencies]
+sprig-document.workspace = true
+sprig-widgets.workspace = true
+
+[lints]
+workspace = true

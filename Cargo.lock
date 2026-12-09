@@ -1905,6 +1905,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprig-reflector"
+version = "0.55.1"
+dependencies = [
+ "sprig-document",
+ "sprig-widgets",
+]
+
+[[package]]
 name = "sprig-render"
 version = "0.55.1"
 dependencies = [
@@ -1945,6 +1953,7 @@ dependencies = [
  "sprig-jobs",
  "sprig-layout",
  "sprig-paint",
+ "sprig-reflector",
  "sprig-render",
  "sprig-style",
  "sprig-text",

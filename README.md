@@ -211,6 +211,7 @@ sprig-ui = "0.25"                                     # the document and the CPU
 # sprig-ui = { version = "0.25", features = ["bind"] }   # and data binding
 # sprig-ui = { version = "0.25", features = ["components"] } # and the default components and theme
 # sprig-ui = { version = "0.25", features = ["widgets"] }   # and retained widgets, with the ui! macro
+# sprig-ui = { version = "0.25", features = ["reflector"] } # and the inspector
 ```
 
 With no features it compiles no GPU or windowing code, for an engine that draws with a renderer of its own: it reads
@@ -396,6 +397,18 @@ ui! { &mut ui, &mut doc, app; [volume, muted, players]
 ui.update(&mut doc); // once a frame, before update: handles input, then changes only what follows a write
 ```
 
+The inspector (feature `reflector`) reads a page: `outline` its elements, `details` one element's box,
+attributes and computed style, `problems` its diagnostics. `Reflector` shows them in a panel built with the
+widgets, in a document of its own, so inspecting changes nothing of the page:
+
+```rust
+let mut reflector = sprig::reflector::Reflector::mount(&mut panel, panel_root)?;
+reflector.update(&mut panel);           // the panel's input
+reflector.inspect(&page);               // after the page's update: its outline, the picked element, its problems
+if reflector.picking() && clicked { reflector.pick(&page, x, y); } // Pick, then point at the page
+if let Some(rect) = reflector.highlight(&page) { /* outline it over the page */ }
+```
+
 On the GPU, with your own wgpu device and a non-sRGB target:
 
 ```rust
@@ -502,6 +515,7 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-components` | The markup and default theme of buttons, sliders, windows and the rest (`sprig::components`, feature `components`) |
 | `sprig-widgets` | Retained widgets that follow values in Rust, with bubbling events and the `ui!` macro (`sprig::widgets`, feature `widgets`) |
 | `sprig-widgets-macros` | The `ui!` macro, used through `sprig-widgets` |
+| `sprig-reflector` | The inspector: a page's outline, element details and problems, as data and as a panel (`sprig::reflector`, feature `reflector`) |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 | `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |

@@ -81,6 +81,10 @@ pub use sprig_bind as bind;
 #[cfg(feature = "components")]
 pub use sprig_components as components;
 
+/// The inspector: a page's outline, each element's box, attributes, computed style and problems, as data and as
+/// a panel built with the widgets.
+#[cfg(feature = "reflector")]
+pub use sprig_reflector as reflector;
 /// Retained widgets: a tree built once whose text, state and structure follow values in Rust, with events that
 /// bubble, and the `ui!` macro that writes it.
 #[cfg(feature = "widgets")]

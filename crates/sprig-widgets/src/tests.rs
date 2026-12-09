@@ -415,6 +415,7 @@ fn macro_elements_and_handlers() {
         } => hits.set(hits.get() + 1)
         button("Hit") => |_doc| hp.update(|h| *h = h.saturating_sub(40))
         label(format!("bar is {bar:?}"))
+        button.plain(id = "plain") { "Plain" }
     }
     ui.update(&mut doc);
     let bar = doc.element_by_id("hp").unwrap();
@@ -441,4 +442,7 @@ fn macro_elements_and_handlers() {
     assert_eq!(attr(&doc, "class").as_deref(), Some("card wide low"));
     ui.dispatch(&mut doc, &ev(bar));
     assert_eq!(hits.get(), 1);
+    // With a class, a widget's name is the plain element.
+    let plain = doc.element_by_id("plain").unwrap();
+    assert_eq!(doc.selector(plain), "button#plain.plain");
 }

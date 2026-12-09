@@ -383,7 +383,9 @@ impl Parse for Item {
         }
         let name: Ident = input.parse()?;
         let n = name.to_string();
-        if let Some(spec) = WIDGETS.iter().find(|w| w.name == n) {
+        // A widget takes no classes, so `button.x` is the plain element where `button(..)` is the widget.
+        let element = input.peek(Token![.]) && TAGS.contains(&n.as_str());
+        if let Some(spec) = WIDGETS.iter().find(|w| w.name == n).filter(|_| !element) {
             let args = if input.peek(syn::token::Paren) {
                 let inner;
                 parenthesized!(inner in input);

@@ -1,0 +1,14 @@
+/* The reflector panel's own styles, on top of the components' theme. */
+.sp-root { display: flex; flex-direction: column; gap: 6px; padding: 6px; font-size: 12px; }
+.rf-bar { display: flex; gap: 8px; align-items: center; }
+.rf-hint { color: var(--sp-muted); visibility: hidden; }
+.rf-hint.on { visibility: visible; }
+.rf-outline { display: flex; flex-direction: column; max-height: 50vh; overflow-y: auto;
+              border: 1px solid var(--sp-line); border-radius: 4px; }
+.rf-line { display: block; padding: 1px 4px; border: 0; border-radius: 0; background: none; color: inherit;
+           font-size: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
+.rf-line:hover { background: var(--sp-hover); }
+.rf-line.on { background: var(--sp-accent); color: white; }
+.rf-line .sp-text { margin: 0; }
+.rf-details, .rf-problems { display: flex; flex-direction: column; gap: 2px; }
+.rf-props { margin: 0; white-space: pre; font-size: 11px; color: var(--sp-muted); }
