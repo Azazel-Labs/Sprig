@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.65.2 — Splices restyle siblings, not their subtrees
+
+- When the selectors that test a child's place among its siblings test it only of the element they style
+  (`li:nth-child(odd)`, `p:last-child`, not `li:first-child span`), adding, removing or moving a child matches
+  just its siblings again, and restyles what's in them only for what they inherit, instead of matching the
+  parent's whole subtree again.
+
 ## 0.65.1 — `:nth-child` in linear time
 
 - Matching `:nth-child()` and its family remembers positions over a cascade: each sibling's is the one before's

@@ -37,8 +37,10 @@ pub struct RuleIndex {
     ancestor_ids: FastSet<Atom>,
     ancestor_attrs: FastSet<Atom>,
     ancestor_states: bool,
-    /// Whether any selector tests where an element is among its siblings (`:first-child` and the like).
+    /// Whether any selector tests where an element is among its siblings (`:first-child` and the like), and
+    /// whether one tests it of an element's ancestor (`li:nth-child(odd) span`) rather than of the element.
     positional: bool,
+    positional_ancestors: bool,
 }
 
 /// Something about an element that changed, for [`RuleIndex::affects_descendants`].
@@ -74,6 +76,7 @@ impl RuleIndex {
                         index.ancestor_ids.extend(compound.id);
                         index.ancestor_attrs.extend(compound.attrs.iter().map(|a| a.name));
                         index.ancestor_states |= compound.pseudos.iter().any(|p| p.is_state());
+                        index.positional_ancestors |= compound.pseudos.iter().any(|p| p.is_structural());
                     }
                     index.positional |= sel
                         .parts
@@ -110,6 +113,12 @@ impl RuleIndex {
     /// can change its siblings' styles.
     pub fn positional(&self) -> bool {
         self.positional
+    }
+
+    /// Whether a selector tests where an ancestor of the element it styles is among its siblings, so that adding
+    /// or removing a child can change styles all through its siblings' subtrees, not only theirs.
+    pub fn positional_ancestors(&self) -> bool {
+        self.positional_ancestors
     }
 }
 

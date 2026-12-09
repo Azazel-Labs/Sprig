@@ -1034,19 +1034,15 @@ impl Document {
             self.current = Some(self.run(viewport, true));
             return Damage::Full;
         }
-        // What was added or moved is styled whole, and so are the elements it was added to when a selector tests
-        // where a child is among its siblings.
+        // What was added or moved is styled whole. When a selector tests where a child is among its siblings, so
+        // are the elements it was added to if one tests it of an ancestor; if selectors test it only of the
+        // element they style, each child of theirs is matched again, and its subtree restyled as its style says.
         let spliced = !self.splices.is_empty();
         if spliced {
             let index = self.index.as_ref().expect("the rule index");
-            let positional: &[NodeId] = if index.positional() { &self.splices.parents } else { &[] };
-            for &node in self
-                .splices
-                .inserted
-                .iter()
-                .chain(&self.splices.moved)
-                .chain(positional)
-            {
+            let (positional, deep) = (index.positional(), index.positional_ancestors());
+            let parents: &[NodeId] = if positional && deep { &self.splices.parents } else { &[] };
+            for &node in self.splices.inserted.iter().chain(&self.splices.moved).chain(parents) {
                 if self.tree.element(node).is_none() {
                     continue;
                 }
@@ -1056,6 +1052,19 @@ impl Document {
                 }
             }
             self.splices.inserted.sort_unstable();
+            if positional && !deep {
+                for &p in &self.splices.parents {
+                    if self.tree.get(p).is_none() {
+                        continue;
+                    }
+                    for node in self.tree.children(p) {
+                        // What was added is styled whole already; anything else in twice is only styled twice.
+                        if self.tree.element(node).is_some() && self.splices.inserted.binary_search(&node).is_err() {
+                            roots.push(RestyleRoot { node, deep: false });
+                        }
+                    }
+                }
+            }
         }
         if !roots.is_empty() {
             sprig_style::restyle_into(
@@ -4840,39 +4849,57 @@ mod tests {
     /// change can be at a new position, and each frame draws as a fresh one does.
     #[test]
     fn nth_child_stripes_follow_inserts_removals_and_moves() {
-        let html = r#"<html><head><style>
-            body { margin: 0; font-size: 12px }
-            li { height: 10px; background: #ffffff }
-            li:nth-child(odd) { background: #dddddd }
-            li:nth-child(3n) span { color: #ff0000 }
-            li:nth-last-child(-n+2) { height: 14px }
-            li:first-of-type, li:last-of-type { border-left: 2px solid #0000ff }
-            p:only-of-type { color: #00aa00 }
-        </style></head><body><ul id="l"><li id="r1"><span>1</span></li><li id="r2"><span>2</span></li>
-            <li id="r3"><span>3</span></li><li id="r4"><span>4</span></li></ul></body></html>"#;
-        let mut doc = Document::from_html("nth.html", html);
-        doc.update(viewport());
-        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
-        let l = doc.element_by_id("l").unwrap();
-        let id = |d: &Document, s: &str| d.element_by_id(s).unwrap();
-        // At the front, in the middle, at the end.
-        step(&mut doc, |d| {
-            _ = d.insert_html(l, Some(id(d, "r1")), r#"<li id="r0"><span>0</span></li>"#)
-        });
-        step(&mut doc, |d| {
-            _ = d.insert_html(l, Some(id(d, "r3")), r#"<li id="m"><span>m</span></li>"#)
-        });
-        step(&mut doc, |d| {
-            _ = d.insert_html(l, None, r#"<li id="r5"><span>5</span></li>"#)
-        });
-        // Something that isn't an li, which counts for `nth-child` but not `of-type`.
-        step(&mut doc, |d| _ = d.insert_html(l, Some(id(d, "r2")), "<p>note</p>"));
-        step(&mut doc, |d| _ = d.move_node(id(d, "r5"), l, Some(id(d, "r0"))));
-        step(&mut doc, |d| _ = d.remove(id(d, "r0")));
-        step(&mut doc, |d| _ = d.remove(id(d, "m")));
-        step(&mut doc, |d| _ = d.remove(id(d, "r5")));
-        // Text between the rows counts for nothing.
-        step(&mut doc, |d| _ = d.insert_html(l, Some(id(d, "r1")), "loose"));
+        // With a selector that tests a row's ancestor's place (each row's subtree is styled again), and with
+        // selectors that test only the rows' own (the rows are matched again, and what they hold restyled for
+        // what it inherits).
+        let ancestor = "li:nth-child(3n) span { color: #ff0000 }";
+        let own = "li:nth-child(3n) { color: #ff0000 }";
+        for extra in [ancestor, own] {
+            let html = format!(
+                r#"<html><head><style>
+                body {{ margin: 0; font-size: 12px }}
+                li {{ height: 10px; background: #ffffff }}
+                li:nth-child(odd) {{ background: #dddddd }}
+                {extra}
+                li:nth-last-child(-n+2) {{ height: 14px }}
+                li:first-of-type, li:last-of-type {{ border-left: 2px solid #0000ff }}
+                p:only-of-type {{ color: #00aa00 }}
+            </style></head><body><ul id="l"><li id="r1"><span>1</span></li><li id="r2"><span>2</span></li>
+                <li id="r3"><span>3</span></li><li id="r4"><span>4</span></li></ul></body></html>"#
+            );
+            let mut doc = Document::from_html("nth.html", &html);
+            doc.update(viewport());
+            assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+            let index = doc.index.as_ref().unwrap();
+            assert!(index.positional());
+            assert_eq!(index.positional_ancestors(), extra == ancestor);
+            let l = doc.element_by_id("l").unwrap();
+            let id = |d: &Document, s: &str| d.element_by_id(s).unwrap();
+            // At the front, in the middle, at the end.
+            step(&mut doc, |d| {
+                _ = d.insert_html(l, Some(id(d, "r1")), r#"<li id="r0"><span>0</span></li>"#)
+            });
+            step(&mut doc, |d| {
+                _ = d.insert_html(l, Some(id(d, "r3")), r#"<li id="m"><span>m</span></li>"#)
+            });
+            step(&mut doc, |d| {
+                _ = d.insert_html(l, None, r#"<li id="r5"><span>5</span></li>"#)
+            });
+            // Something that isn't an li, which counts for `nth-child` but not `of-type`.
+            step(&mut doc, |d| _ = d.insert_html(l, Some(id(d, "r2")), "<p>note</p>"));
+            step(&mut doc, |d| _ = d.move_node(id(d, "r5"), l, Some(id(d, "r0"))));
+            step(&mut doc, |d| _ = d.remove(id(d, "r0")));
+            step(&mut doc, |d| _ = d.remove(id(d, "m")));
+            step(&mut doc, |d| _ = d.remove(id(d, "r5")));
+            // Text between the rows counts for nothing.
+            step(&mut doc, |d| _ = d.insert_html(l, Some(id(d, "r1")), "loose"));
+            // Several in one update, and a row's own content.
+            step(&mut doc, |d| {
+                _ = d.remove(id(d, "r1"));
+                _ = d.insert_html(l, None, r#"<li id="r6"><span>6</span></li><li><span>7</span></li>"#);
+                _ = d.insert_html(id(d, "r2"), None, "<b>more</b>");
+            });
+        }
     }
 
     /// A scroll container that overflows draws its scrollbars over its content, and draws them as a fresh frame
