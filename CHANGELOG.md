@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.60.0 — Atlas budget and eviction
+
+- The atlas of glyph and path masks is held to a budget: `RenderCore::set_atlas_budget(bytes)` (and
+  `Renderer::set_atlas_budget`, and `Options::atlas_budget` for a window), `ATLAS_BUDGET` = 16 MiB to begin with,
+  a 4096-texel texture. It used to double whenever it was half full, up to the device's largest texture (256 MiB on
+  many GPUs), and empty itself whole when full.
+- The atlas is made of 256-texel pages. Masks are packed on shelves within a page; one bigger than a page takes a
+  block of them. Glyphs and an animation's paths keep to pages of their own.
+- At its budget, a build that runs out of room stamps the pages holding everything it has drawn so far, lets go of
+  the least recently stamped of the rest until a quarter of the pages are free, and carries on. Nothing on screen
+  is rasterized again; a mask that went is rasterized when something draws it later. Below the budget the atlas
+  still grows, letting go only of an animation's old pages. Emptying it whole is the last resort, for a frame
+  whose own masks don't fit.
+- `RenderCore::atlas_stats` (and `Renderer::atlas_stats`) give its size, limit, pages in use, masks, pages let go
+  of and times emptied, for a project to tune its budget by.
+- The faces' glyph tables (a CPU-side cache of the atlas's slots) start again past 256 faces, so a page that zooms
+  through many font sizes doesn't keep a table for each.
+- A backend may now see a mask written over one the core let go of: its texel of padding isn't written, so nothing
+  may sample past a mask's own texels (Sprig's shader doesn't).
+
 ## 0.59.2 — Exact edge coverage
 
 - Rounded rectangles' edges are anti-aliased with the exact area of the pixel inside a straight edge, on the CPU
