@@ -37,6 +37,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use drag::{Drag, DragData, DragItem, DragKind, DragSource};
 pub use edit::{EditError, Template};
 pub use events::{AnimationEvent, AnimationEventKind, Event, EventCursor, EventKind};
 pub use field::{KeyboardMode, Selection};
@@ -56,6 +57,7 @@ pub use sprig_text::{FaceInfo, GlyphSource, Glyphs, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
 
 mod animate;
+mod drag;
 mod edit;
 mod events;
 mod extent;
@@ -154,6 +156,8 @@ pub struct Document {
     input: input::InputState,
     /// What input did, while it's logged.
     events: events::EventLog,
+    /// Drags going on, and what was dropped: see [`Document::drag`].
+    drags: drag::Drags,
     /// The keyframe animations' state between updates.
     animating: animate::Animating,
     /// Each user's selection on the page, outside text fields.
@@ -425,6 +429,7 @@ impl Document {
             fields: Default::default(),
             input: Default::default(),
             events: Default::default(),
+            drags: Default::default(),
             animating: Default::default(),
             selections: Default::default(),
             clipboard: None,
@@ -988,6 +993,7 @@ impl Document {
     /// [`Document::animation_events`].
     pub fn update(&mut self, viewport: Viewport) -> Damage {
         self.next_frame_events();
+        self.next_frame_drops();
         let damage = self.update_pass(viewport);
         // Carets and on-screen keyboards go where the text and fields were laid out: translates, painted by a
         // second pass with nothing to restyle or lay out but a selection's width.
@@ -1605,6 +1611,12 @@ impl Document {
     /// `span`). Elements with `pointer-events: none` or that aren't visible are passed over. A transformed
     /// element is hit where it's drawn.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId> {
+        self.hit_test_without(x, y, None)
+    }
+
+    /// [`Document::hit_test`] as if `skip`, and everything in it, weren't there: what's under an element being
+    /// dragged.
+    pub(crate) fn hit_test_without(&self, x: f32, y: f32, skip: Option<NodeId>) -> Option<NodeId> {
         let (frame, _) = self.current.as_ref()?;
         /// The innermost inline element of text `t` whose glyph is at the point.
         fn inline_at(frame: &Frame, t: usize, x: f32, y: f32) -> Option<NodeId> {
@@ -1634,7 +1646,14 @@ impl Document {
                         .is_some_and(|s| s.pointer_events != PointerEvents::None && s.visibility == Visibility::Visible)
                 })
         }
-        fn search(frame: &Frame, media: &Media, items: &[Item], x: f32, y: f32) -> Option<NodeId> {
+        fn search(
+            frame: &Frame,
+            media: &Media,
+            items: &[Item],
+            x: f32,
+            y: f32,
+            skip: Option<NodeId>,
+        ) -> Option<NodeId> {
             let viewport = (frame.viewport.width, frame.viewport.height);
             for &item in items.iter().rev() {
                 let i = match item {
@@ -1645,6 +1664,9 @@ impl Document {
                     },
                 };
                 let b = &frame.layout.boxes[i];
+                if Some(b.node) == skip {
+                    continue;
+                }
                 let style = frame.styles.get(b.node);
                 // The point in the box's own coordinates.
                 let (mut x, mut y) = (x, y);
@@ -1663,7 +1685,7 @@ impl Document {
                 let clips = style.is_some_and(ComputedStyle::clips);
                 if !clips || b.padding_box().contains(x, y) {
                     let (sx, sy) = media.scroll_offset(b.node);
-                    if let Some(n) = search(frame, media, frame.layout.children(b), x + sx, y + sy) {
+                    if let Some(n) = search(frame, media, frame.layout.children(b), x + sx, y + sy, skip) {
                         return Some(n);
                     }
                 }
@@ -1679,7 +1701,7 @@ impl Document {
             }
             None
         }
-        search(frame, &self.media, frame.layout.root(), x, y)
+        search(frame, &self.media, frame.layout.root(), x, y, skip)
     }
 
     /// How far scroll container `node` is scrolled, `(x, y)`: how far its content is moved left and up.

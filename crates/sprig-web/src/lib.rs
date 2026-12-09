@@ -14,8 +14,8 @@
 
 use sprig::gpu::{Renderer, wgpu};
 use sprig::{
-    AnimationEvent, AnimationEventKind, Damage, DisplayList, Document, Input, KeyOutcome, KeyboardMode, Modifiers,
-    Pointer, PointerKind, Response, User, Viewport,
+    AnimationEvent, AnimationEventKind, Damage, DisplayList, Document, DragData, DragItem, Input, KeyOutcome,
+    KeyboardMode, Modifiers, Pointer, PointerKind, Response, User, Viewport,
 };
 
 #[path = "../../sprig-cli/src/samples.rs"]
@@ -157,6 +157,55 @@ impl Page {
     }
 }
 
+/// What a browser's drag carries, from its `DataTransfer`'s items: records joined by U+001E, each `kind`
+/// (`file` or `string`), `type`, a file's `name` and a string's text joined by U+001F. A file's name (and a
+/// string's text) is empty while the drag hovers: the browser tells them at the drop. Of its strings it's a link
+/// (`text/uri-list`) if it carries one, else text (`text/plain`), else what another page put in it, of its type.
+pub fn drag_data(records: &str) -> DragData {
+    let mut files = Vec::new();
+    let (mut url, mut text, mut other) = (None, None, None);
+    for record in records.split('\u{1e}').filter(|r| !r.is_empty()) {
+        let mut f = record.split('\u{1f}');
+        let mut next = || f.next().unwrap_or("");
+        let (kind, mime, name, value) = (next(), next(), next(), next());
+        if kind == "file" {
+            files.push(DragItem::named_file(name, mime));
+        } else if mime.eq_ignore_ascii_case("text/uri-list") {
+            // Its first link: lines starting with # are comments.
+            let link = value
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('#'));
+            url.get_or_insert(DragItem::url(link.unwrap_or("")));
+        } else if mime.eq_ignore_ascii_case("text/plain") || mime.eq_ignore_ascii_case("text") {
+            text.get_or_insert(DragItem::text(value));
+        } else if !mime.starts_with("text/") {
+            other.get_or_insert(DragItem::custom(mime, value));
+        }
+    }
+    files.extend(url.or(text).or(other));
+    DragData::new(files)
+}
+
+/// What a drag carries, as JSON: its items, each with its `kind` (`file`, `text`, `url`, `other`), `type`,
+/// `name` and `value`.
+pub fn drag_json(data: &DragData) -> String {
+    let items: Vec<String> = data
+        .items
+        .iter()
+        .map(|i| {
+            format!(
+                "{{\"kind\":\"{}\",\"type\":{},\"name\":{},\"value\":{}}}",
+                i.kind.name(),
+                samples::json_string(&i.mime),
+                samples::json_string(&i.name),
+                samples::json_string(&i.value)
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
 /// A pointer as a browser's `PointerEvent` has it: `pointerType` (`mouse`, `touch`, `pen`), the pen's eraser
 /// from its buttons, and tilt, twist and contact size where it says them.
 #[allow(clippy::too_many_arguments)]
@@ -206,6 +255,7 @@ pub fn response_json(doc: &Document, user: User, r: &Response) -> String {
         KeyOutcome::Cut(n) => ("cut", Some(n)),
         KeyOutcome::Paste(n) => ("paste", Some(n)),
         KeyOutcome::Scrolled(n) => ("scrolled", Some(n)),
+        KeyOutcome::Dropped(n) => ("dropped", Some(n)),
         _ => ("other", None),
     };
     let string = |s: Option<String>| s.map_or_else(|| "null".to_string(), |s| samples::json_string(&s));

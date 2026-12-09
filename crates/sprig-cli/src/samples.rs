@@ -39,6 +39,7 @@ pub const SAMPLES: &[(&str, &str)] = &[
     ("text.html", include_str!("../../../examples/text.html")),
     ("loader.html", include_str!("../../../examples/loader.html")),
     ("input.html", include_str!("../../../examples/input.html")),
+    ("drag.html", include_str!("../../../examples/drag.html")),
 ];
 
 /// The Rust behind a page, as `(file name, source)`: the app that builds it, or the effects it names.

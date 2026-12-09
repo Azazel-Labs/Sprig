@@ -50,6 +50,10 @@ enum Drag {
     Gesture,
     /// A touch left from a gesture: nothing more until it's lifted.
     Done,
+    /// A mouse or pen pressing this `draggable` element: a drag once it moves far enough, a click if it doesn't.
+    Lift(NodeId),
+    /// A mouse or pen dragging this `draggable` element: see [`Document::drag`].
+    Item(NodeId),
 }
 
 /// A pointer the document knows of: hovering, or pressed.
@@ -218,6 +222,18 @@ impl Document {
             self.drag_thumb(node, vertical, (p.x, p.y), t.grab);
             r.taken = true;
         }
+        if let Drag::Lift(node) = t.drag
+            && (p.x - t.start.0).hypot(p.y - t.start.1) > crate::drag::DRAG_START
+        {
+            // A drag, not a click.
+            self.cancel_press(user);
+            self.input.pointers.tracks[i].drag = Drag::Item(node);
+            self.start_element_drag(user, node, t.start, (p.x, p.y));
+            r.taken = true;
+        } else if let Drag::Item(_) = t.drag {
+            self.move_drag(user, (p.x, p.y));
+            r.taken = true;
+        }
         if t.drag == Drag::SelectText {
             // A pointer that barely moves while it clicks selects nothing.
             let far = (p.x - t.start.0).hypot(p.y - t.start.1) > MULTI_CLICK_DISTANCE;
@@ -352,7 +368,13 @@ impl Document {
             }
             Drag::Scroll(_) => self.drag_scroll(i, (last.x - p.x, last.y - p.y)),
             Drag::Free => self.touch_free(user, p),
-            Drag::Select(_) | Drag::SelectText | Drag::Thumb(..) | Drag::Gesture | Drag::Done => Response::over(true),
+            Drag::Select(_)
+            | Drag::SelectText
+            | Drag::Thumb(..)
+            | Drag::Gesture
+            | Drag::Done
+            | Drag::Lift(_)
+            | Drag::Item(_) => Response::over(true),
         }
     }
 
@@ -503,6 +525,10 @@ impl Document {
                 r.outcome = KeyOutcome::Caret(field);
             }
             r.taken = true;
+        } else if let Some(node) = origin.and_then(|o| self.draggable_at(o)) {
+            self.clear_page_selection(user);
+            self.input.pointers.tracks[i].drag = Drag::Lift(node);
+            r.taken = true;
         } else if origin.is_some_and(|o| self.start_page_selection(user, o, p.x, p.y, count)) {
             self.input.pointers.tracks[i].drag = Drag::SelectText;
         } else {
@@ -532,6 +558,12 @@ impl Document {
             self.input.pointers.tracks[i].drag = Drag::None;
             self.users[u].pointer = Some((p.x, p.y));
             self.hover_pointer(user);
+            if let Drag::Item(_) = t.drag {
+                // Dropped, not clicked.
+                self.move_drag(user, (p.x, p.y));
+                let outcome = self.drop_drag(user).outcome;
+                return Response::taken(outcome);
+            }
             // Text selected isn't a click: a link it was dragged over isn't followed.
             if t.drag == Drag::SelectText && self.settle_page_selection(user) {
                 self.cancel_press(user);
@@ -595,6 +627,9 @@ impl Document {
         self.input.pointers.tracks.remove(i);
         if t.down {
             self.cancel_press(user);
+        }
+        if let Drag::Item(_) = t.drag {
+            self.cancel_drag(user);
         }
         let others = self.input.pointers.tracks.iter().any(|o| o.user == user);
         if !others {

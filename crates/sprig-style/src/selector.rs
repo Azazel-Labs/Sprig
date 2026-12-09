@@ -46,6 +46,12 @@ pub enum Pseudo {
     Disabled,
     Enabled,
     PlaceholderShown,
+    /// Being dragged.
+    Dragging,
+    /// A drop target that takes the drag going on: `:drop`, or `:drop(valid)`.
+    Drop,
+    /// The drop target the drag going on would land on now: `:drop(active)`.
+    DropActive,
     FirstChild,
     LastChild,
     OnlyChild,
@@ -71,6 +77,8 @@ const PSEUDOS: &[(&str, Pseudo)] = &[
     ("disabled", Pseudo::Disabled),
     ("enabled", Pseudo::Enabled),
     ("placeholder-shown", Pseudo::PlaceholderShown),
+    ("dragging", Pseudo::Dragging),
+    ("drop", Pseudo::Drop),
     ("first-child", Pseudo::FirstChild),
     ("last-child", Pseudo::LastChild),
     ("only-child", Pseudo::OnlyChild),
@@ -117,6 +125,7 @@ const PSEUDOS_BY: &[(&str, ElementState)] = &[
 /// The pseudo-classes Sprig supports, for the spec: the ones that take a user end in `()`.
 pub fn pseudo_classes() -> impl Iterator<Item = &'static str> {
     PSEUDOS.iter().map(|(n, _)| *n).chain([
+        "drop()",
         "nth-child()",
         "nth-last-child()",
         "nth-of-type()",
@@ -143,6 +152,9 @@ impl Pseudo {
                 | Pseudo::Disabled
                 | Pseudo::Enabled
                 | Pseudo::PlaceholderShown
+                | Pseudo::Dragging
+                | Pseudo::Drop
+                | Pseudo::DropActive
         )
     }
 
@@ -360,6 +372,31 @@ fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, Selector
                         span,
                     }) => {
                         let n = n.to_ascii_lowercase();
+                        if n == "drop" {
+                            // `:drop(active)`, the target a drag would land on; `:drop(valid)`, any that takes it.
+                            let close = toks[i..]
+                                .iter()
+                                .position(|t| t.tok == Tok::RParen)
+                                .map(|p| i + p)
+                                .ok_or_else(|| err(*span, "`:drop(` is never closed", None))?;
+                            let mut args = toks[i + 2..close].iter().filter(|t| t.tok != Tok::Whitespace);
+                            let pseudo = match (args.next().map(|t| t.tok), args.next()) {
+                                (Some(Tok::Ident(w)), None) if w.eq_ignore_ascii_case("active") => Pseudo::DropActive,
+                                (Some(Tok::Ident(w)), None) if w.eq_ignore_ascii_case("valid") => Pseudo::Drop,
+                                _ => {
+                                    return Err(err(
+                                        *span,
+                                        "`:drop()` takes `active` or `valid`",
+                                        Some("`:drop(active)` is the target a drag would land on"),
+                                    ));
+                                }
+                            };
+                            cur.pseudos.push(pseudo);
+                            classes += 1;
+                            i = close + 1;
+                            cur_empty = false;
+                            continue;
+                        }
                         if let Some(&(_, state)) = PSEUDOS_BY.iter().find(|(p, _)| *p == n) {
                             // One user, a whole number from 1, up to the `)`.
                             let close = toks[i..]
@@ -699,6 +736,9 @@ fn compound_matches(c: &Compound, tree: &Tree, node: NodeId, ma: &MatchAtoms) ->
             Pseudo::Disabled => e.attr(ma.disabled).is_some(),
             Pseudo::Enabled => e.attr(ma.disabled).is_none(),
             Pseudo::PlaceholderShown => n.state.contains(ElementState::PLACEHOLDER_SHOWN),
+            Pseudo::Dragging => n.state.contains(ElementState::DRAGGING),
+            Pseudo::Drop => n.state.contains(ElementState::DROP),
+            Pseudo::DropActive => n.state.contains(ElementState::DROP_ACTIVE),
             Pseudo::FirstChild => !element_siblings(tree, node, false),
             Pseudo::LastChild => !element_siblings(tree, node, true),
             Pseudo::OnlyChild => !element_siblings(tree, node, false) && !element_siblings(tree, node, true),

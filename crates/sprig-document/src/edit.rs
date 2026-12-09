@@ -376,6 +376,7 @@ impl Document {
         self.translated.retain(live);
         self.forget_fields();
         self.forget_events();
+        self.forget_drags();
         Ok(())
     }
 

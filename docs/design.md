@@ -123,6 +123,7 @@ instead of being repaired into a different tree.
 | `scene` | A Speedline `.pvs` scene (M5) |
 
 Attributes: `id`, `class`, `style` (declarations), `src`, `alt`, `value`, `placeholder`, `maxlength`, `type`, `disabled`, `hidden`, `tabindex`,
+`draggable`, `drag-type`, `drag-value`, `drag-image` and `dropzone` (drag and drop; see [input](input.md)),
 `data-*` (for scripts and selectors), and `on<event>` naming a script handler. In an `svg`: `viewBox`,
 `preserveAspectRatio`, `width`, `height`, shape geometry (`d`, `x`, `y`, `rx`, `ry`, `cx`, `cy`, `r`, `x1`–`y2`,
 `points`), `transform`, `href` (a use's target), `clipPathUnits`, and the presentation attributes `opacity`,
@@ -136,7 +137,7 @@ Type, `.class`, `#id`, `*`, `[attr]` and `[attr=value]`, compound selectors (`bu
 child (`a > b`) combinators, selector lists, and the pseudo-classes `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, their per-user forms `:hover-by(n)`, `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)`, `:disabled`,
 `:first-child`, `:last-child`, `:only-child`, `:nth-child(an+b)`, `:nth-last-child()`, `:nth-of-type()`,
 `:nth-last-of-type()`, `:first-of-type`, `:last-of-type` and `:only-of-type` (`odd`, `even`, `3`, `2n+1`, `-n+3`; the
-`of S` form is left out). No sibling combinators: they make one change dirty arbitrarily many nodes across the tree.
+`of S` form is left out), and for drag and drop `:dragging`, `:drop` (`:drop(valid)`) and `:drop(active)`. No sibling combinators: they make one change dirty arbitrarily many nodes across the tree.
 The structural pseudo-classes cost less: a child coming, going or moving restyles its parent's subtree, and only
 while some rule uses one.
 

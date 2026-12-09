@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+<head>
+<title>Drag and drop</title>
+<style>
+  body { margin: 0; padding: 20px; font-family: sans-serif; font-size: 14px; color: #1d2230; background: #f4f5f8 }
+  h1 { margin: 0 0 4px; font-size: 22px }
+  .hint { margin: 0 0 16px; color: #6a7184 }
+  h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: #6a7184 }
+  .board { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; margin-bottom: 16px }
+  .column {
+    min-height: 180px; padding: 12px; border-radius: 10px; background: #ffffff; border: 2px solid #dfe2ea;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  }
+  /* Every target that takes what's dragged, and the one it would land on. */
+  .column:drop { border-color: #9db4f8; border-style: dashed }
+  .column:drop(active) { background: #e8eefe; border-color: #3b6cf6; border-style: solid }
+  .task {
+    margin-bottom: 8px; padding: 10px 12px; border-radius: 8px; background: #eef1f8; border: 1px solid #cfd5e3;
+    cursor: grab; transition: background-color 120ms;
+  }
+  .task:hover { background: #dfe6fb }
+  /* The element being dragged follows the pointer. */
+  .task:dragging { cursor: grabbing; background: #ffffff; box-shadow: 0 8px 20px rgba(29, 34, 48, 0.25) }
+  .urgent { border-left: 4px solid #e5484d }
+  .files {
+    display: flex; align-items: center; justify-content: center; height: 110px; border-radius: 10px;
+    color: #6a7184; background: #ffffff; border: 2px dashed #cfd5e3; text-align: center; padding: 0 16px;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  }
+  .files:drop { border-color: #30a46c; color: #1d2230 }
+  .files:drop(active) { background: #e9f9ef }
+</style>
+</head>
+<body>
+  <h1>Drag and drop</h1>
+  <p class="hint">Drag tasks between columns. Urgent ones only go to Doing. Drop images from your desktop below.</p>
+  <div class="board">
+    <div class="column" id="todo" dropzone="task urgent">
+      <h2>To do</h2>
+      <div class="task" draggable="true" drag-type="task" id="docs">Write the docs</div>
+      <div class="task urgent" draggable="true" drag-type="urgent" id="crash">Fix the crash</div>
+    </div>
+    <div class="column" id="doing" dropzone="task urgent">
+      <h2>Doing</h2>
+      <div class="task" draggable="true" drag-type="task" id="tests">Add tests</div>
+    </div>
+    <div class="column" id="done" dropzone="task">
+      <h2>Done</h2>
+      <div class="task" draggable="true" drag-type="task" id="design">Sketch the design</div>
+    </div>
+  </div>
+  <div class="files" id="images" dropzone="files image/*">Drop images here: PNG, JPEG, GIF, WebP</div>
+</body>
+</html>

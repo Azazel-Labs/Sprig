@@ -201,6 +201,26 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
         "Makes an element focusable; 0 or more puts it in the Tab order too, positive values first in their order",
     ),
     ("hidden", "Removes the element from rendering, like `display: none`"),
+    (
+        "draggable",
+        "`true` lets the pointer drag the element onto a `dropzone`; it follows the pointer and matches `:dragging`",
+    ),
+    (
+        "drag-type",
+        "What a `draggable` element carries, for a `dropzone`'s list to name: `element` when it's left out",
+    ),
+    (
+        "drag-value",
+        "What a `draggable` element carries for the app to read on the drop: its `id` when it's left out",
+    ),
+    (
+        "drag-image",
+        "`none` keeps a `draggable` element in place while it's dragged",
+    ),
+    (
+        "dropzone",
+        "Makes the element a drop target for what its list names: `files`, `text`, `url`, a MIME type, `.ext`, or a          `drag-type`; empty takes anything. Matches `:drop`, and `:drop(active)` under the drag",
+    ),
     ("title", "Tooltip text"),
     (
         "type",

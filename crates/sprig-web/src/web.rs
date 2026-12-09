@@ -6,7 +6,7 @@ use sprig::{Button, Gesture, Input, KeyEvent, PadAxis, PadButton};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::{CPU_MAX_SIDE, Canvas, Page, Screen, draw_on_cpu, drawn_json, modifiers, pointer};
+use crate::{CPU_MAX_SIDE, Canvas, Page, Screen, drag_data, drag_json, draw_on_cpu, drawn_json, modifiers, pointer};
 
 /// The frames in a row the canvas may have nothing to draw into before drawing fails: a second's worth.
 const MISSED_FRAMES: u32 = 60;
@@ -230,6 +230,33 @@ impl Playground {
             return Ok(String::new());
         };
         self.input(user, Input::Axis { axis, value })
+    }
+
+    /// A drag of the browser's over the canvas, on the page in CSS pixels: `phase` is `enter`, `over`, `leave`
+    /// or `drop`, and `items` what it carries, as [`drag_data`] reads it (at `enter`, and at `drop` with the
+    /// files' names; empty otherwise). The answer's `taken` says whether a drop target there takes it, for
+    /// `dropEffect`.
+    pub fn drag(&mut self, user: u8, phase: &str, x: f32, y: f32, items: &str) -> Result<String, String> {
+        let data = drag_data(items);
+        let input = match phase {
+            "enter" => Input::DragEnter { data: &data, x, y },
+            "leave" => Input::DragLeave,
+            "drop" => Input::Drop {
+                data: (!items.is_empty()).then_some(&data),
+                x,
+                y,
+            },
+            _ => Input::DragOver { x, y },
+        };
+        self.input(user, input)
+    }
+
+    /// What user `user` dropped since the last frame, as JSON: its items (`kind`, `type`, `name`, `value`), or
+    /// `null`.
+    pub fn dropped(&self, user: u8) -> String {
+        let user = sprig::User::new(user).unwrap_or(sprig::User::FIRST);
+        let dropped = self.page.as_ref().and_then(|p| p.doc.dropped(user));
+        dropped.map_or_else(|| "null".into(), |(_, data)| drag_json(data))
     }
 
     /// The canvas lost the keyboard: presses let go unclicked.

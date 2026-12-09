@@ -33,8 +33,8 @@ use std::time::{Duration, Instant, SystemTime};
 /// What a clipboard given in [`Options::clipboard`] implements.
 pub use sprig_document::Clipboard;
 use sprig_document::{
-    Button, Damage, DisplayList, Document, FieldKind, FrameDelta, Gesture, Input as PageInput, KeyEvent, KeyOutcome,
-    KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
+    Button, Damage, DisplayList, Document, DragData, DragItem, FieldKind, FrameDelta, Gesture, Input as PageInput,
+    KeyEvent, KeyOutcome, KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
 };
 use sprig_fx::effect::Effects;
 use sprig_wgpu::{ATLAS_BUDGET, IMAGE_ATLAS_BUDGET, Renderer, block_on, wgpu};
@@ -266,6 +266,16 @@ fn watch_list(page: &Path, doc: &Document) -> Vec<(PathBuf, Option<SystemTime>)>
         .collect()
 }
 
+/// Files the system drags over the window, or dropped on it, not yet told to the page in full.
+#[derive(Debug, Default)]
+struct FileDrag {
+    hovered: Vec<PathBuf>,
+    /// Whether the page was told of the hovered files.
+    told: bool,
+    dropped: Vec<PathBuf>,
+    dropped_at: Option<Instant>,
+}
+
 /// What the window tells the page, taken out of the system's events so it can go to another thread.
 #[derive(Clone, Debug)]
 enum Input {
@@ -311,6 +321,12 @@ enum Input {
     Commit(String),
     /// The window lost the keyboard: presses let go unclicked.
     Blur,
+    /// One of the files being dragged over the window (the system tells them one by one).
+    HoveredFile(PathBuf),
+    /// One of the files dropped on the window.
+    DroppedFile(PathBuf),
+    /// The files being dragged over the window left it.
+    FileDragLeft,
     /// The system wants the window drawn again.
     Redraw,
 }
@@ -364,6 +380,9 @@ impl Input {
             WindowEvent::RotationGesture { delta, .. } => gesture((0.0, 0.0), 1.0, -*delta),
             WindowEvent::PanGesture { delta, .. } => gesture((delta.x, delta.y), 1.0, 0.0),
             WindowEvent::Focused(false) => Input::Blur,
+            WindowEvent::HoveredFile(path) => Input::HoveredFile(path.clone()),
+            WindowEvent::DroppedFile(path) => Input::DroppedFile(path.clone()),
+            WindowEvent::HoveredFileCancelled => Input::FileDragLeft,
             WindowEvent::RedrawRequested => Input::Redraw,
             _ => return None,
         })
@@ -412,6 +431,11 @@ struct Page {
     printed: usize,
     /// The pointer, in window pixels, while it's over the window.
     cursor: Option<(f32, f32)>,
+    /// Where the pointer was last seen over the window, in window pixels: where a drag of files is taken to be,
+    /// as the system doesn't say.
+    last_cursor: (f32, f32),
+    /// Files the system drags over the window, or dropped on it, not yet told to the page.
+    files: FileDrag,
     /// The modifier keys held (Shift+Tab moves the focus back).
     modifiers: ModifiersState,
     /// The window, once it's open, for what the page wants of it (its input method, its cursor).
@@ -455,6 +479,8 @@ impl Page {
             page_height: 0.0,
             printed: 0,
             cursor: None,
+            last_cursor: (0.0, 0.0),
+            files: FileDrag::default(),
             modifiers: ModifiersState::empty(),
             window: None,
             asked_ime: None,
@@ -507,8 +533,44 @@ impl Page {
         }
     }
 
+    /// Tells the page of the files the system drags over the window, or dropped on it, as they're known: the
+    /// system tells them one by one, so they're told together, before the next frame. A drop waits for the
+    /// first move of the pointer after it (where it is), or a tenth of a second, unless it's `now`.
+    fn tell_file_drag(&mut self, now: bool) {
+        let files =
+            |paths: &[PathBuf]| DragData::new(paths.iter().map(|p| DragItem::file(p.to_string_lossy())).collect());
+        let (x, y) = self.on_page(self.cursor.unwrap_or(self.last_cursor));
+        if !self.files.told && !self.files.hovered.is_empty() {
+            let data = files(&self.files.hovered);
+            let r = self.doc.input(User::FIRST, PageInput::DragEnter { data: &data, x, y });
+            self.files.told = true;
+            self.respond(r);
+        }
+        let waited = self
+            .files
+            .dropped_at
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(100));
+        if !self.files.dropped.is_empty() && (now || waited) {
+            let data = files(&self.files.dropped);
+            let r = self.doc.input(
+                User::FIRST,
+                PageInput::Drop {
+                    data: Some(&data),
+                    x,
+                    y,
+                },
+            );
+            if let KeyOutcome::Dropped(n) = r.outcome {
+                println!("dropped {} file(s) on {}", data.items.len(), self.doc.selector(n));
+            }
+            self.respond(r);
+            self.files = FileDrag::default();
+        }
+    }
+
     /// Brings the frame up to date for the window's size and the clock, and says what changed.
     fn update(&mut self) -> Damage {
+        self.tell_file_drag(false);
         // Changes made through the document (hover, active) are found by its update, so it runs every frame;
         // with nothing changed it returns at once.
         self.doc.set_time(self.now());
@@ -557,7 +619,39 @@ impl Page {
             Input::Wheel(delta) => self.wheel(delta),
             Input::Cursor(at) => {
                 self.cursor = at;
+                if let Some(at) = at {
+                    self.last_cursor = at;
+                    // The first move after a drop says where it was.
+                    self.tell_file_drag(true);
+                    if self.files.told {
+                        let (x, y) = self.on_page(at);
+                        let r = self.doc.input(User::FIRST, PageInput::DragOver { x, y });
+                        self.respond(r);
+                    }
+                }
                 self.hover();
+            }
+            Input::HoveredFile(path) => {
+                if self.files.told || !self.files.dropped.is_empty() {
+                    // A new drag.
+                    self.tell_file_drag(true);
+                    self.files.hovered.clear();
+                    self.files.told = false;
+                }
+                self.files.hovered.push(path);
+            }
+            Input::DroppedFile(path) => {
+                if self.files.dropped.is_empty() {
+                    self.files.dropped_at = Some(Instant::now());
+                }
+                self.files.dropped.push(path);
+            }
+            Input::FileDragLeft => {
+                self.files.hovered.clear();
+                if std::mem::take(&mut self.files.told) {
+                    let r = self.doc.input(User::FIRST, PageInput::DragLeave);
+                    self.respond(r);
+                }
             }
             Input::Button { button, down } => {
                 let Some(pointer) = self.mouse() else { return };

@@ -704,6 +704,9 @@ typedef uint32_t SprigDamage;
 // A key scrolled the node, a scroll container.
 #define SPRIG_OUTCOME_SCROLLED 10u
 
+// A drag was dropped on the node, a drop target: `sprig_document_dropped_item` has what it carried.
+#define SPRIG_OUTCOME_DROPPED 11u
+
 // Something newer than this header knows.
 #define SPRIG_OUTCOME_OTHER 255u
 
@@ -1037,6 +1040,81 @@ SprigStr sprig_document_value(SprigDocument *doc, SprigNode node);
 // Safety:
 // `doc` is null or a live document; `out` is null or writable.
 SprigStatus sprig_document_element_rect(SprigDocument *doc, SprigNode node, SprigRect *out);
+
+// The system's drag came over the target (see `sprig_document_drag`).
+#define SPRIG_DRAG_ENTER 0u
+
+// The system's drag moved over the target.
+#define SPRIG_DRAG_OVER 1u
+
+// The system's drag left the target, or was called off.
+#define SPRIG_DRAG_LEAVE 2u
+
+// The system's drag was dropped on the target.
+#define SPRIG_DRAG_DROP 3u
+
+// A dragged item that's a file (see `SprigDragItem::kind`).
+#define SPRIG_DRAG_FILE 0u
+
+// A dragged item that's text.
+#define SPRIG_DRAG_TEXT 1u
+
+// A dragged item that's a link.
+#define SPRIG_DRAG_URL 2u
+
+// A dragged item of the page's own (an element dragged on it), of the kind its `mime` names.
+#define SPRIG_DRAG_OTHER 3u
+
+// One thing a drag carries, its strings each as a pointer and a length in bytes. Given to Sprig, a string
+// needn't end with a NUL byte (or its length is `SPRIG_NUL` when it does), and one
+// that's absent is null with length 0. From Sprig, each ends with a NUL byte that isn't counted.
+typedef struct SprigDragItem {
+    // `SPRIG_DRAG_FILE` and the rest.
+    uint32_t kind;
+    // Its MIME type (`image/png`): for a file given only a path, guessed from its extension when empty.
+    const char *mime;
+    size_t mime_len;
+    // A file's name.
+    const char *name;
+    size_t name_len;
+    // A file's path, where the host has one: its name is the path's last part when `name` is empty.
+    const char *path;
+    size_t path_len;
+    // The text, the link, or what an element dragged on the page carries (its `drag-value`).
+    const char *value;
+    size_t value_len;
+} SprigDragItem;
+
+// The system's drag (files from the desktop, text or a link from another program) coming over the target,
+// moving, leaving or dropped: `phase` is `SPRIG_DRAG_ENTER` and the rest, at (`x`, `y`) in target pixels.
+// `items` (`count` of them) is what it carries: at the enter, and at the drop when the host knows more then (or
+// sends no enter); null with 0 otherwise. The response's `taken` says whether a drop target there takes it, for
+// the host's cursor; a drop on one is `SPRIG_OUTCOME_DROPPED`.
+//
+// Safety:
+// `doc` is null or a live document; `items` is null or points to `count` readable items, whose strings are
+// readable.
+SprigResponse sprig_document_drag(
+    SprigDocument *doc,
+    uint32_t phase,
+    float x,
+    float y,
+    const SprigDragItem *items,
+    size_t count);
+
+// How many items the document's user dropped since the last update (on the node a `SPRIG_OUTCOME_DROPPED`
+// names), from the system or dragged on the page: 0 when nothing was.
+//
+// Safety:
+// `doc` is null or a live document.
+size_t sprig_document_dropped_count(SprigDocument *doc);
+
+// Item `index` of what the document's user dropped since the last update, written to `item`: its strings are
+// valid until the next call on the document. False when there's no such item.
+//
+// Safety:
+// `doc` is null or a live document; `item` is null or writable.
+bool sprig_document_dropped_item(SprigDocument *doc, size_t index, SprigDragItem *item);
 
 // The text last copied or cut (`SPRIG_OUTCOME_COPIED`, `SPRIG_OUTCOME_CUT`), for the host's clipboard. Valid
 // until the next call on the document.

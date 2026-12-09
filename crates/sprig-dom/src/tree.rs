@@ -65,7 +65,7 @@ impl std::ops::BitOrAssign for Dirty {
 
 /// Interaction state that pseudo-classes read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct ElementState(u8);
+pub struct ElementState(u16);
 
 impl ElementState {
     pub const HOVER: ElementState = ElementState(1);
@@ -77,6 +77,12 @@ impl ElementState {
     pub const FOCUS_WITHIN: ElementState = ElementState(16);
     /// A text field showing its placeholder: it has one, and its value is empty (`:placeholder-shown`).
     pub const PLACEHOLDER_SHOWN: ElementState = ElementState(32);
+    /// Being dragged (`:dragging`).
+    pub const DRAGGING: ElementState = ElementState(64);
+    /// A drop target that takes the drag going on (`:drop`).
+    pub const DROP: ElementState = ElementState(128);
+    /// The drop target the drag going on would land on now (`:drop(active)`).
+    pub const DROP_ACTIVE: ElementState = ElementState(256);
 
     #[inline]
     pub fn contains(self, other: ElementState) -> bool {

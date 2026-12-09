@@ -683,6 +683,36 @@ function onCompose(e) {
   answer(sprig.compose(USER, e.data ?? v, bytes(v.slice(0, s)), bytes(v.slice(0, end))));
 }
 
+// A drag of the browser's (files from the desktop, text or a link from another page) over the canvas goes to
+// Sprig with what it carries: while it hovers, the browser tells each item's kind and type, at the drop its files'
+// names and its strings. The page's drop targets say whether they take it, which the cursor shows.
+function dragItems(dt, dropped) {
+  const records = [];
+  if (dropped) {
+    for (const f of dt.files) records.push(["file", f.type, f.name, ""]);
+    for (const type of dt.types) if (type !== "Files") records.push(["string", type, "", dt.getData(type)]);
+  } else {
+    for (const item of dt.items) records.push([item.kind, item.type, "", ""]);
+  }
+  return records.map((r) => r.join("\u001f")).join("\u001e");
+}
+
+function onDrag(e) {
+  if (!sprig || !e.dataTransfer) return;
+  e.preventDefault();
+  const phase = { dragenter: "enter", dragover: "over", dragleave: "leave", drop: "drop" }[e.type];
+  // Leaving for a point still on the canvas isn't leaving.
+  if (phase === "leave" && e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) return;
+  const [x, y] = pointerAt(e, e.currentTarget);
+  const items = phase === "enter" || phase === "drop" ? dragItems(e.dataTransfer, phase === "drop") : "";
+  const r = answer(sprig.drag(USER, phase, x, y, items));
+  if (phase === "enter" || phase === "over") e.dataTransfer.dropEffect = r && r.taken ? "copy" : "none";
+  if (phase === "drop" && r && r.outcome === "dropped") {
+    const what = JSON.parse(sprig.dropped(USER) || "null") || [];
+    inputStatus += ": " + what.map((i) => i.name || i.value || i.type).join(", ");
+  }
+}
+
 let inputStarted = false;
 function startInput() {
   // Sprig loaded afresh after a panic keeps the listeners it had: they call whichever Sprig there is now.
@@ -699,6 +729,7 @@ function startInput() {
     c.addEventListener("mousedown", (e) => e.preventDefault());
     c.addEventListener("contextmenu", (e) => e.preventDefault());
     c.addEventListener("wheel", onWheel, { passive: false });
+    for (const type of ["dragenter", "dragover", "dragleave", "drop"]) c.addEventListener(type, onDrag);
     c.addEventListener("keydown", onKey);
     c.addEventListener("keyup", onKey);
   }

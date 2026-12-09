@@ -124,6 +124,8 @@ pub enum KeyOutcome {
     /// A key scrolled this scroll container: an arrow key with nowhere to move the focus, Page Up or Down, Home
     /// or End, or Space off a button.
     Scrolled(NodeId),
+    /// A drag was dropped on this drop target: [`Document::dropped`] has what it carried.
+    Dropped(NodeId),
 }
 
 /// One user's input state.

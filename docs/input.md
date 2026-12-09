@@ -143,15 +143,58 @@ browsers and most engines share.
 - The right stick scrolls what's focused or pointed at.
 - Give each controller its own user and each player gets their own focus, carets and keyboard.
 
+## Drag and drop
+
+One system for both kinds of drag: an element dragged on the page, and the system's drag (files from the desktop,
+text or a link from another program) coming over the window. Either way the page sees the same things.
+
+```html
+<div class="task" draggable="true" drag-type="task" id="t1">Write the docs</div>
+<div class="column" dropzone="task">...</div>
+<div class="photos" dropzone="files image/*">Drop images here</div>
+```
+
+- `draggable="true"` lets the mouse or a pen drag the element once it moves 4 px with the button down; a press
+  that doesn't move is still a click. The element follows the pointer, painted alone like `set_offset`, and goes
+  back when the drag ends (`drag-image="none"` keeps it in place). It carries one item of kind `drag-type`
+  (`element` when left out) whose value is `drag-value` (its `id` when left out). `Document::set_drag_data`
+  changes what it carries as it starts (a whole selection, say).
+- `dropzone` makes an element a drop target for what its list names: `files`, `text`, `url`, a MIME type
+  (`image/*`), an extension (`.png`), or a `drag-type`. Every item dragged has to match something on the list;
+  an empty list takes anything. The innermost target under the pointer that takes it is where it would land.
+- CSS shows it: `:dragging` on the element dragged, `:drop` (or `:drop(valid)`) on every target that takes
+  what's dragged, while it's dragged, and `:drop(active)` on the one it would land on now.
+- Events, in the log: `DragStart` and `DragEnd { dropped }` on the element dragged, `DragEnter` and `DragLeave`
+  on targets as the pointer comes over and leaves them, and `Drop { x, y }` on the target it landed on.
+  `Document::dropped(user)` has what was dropped and where, until the next update, and the drop's response is
+  `KeyOutcome::Dropped(target)`.
+- `Document::drag(user)` is the drag going on: where it came from (`DragSource::External` or
+  `DragSource::Element(node)`), what it carries (`DragData`, a list of `DragItem`s, each a `DragKind` of file,
+  text, URL or the page's own, with its MIME type, a file's name and path, and the text or value), where the
+  pointer is and what it would land on. That's for inspecting a drag before it's dropped: a file drag over a
+  scene, an asset browser deciding what a `.fbx` means.
+- Escape, or the window losing the keyboard, calls a drag off: nothing drops, and the element goes back.
+
+The host sends the system's drag: `Input::DragEnter { data, x, y }` as it comes over, `Input::DragOver` as it
+moves, `Input::DragLeave` if it leaves, and `Input::Drop { data, x, y }`, with the data again when it knows more
+at the drop (a browser tells files' types while they hover and their names only at the drop). The response's
+`taken` says whether a target there takes it, for the cursor the host shows. The winit window and the playground
+both do this; from C it's `sprig_document_drag` with `SprigDragItem`s. winit 0.30 says nothing of where a file
+drag is, so the window takes it to be where the pointer was last seen and tells the drop at the first move after
+it (within a tenth of a second).
+
 ## When the window loses the keyboard
 
-Send `Input::Blur`. Presses let go without clicking, held directions stop, and a composition is taken back.
+Send `Input::Blur`. Presses let go without clicking, held directions stop, a composition is taken back, and a drag
+is called off.
 
 ## Where to look
 
-- `crates/sprig-host/src/lib.rs` maps winit's events (mouse, touch, touchpad gestures, keys, its IME) and keeps
+- `crates/sprig-host/src/lib.rs` maps winit's events (mouse, touch, touchpad gestures, keys, its IME, files dragged
+  over the window) and keeps
   the system's input method at the caret.
 - `crates/sprig-cli/src/playground.html` maps a browser's: Pointer Events, the wheel and pinches, keys, a hidden
   text box over the field being typed into (for the input method and a phone's keyboard), the clipboard's
-  events, and `navigator.getGamepads()`.
+  events, the drag and drop events, and `navigator.getGamepads()`.
+- `crates/sprig-document/src/drag.rs` is drag and drop, and `examples/drag.html` shows it.
 - `crates/sprig-document/src/input/tests.rs` drives every kind of input against a page.

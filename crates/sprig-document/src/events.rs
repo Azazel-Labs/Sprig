@@ -44,6 +44,18 @@ pub enum EventKind {
     /// The press ended: let go, cancelled, or taken over by a scroll or a gesture. Whether it was a click is
     /// [`EventKind::Activated`]'s to say.
     Release,
+    /// The element, `draggable`, started being dragged: [`Document::drag`] has what it carries, which
+    /// [`Document::set_drag_data`] can still change.
+    DragStart,
+    /// A drag came over this drop target, which takes it: dropped now, it would land here.
+    DragEnter,
+    /// A drag left this drop target, or ended without landing on it.
+    DragLeave,
+    /// A drag was dropped on this drop target, at this point on the page: [`Document::dropped`] has what it
+    /// carried.
+    Drop { x: f32, y: f32 },
+    /// The element's drag ended, dropped on a target or not (let go over nothing that takes it, or Escape).
+    DragEnd { dropped: bool },
 }
 
 /// Where a keyframe animation got to: see [`Document::animation_events`]. As CSS's `animationstart`,

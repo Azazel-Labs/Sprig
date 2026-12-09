@@ -738,3 +738,69 @@ fn images_load_draw_and_reach_the_image_atlas() {
         sprig_core_free(core);
     }
 }
+
+/// A file from the system's drag, as a C host gives it: by path, its name and type found from it.
+fn file_item(path: &str) -> SprigDragItem {
+    SprigDragItem {
+        kind: SPRIG_DRAG_FILE,
+        mime: std::ptr::null(),
+        mime_len: 0,
+        name: std::ptr::null(),
+        name_len: 0,
+        path: path.as_ptr().cast(),
+        path_len: path.len(),
+        value: std::ptr::null(),
+        value_len: 0,
+    }
+}
+
+/// The bytes of a string in a dropped item, which ends with a NUL byte.
+fn item_text(ptr: *const std::ffi::c_char, len: usize) -> String {
+    // SAFETY: Sprig wrote `len` readable bytes and a NUL at `ptr`, valid until the next call on the document.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len + 1) };
+    assert_eq!(bytes[len], 0, "ends with a NUL byte");
+    String::from_utf8(bytes[..len].to_vec()).expect("UTF-8")
+}
+
+#[test]
+fn files_dragged_from_the_system_drop_on_a_target_that_takes_them() {
+    let doc = page(
+        "<body style='margin: 0'><div id=pics dropzone='.png .jpg' style='height: 100px'></div>\
+         <div id=other style='height: 100px'></div></body>",
+    );
+    let (pics, x, y) = middle(doc, "pics");
+    let (_, ox, oy) = middle(doc, "other");
+    let png = file_item("C:/art/hero.png");
+    let txt = file_item("/home/me/notes.txt");
+    // SAFETY: `doc` is live, the items readable for the calls, and `out` writable.
+    unsafe {
+        // Not what it takes.
+        let r = sprig_document_drag(doc, SPRIG_DRAG_ENTER, x, y, &txt, 1);
+        assert!(!r.taken);
+        assert!(!sprig_document_drag(doc, SPRIG_DRAG_DROP, x, y, std::ptr::null(), 0).taken);
+        assert_eq!(sprig_document_dropped_count(doc), 0);
+        // What it takes, over somewhere else, then over it.
+        assert!(!sprig_document_drag(doc, SPRIG_DRAG_ENTER, ox, oy, &png, 1).taken);
+        assert!(sprig_document_drag(doc, SPRIG_DRAG_OVER, x, y, std::ptr::null(), 0).taken);
+        let r = sprig_document_drag(doc, SPRIG_DRAG_DROP, x, y, std::ptr::null(), 0);
+        assert_eq!((r.outcome, r.node), (SPRIG_OUTCOME_DROPPED, pics));
+        assert_eq!(sprig_document_dropped_count(doc), 1);
+        let mut out = file_item("");
+        assert!(sprig_document_dropped_item(doc, 0, &mut out));
+        assert_eq!(out.kind, SPRIG_DRAG_FILE);
+        assert_eq!(item_text(out.name, out.name_len), "hero.png");
+        assert_eq!(item_text(out.mime, out.mime_len), "image/png");
+        assert_eq!(item_text(out.path, out.path_len), "C:/art/hero.png");
+        assert!(!sprig_document_dropped_item(doc, 1, &mut out));
+        // Bad input fails without crashing.
+        let r = sprig_document_drag(doc, 9, x, y, std::ptr::null(), 0);
+        assert_eq!(r.outcome, SPRIG_OUTCOME_IGNORED);
+        assert!(text(sprig_last_error()).contains("drag phase"));
+        let r = sprig_document_drag(doc, SPRIG_DRAG_ENTER, x, y, std::ptr::null(), 2);
+        assert!(!r.taken);
+        // Kept until the next update.
+        sprig_document_update(doc, 400, 240, 1.0);
+        assert_eq!(sprig_document_dropped_count(doc), 0);
+        sprig_document_free(doc);
+    }
+}

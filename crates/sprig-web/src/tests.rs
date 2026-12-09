@@ -540,3 +540,91 @@ fn both_front_ends_on_one_page_take_their_clicks() {
     let text = settled(&mut page);
     assert!(text.contains("Widgets: 0 bindings run"), "{text}");
 }
+
+/// What a browser's drag carries reads as the page's drag data: files by type while they hover, by name at the
+/// drop, and of the strings, the link, else the text.
+#[test]
+fn browser_drags_read_as_drag_data() {
+    let hover = drag_data("file\u{1f}image/png\u{1f}\u{1f}\u{1e}file\u{1f}image/jpeg\u{1f}\u{1f}");
+    assert_eq!(hover.items.len(), 2);
+    assert!(hover.accepted_by("files image/*") && !hover.accepted_by("text"));
+    let dropped = drag_data("file\u{1f}image/png\u{1f}hero.png\u{1f}");
+    assert_eq!(
+        (dropped.items[0].name.as_str(), dropped.items[0].extension()),
+        ("hero.png", "png")
+    );
+    let link = drag_data(
+        "string\u{1f}text/plain\u{1f}\u{1f}https://a.example/\u{1e}string\u{1f}text/uri-list\u{1f}\u{1f}# c\r\nhttps://a.example/\u{1e}string\u{1f}text/html\u{1f}\u{1f}<a>",
+    );
+    assert_eq!(link.items, vec![DragItem::url("https://a.example/")]);
+    let text = drag_data("string\u{1f}text/plain\u{1f}\u{1f}hi\u{1e}string\u{1f}text/html\u{1f}\u{1f}<b>hi</b>");
+    assert_eq!(text.items, vec![DragItem::text("hi")]);
+    assert!(drag_data("").items.is_empty());
+    assert_eq!(
+        drag_json(&dropped),
+        r#"[{"kind":"file","type":"image/png","name":"hero.png","value":""}]"#
+    );
+}
+
+/// The drag sample: a task dragged to a column that takes it drops there, and images from the desktop drop on
+/// their target, answering as the browser needs.
+#[test]
+fn the_drag_sample_takes_tasks_and_images() {
+    let html = samples::SAMPLES.iter().find(|(n, _)| *n == "drag.html").unwrap().1;
+    let mut page = Page::new("drag.html", html);
+    page.update(800.0, 600.0, 0.0);
+    let center = |page: &Page, id: &str| {
+        let r = page.doc.element_rect(page.doc.element_by_id(id).unwrap()).unwrap();
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    };
+    let mouse = |at: (f32, f32), t: f64| pointer("mouse", false, 1, at, 0.0, (0.0, 0.0), 0.0, (1.0, 1.0), t);
+    // "Add tests" in Doing, to Done.
+    let from = center(&page, "tests");
+    let done = center(&page, "done");
+    page.input(1, Input::PointerMove(mouse(from, 0.0)));
+    page.input(
+        1,
+        Input::PointerDown {
+            pointer: mouse(from, 0.1),
+            button: sprig::Button::Primary,
+        },
+    );
+    page.input(1, Input::PointerMove(mouse(done, 0.2)));
+    page.update(800.0, 600.0, 0.2);
+    let json = page.input(
+        1,
+        Input::PointerUp {
+            pointer: mouse(done, 0.3),
+            button: sprig::Button::Primary,
+        },
+    );
+    assert!(
+        json.contains("\"outcome\":\"dropped\"") && json.contains("#done"),
+        "{json}"
+    );
+    let (_, data) = page.doc.dropped(User::FIRST).unwrap();
+    assert_eq!(data.items[0].value, "tests");
+    // Images from the desktop: the cursor says whether they'd drop.
+    let hover = drag_data("file\u{1f}image/png\u{1f}\u{1f}");
+    let (x, y) = center(&page, "todo");
+    let json = page.input(1, Input::DragEnter { data: &hover, x, y });
+    assert!(json.contains("\"taken\":false"), "{json}");
+    let (x, y) = center(&page, "images");
+    let json = page.input(1, Input::DragOver { x, y });
+    assert!(json.contains("\"taken\":true"), "{json}");
+    page.update(800.0, 600.0, 0.4);
+    let full = drag_data("file\u{1f}image/png\u{1f}cat.png\u{1f}");
+    let json = page.input(
+        1,
+        Input::Drop {
+            data: Some(&full),
+            x,
+            y,
+        },
+    );
+    assert!(
+        json.contains("\"outcome\":\"dropped\"") && json.contains("#images"),
+        "{json}"
+    );
+    assert_eq!(page.doc.dropped(User::FIRST).unwrap().1.items[0].name, "cat.png");
+}

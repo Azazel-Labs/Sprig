@@ -434,6 +434,22 @@ pub enum Input<'a> {
     /// The host lost the user's input (its window lost the focus): what they pressed is let go unclicked, held
     /// directions stop, and a composition is taken back.
     Blur,
+    /// The system's drag came over the page at (`x`, `y`), carrying `data`: what it knows of it then (a browser
+    /// tells files' types, not their names, until the drop). [`Response`]'s `taken` says whether a drop target
+    /// there takes it, for the host's cursor. See [`crate::Drag`].
+    DragEnter { data: &'a crate::DragData, x: f32, y: f32 },
+    /// The system's drag moved over the page.
+    DragOver { x: f32, y: f32 },
+    /// The system's drag left the page, or was called off.
+    DragLeave,
+    /// The system's drag was dropped at (`x`, `y`), with all it carries when the host has more now than it had
+    /// at [`Input::DragEnter`] (a browser's file names). A drop with no enter before it is taken as both.
+    /// [`Response::outcome`] is [`KeyOutcome::Dropped`] when a target took it.
+    Drop {
+        data: Option<&'a crate::DragData>,
+        x: f32,
+        y: f32,
+    },
 }
 
 /// What an [`Input`] did.
@@ -456,14 +472,14 @@ pub struct Response {
 }
 
 impl Response {
-    const IGNORED: Response = Response {
+    pub(crate) const IGNORED: Response = Response {
         taken: false,
         outcome: KeyOutcome::Ignored,
         unscrolled: (0.0, 0.0),
         gesture: None,
     };
 
-    fn taken(outcome: KeyOutcome) -> Response {
+    pub(crate) fn taken(outcome: KeyOutcome) -> Response {
         Response {
             taken: true,
             outcome,
@@ -471,7 +487,7 @@ impl Response {
         }
     }
 
-    fn over(taken: bool) -> Response {
+    pub(crate) fn over(taken: bool) -> Response {
         Response {
             taken,
             ..Response::IGNORED
@@ -589,6 +605,16 @@ impl Document {
     }
 
     fn dispatch(&mut self, user: User, input: Input<'_>) -> Response {
+        // Escape calls off a drag on the page.
+        let escape = match input {
+            Input::Key(k) => k.down && k.key == "Escape",
+            Input::Nav { key, down, .. } => down && key == Key::Escape,
+            _ => false,
+        };
+        if escape && self.drag(user).is_some_and(|d| d.source != crate::DragSource::External) {
+            self.cancel_drag(user);
+            return Response::taken(KeyOutcome::Ignored);
+        }
         match input {
             Input::PointerMove(p) => self.pointer_move(user, p),
             Input::PointerDown { pointer, button } => self.pointer_down(user, pointer, button),
@@ -614,7 +640,11 @@ impl Document {
             Input::Axis { axis, value } => self.pad_axis(user, axis, value),
             Input::Blur => {
                 self.blur(user);
+                self.cancel_drag(user);
                 Response::IGNORED
+            }
+            Input::DragEnter { .. } | Input::DragOver { .. } | Input::DragLeave | Input::Drop { .. } => {
+                self.drag_input(user, input)
             }
         }
     }
