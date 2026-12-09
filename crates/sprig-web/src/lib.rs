@@ -43,6 +43,8 @@ pub struct Page {
     events: Vec<Event>,
     /// The Rust that builds the page's UI, for a sample that has it: run each frame, before the update.
     app: Option<Box<dyn samples::App>>,
+    /// The diagnostics last sent with a drawing, which later drawings leave out while they're the same.
+    sent_diagnostics: Option<String>,
 }
 
 impl Page {
@@ -57,6 +59,7 @@ impl Page {
         let app = samples::app(name, &mut doc);
         Page {
             app,
+            sent_diagnostics: None,
             doc,
             cpu: sprig::paint::cpu::Renderer::new(),
             cpu_scale: 0.0,
@@ -120,6 +123,16 @@ impl Page {
         }
         // On one line: the list puts each diagnostic on its own, and strings in it never hold a raw newline.
         self.doc.render_diagnostics_json(&diagnostics).replace('\n', "")
+    }
+
+    /// [`Page::diagnostics_json`] if it changed since the last time this was asked, else `None`.
+    pub fn diagnostics_json_if_changed(&mut self) -> Option<String> {
+        let json = self.diagnostics_json();
+        if self.sent_diagnostics.as_ref() == Some(&json) {
+            return None;
+        }
+        self.sent_diagnostics = Some(json.clone());
+        Some(json)
     }
 
     /// Whether an animation or transition is running, so the next frame differs.
@@ -327,8 +340,17 @@ impl Screen {
 /// What a drawing is, as JSON on one line, for the playground's status line and problems list: the canvas, the
 /// renderer that drew it (`webgpu`, or `wasm` for the CPU), whether the frame changed anything (`changed`), how
 /// long the update (`layout_ms`) and the drawing took, whether it animates, what it scrolled past the page
-/// (`unscrolled`), the animation events since the last drawing (`animations`), and the diagnostics.
-pub fn drawn_json(canvas: &Canvas, renderer: &str, changed: bool, layout_ms: f64, draw_ms: f64, page: &Page) -> String {
+/// (`unscrolled`), the animation events since the last drawing (`animations`), and the diagnostics, `null` when
+/// they're the ones sent with the drawing before, for the page not to show them again every frame.
+pub fn drawn_json(
+    canvas: &Canvas,
+    renderer: &str,
+    changed: bool,
+    layout_ms: f64,
+    draw_ms: f64,
+    page: &mut Page,
+) -> String {
+    let diagnostics = page.diagnostics_json_if_changed();
     let notes: Vec<String> = canvas.notes.iter().map(|n| samples::json_string(n)).collect();
     format!(
         "{{\"width\":{},\"height\":{},\"scale\":{},\"renderer\":\"{renderer}\",\"changed\":{changed},\"layout_ms\":{layout_ms:.3},\
@@ -341,7 +363,7 @@ pub fn drawn_json(canvas: &Canvas, renderer: &str, changed: bool, layout_ms: f64
         page.unscrolled.0,
         page.unscrolled.1,
         notes.join(","),
-        page.diagnostics_json()
+        diagnostics.as_deref().unwrap_or("null")
     )
 }
 

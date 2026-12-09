@@ -67,6 +67,7 @@ mod virtual_list;
 
 use extent::Extent;
 use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
+use sprig_hash::FastMap;
 use sprig_paint::lottie::Animation;
 use sprig_paint::{Media, PaintIndex, ParamRamp, Playing};
 use sprig_style::computed::{PointerEvents, Visibility};
@@ -103,6 +104,8 @@ pub struct Document {
     current: Option<(Frame, PaintIndex)>,
     /// Where to restyle from at the next update.
     restyle: Vec<RestyleRoot>,
+    /// Where each of `restyle`'s nodes is in it, so marking a node again is a lookup, not a search.
+    restyle_at: FastMap<NodeId, u32>,
     /// Text nodes whose text changed since the last update.
     texts_changed: Vec<NodeId>,
     /// Svg and lottie elements whose drawing changed with an attribute, an animation or the clock.
@@ -399,6 +402,7 @@ impl Document {
             linked: Vec::new(),
             current: None,
             restyle: Vec::new(),
+            restyle_at: FastMap::default(),
             texts_changed: Vec::new(),
             svgs_changed: Vec::new(),
             scrolled: Vec::new(),
@@ -779,10 +783,7 @@ impl Document {
 
     /// Appends a new, empty element to `parent`. The next update takes it in.
     pub(crate) fn append_element(&mut self, parent: NodeId, tag: &str) -> NodeId {
-        let tag = self.atoms.intern(tag);
-        let node = self
-            .tree
-            .create(NodeKind::Element(sprig_dom::Element::new(tag)), Span::default());
+        let node = self.build_element(tag, &[]);
         self.tree.append(parent, node);
         self.added(parent, node, false);
         node
@@ -995,6 +996,7 @@ impl Document {
     fn update_pass(&mut self, viewport: Viewport) -> Damage {
         let mut work = std::mem::take(&mut self.work);
         std::mem::swap(&mut self.restyle, &mut work.roots);
+        self.restyle_at.clear();
         std::mem::swap(&mut self.texts_changed, &mut work.texts_changed);
         std::mem::swap(&mut self.svgs_changed, &mut work.svgs_changed);
         std::mem::swap(&mut self.scrolled, &mut work.scrolled);
@@ -1777,9 +1779,12 @@ impl Document {
             .index
             .as_ref()
             .is_some_and(|i| features.iter().any(|&f| i.affects_descendants(f)));
-        match self.restyle.iter_mut().find(|r| r.node == node) {
-            Some(r) => r.deep |= deep,
-            None => self.restyle.push(RestyleRoot { node, deep }),
+        match self.restyle_at.get(&node) {
+            Some(&at) => self.restyle[at as usize].deep |= deep,
+            None => {
+                self.restyle_at.insert(node, self.restyle.len() as u32);
+                self.restyle.push(RestyleRoot { node, deep });
+            }
         }
     }
 
@@ -1791,6 +1796,7 @@ impl Document {
             self.splices.clear();
         }
         self.restyle.clear();
+        self.restyle_at.clear();
         self.texts_changed.clear();
         self.svgs_changed.clear();
         let sheets = &self.sheets;
@@ -2432,6 +2438,12 @@ fn same_matrix(a: &[f32; 6], b: &[f32; 6]) -> bool {
         .zip(b)
         .all(|(x, y)| (x - y).abs() <= 1e-4 * x.abs().max(y.abs()).max(1.0))
 }
+
+// A document runs on a thread of its own (a window's page thread): whatever it holds has to let it move there.
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<Document>();
+};
 
 #[cfg(test)]
 mod tests {

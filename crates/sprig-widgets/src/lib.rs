@@ -486,11 +486,9 @@ impl Ui {
     /// Puts a text node of `text` into `parent`.
     pub fn static_text(&mut self, doc: &mut Document, parent: NodeId, text: &str) -> NodeId {
         let before = self.before(parent);
-        let made = doc
-            .insert_html(parent, before, "_")
+        let node = doc
+            .create_text(parent, before, text)
             .expect("a widget's parent is an element of the page");
-        let node = made[0];
-        doc.set_text(node, text);
         self.made(parent, node);
         node
     }
@@ -927,8 +925,8 @@ impl Ui {
         };
         let before = self.before(parent);
         let anchor = doc
-            .insert_html(parent, before, "<i hidden></i>")
-            .expect("a widget's parent is an element of the page")[0];
+            .create_element(parent, before, "i", &[("hidden", "")])
+            .expect("a widget's parent is an element of the page");
         self.made(parent, anchor);
         let dirty = self.dirty.clone();
         let watch = self

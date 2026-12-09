@@ -37,10 +37,14 @@ fn a_page_with_problems_answers_on_one_line() {
     let mut page = Page::new("typo.html", "<body style=\"justify-\n<p>one</p><p>two</p>");
     page.update(200.0, 100.0, 0.0);
     let canvas = Canvas::new(200.0, (200.0, 100.0), 100.0, 1.0, CPU_MAX_SIDE);
-    let json = drawn_json(&canvas, "wasm", true, 1.0, 2.0, &page);
+    let json = drawn_json(&canvas, "wasm", true, 1.0, 2.0, &mut page);
     assert!(json.starts_with("{\"width\":200,\"height\":100,"), "{json}");
     assert!(!json.contains('\n'), "{json}");
     assert!(json.contains("\"severity\":\"error\""), "{json}");
+    // The next drawing leaves them out, as they're the same.
+    page.update(200.0, 100.0, 0.1);
+    let json = drawn_json(&canvas, "wasm", true, 1.0, 2.0, &mut page);
+    assert!(json.ends_with("\"diagnostics\":null}"), "{json}");
 }
 
 #[test]

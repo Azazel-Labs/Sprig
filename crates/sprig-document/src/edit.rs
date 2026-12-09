@@ -1,8 +1,17 @@
 //! Adding, moving and removing elements: the page's structure, changed after it's read.
 
-use sprig_dom::{Diagnostic, NodeId, NodeKind, Span};
+use sprig_dom::{Atom, Atoms, Attr, Diagnostic, Element, NodeId, NodeKind, Span};
 
 use crate::{Document, find_lotties, has_svg};
+
+/// `name`'s atom, lowercased first when it has an uppercase letter (names are lowercase, as markup makes them).
+fn intern_lowercase(atoms: &mut Atoms, name: &str) -> Atom {
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        atoms.intern(&name.to_ascii_lowercase())
+    } else {
+        atoms.intern(name)
+    }
+}
 
 /// The structure edits since the last update, which the next takes in place: it styles what was added or moved,
 /// and splices it into the kept layout tree (see [`sprig_layout::Layouter::splice`]).
@@ -108,6 +117,63 @@ impl Document {
             self.added(parent, n, false);
         }
         Ok(made)
+    }
+
+    /// Makes an element `tag` with the attributes `attrs`, puts it into `parent`, before its child `before`
+    /// (`None`: after its last child), and returns it. The next update takes it in.
+    ///
+    /// This is how a front end builds the page without markup: nothing is parsed, and what's made is what
+    /// [`Document::insert_html`] makes of the same element. Names are lowercase, as markup's are; one written
+    /// otherwise is lowercased. An `input` made here is a text field as one in markup is.
+    pub fn create_element(
+        &mut self,
+        parent: NodeId,
+        before: Option<NodeId>,
+        tag: &str,
+        attrs: &[(&str, &str)],
+    ) -> Result<NodeId, EditError> {
+        self.check_place(parent, before)?;
+        let node = self.build_element(tag, attrs);
+        self.place(parent, before, node);
+        self.find_fields(node, false);
+        self.added(parent, node, false);
+        Ok(node)
+    }
+
+    /// Makes a text node of `text`, puts it into `parent`, before its child `before` (`None`: after its last
+    /// child), and returns it. [`Document::set_text`] changes its text. The next update takes it in.
+    pub fn create_text(&mut self, parent: NodeId, before: Option<NodeId>, text: &str) -> Result<NodeId, EditError> {
+        self.check_place(parent, before)?;
+        let node = self.tree.create(NodeKind::Text(text.into()), Span::default());
+        self.place(parent, before, node);
+        self.added(parent, node, false);
+        Ok(node)
+    }
+
+    /// An element in no parent yet, its names interned lowercase.
+    pub(crate) fn build_element(&mut self, tag: &str, attrs: &[(&str, &str)]) -> NodeId {
+        let mut e = Element::new(intern_lowercase(&mut self.atoms, tag));
+        for &(name, value) in attrs {
+            // Kept read as markup keeps them, for selectors and lookups.
+            if name.eq_ignore_ascii_case("id") {
+                e.id = Some(self.atoms.intern(value.trim()));
+            } else if name.eq_ignore_ascii_case("class") {
+                e.classes = value.split_ascii_whitespace().map(|c| self.atoms.intern(c)).collect();
+            }
+            e.attrs.push(Attr {
+                name: intern_lowercase(&mut self.atoms, name),
+                value: value.into(),
+                value_span: Span::default(),
+            });
+        }
+        self.tree.create(NodeKind::Element(e), Span::default())
+    }
+
+    fn place(&mut self, parent: NodeId, before: Option<NodeId>, node: NodeId) {
+        match before {
+            Some(b) => self.tree.insert_before(b, node),
+            None => self.tree.append(parent, node),
+        }
     }
 
     /// Parses `html`, one element and what's in it, into a template: kept out of the page, to put copies of
@@ -301,6 +367,9 @@ impl Document {
         self.media.tracks.retain(|t| live(&t.node));
         self.animating.retain(live);
         self.restyle.retain(|r| live(&r.node));
+        self.restyle_at.clear();
+        let at = self.restyle.iter().enumerate().map(|(i, r)| (r.node, i as u32));
+        self.restyle_at.extend(at);
         self.texts_changed.retain(live);
         self.svgs_changed.retain(live);
         self.scrolled.retain(live);
@@ -413,6 +482,36 @@ mod tests {
 
     fn id(doc: &Document, id: &str) -> NodeId {
         doc.element_by_id(id).unwrap()
+    }
+
+    #[test]
+    fn built_nodes_draw_as_the_markup_they_stand_for() {
+        let mut doc = Document::from_html("edit.html", &page(&[&["a", "b"], &[]]));
+        matches(&mut doc, &[&["a", "b"], &[]]);
+        let (l0, l1) = (id(&doc, "l0"), id(&doc, "l1"));
+        // An element with its text, at the end; one before a child; a name written in capitals.
+        let c = doc.create_element(l0, None, "li", &[("id", "c")]).unwrap();
+        let text = doc.create_text(c, None, "c").unwrap();
+        assert_eq!(matches(&mut doc, &[&["a", "b", "c"], &[]]), Damage::Full);
+        assert_eq!(id(&doc, "c"), c);
+        let b = id(&doc, "b");
+        let x = doc.create_element(l0, Some(b), "LI", &[("ID", "x")]).unwrap();
+        doc.create_text(x, None, "x").unwrap();
+        let y = doc.create_element(l1, None, "li", &[("id", "y")]).unwrap();
+        doc.create_text(y, None, "y").unwrap();
+        matches(&mut doc, &[&["a", "x", "b", "c"], &["y"]]);
+        // The text node takes new text as markup's would.
+        doc.set_text(text, "x");
+        doc.update(viewport());
+        doc.set_text(text, "c");
+        matches(&mut doc, &[&["a", "x", "b", "c"], &["y"]]);
+        // Refused as markup's edits are.
+        assert_eq!(doc.create_element(text, None, "b", &[]), Err(EditError::NotAParent));
+        assert_eq!(doc.create_text(l1, Some(b), "z"), Err(EditError::NotAChild));
+        // An input made here is a field.
+        let field = doc.create_element(l1, None, "input", &[("value", "hi")]).unwrap();
+        doc.update(viewport());
+        assert_eq!(doc.value(field), Some("hi"));
     }
 
     #[test]

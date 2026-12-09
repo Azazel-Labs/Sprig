@@ -15,7 +15,7 @@
 
 use std::ops::Range;
 
-use sprig_dom::{Atom, Attr, Diagnostic, Element, ElementState, NodeId, NodeKind, SourceId, Span, Tree, USERS};
+use sprig_dom::{Atom, Diagnostic, ElementState, NodeId, NodeKind, SourceId, Span, Tree, USERS};
 use sprig_layout::LayoutResult;
 
 use crate::focus::{FocusFrom, Key, KeyOutcome, User};
@@ -336,15 +336,7 @@ impl Document {
 
     /// Makes an element with attributes, appended to `parent`. The caller marks the tree restructured.
     fn new_element(&mut self, parent: NodeId, tag: &str, attrs: &[(&str, &str)]) -> NodeId {
-        let mut e = Element::new(self.atoms.intern(tag));
-        for &(name, value) in attrs {
-            e.attrs.push(Attr {
-                name: self.atoms.intern(name),
-                value: value.into(),
-                value_span: Span::default(),
-            });
-        }
-        let node = self.tree.create(NodeKind::Element(e), Span::default());
+        let node = self.build_element(tag, attrs);
         self.tree.append(parent, node);
         node
     }

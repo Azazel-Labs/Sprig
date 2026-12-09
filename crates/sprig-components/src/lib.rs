@@ -44,7 +44,7 @@ pub fn body(doc: &mut Document) -> NodeId {
     }
     let root = doc.tree().root();
     let html = doc.tree().children(root).find(|&n| doc.tree().element(n).is_some());
-    doc.insert_html(html.unwrap_or(root), None, "<body></body>")
+    doc.create_element(html.unwrap_or(root), None, "body", &[])
         .expect("a body goes in any page");
     doc.body().expect("a body was just made")
 }

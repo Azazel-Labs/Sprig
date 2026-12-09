@@ -406,8 +406,9 @@ function fit(el, r, req) {
   let w = r.width / r.scale, h = r.height / r.scale;
   if (Math.abs(w - req.width) < 1) w = req.width;
   if (Math.abs(h - req.height) < 1) h = req.height;
-  el.style.width = w + "px";
-  el.style.height = h + "px";
+  // Set only when they change: a style written every frame, even the same, has the browser check it again.
+  if (el.style.width !== w + "px") el.style.width = w + "px";
+  if (el.style.height !== h + "px") el.style.height = h + "px";
 }
 
 // The server draws one page at a time and a newer request cancels the one before it.
@@ -851,12 +852,14 @@ class Kalman {
     return 0;
   }
 }
-const filters = { layout: new Kalman(), draw: new Kalman(), took: new Kalman() };
-let hitches = 0, lastHitch = 0;
+const filters = { layout: new Kalman(), draw: new Kalman(), took: new Kalman(), frame: new Kalman() };
+let hitches = 0, lastHitch = 0, lastFrame = 0, lastStatus = 0, problemsKey = null;
 function resetTimings() {
   for (const f of Object.values(filters)) f.reset();
   hitches = 0;
   lastHitch = 0;
+  lastFrame = 0;
+  problemsKey = null;
 }
 
 // Pads to a width in figure spaces, as wide as a digit in tabular figures.
@@ -874,29 +877,48 @@ function show(r, label, took) {
   const counted = filters.took.add(took);
   hitches += counted;
   if (counted > 0) lastHitch = took;
-  // The numbers first, so a narrow header cuts the renderer's name rather than them.
-  status.textContent =
-    `layout ${ms(filters.layout.x)} · draw ${ms(filters.draw.x)} · ${label} ${ms(filters.took.x)}` +
-    ` · hitches ${pad(hitches, 3)} · ${renderer}`;
-  // The latest frame's own times, and what the page last reported, on hover.
-  status.title =
-    `This frame: layout ${r.layout_ms.toFixed(2)} ms, draw ${r.draw_ms.toFixed(2)} ms, ${label} ${took.toFixed(2)} ms` +
-    ` at ${r.width}×${r.height}` +
-    "\nThe status shows them smoothed by a Kalman filter; a hitch is a frame far over the smoothed time." +
-    (hitches ? `\nLast hitch: ${lastHitch.toFixed(2)} ms` : "") +
-    (inputStatus ? `\nInput: ${inputStatus}` : "") + (animationStatus ? `\nAnimation: ${animationStatus}` : "");
+  // How often frames are shown, from one to the next: what the browser manages with all of its own work, which
+  // the times above leave out.
+  const now = performance.now();
+  if (lastFrame && BACKEND === "wasm") filters.frame.add(now - lastFrame);
+  lastFrame = now;
+  // The status line a few times a second, not every frame: text that changes makes the browser lay out and paint
+  // the header again, work that would land on the very frames it measures.
+  if (now - lastStatus >= 250) {
+    lastStatus = now;
+    const fps = filters.frame.x ? ` · ${pad(Math.round(1000 / filters.frame.x), 4)} fps` : "";
+    // The numbers first, so a narrow header cuts the renderer's name rather than them.
+    status.textContent =
+      `layout ${ms(filters.layout.x)} · draw ${ms(filters.draw.x)} · ${label} ${ms(filters.took.x)}${fps}` +
+      ` · hitches ${pad(hitches, 3)} · ${renderer}`;
+    // The latest frame's own times, and what the page last reported, on hover.
+    status.title =
+      `This frame: layout ${r.layout_ms.toFixed(2)} ms, draw ${r.draw_ms.toFixed(2)} ms, ${label} ${took.toFixed(2)} ms` +
+      ` at ${r.width}×${r.height}` +
+      "\nThe status shows them smoothed by a Kalman filter; a hitch is a frame far over the smoothed time." +
+      (fps ? "\nfps is how often frames are shown: the browser's own work counts there, and the display's rate caps it." : "") +
+      (hitches ? `\nLast hitch: ${lastHitch.toFixed(2)} ms` : "") +
+      (inputStatus ? `\nInput: ${inputStatus}` : "") + (animationStatus ? `\nAnimation: ${animationStatus}` : "");
+  }
+  serverAnimating = r.animating;
+  // The problems list and the editor's marks only when they change: rebuilt every frame, they'd cost the browser
+  // more than Sprig's whole frame. A drawing whose diagnostics are the ones sent before has them as null.
+  if (r.diagnostics !== null) lastDiagnostics = r.diagnostics;
+  const key = [panicNote, ...r.notes].join("\n");
+  if (r.diagnostics === null && key === problemsKey) return;
+  problemsKey = key;
   const items = [];
   if (panicNote) items.push(item("error", "panic", panicNote, null, ""));
   for (const note of r.notes) items.push(item("note", "playground", note, null, ""));
-  for (const d of r.diagnostics) {
+  for (const d of lastDiagnostics) {
     const ours = d.file === sample.value;
     const where = (ours ? "" : d.file + ":") + d.line + ":" + d.column;
     items.push(item(d.severity, d.code, d.message, ours ? d : null, where, d.help));
   }
   problems.replaceChildren(...items);
-  editor.mark(r.diagnostics.filter((d) => d.file === sample.value));
-  serverAnimating = r.animating;
+  editor.mark(lastDiagnostics.filter((d) => d.file === sample.value));
 }
+let lastDiagnostics = [];
 
 // The browser pane shows the markup as it is, but for fonts: the family names Sprig draws with its built-in Inter
 // name Inter here too (generic families by rewriting them, the rest with @font-face), so the two drawings

@@ -571,6 +571,48 @@ one container are reported with the line that built the second, and kept apart.
 | **M5** | `<scene>`: Speedline scenes as elements. |
 | **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` and `backdrop-filter` as GPU passes the size of the element (blur as two separable passes, color filters as one matrix folded into the instance's color where nothing else needs a pass). `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
 
+### First: one core, equal front ends
+
+Before more milestones: markup, immediate mode, retained widgets and any front end someone writes next (a
+TSX-like language, an engine's own) should be equals over one typed core, not guests of the HTML parser. Today
+the core is typed from computed style down (`Decl`, `ComputedStyle`, sprig-flow, the display list, sprig-render),
+but the tree tells elements apart by tag name, and the only public way to build is markup, so im and the widgets
+reach the core through text. The work below comes first, in this order, with every perf problem met along the way
+fixed as it's found.
+
+| | Work |
+|---|---|
+| **S1** | Done in 0.65.5. `Document::create_element` and `create_text`: building nodes without markup, from the creators the document already has inside. The widgets' text and block anchors, and im's, move onto them. |
+| **S2** | A paint-only `set_transform` that takes percentages, beside `set_translate`: sliders and progress bars stop writing `style="transform: ..."` text that's parsed again at each restyle. |
+| **S3** | Class handles (`ClassId`): classes switched on and off by id, the `class` attribute's text made only when something reads it. |
+| **S4** | See-through by default, in sprig-wgpu and the CPU renderer: where the page paints nothing (no `html` or `body` background), what's under it shows, with no clear to an opaque color and no white backing, so Sprig draws last, over an engine's frame, as it is. Clearing to a color first is an option a host turns on. |
+| **E1** | Events every front end can read: im and the widgets each drain the one event log today, so on one page the first takes the second's clicks. Each frame's events stay readable by all of them. |
+| **P1** | Done in 0.65.5. Restyle roots kept in a set, not found by a linear search (`restyle_from`), which is quadratic in the widgets changed in one frame. |
+| **M1** | An element kind (`Kind`) set when it's made: the forty-odd tag-name lookups in the core become kind checks and kind-indexed sets. The tag stays as the selector name; Sprig's own primitives become new kinds, not made-up tags. |
+| **M2** | Style handles: typed `Decl` blocks applied at inline precedence, so a style set from Rust is parsed once, or never. |
+| **M3** | Typed `set_points` (plots) and `set_effect_input` (effect parameters), instead of numbers formatted to text. |
+| **M4** | Components as typed specs with named parts, not child-index paths; im takes a component set as the widgets do. |
+| **M5** | The C API builds trees and reads events: create, move, remove, templates, the event log. |
+| **M6** | `css!` builds its rules as it compiles, rather than handing over text that's parsed again at run time. |
+| **L1** | The markup parser in a crate of its own (`sprig-markup`), `Document::from_html` behind a default `markup` feature, and a guide to writing a front end (`docs/frontends.md`) with a small one as its example. |
+| **L2** | Host content as a kind: a natural size, input in its own coordinates, backend textures as images. |
+| **L3** | A root element, rather than assuming `html` and `body`. |
+
+The README and this document then lead with the core and its front ends, CSS conventions styling all of them,
+rather than with HTML.
+
+Handles stay safe across threads. A `Document` runs on a thread of its own (the window's page thread) and its
+frames reach the renderer as `FrameDelta`s, so:
+
+- Handles (`ClassId`, style handles, kinds) are plain `Copy` indices into tables the document owns: no `Rc`, no
+  `RefCell`, no global interner behind a lock on a hot path. A handle means something only to the document that
+  made it, and is checked where it's used (a stale or foreign one is refused, never undefined).
+- `Document` stays `Send`, asserted at compile time; front ends that keep `Rc` state (im, the widgets) live on
+  the document's thread, as they do now.
+- What the renderer sees doesn't change: handles resolve to computed styles and display-list commands before a
+  `FrameDelta` is recorded, so the render thread and foreign backends never see a handle.
+- Incremental paths still match fresh frames, with a test for each new one.
+
 ## Status
 
 M0 works end to end: `sprig render examples/dashboard.html` draws the page through every stage. Where it differs
