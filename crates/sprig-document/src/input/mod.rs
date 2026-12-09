@@ -516,7 +516,7 @@ impl FieldKind {
         }
     }
 
-    pub(crate) fn of(name: Option<&str>) -> FieldKind {
+    fn of(name: Option<&str>) -> FieldKind {
         let name = name.unwrap_or("text");
         let kinds = [
             FieldKind::Search,
