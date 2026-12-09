@@ -56,8 +56,8 @@ use std::rc::Rc;
 use sprig_bind::{Binding, Bindings};
 pub use sprig_bind::{Var, bind};
 use sprig_components::{self as c, Component, Kit, Made, Parts};
-use sprig_document::EventCursor;
 pub use sprig_document::{Document, EditError, Event, EventKind, NodeId};
+use sprig_document::{EventCursor, Translate};
 pub use sprig_widgets_macros::css;
 #[doc(hidden)]
 pub use sprig_widgets_macros::ui as __ui;
@@ -682,8 +682,8 @@ impl Ui {
             } else {
                 0.0
             };
-            set_shift(doc, fill, (t - 1.0) * 100.0, &mut buf);
-            set_shift(doc, rail, t * 100.0, &mut buf);
+            set_shift(doc, fill, t * 100.0);
+            set_shift(doc, rail, t * 100.0);
             if let Some(n) = shown {
                 buf.clear();
                 _ = write!(buf, "{value:.2}");
@@ -729,7 +729,7 @@ impl Ui {
         let mut buf = String::new();
         self.effect(doc, move |doc| {
             let t = fraction().clamp(0.0, 1.0);
-            set_shift(doc, fill, (t - 1.0) * 100.0, &mut buf);
+            set_shift(doc, fill, t * 100.0);
             if let Some(n) = shown {
                 buf.clear();
                 _ = write!(buf, "{:.0}%", t * 100.0);
@@ -1059,12 +1059,11 @@ fn set_label(doc: &mut Document, made: &Made, text: &str) {
     }
 }
 
-/// Sets `transform: translateX(percent%)` on `node`.
-fn set_shift(doc: &mut Document, node: Option<NodeId>, percent: f32, buf: &mut String) {
+/// Moves `node` right by `percent` of its width, painted alone: no style text, nothing restyled. (A fill starts a
+/// whole width left, in the theme.)
+fn set_shift(doc: &mut Document, node: Option<NodeId>, percent: f32) {
     let Some(n) = node else { return };
-    buf.clear();
-    _ = write!(buf, "transform: translateX({percent}%)");
-    doc.set_attr(n, "style", Some(buf));
+    doc.set_offset(n, Some(Translate::percent(percent, 0.0)));
 }
 
 /// A polyline's points for `values`, scaled to fit a 100 by 32 box.

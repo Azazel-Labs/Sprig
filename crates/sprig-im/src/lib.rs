@@ -55,7 +55,7 @@ use std::sync::Arc;
 
 use sprig_components::{Component, Parts};
 use sprig_document::{
-    AnimationEvent, Document, EditError, ElementState, Event, EventCursor, EventKind, NodeId, Template,
+    AnimationEvent, Document, EditError, ElementState, Event, EventCursor, EventKind, NodeId, Template, Translate,
 };
 use sprig_hash::{FastHasher, FastMap, Packed};
 
@@ -237,7 +237,7 @@ pub struct Response {
 
 impl Response {
     /// The widget's element: style it, scroll to it, or read its place with
-    /// [`Document::element_rect`].
+    /// [`Document::drawn_rect`].
     pub fn node(&self) -> NodeId {
         self.node
     }
@@ -760,21 +760,6 @@ fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
-/// Where element `node` is drawn: [`Document::element_rect`], moved by the translates on it and its
-/// ancestors (a window's).
-fn drawn_rect(doc: &Document, node: NodeId) -> Option<sprig_document::Rect> {
-    let mut rect = doc.element_rect(node)?;
-    let mut at = Some(node);
-    while let Some(n) = at {
-        if let Some((dx, dy)) = doc.translate(n) {
-            rect.x += dx;
-            rect.y += dy;
-        }
-        at = doc.tree().node(n).parent();
-    }
-    Some(rect)
-}
-
 /// The node at `path`, child indices down from `node`.
 fn child_at(doc: &Document, node: NodeId, path: &[u8]) -> NodeId {
     let tree = doc.tree();
@@ -891,14 +876,11 @@ impl Ui<'_> {
         self.cx.scratch = buf;
     }
 
-    /// Sets `transform: translateX(x%)` on `node`.
+    /// Moves `node` right by `percent` of its width, painted alone: no style text, nothing restyled. (A fill
+    /// starts a whole width left, in the theme.)
     fn set_shift(&mut self, node: Option<NodeId>, percent: f32) {
         let Some(n) = node else { return };
-        let mut buf = std::mem::take(&mut self.cx.scratch);
-        buf.clear();
-        _ = write!(buf, "transform: translateX({percent}%)");
-        self.doc.set_attr(n, "style", Some(&buf));
-        self.cx.scratch = buf;
+        self.doc.set_offset(n, Some(Translate::percent(percent, 0.0)));
     }
 
     fn response(&self, s: u32, clicked: bool, changed: bool) -> Response {
@@ -992,7 +974,7 @@ impl Ui<'_> {
         let slot = self.slot(s);
         let mut changed = false;
         if let Some((x, _)) = slot.input.drag.or(slot.input.press)
-            && let Some(track) = slot.handle.and_then(|t| drawn_rect(self.doc, t))
+            && let Some(track) = slot.handle.and_then(|t| self.doc.drawn_rect(t))
             && track.w > 0.0
         {
             let t = ((x - track.x) / track.w).clamp(0.0, 1.0);
@@ -1008,7 +990,7 @@ impl Ui<'_> {
         if self.slot(s).shown != t {
             self.cx.slots[s as usize].shown = t;
             let (fill, rail) = (self.slot(s).fill, self.slot(s).rail);
-            self.set_shift(fill, (t - 1.0) * 100.0);
+            self.set_shift(fill, t * 100.0);
             self.set_shift(rail, t * 100.0);
         }
         let v = *value;
@@ -1024,7 +1006,7 @@ impl Ui<'_> {
         if self.slot(s).shown != t {
             self.cx.slots[s as usize].shown = t;
             let fill = self.slot(s).fill;
-            self.set_shift(fill, (t - 1.0) * 100.0);
+            self.set_shift(fill, t * 100.0);
         }
         let percent = (t * 100.0).round();
         self.set_shown(self.slot(s).value, format_args!("{percent}%"));

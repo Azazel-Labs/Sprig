@@ -1076,6 +1076,47 @@ impl Cmd {
 /// The shear of synthetic italics.
 const ITALIC_SKEW: f32 = 0.2;
 
+/// How far a host moves a box, as CSS's `translate` property with lengths and percentages: pixels, plus shares of
+/// the box's own width and height. Painted alone, with nothing restyled or laid out (see
+/// `Document::set_offset`): a slider's fill moved by a percentage of itself, say.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Translate {
+    pub x: f32,
+    pub y: f32,
+    /// Percent of the box's width, added to `x`.
+    pub x_percent: f32,
+    /// Percent of the box's height, added to `y`.
+    pub y_percent: f32,
+}
+
+impl Translate {
+    /// A move of `x` by `y` pixels.
+    pub const fn px(x: f32, y: f32) -> Translate {
+        Translate {
+            x,
+            y,
+            x_percent: 0.0,
+            y_percent: 0.0,
+        }
+    }
+
+    /// A move by `x` percent of the box's width and `y` percent of its height.
+    pub const fn percent(x: f32, y: f32) -> Translate {
+        Translate {
+            x: 0.0,
+            y: 0.0,
+            x_percent: x,
+            y_percent: y,
+        }
+    }
+
+    /// The move in pixels, for a box `w` by `h`.
+    #[inline]
+    pub fn resolve(self, w: f32, h: f32) -> (f32, f32) {
+        (self.x + self.x_percent * w / 100.0, self.y + self.y_percent * h / 100.0)
+    }
+}
+
 /// What a page draws that isn't in its markup: loaded Lottie animations by their `src`, the time they're
 /// drawn at, how far its scroll containers are scrolled, and how far the host moved boxes.
 #[derive(Clone, Debug, Default)]
@@ -1098,8 +1139,8 @@ pub struct Media {
     /// How far each scroll container whose content overflows can be scrolled, `(x, y)`: what its scrollbars
     /// show (see [`scrollbars`]). Those missing have none. Kept up to date by whoever lays the page out.
     pub scroll_range: FastMap<NodeId, (f32, f32)>,
-    /// Boxes the host moves, `(x, y)`, by a translate before their `transform` (see [`element_transform`]).
-    pub translate: FastMap<NodeId, (f32, f32)>,
+    /// Boxes the host moves, by a translate before their `transform` (see [`element_transform`]).
+    pub translate: FastMap<NodeId, Translate>,
     /// The running transitions, in order of element and property, one at most for each: the renderers
     /// evaluate them, and paint keeps what they change drawn (a box fading in from `opacity: 0`, a background
     /// fading to transparent) while they run.
@@ -1149,10 +1190,16 @@ impl Media {
         self.scroll.get(&node).copied().unwrap_or_default()
     }
 
-    /// How far the host moved a box, if it did.
+    /// How far the host moved a box `w` by `h`, in pixels, if it did.
     #[inline]
-    pub fn translate(&self, node: NodeId) -> Option<(f32, f32)> {
-        self.translate.get(&node).copied()
+    pub fn translate(&self, node: NodeId, w: f32, h: f32) -> Option<(f32, f32)> {
+        self.translate.get(&node).map(|t| t.resolve(w, h))
+    }
+
+    /// Whether the host moves a box.
+    #[inline]
+    pub fn translated(&self, node: NodeId) -> bool {
+        self.translate.contains_key(&node)
     }
 
     /// Where `node`'s transition of `p` is in `tracks`, if it has one running.
@@ -1289,7 +1336,7 @@ fn attach_tracks(
                 let r = layout.boxes[i].rect;
                 let rect = Rect::new(r.x - o.0, r.y - o.1, r.w, r.h);
                 let ctx = style.length_ctx(styles.root, viewport);
-                list.tracks[k].pivot = transform_pivot(style, rect, &ctx, media.translate(t.node));
+                list.tracks[k].pivot = transform_pivot(style, rect, &ctx, media.translate(t.node, rect.w, rect.h));
                 // What a renderer can't move by rewriting the transform alone is drawn at the value now, and
                 // painted again each time the clock moves (see `Document::set_time`).
                 if pins_transform(cmds, at) {
@@ -3566,7 +3613,7 @@ fn drawn_transform(
     media: &Media,
     node: NodeId,
 ) -> Option<vector::Transform> {
-    let translate = media.translate(node);
+    let translate = media.translate(node, rect.w, rect.h);
     element_transform(style, rect, ctx, translate).or_else(|| {
         media.moves(node).then(|| {
             let (x, y) = translate.unwrap_or_default();
@@ -3584,7 +3631,7 @@ pub fn transform_now(
     media: &Media,
     node: NodeId,
 ) -> Option<vector::Transform> {
-    let translate = media.translate(node);
+    let translate = media.translate(node, rect.w, rect.h);
     match media.track(node, Animatable::Transform) {
         Some(k) => Track {
             pivot: transform_pivot(style, rect, ctx, translate),
@@ -4107,8 +4154,7 @@ impl<'a> Builder<'a> {
                 let Some(style) = self.styles.get(b.node) else {
                     return Some(out);
                 };
-                if !style.transform.is_empty() || self.media.translate(b.node).is_some() || self.media.animates(b.node)
-                {
+                if !style.transform.is_empty() || self.media.translated(b.node) || self.media.animates(b.node) {
                     return None;
                 }
                 let clips = style.clips();

@@ -50,7 +50,7 @@ pub use sprig_jobs::{Jobs, Pool, Serial};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
 pub use sprig_paint::cpu::Image;
 pub use sprig_paint::sprig_image;
-pub use sprig_paint::{Cmd, DisplayList, FrameDelta, Mirror, RRect, Splice};
+pub use sprig_paint::{Cmd, DisplayList, FrameDelta, Mirror, RRect, Splice, Translate};
 pub use sprig_style::{ComputedStyle, Styles, spec_json};
 pub use sprig_text::{FaceInfo, GlyphSource, Glyphs, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
@@ -1005,6 +1005,8 @@ impl Document {
         std::mem::swap(&mut self.svgs_changed, &mut work.svgs_changed);
         std::mem::swap(&mut self.scrolled, &mut work.scrolled);
         std::mem::swap(&mut self.translated, &mut work.translated);
+        work.translated.sort_unstable();
+        work.translated.dedup();
         std::mem::swap(&mut self.repainted, &mut work.repainted);
         let damage = self.update_with(viewport, &mut work);
         work.clear();
@@ -1729,22 +1731,34 @@ impl Document {
     /// repaints the box alone, and hit testing follows it. What places or animates many boxes every frame (a
     /// virtual list's rows, a dragged item) moves them this way. Returns whether it moved.
     pub fn set_translate(&mut self, node: NodeId, offset: Option<(f32, f32)>) -> bool {
-        if self.tree.element(node).is_none() || self.media.translate(node) == offset {
+        self.set_offset(node, offset.map(|(x, y)| Translate::px(x, y)))
+    }
+
+    /// Moves element `node`'s box as [`Document::set_translate`] does, by pixels and percentages of its own size
+    /// ([`Translate`]): what CSS's `translate: 40% 0` would, without the style text, its parsing or a restyle. A
+    /// slider's fill or a progress bar's moves this way each time its value changes. Returns whether it moved.
+    pub fn set_offset(&mut self, node: NodeId, offset: Option<Translate>) -> bool {
+        if self.tree.element(node).is_none() || self.media.translate.get(&node).copied() == offset {
             return false;
         }
         match offset {
             Some(o) => self.media.translate.insert(node, o),
             None => self.media.translate.remove(&node),
         };
-        if !self.translated.contains(&node) {
-            self.translated.push(node);
-        }
+        // Each node once: the list is sorted and deduplicated as the update takes it.
+        self.translated.push(node);
         true
     }
 
-    /// How far [`Document::set_translate`] moved element `node`, if it did.
+    /// How far [`Document::set_translate`] moved element `node`, in pixels, if it did (not counting the
+    /// percentages [`Document::set_offset`] can add: see [`Document::offset`]).
     pub fn translate(&self, node: NodeId) -> Option<(f32, f32)> {
-        self.media.translate(node)
+        self.media.translate.get(&node).map(|t| (t.x, t.y))
+    }
+
+    /// How far [`Document::set_offset`] or [`Document::set_translate`] moved element `node`, if they did.
+    pub fn offset(&self, node: NodeId) -> Option<Translate> {
+        self.media.translate.get(&node).copied()
     }
 
     /// Scrolls scroll container `node` by `delta`, as [`Document::scroll_to`] does.
@@ -4263,6 +4277,28 @@ mod tests {
         step(&mut doc, |d| assert!(d.set_translate(a, None)));
         assert_eq!(doc.hit_test(10.0, 10.0), Some(a));
         assert!(!doc.set_translate(a, None));
+
+        // Percentages are of the box's own size, as a style's would be: 50% of 60px wide, 100% of 30px tall,
+        // plus pixels. A box moved by both hits where its style's translate would put it.
+        let by = Translate {
+            x: 10.0,
+            ..Translate::percent(50.0, 100.0)
+        };
+        step(&mut doc, |d| assert!(d.set_offset(a, Some(by))));
+        assert_eq!(doc.offset(a), Some(by));
+        assert_eq!(doc.translate(a), Some((10.0, 0.0)), "the pixels alone");
+        assert_ne!(doc.hit_test(5.0, 5.0), Some(a));
+        assert_eq!(doc.hit_test(45.0, 35.0), Some(a));
+        let d = step(&mut doc, |d| {
+            assert!(d.set_offset(a, Some(Translate::percent(100.0, 0.0))))
+        });
+        assert!(matches!(d, Damage::Paint(_)), "{d:?}");
+        assert_eq!(doc.hit_test(65.0, 5.0), Some(a));
+        // It draws as the same move written in the style does.
+        let live = doc.current().unwrap().display_list.clone();
+        let styled = html.replace(r#"id="a">"#, r#"id="a" style="transform: translateX(100%)">"#);
+        let mut fresh = Document::from_html("translate.html", &styled);
+        assert_eq!(live.cmds.len(), fresh.frame(viewport()).display_list.cmds.len());
     }
 
     /// `dir="rtl"` lays a flex row out from the right, puts a line's start at the right, and mirrors back as

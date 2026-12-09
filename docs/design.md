@@ -584,7 +584,7 @@ fixed as it's found.
 | | Work |
 |---|---|
 | **S1** | Done in 0.65.5. `Document::create_element` and `create_text`: building nodes without markup, from the creators the document already has inside. The widgets' text and block anchors, and im's, move onto them. |
-| **S2** | A paint-only `set_transform` that takes percentages, beside `set_translate`: sliders and progress bars stop writing `style="transform: ..."` text that's parsed again at each restyle. |
+| **S2** | Done in 0.66.1, as `set_offset` and `Translate`. A paint-only `set_transform` that takes percentages, beside `set_translate`: sliders and progress bars stop writing `style="transform: ..."` text that's parsed again at each restyle. |
 | **S3** | Class handles (`ClassId`): classes switched on and off by id, the `class` attribute's text made only when something reads it. |
 | **S4** | See-through by default, in sprig-wgpu and the CPU renderer: where the page paints nothing (no `html` or `body` background), what's under it shows, with no clear to an opaque color and no white backing, so Sprig draws last, over an engine's frame, as it is. Clearing to a color first is an option a host turns on. |
 | **E1** | Done in 0.66.0. Events every front end can read: im and the widgets each drain the one event log today, so on one page the first takes the second's clicks. Each frame's events stay readable by all of them. |
