@@ -416,6 +416,15 @@ fn a_click_on_a_button_while_typing_in_a_field_goes_through() {
         let json = click_node(&mut page, field, 0.1);
         assert!(json.contains("\"typing\":{"), "{name}: {json}");
         page.update(800.0, 600.0, 0.12);
+        // The click put the caret by the character under it, mid-value: End takes it to the end.
+        page.input(
+            1,
+            Input::Nav {
+                key: sprig::Key::End,
+                down: true,
+                shift: false,
+            },
+        );
         page.input(1, Input::Text("!"));
         page.update(800.0, 600.0, 0.14);
         let label = if name == "im.rs" { "Buy potion" } else { "Post quest" };

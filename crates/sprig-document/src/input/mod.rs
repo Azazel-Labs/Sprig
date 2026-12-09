@@ -713,7 +713,7 @@ impl Document {
             return None;
         }
         let field = self.editing(user)?;
-        let rect = self.element_rect(field)?;
+        let rect = self.drawn_rect(field)?;
         Some(TextInput {
             field,
             rect,

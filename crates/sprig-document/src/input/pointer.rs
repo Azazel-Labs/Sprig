@@ -209,7 +209,7 @@ impl Document {
         self.users[user.index()].pointer = Some((p.x, p.y));
         let mut r = self.hover_pointer(user);
         if let Drag::Select(field) = t.drag {
-            if self.pointer_drag_in_field(user, field, p.x) {
+            if self.pointer_drag_in_field(user, field, p.x, p.y) {
                 r.outcome = KeyOutcome::Caret(field);
             }
             r.taken = true;

@@ -546,17 +546,100 @@ impl Document {
         }
         self.focus(user, at, FocusFrom::Pointer);
         if let Some(n) = at.filter(|&n| self.focused(user) == Some(n) && self.is_text_field(n)) {
-            self.pointer_in_field(user, n, x);
+            self.pointer_in_field(user, n, x, y);
         }
         self.focused(user)
     }
 
     /// Where element `node` is drawn in the live frame, in page pixels: its border box, or for an inline
-    /// element, what its text covers. Scroll containers it's in move it; transforms don't. `None` when it isn't
-    /// rendered or there's no frame yet.
+    /// element, what its text covers. Scroll containers it's in move it; transforms don't (see
+    /// [`Document::drawn_rect`]). `None` when it isn't rendered or there's no frame yet.
     pub fn element_rect(&self, node: NodeId) -> Option<Rect> {
+        let mut rect = self.laid_out_rect(node)?;
+        for a in self.tree.ancestors(node) {
+            let (sx, sy) = self.media.scroll_offset(a);
+            rect.x -= sx;
+            rect.y -= sy;
+        }
+        Some(rect)
+    }
+
+    /// Where element `node` is drawn in the live frame, in page pixels, moved by the scroll containers it's in
+    /// and by the transforms it's drawn through, its own and its ancestors' (a host's translates, running
+    /// transitions): the box around its corners. A window placed with a translate has its fields here.
+    pub fn drawn_rect(&self, node: NodeId) -> Option<Rect> {
+        let rect = self.laid_out_rect(node)?;
         let (frame, _) = self.current.as_ref()?;
-        let mut rect = match frame.layout.box_of(node) {
+        let viewport = (frame.viewport.width, frame.viewport.height);
+        let mut corners = [
+            [rect.x, rect.y],
+            [rect.right(), rect.y],
+            [rect.x, rect.bottom()],
+            [rect.right(), rect.bottom()],
+        ];
+        // From the element out, as hit testing goes in: each box's transform maps its own coordinates to its
+        // parent's content, which its parent's scroll moves.
+        for a in std::iter::once(node).chain(self.tree.ancestors(node)) {
+            if a != node {
+                let (sx, sy) = self.media.scroll_offset(a);
+                for c in &mut corners {
+                    c[0] -= sx;
+                    c[1] -= sy;
+                }
+            }
+            let (Some(b), Some(style)) = (frame.layout.box_of(a), frame.styles.get(a)) else {
+                continue;
+            };
+            let ctx = style.length_ctx(frame.styles.root, viewport);
+            if let Some(t) = sprig_paint::transform_now(style, b.rect, &ctx, &self.media, a) {
+                for c in &mut corners {
+                    *c = sprig_paint::vector::apply(&t, *c);
+                }
+            }
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for [x, y] in corners {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        Some(Rect::new(x0, y0, x1 - x0, y1 - y0))
+    }
+
+    /// Where page point (`x`, `y`) is in the coordinates [`Document::element_rect`] has `node` in: the point
+    /// taken back through the transforms `node` is drawn through, its ancestors' and its own, as hit testing
+    /// takes it. A click on a field in a moved, scaled or turned window lands on the character under it.
+    /// `None` when there's no frame, or a transform flattens the point away.
+    pub(crate) fn to_layout(&self, node: NodeId, x: f32, y: f32) -> Option<(f32, f32)> {
+        let (frame, _) = self.current.as_ref()?;
+        let viewport = (frame.viewport.width, frame.viewport.height);
+        let chain: Vec<NodeId> = std::iter::once(node).chain(self.tree.ancestors(node)).collect();
+        let mut p = [x, y];
+        // From the outside in, undoing what drawn_rect does from the inside out.
+        for &a in chain.iter().rev() {
+            if let (Some(b), Some(style)) = (frame.layout.box_of(a), frame.styles.get(a)) {
+                let ctx = style.length_ctx(frame.styles.root, viewport);
+                if let Some(t) = sprig_paint::transform_now(style, b.rect, &ctx, &self.media, a) {
+                    p = sprig_paint::vector::apply(&sprig_paint::vector::invert(&t)?, p);
+                }
+            }
+            if a != node {
+                let (sx, sy) = self.media.scroll_offset(a);
+                p[0] += sx;
+                p[1] += sy;
+            }
+        }
+        // Back in element_rect's coordinates, which take the scrolls off.
+        for &a in &chain[1..] {
+            let (sx, sy) = self.media.scroll_offset(a);
+            p[0] -= sx;
+            p[1] -= sy;
+        }
+        Some((p[0], p[1]))
+    }
+
+    /// Element `node`'s box (or its text's) as laid out, before scrolling and transforms.
+    fn laid_out_rect(&self, node: NodeId) -> Option<Rect> {
+        let (frame, _) = self.current.as_ref()?;
+        let rect = match frame.layout.box_of(node) {
             Some(b) => b.rect,
             None => {
                 let (mut x0, mut y0) = (f32::INFINITY, f32::INFINITY);
@@ -583,11 +666,6 @@ impl Document {
                 Rect::new(x0, y0, x1 - x0, y1 - y0)
             }
         };
-        for a in self.tree.ancestors(node) {
-            let (sx, sy) = self.media.scroll_offset(a);
-            rect.x -= sx;
-            rect.y -= sy;
-        }
         Some(rect)
     }
 

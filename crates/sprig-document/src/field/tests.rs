@@ -217,6 +217,50 @@ fn limits_passwords_scrolling_and_clicks() {
     assert_eq!(doc.selection(P1).unwrap().caret, 2);
 }
 
+/// A field in a window placed with a translate (as an immediate-mode window is) is where it's seen: a click
+/// puts the caret by the character under it, the on-screen keyboard opens below it, and a host's input method
+/// goes over it.
+#[test]
+fn a_translated_fields_keyboard_and_caret_follow_it() {
+    let html = r#"<div id="w" style="position: absolute; left: 0; top: 0"><input id="f" value="abcdefgh" style="width: 120px"></div>"#;
+    let mut doc = Document::from_html("window.html", html);
+    step(&mut doc, |_| ());
+    let (w, f) = (id(&doc, "w"), id(&doc, "f"));
+    step(&mut doc, |d| d.set_offset(w, Some(crate::Translate::px(150.0, 40.0))));
+    let laid = doc.element_rect(f).unwrap();
+    let seen = doc.drawn_rect(f).unwrap();
+    assert_eq!(
+        (seen.x - laid.x, seen.y - laid.y, seen.w, seen.h),
+        (150.0, 40.0, laid.w, laid.h)
+    );
+    // A click by the field's left edge, where it's seen, is before the first character.
+    step(&mut doc, |d| d.focus_at(P1, seen.x + 4.0, seen.y + seen.h / 2.0));
+    assert_eq!(doc.focused(P1), Some(f));
+    assert_eq!(doc.selection(P1).unwrap().caret, 0);
+    let input = doc.text_input(P1).unwrap();
+    assert_eq!(input.rect, seen);
+    assert!(input.caret.x >= seen.x, "{:?}", input.caret);
+    // Text past the field's end scrolls it: a click by its right edge is then at the end, the scroll counted once.
+    step(&mut doc, |d| d.key_down(P1, Key::End, false));
+    step(&mut doc, |d| d.insert_text(P1, " and a long tail that overflows"));
+    let len = doc.value(f).unwrap().len();
+    step(&mut doc, |d| d.key_down(P1, Key::Home, false));
+    step(&mut doc, |d| d.key_down(P1, Key::End, false));
+    step(&mut doc, |d| d.focus_at(P1, seen.right() - 3.0, seen.y + seen.h / 2.0));
+    assert_eq!(doc.selection(P1).unwrap().caret, len);
+    let caret = doc.text_input(P1).unwrap().caret;
+    assert!(caret.x > seen.x && caret.x <= seen.right(), "{caret:?} {seen:?}");
+    // The on-screen keyboard opens below the field as it's seen.
+    let two = p2();
+    doc.set_keyboard_mode(two, KeyboardMode::OnScreen);
+    step(&mut doc, |d| d.focus(two, Some(f), FocusFrom::Keyboard));
+    step(&mut doc, |d| d.key_down(two, Key::Enter, false));
+    assert!(doc.keyboard_open(two));
+    let root = doc.fields.keyboards[1].as_ref().unwrap().root;
+    let (_, ky) = doc.translate(root).unwrap();
+    assert!(ky >= seen.bottom(), "{ky} {seen:?}");
+}
+
 /// A user on the on-screen keyboard opens it with Enter, moves through its keys alone, types with them, and
 /// closes it with Done; nobody else's focus reaches their keys.
 #[test]

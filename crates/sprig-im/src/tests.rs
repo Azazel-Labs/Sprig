@@ -282,7 +282,7 @@ fn clicks_reach_their_widgets() {
     });
     doc.update(viewport());
     let center = |doc: &Document, n: NodeId| {
-        let r = drawn_rect(doc, n).unwrap();
+        let r = doc.drawn_rect(n).unwrap();
         (r.x + r.w / 2.0, r.y + r.h / 2.0)
     };
     let click = |doc: &mut Document, (x, y): (f32, f32)| {
@@ -308,7 +308,7 @@ fn clicks_reach_their_widgets() {
     click(&mut doc, check);
     // On the slider's track, three quarters along.
     let track = cx.slots[cx.by_node[&ids[2]].0 as usize].handle.unwrap();
-    let r = drawn_rect(&doc, track).unwrap();
+    let r = doc.drawn_rect(track).unwrap();
     click(&mut doc, (r.x + r.w * 0.75, r.y + r.h / 2.0));
     let mut clicked = false;
     let mut changed = (false, false);
@@ -349,7 +349,7 @@ fn a_window_drags_by_its_title() {
     let before = doc.translate(window).unwrap();
     assert_eq!(before, (20.0, 20.0), "the first window's place");
     let title = doc.tree().children(window).next().unwrap();
-    let t = drawn_rect(&doc, title).unwrap();
+    let t = doc.drawn_rect(title).unwrap();
     let (x, y) = (t.x + 10.0, t.y + t.h / 2.0);
     doc.input(
         User::FIRST,

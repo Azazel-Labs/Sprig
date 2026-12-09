@@ -99,8 +99,8 @@ impl Document {
     /// field's text box, for a host to put an input method's candidates by.
     pub(crate) fn caret_rect(&self, user: User, field: NodeId) -> Option<Rect> {
         let f = &self.fields.list[self.field_index(field)?];
-        let text = self.element_rect(f.inner)?;
-        let field_rect = self.element_rect(field)?;
+        let text = self.seen_text_rect(field, f.inner)?;
+        let field_rect = self.drawn_rect(field)?;
         let x = (text.x + f.carets[user.index()]).clamp(field_rect.x, field_rect.right());
         Some(Rect::new(x, text.y, 1.0, text.h))
     }

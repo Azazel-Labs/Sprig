@@ -16,7 +16,7 @@
 use std::ops::Range;
 
 use sprig_dom::{Atom, Diagnostic, ElementState, NodeId, NodeKind, SourceId, Span, Tree, USERS};
-use sprig_layout::LayoutResult;
+use sprig_layout::{LayoutResult, Rect};
 
 use crate::focus::{FocusFrom, Key, KeyOutcome, User};
 use crate::{Damage, Document};
@@ -760,6 +760,16 @@ impl Document {
         (moved || carets, carets)
     }
 
+    /// Field `field`'s text box `inner` where it's seen, as the pointer is (in a window moved with a translate,
+    /// say), but not scrolled: the field's own scroll (the text box's translate) is the caller's to add.
+    pub(crate) fn seen_text_rect(&self, field: NodeId, inner: NodeId) -> Option<Rect> {
+        let mut rect = self.element_rect(inner)?;
+        let (laid, seen) = (self.element_rect(field)?, self.drawn_rect(field)?);
+        rect.x += seen.x - laid.x;
+        rect.y += seen.y - laid.y;
+        Some(rect)
+    }
+
     /// Places user `u`'s open keyboard below the field they're editing, or above it when it doesn't fit below,
     /// within the page.
     fn place_keyboard(&mut self, u: usize) -> bool {
@@ -770,7 +780,8 @@ impl Document {
         let Some(field) = self.fields.edits[u].map(|e| e.field) else {
             return false;
         };
-        let Some(at) = self.element_rect(field) else {
+        // Where the field is seen: in a window moved with a translate, say, not where it's laid out.
+        let Some(at) = self.drawn_rect(field) else {
             return false;
         };
         let Some((frame, _)) = self.current.as_ref() else {
@@ -1051,8 +1062,10 @@ impl Document {
 
     /// Takes a press of `user`'s pointer at a point on the field they just focused there: puts their caret at
     /// the nearest character boundary, and opens their on-screen keyboard if they type on it.
-    pub(crate) fn pointer_in_field(&mut self, user: User, field: NodeId, x: f32) {
-        let Some(at) = self.field_byte_at(field, x) else { return };
+    pub(crate) fn pointer_in_field(&mut self, user: User, field: NodeId, x: f32, y: f32) {
+        let Some(at) = self.field_byte_at(field, x, y) else {
+            return;
+        };
         self.select(user, at, at);
         if self.keyboard_mode(user) == KeyboardMode::OnScreen {
             self.open_keyboard(user, false);
@@ -1061,11 +1074,11 @@ impl Document {
 
     /// Takes `user`'s pointer dragging over the field they pressed it in: their selection runs from where it went
     /// down to the nearest character boundary by `x`. Returns whether it moved.
-    pub(crate) fn pointer_drag_in_field(&mut self, user: User, field: NodeId, x: f32) -> bool {
+    pub(crate) fn pointer_drag_in_field(&mut self, user: User, field: NodeId, x: f32, y: f32) -> bool {
         let Some(e) = self.selection(user).filter(|e| e.field == field) else {
             return false;
         };
-        let Some(at) = self.field_byte_at(field, x) else {
+        let Some(at) = self.field_byte_at(field, x, y) else {
             return false;
         };
         self.select(user, e.anchor, at)
@@ -1085,11 +1098,13 @@ impl Document {
         self.select(user, start, end)
     }
 
-    /// The byte of text field `field`'s value nearest `x` on the page, at a character's start or the end.
-    fn field_byte_at(&self, field: NodeId, x: f32) -> Option<usize> {
+    /// The byte of text field `field`'s value nearest page point (`x`, `y`), at a character's start or the end.
+    fn field_byte_at(&self, field: NodeId, x: f32, y: f32) -> Option<usize> {
         let i = self.field_index(field)?;
         let inner = self.fields.list[i].inner;
         let rect = self.element_rect(inner)?;
+        // The point as the field is laid out: one in a moved window is where it's seen.
+        let (x, _) = self.to_layout(field, x, y)?;
         let (frame, _) = self.current.as_ref()?;
         let f = &self.fields.list[i];
         Some(Self::value_at(f, text_at(&frame.layout, inner, x - rect.x + f.scroll)))
