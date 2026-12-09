@@ -71,3 +71,7 @@ pub use sprig_host as window;
 /// Immediate mode: the UI built from Rust code every frame, as with Dear ImGui, as styled elements of a page.
 #[cfg(feature = "im")]
 pub use sprig_im as im;
+
+/// Data binding: values in Rust that a page's text, classes and attributes follow, changed only when they do.
+#[cfg(feature = "bind")]
+pub use sprig_bind as bind;

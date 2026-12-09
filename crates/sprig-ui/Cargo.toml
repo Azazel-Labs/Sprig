@@ -30,6 +30,8 @@ window = ["wgpu", "dep:sprig-host"]
 system-clipboard = ["sprig-host?/system-clipboard"]
 # Immediate mode: the UI built from Rust code every frame, as with Dear ImGui (`sprig::im`).
 im = ["dep:sprig-im"]
+# Data binding: a page's text, classes and attributes kept in step with values in Rust (`sprig::bind`).
+bind = ["dep:sprig-bind"]
 
 [dependencies]
 sprig-document.workspace = true
@@ -43,6 +45,7 @@ sprig-render.workspace = true
 sprig-wgpu = { workspace = true, optional = true }
 sprig-host = { workspace = true, optional = true }
 sprig-im = { workspace = true, optional = true }
+sprig-bind = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

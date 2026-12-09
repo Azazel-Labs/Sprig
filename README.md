@@ -207,6 +207,7 @@ sprig-ui = "0.25"                                     # the document and the CPU
 # sprig-ui = { version = "0.25", features = ["wgpu"] }   # and the GPU renderer, on wgpu
 # sprig-ui = { version = "0.25", features = ["window"] } # and a live-reloading window
 # sprig-ui = { version = "0.25", features = ["im"] }     # and immediate mode
+# sprig-ui = { version = "0.25", features = ["bind"] }   # and data binding
 ```
 
 With no features it compiles no GPU or windowing code, for an engine that draws with a renderer of its own: it reads
@@ -346,6 +347,26 @@ the line that built the second (`im.problems()`). Every widget has an `im-` clas
 CSS: restyle it from the page (`#ui .im-button { .. }`, `--im-accent`), or put classes of your own on the next
 widget with `ui.class("danger")`.
 
+Data binding (feature `bind`) keeps any page's text, classes and attributes in step with values in Rust, markup
+written by hand included. A binding runs again only when a value it read changes, and a frame where nothing was
+written runs nothing:
+
+```rust
+use sprig::bind::{Bindings, bind};
+
+let mut binds = Bindings::new();
+let score = binds.var(0u32);
+let health = binds.var(100u8);
+binds.text(&mut doc, score_el, bind!(score => score.get()));
+binds.class(&mut doc, health_el, "low", bind!(health => health.get() < 20));
+
+score.set(250);       // whenever the game likes
+binds.flush(&mut doc); // once a frame, before update: only the score's text changes
+```
+
+`binds.attr` and `binds.value` bind attributes and fields, `binds.input` binds a text field both ways, and
+`binds.effect` runs any code of yours when what it read changes.
+
 On the GPU, with your own wgpu device and a non-sRGB target:
 
 ```rust
@@ -448,6 +469,7 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-wgpu` | The GPU renderer on wgpu (native and WebGPU): a thin backend over `sprig-render` |
 | `sprig-document` | `Document` and `Frame`: the whole pipeline |
 | `sprig-im` | Immediate mode: the page built from Rust code every frame (`sprig::im`, feature `im`) |
+| `sprig-bind` | Data binding: text, classes and attributes that follow values in Rust (`sprig::bind`, feature `bind`) |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 | `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |

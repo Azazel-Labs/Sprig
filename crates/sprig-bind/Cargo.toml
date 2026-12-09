@@ -1,0 +1,16 @@
+[package]
+name = "sprig-bind"
+description = "Part of Sprig, a fast UI system styled with HTML and CSS conventions: data binding, keeping a page's text, classes and attributes in step with values in Rust. Depend on sprig-ui with its `bind` feature, which brings in all of Sprig."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords = ["ui", "gui", "data-binding", "reactive", "gamedev"]
+categories = ["gui", "game-development"]
+
+[dependencies]
+sprig-document.workspace = true
+
+[lints]
+workspace = true
