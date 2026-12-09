@@ -3726,6 +3726,34 @@ mod tests {
         assert_eq!(align(&doc), sprig_text::TextAlign::Start);
     }
 
+    /// A safe alignment puts an item that overflows its container at the start; an unsafe one, or neither, keeps
+    /// the alignment and lets it overflow past the start edge.
+    #[test]
+    fn safe_alignment_keeps_overflow_at_the_start() {
+        let html = r#"<html><head><style>
+            body { margin: 0 }
+            #row { display: flex; width: 100px; height: 20px; justify-content: end }
+            #row.safe { justify-content: safe end }
+            #row.unsafe { justify-content: unsafe end }
+            #a { width: 150px; flex-shrink: 0 }
+        </style></head><body><div id="row"><div id="a"></div></div></body></html>"#;
+        let mut doc = Document::from_html("safe.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        let x = |doc: &Document| {
+            let node = doc.element_by_id("a").unwrap();
+            let layout = &doc.current().unwrap().layout;
+            layout.boxes.iter().find(|b| b.node == node).unwrap().rect.x
+        };
+        assert_eq!(x(&doc), -50.0);
+        let row = doc.element_by_id("row").unwrap();
+        step(&mut doc, |d| assert!(d.set_attr(row, "class", Some("safe"))));
+        assert_eq!(x(&doc), 0.0);
+        step(&mut doc, |d| assert!(d.set_attr(row, "class", Some("unsafe"))));
+        assert_eq!(x(&doc), -50.0);
+        step(&mut doc, |d| assert!(d.set_attr(row, "class", Some("safe"))));
+        assert_eq!(x(&doc), 0.0);
+    }
+
     /// Items placed in named grid areas move when they change area and when the grid's template does, and draw as
     /// a fresh frame does.
     #[test]

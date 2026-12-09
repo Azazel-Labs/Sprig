@@ -22,8 +22,8 @@ use sprig_flow::AvailableSpace;
 use sprig_jobs::{Jobs, Pool};
 use sprig_style::Styles;
 use sprig_style::computed::{
-    BoxSizing, Clear, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow,
-    ItemAlign, Overflow, Position, TextAlign, TextDirection, TextTransform, WhiteSpace,
+    AlignSafety, Aligned, BoxSizing, Clear, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, Float,
+    FontStyle, GridAutoFlow, ItemAlign, Overflow, Position, TextAlign, TextDirection, TextTransform, WhiteSpace,
 };
 use sprig_style::values::{
     Breadth, Calc, GridAreas, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
@@ -366,17 +366,26 @@ fn flex_place(style: &ComputedStyle) -> Option<Place> {
     if style.display != Display::Flex
         || style.flex_direction != FlexDirection::Row
         || style.flex_wrap != FlexWrap::NoWrap
-        || style.direction != TextDirection::Ltr
     {
         return None;
     }
-    let justify = match style.justify_content {
+    // A safe alignment falls back to the start when the text overflows: left to flex layout.
+    let safe = |a: Option<AlignSafety>| a == Some(AlignSafety::Safe);
+    if safe(style.justify_content.map(|a| a.safety)) || safe(style.align_items.map(|a| a.safety)) {
+        return None;
+    }
+    let justify = match style.justify_content.map(|a| a.keyword) {
         None | Some(ContentAlign::Start | ContentAlign::FlexStart | ContentAlign::Stretch) => 0.0,
         Some(ContentAlign::Center) => 0.5,
         Some(ContentAlign::End | ContentAlign::FlexEnd) => 1.0,
         Some(ContentAlign::SpaceBetween | ContentAlign::SpaceAround | ContentAlign::SpaceEvenly) => return None,
     };
-    let align = match style.align_items {
+    // A right-to-left row starts at its right edge.
+    let justify = match style.direction {
+        TextDirection::Ltr => justify,
+        TextDirection::Rtl => 1.0 - justify,
+    };
+    let align = match style.align_items.map(|a| a.keyword) {
         None | Some(ItemAlign::Stretch) => None,
         Some(ItemAlign::Start | ItemAlign::FlexStart) => Some(0.0),
         Some(ItemAlign::Center) => Some(0.5),
@@ -3593,9 +3602,17 @@ fn sides<T: Copy, U>(s: [T; 4], mut f: impl FnMut(T) -> U) -> sprig_flow::Rect<U
     }
 }
 
-fn content_align(a: ContentAlign) -> sprig_flow::AlignContent {
+fn safety(s: AlignSafety) -> sprig_flow::AlignmentSafety {
+    match s {
+        AlignSafety::Default => sprig_flow::AlignmentSafety::Default,
+        AlignSafety::Safe => sprig_flow::AlignmentSafety::Safe,
+        AlignSafety::Unsafe => sprig_flow::AlignmentSafety::Unsafe,
+    }
+}
+
+fn content_align(a: Aligned<ContentAlign>) -> sprig_flow::AlignContent {
     use sprig_flow::AlignContent as A;
-    match a {
+    let keyword = match a.keyword {
         ContentAlign::Start => A::START,
         ContentAlign::End => A::END,
         ContentAlign::FlexStart => A::FLEX_START,
@@ -3605,12 +3622,16 @@ fn content_align(a: ContentAlign) -> sprig_flow::AlignContent {
         ContentAlign::SpaceBetween => A::SPACE_BETWEEN,
         ContentAlign::SpaceAround => A::SPACE_AROUND,
         ContentAlign::SpaceEvenly => A::SPACE_EVENLY,
+    };
+    A {
+        safety: safety(a.safety),
+        ..keyword
     }
 }
 
-fn item_align(a: ItemAlign) -> sprig_flow::AlignItems {
+fn item_align(a: Aligned<ItemAlign>) -> sprig_flow::AlignItems {
     use sprig_flow::AlignItems as A;
-    match a {
+    let keyword = match a.keyword {
         ItemAlign::Start => A::START,
         ItemAlign::End => A::END,
         ItemAlign::FlexStart => A::FLEX_START,
@@ -3618,6 +3639,10 @@ fn item_align(a: ItemAlign) -> sprig_flow::AlignItems {
         ItemAlign::Center => A::CENTER,
         ItemAlign::Baseline => A::BASELINE,
         ItemAlign::Stretch => A::STRETCH,
+    };
+    A {
+        safety: safety(a.safety),
+        ..keyword
     }
 }
 

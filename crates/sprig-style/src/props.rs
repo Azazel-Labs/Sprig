@@ -49,9 +49,10 @@ const LEN: &str = "<length> | <percentage>";
 const LEN_AUTO: &str = "<length> | <percentage> | auto";
 const SIZE: &str = "<length> | <percentage> | auto | min-content | max-content | fit-content | stretch";
 const MAX_SIZE: &str = "<length> | <percentage> | none | min-content | max-content | fit-content | stretch";
-const CONTENT: &str =
-    "start | end | flex-start | flex-end | center | stretch | space-between | space-around | space-evenly | normal";
-const ITEMS: &str = "start | end | flex-start | flex-end | center | baseline | stretch | normal";
+const CONTENT: &str = "[safe | unsafe]? <start | end | flex-start | flex-end | center | left | right> | stretch | \
+     space-between | space-around | space-evenly | normal";
+const ITEMS: &str = "[safe | unsafe]? <start | end | self-start | self-end | flex-start | flex-end | center | left | \
+     right> | baseline | stretch | normal";
 
 const BORDER_STYLE: &str = "none | solid | dashed | dotted | double | groove | ridge | inset | outset";
 const AUTO_TRACKS: &str = "<track-size>+ where <track-size> = <length> | <percentage> | <flex> | auto | min-content | max-content | minmax(<min>, <max>) | fit-content(<length>)";
@@ -116,7 +117,8 @@ pub const PROPERTIES: &[PropSpec] = &[
     p(
         "align-self",
         "flex",
-        "auto | start | end | flex-start | flex-end | center | baseline | stretch",
+        "auto | [safe | unsafe]? <start | end | self-start | self-end | flex-start | flex-end | center> | baseline | \
+         stretch",
     ),
     p("place-content", "flex", "<align-content> <justify-content>?"),
     p("place-items", "flex", "<align-items> <justify-items>?"),
@@ -148,7 +150,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     p(
         "justify-self",
         "grid",
-        "auto | start | end | center | baseline | stretch",
+        "auto | [safe | unsafe]? <start | end | self-start | self-end | center | left | right> | baseline | stretch",
     ),
     // Paint.
     p(
@@ -459,12 +461,12 @@ pub enum Decl {
     FlexGrow(f32),
     FlexShrink(f32),
     FlexBasis(Size),
-    JustifyContent(Option<ContentAlign>),
-    AlignContent(Option<ContentAlign>),
-    AlignItems(Option<ItemAlign>),
-    AlignSelf(Option<ItemAlign>),
-    JustifyItems(Option<ItemAlign>),
-    JustifySelf(Option<ItemAlign>),
+    JustifyContent(Option<Aligned<ContentAlign>>),
+    AlignContent(Option<Aligned<ContentAlign>>),
+    AlignItems(Option<Aligned<ItemAlign>>),
+    AlignSelf(Option<Aligned<ItemAlign>>),
+    JustifyItems(Option<Aligned<ItemAlign>>),
+    JustifySelf(Option<Aligned<ItemAlign>>),
     GridTemplateColumns(Arc<[Track]>),
     GridTemplateRows(Arc<[Track]>),
     GridTemplateAreas(Option<Arc<GridAreas>>),
@@ -2315,34 +2317,57 @@ fn flex_wrap(i: &mut Input<'_, '_>) -> Result<FlexWrap, Option<DeclError>> {
     }
 }
 
-fn content_align(i: &mut Input<'_, '_>) -> Result<Option<ContentAlign>, Option<DeclError>> {
-    Ok(Some(match i.ident().map(lowercase).as_deref() {
-        Some("normal") => return Ok(None),
-        Some("start" | "left") => ContentAlign::Start,
-        Some("end" | "right") => ContentAlign::End,
-        Some("flex-start") => ContentAlign::FlexStart,
-        Some("flex-end") => ContentAlign::FlexEnd,
-        Some("center") => ContentAlign::Center,
-        Some("stretch") => ContentAlign::Stretch,
-        Some("space-between") => ContentAlign::SpaceBetween,
-        Some("space-around") => ContentAlign::SpaceAround,
-        Some("space-evenly") => ContentAlign::SpaceEvenly,
-        _ => return Err(None),
-    }))
+/// A `safe` or `unsafe` before a positional alignment, consumed, if one is next.
+fn align_safety(i: &mut Input<'_, '_>) -> AlignSafety {
+    if i.eat_ident("safe") {
+        AlignSafety::Safe
+    } else if i.eat_ident("unsafe") {
+        AlignSafety::Unsafe
+    } else {
+        AlignSafety::Default
+    }
 }
 
-fn item_align(i: &mut Input<'_, '_>) -> Result<Option<ItemAlign>, Option<DeclError>> {
-    Ok(Some(match i.ident().map(lowercase).as_deref() {
-        Some("normal") => return Ok(None),
-        Some("start" | "self-start" | "left") => ItemAlign::Start,
-        Some("end" | "self-end" | "right") => ItemAlign::End,
-        Some("flex-start") => ItemAlign::FlexStart,
-        Some("flex-end") => ItemAlign::FlexEnd,
-        Some("center") => ItemAlign::Center,
-        Some("baseline") => ItemAlign::Baseline,
-        Some("stretch") => ItemAlign::Stretch,
-        _ => return Err(None),
-    }))
+fn content_align(i: &mut Input<'_, '_>) -> Result<Option<Aligned<ContentAlign>>, Option<DeclError>> {
+    let safety = align_safety(i);
+    let positional = |keyword| Ok(Some(Aligned { keyword, safety }));
+    let distributed = |keyword| match safety {
+        AlignSafety::Default => Ok(Some(Aligned { keyword, safety })),
+        _ => Err(None),
+    };
+    match i.ident().map(lowercase).as_deref() {
+        Some("normal") if safety == AlignSafety::Default => Ok(None),
+        Some("start" | "left") => positional(ContentAlign::Start),
+        Some("end" | "right") => positional(ContentAlign::End),
+        Some("flex-start") => positional(ContentAlign::FlexStart),
+        Some("flex-end") => positional(ContentAlign::FlexEnd),
+        Some("center") => positional(ContentAlign::Center),
+        Some("stretch") => distributed(ContentAlign::Stretch),
+        Some("space-between") => distributed(ContentAlign::SpaceBetween),
+        Some("space-around") => distributed(ContentAlign::SpaceAround),
+        Some("space-evenly") => distributed(ContentAlign::SpaceEvenly),
+        _ => Err(None),
+    }
+}
+
+fn item_align(i: &mut Input<'_, '_>) -> Result<Option<Aligned<ItemAlign>>, Option<DeclError>> {
+    let safety = align_safety(i);
+    let positional = |keyword| Ok(Some(Aligned { keyword, safety }));
+    let plain = |keyword| match safety {
+        AlignSafety::Default => Ok(Some(Aligned { keyword, safety })),
+        _ => Err(None),
+    };
+    match i.ident().map(lowercase).as_deref() {
+        Some("normal") if safety == AlignSafety::Default => Ok(None),
+        Some("start" | "self-start" | "left") => positional(ItemAlign::Start),
+        Some("end" | "self-end" | "right") => positional(ItemAlign::End),
+        Some("flex-start") => positional(ItemAlign::FlexStart),
+        Some("flex-end") => positional(ItemAlign::FlexEnd),
+        Some("center") => positional(ItemAlign::Center),
+        Some("baseline") => plain(ItemAlign::Baseline),
+        Some("stretch") => plain(ItemAlign::Stretch),
+        _ => Err(None),
+    }
 }
 
 /// A border style keyword, consumed, if one is next.
@@ -2797,6 +2822,44 @@ mod tests {
             parse_str("letter-spacing", "wide"),
             Err(DeclError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn alignment_safety_parses() {
+        fn a<T>(keyword: T, safety: AlignSafety) -> Option<Aligned<T>> {
+            Some(Aligned { keyword, safety })
+        }
+        assert_eq!(
+            parse_str("justify-content", "safe end").unwrap(),
+            [Decl::JustifyContent(a(ContentAlign::End, AlignSafety::Safe))]
+        );
+        assert_eq!(
+            parse_str("align-items", "unsafe center").unwrap(),
+            [Decl::AlignItems(a(ItemAlign::Center, AlignSafety::Unsafe))]
+        );
+        assert_eq!(
+            parse_str("justify-self", "SAFE self-end").unwrap(),
+            [Decl::JustifySelf(a(ItemAlign::End, AlignSafety::Safe))]
+        );
+        assert_eq!(
+            parse_str("place-content", "center safe end").unwrap(),
+            [
+                Decl::AlignContent(a(ContentAlign::Center, AlignSafety::Default)),
+                Decl::JustifyContent(a(ContentAlign::End, AlignSafety::Safe)),
+            ]
+        );
+        // Only a positional alignment can be safe.
+        for (name, value) in [
+            ("justify-content", "safe space-between"),
+            ("align-content", "unsafe stretch"),
+            ("align-items", "safe baseline"),
+            ("align-self", "safe auto"),
+            ("align-items", "safe normal"),
+            ("justify-content", "safe"),
+            ("justify-content", "end safe"),
+        ] {
+            assert!(parse_str(name, value).is_err(), "{name}: {value}");
+        }
     }
 
     #[test]

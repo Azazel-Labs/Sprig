@@ -106,6 +106,25 @@ pub enum ItemAlign {
     Stretch,
 }
 
+/// What an item that overflows its container does with a positional alignment (`end`, `center`, ...): `safe`
+/// falls back to `start`, so nothing goes past the start edge where it can't be scrolled to; `unsafe` keeps the
+/// alignment. Without either, an absolutely positioned box is kept inside its containing block when it fits and
+/// anything else keeps its alignment, as in a browser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AlignSafety {
+    #[default]
+    Default,
+    Safe,
+    Unsafe,
+}
+
+/// An alignment keyword and its [`AlignSafety`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Aligned<T> {
+    pub keyword: T,
+    pub safety: AlignSafety,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GridAutoFlow {
     Row,
@@ -544,13 +563,13 @@ pub struct ComputedStyle {
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: Size,
-    pub justify_content: Option<ContentAlign>,
-    pub align_content: Option<ContentAlign>,
-    pub align_items: Option<ItemAlign>,
-    pub align_self: Option<ItemAlign>,
+    pub justify_content: Option<Aligned<ContentAlign>>,
+    pub align_content: Option<Aligned<ContentAlign>>,
+    pub align_items: Option<Aligned<ItemAlign>>,
+    pub align_self: Option<Aligned<ItemAlign>>,
     // Grid.
-    pub justify_items: Option<ItemAlign>,
-    pub justify_self: Option<ItemAlign>,
+    pub justify_items: Option<Aligned<ItemAlign>>,
+    pub justify_self: Option<Aligned<ItemAlign>>,
     pub grid_template_columns: Arc<[Track]>,
     pub grid_template_rows: Arc<[Track]>,
     /// `grid-template-areas`; `None` is `none`.
