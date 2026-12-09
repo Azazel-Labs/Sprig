@@ -29,7 +29,9 @@ has the plan, the subset and the milestones; read it before changing what Sprig 
 - `crates/sprig-render/src/paint.wgsl` ports the coverage math of `crates/sprig-paint/src/cpu.rs`: change them
   together. `sprig-wgpu`'s parity test renders every example and a page of every item kind both ways and fails
   when they differ by more than rounding (`SPRIG_PARITY_IMAGES=1` keeps the images).
-- The workspace lints forbid `unsafe`.
+- The workspace lints forbid `unsafe`, except in `sprig-capi`, the C boundary, where each block says why it's sound.
+  `crates/sprig-capi/include/sprig.h` is generated from that crate's sources: after changing its public items, run
+  `cargo run -p sprig-capi-gen` and commit the header (a test and CI fail when it's stale).
 - **Sprig is one library from outside.** `sprig-ui` (used as `sprig`) re-exports every crate; what a user needs is
   reachable through it, and features (`wgpu`, `window`) add the GPU renderer and the window. The CLI, the web
   renderer, conformance and the bench depend on `sprig-ui` alone, as a user would; only the core's own crates (the

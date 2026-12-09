@@ -1,6 +1,5 @@
-//! Errors, strings and handles at the boundary: every entry point runs inside [`guard`], [`status`] or [`with`],
-//! so a panic comes back as [`SPRIG_ERROR_PANIC`] instead of unwinding into C, and its message is kept for
-//! [`sprig_last_error`].
+//! Errors, strings and handles at the boundary: every entry point runs inside a guard, so a panic comes back as
+//! [`SPRIG_ERROR_PANIC`] instead of unwinding into C, and its message is kept for [`sprig_last_error`].
 
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char};

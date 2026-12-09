@@ -62,9 +62,8 @@ extern "C" {
 
 // ffi -----------------------------------------------------------------------------------------------------------------
 //
-// Errors, strings and handles at the boundary: every entry point runs inside `guard`, `status` or `with`,
-// so a panic comes back as `SPRIG_ERROR_PANIC` instead of unwinding into C, and its message is kept for
-// `sprig_last_error`.
+// Errors, strings and handles at the boundary: every entry point runs inside a guard, so a panic comes back as
+// `SPRIG_ERROR_PANIC` instead of unwinding into C, and its message is kept for `sprig_last_error`.
 
 // A status: `SPRIG_OK`, or what went wrong. `sprig_last_error` has a message for the last failure.
 typedef uint32_t SprigStatus;

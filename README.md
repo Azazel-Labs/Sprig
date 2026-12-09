@@ -505,7 +505,7 @@ only after a present, so the page records frames as fast as the display shows th
 
 An engine with a renderer of its own (a console's, Unreal's, a custom one on Vulkan or D3D12) draws Sprig with
 `sprig::render`, the core under the wgpu renderer, with no GPU API attached. A `RenderCore` turns display lists
-into draw data and patches it as they change; a backend owns seven buffers, an atlas texture and a texture per
+into draw data and patches it as they change; a backend owns nine buffers, an atlas texture and a texture per
 layer, and after each call copies what the core lists, then replays its passes with one pipeline:
 
 ```rust
@@ -554,6 +554,47 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 | `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |
+| `sprig-capi` | Sprig's C API: documents, input and the render core behind a C ABI, with the generated `include/sprig.h` |
+
+## Embedding from C
+
+A C or C++ program uses Sprig the way it would use Dear ImGui: link one library, call it every frame, and draw
+what it hands back with your own GPU code. Build the static library with `cargo build -p sprig-capi --release`,
+then link `target/release/libsprig_capi.a` (`sprig_capi.lib` on Windows) and include
+[`crates/sprig-capi/include/sprig.h`](crates/sprig-capi/include/sprig.h):
+
+```c
+#include "sprig.h"
+
+SprigDocument *doc = sprig_document_from_html(html, SPRIG_NUL);
+SprigCore *core = sprig_core_new(8192); // your GPU's largest texture
+
+for (;;) {
+    sprig_document_pointer_move(doc, mouse_x, mouse_y); // and down, up, wheel, key, text
+    sprig_document_update(doc, width, height, scale);   // returns what changed
+    sprig_core_update(core, doc);                       // only the work that change needs
+    my_backend_draw(core);
+}
+```
+
+`my_backend_draw` is yours, and it's short:
+
+1. Grow nine buffers to `sprig_core_capacity` and an R8 atlas texture to `sprig_core_atlas_size`.
+2. Copy `sprig_core_atlas_writes` and `sprig_core_writes`, then call `sprig_core_clear_writes`.
+3. Make a texture for each of `sprig_core_targets`.
+4. Draw each target's passes (`sprig_core_pass`, `sprig_core_pass_items`) with one pipeline running
+   `sprig_shader_wgsl`. Translate the shader with naga or Tint if your API doesn't take WGSL.
+
+The header spells out every record, binding and step, and asserts each record's size on both sides.
+[`examples/c/main.c`](examples/c/main.c) is a complete backend in plain C. It draws on the CPU, with each step
+commented with what a GPU backend does there, and CI checks every frame it draws against Sprig's CPU renderer.
+
+No call unwinds into C: a panic returns `SPRIG_ERROR_PANIC`, and `sprig_last_error` says why. Strings are UTF-8,
+passed as a pointer and a length (`SPRIG_NUL` for a NUL-terminated one). Check `sprig_abi_version()` against
+`SPRIG_ABI_VERSION` at startup.
+
+The header is generated from the crate's Rust sources by `cargo run -p sprig-capi-gen`, and CI fails when the
+committed copy is stale.
 
 ## Conformance
 
