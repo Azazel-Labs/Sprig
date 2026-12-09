@@ -9,8 +9,8 @@ use sprig_wgpu::{Renderer, wgpu};
 
 use crate::scenes::{
     BUTTONS_HEIGHT, DASHBOARD_HEIGHT, FEED_ROWS, LIST_HEIGHT, LONG_ROWS, NARROW, NUMBERS_HEIGHT, SPINNER_JSON,
-    SPINNERS_HEIGHT, Scene, WIDTH, buttons_html, dashboard_html, live_number, long_list_html, numbers_html,
-    row_label_into, rows_html, scroll_offset, spinner_time, spinners_html, value_into,
+    SPINNERS_HEIGHT, Scene, WIDTH, buttons_html, dashboard_html, inline_dashboard_html, live_number, long_list_html,
+    numbers_html, row_label_into, rows_html, scroll_offset, spinner_time, spinners_html, value_into,
 };
 use crate::{Frames, Stats, measure_with};
 
@@ -153,6 +153,10 @@ fn scene_in(gpu: &mut Option<Gpu>, mut submit: &mut dyn FnMut(), scene: Scene, f
     match scene {
         Scene::Startup => {
             let html = dashboard_html();
+            startup(gpu, submit, frames, || Document::from_html("dashboard.html", &html))
+        }
+        Scene::InlineStartup => {
+            let html = inline_dashboard_html();
             startup(gpu, submit, frames, || Document::from_html("dashboard.html", &html))
         }
         Scene::Idle => {

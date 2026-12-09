@@ -111,6 +111,7 @@ impl Sprig {
 
 fn scene_in(gpu: &mut Option<Gpu>, mut submit: &mut dyn FnMut(), scene: Scene, frames: Frames) -> Stats {
     match scene {
+        Scene::InlineStartup => unreachable!("a scene for Sprig only"),
         Scene::Startup => {
             let d = Dashboard::new();
             startup(gpu, submit, frames, || {

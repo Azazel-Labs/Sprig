@@ -30,6 +30,9 @@ pub enum Scene {
     /// A feed of 200 rows in a scrolling box: each frame a new row comes in at the top and the oldest leaves
     /// at the bottom. Sprig adds and removes elements; the others keep the rows' text in a ring.
     Feed,
+    /// Startup with the dashboard's styles written in `style` attributes instead of a style sheet. Sprig's
+    /// only (the others have no style sheets to begin with), and run only when asked for by key.
+    InlineStartup,
 }
 
 pub const SCENES: &[Scene] = &[
@@ -45,6 +48,9 @@ pub const SCENES: &[Scene] = &[
     Scene::Feed,
 ];
 
+/// Scenes run only when asked for by key, and only in Sprig: they measure Sprig against itself.
+pub const SPRIG_ONLY: &[Scene] = &[Scene::InlineStartup];
+
 impl Scene {
     pub fn key(self) -> &'static str {
         match self {
@@ -58,6 +64,7 @@ impl Scene {
             Scene::Scrolling => "scrolling",
             Scene::LongList => "long-list",
             Scene::Feed => "feed",
+            Scene::InlineStartup => "inline-startup",
         }
     }
 
@@ -73,12 +80,13 @@ impl Scene {
             Scene::Scrolling => "Scrolling",
             Scene::LongList => "Long list",
             Scene::Feed => "Feed",
+            Scene::InlineStartup => "Inline startup",
         }
     }
 
     pub fn frames(self) -> Frames {
         match self {
-            Scene::Startup => Frames { warmup: 2, timed: 20 },
+            Scene::Startup | Scene::InlineStartup => Frames { warmup: 2, timed: 20 },
             _ => Frames { warmup: 30, timed: 300 },
         }
     }
@@ -277,6 +285,30 @@ pub fn dashboard_html() -> String {
         let _ = write!(
             html,
             r#"<div class="card"><p class="label">{}</p><p class="value">{}</p><button>Open</button></div>"#,
+            label(i),
+            value(i)
+        );
+    }
+    html.push_str("</div></body></html>");
+    html
+}
+
+/// The dashboard in Sprig with every style in a `style` attribute, as a page made without a style sheet is.
+pub fn inline_dashboard_html() -> String {
+    let mut html = format!(
+        r#"<html><head><style>{THEME}</style></head><body><div style="display: grid;
+        grid-template-columns: repeat({CARD_COLUMNS}, 1fr); gap: 8px; padding: 8px">"#
+    );
+    for i in 0..CARDS {
+        let _ = write!(
+            html,
+            concat!(
+                r#"<div style="background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px">"#,
+                r#"<p style="margin: 0; color: var(--muted); font-size: 11px">{}</p>"#,
+                r#"<p style="margin: 2px 0 6px; font-size: 18px; font-weight: 700">{}</p>"#,
+                r#"<button style="padding: 2px 8px; border: 1px solid var(--line); border-radius: 4px; "#,
+                r#"background: var(--panel); color: var(--text); font-size: 11px">Open</button></div>"#
+            ),
             label(i),
             value(i)
         );

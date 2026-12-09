@@ -23,7 +23,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::Instant;
 
-use scenes::{Library, SCENES, STARTUP_BUDGET_US, Scene};
+use scenes::{Library, SCENES, SPRIG_ONLY, STARTUP_BUDGET_US, Scene};
 
 /// Counts heap allocations, to report them per frame, and with `--memory` the bytes held and the most held.
 struct Counting;
@@ -184,8 +184,9 @@ fn main() {
     let mut sprig = sprig_scenes::Sprig::new(gpu);
 
     let mut results: Vec<(Scene, Library, Stats)> = Vec::new();
-    for &scene in SCENES {
-        if only.as_deref().is_some_and(|o| o != scene.key()) {
+    for &scene in SCENES.iter().chain(SPRIG_ONLY) {
+        let sprig_only = SPRIG_ONLY.contains(&scene);
+        if only.as_deref().map_or(sprig_only, |o| o != scene.key()) {
             continue;
         }
         let frames = if smoke {
@@ -198,7 +199,7 @@ fn main() {
             }
         };
         for library in Library::ALL {
-            if library_only.as_deref().is_some_and(|o| o != library.key()) {
+            if library_only.as_deref().is_some_and(|o| o != library.key()) || sprig_only && library != Library::Sprig {
                 continue;
             }
             // Each starts without the upload memory the last one left, and counts what it holds from here.
