@@ -20,18 +20,21 @@
 //! it by direction once something's focused, and a click focuses what it lands on. Enter, Space let go or a
 //! click activates the focused button or link; the window prints which. What the page doesn't take scrolls the
 //! page: the wheel past a scroll container's end, the arrow and page keys, a fling. Copy, cut and paste use the
-//! system's clipboard, so text moves between the page and other programs. With [`Options::on_screen_keyboard`], Enter or a click on a field opens
+//! system's clipboard, so text moves between the page and other programs, or the one in [`Options::clipboard`]. With [`Options::on_screen_keyboard`], Enter or a click on a field opens
 //! Sprig's on-screen keyboard instead. Escape leaves a field, or else closes the window.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
+/// What a clipboard given in [`Options::clipboard`] implements.
+pub use sprig_document::Clipboard;
 use sprig_document::{
-    Button, Clipboard, Damage, DisplayList, Document, FieldKind, FrameDelta, Gesture, Input as PageInput, KeyEvent,
-    KeyOutcome, KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
+    Button, Damage, DisplayList, Document, FieldKind, FrameDelta, Gesture, Input as PageInput, KeyEvent, KeyOutcome,
+    KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
 };
 use sprig_wgpu::{Renderer, block_on, wgpu};
 use winit::application::ApplicationHandler;
@@ -41,21 +44,72 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey, SmolStr};
 use winit::window::{CursorIcon, ImePurpose, Window, WindowId};
 
-/// The clipboard copying and pasting on the page go through: the system's, opened when first used, or where
-/// there's none to open (no display server, say), one of the window's own. It outlives a reload.
-#[derive(Clone, Default)]
-struct WindowClipboard(Arc<Mutex<Board>>);
+/// A clipboard the window copies to and pastes from, kept across reloads of the page. Give one in
+/// [`Options::clipboard`] to use your own (an engine's, an app framework's, a test's) in place of the system's:
+///
+/// ```
+/// use sprig_host::{Clipboard, Options, SharedClipboard};
+///
+/// #[derive(Default)]
+/// struct Mine(String);
+///
+/// impl Clipboard for Mine {
+///     fn get_text(&mut self) -> Option<String> {
+///         (!self.0.is_empty()).then(|| self.0.clone())
+///     }
+///     fn set_text(&mut self, text: &str) {
+///         self.0 = text.to_owned();
+///     }
+/// }
+///
+/// let options = Options { clipboard: Some(SharedClipboard::new(Mine::default())), ..Options::default() };
+/// # let _ = options;
+/// ```
+///
+/// Clones share one clipboard, so the host can keep a clone to read what the page copied or to put text on it.
+#[derive(Clone)]
+pub struct SharedClipboard(Arc<Mutex<dyn Clipboard>>);
 
+impl SharedClipboard {
+    /// Shares `clipboard`.
+    pub fn new(clipboard: impl Clipboard + 'static) -> SharedClipboard {
+        SharedClipboard(Arc::new(Mutex::new(clipboard)))
+    }
+}
+
+impl fmt::Debug for SharedClipboard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SharedClipboard")
+    }
+}
+
+impl Clipboard for SharedClipboard {
+    fn get_text(&mut self) -> Option<String> {
+        self.0.lock().ok()?.get_text()
+    }
+
+    fn set_text(&mut self, text: &str) {
+        if let Ok(mut clipboard) = self.0.lock() {
+            clipboard.set_text(text);
+        }
+    }
+}
+
+/// The clipboard a window uses when it isn't given one: the system's, opened when first used (with the
+/// `system-clipboard` feature), or where there's none to open (no display server, say), one of its own.
 #[derive(Default)]
-struct Board {
+struct WindowClipboard {
     /// The system's, once opened; `None` before, and for good if it couldn't be.
+    #[cfg(feature = "system-clipboard")]
     system: Option<arboard::Clipboard>,
+    #[cfg(feature = "system-clipboard")]
     tried: bool,
     /// What was copied last, for when there's no system clipboard.
     own: String,
 }
 
-impl Board {
+impl WindowClipboard {
+    #[cfg(feature = "system-clipboard")]
     fn system(&mut self) -> Option<&mut arboard::Clipboard> {
         if !self.tried {
             self.tried = true;
@@ -67,22 +121,22 @@ impl Board {
 
 impl Clipboard for WindowClipboard {
     fn get_text(&mut self) -> Option<String> {
-        let mut board = self.0.lock().ok()?;
-        if let Some(system) = board.system() {
+        #[cfg(feature = "system-clipboard")]
+        if let Some(system) = self.system() {
             return system.get_text().ok().filter(|t| !t.is_empty());
         }
-        (!board.own.is_empty()).then(|| board.own.clone())
+        (!self.own.is_empty()).then(|| self.own.clone())
     }
 
     fn set_text(&mut self, text: &str) {
-        let Ok(mut board) = self.0.lock() else { return };
-        if let Some(system) = board.system()
+        #[cfg(feature = "system-clipboard")]
+        if let Some(system) = self.system()
             && system.set_text(text).is_ok()
         {
             return;
         }
-        board.own.clear();
-        board.own.push_str(text);
+        self.own.clear();
+        self.own.push_str(text);
     }
 }
 
@@ -97,7 +151,7 @@ const PAGE: f32 = 0.875;
 const DELTAS: usize = 2;
 
 /// How to open the window.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Options {
     /// The window's initial inner size, in CSS pixels.
     pub size: (f32, f32),
@@ -108,6 +162,10 @@ pub struct Options {
     /// Run the page on a thread of its own and draw on another, leaving the window's thread only its events
     /// (the default); without it all three run on the window's thread, one after another.
     pub threads: bool,
+    /// The clipboard copy and paste go through. `None` (the default) is the system's, with the
+    /// `system-clipboard` feature (on by default), or one the window keeps for itself where there's no system
+    /// clipboard or without the feature.
+    pub clipboard: Option<SharedClipboard>,
 }
 
 impl Default for Options {
@@ -117,6 +175,7 @@ impl Default for Options {
             system_fonts: false,
             on_screen_keyboard: false,
             threads: true,
+            clipboard: None,
         }
     }
 }
@@ -134,8 +193,9 @@ pub fn run(page: &Path, options: Options) -> Result<(), String> {
     let mut doc = Document::open(page).map_err(|e| format!("can't read {}: {e}", page.display()))?;
     configure(&mut doc, &options);
     report(&doc, page, "opened");
+    let threads = options.threads;
     let page = Page::new(page.to_path_buf(), options, doc);
-    if options.threads {
+    if threads {
         let event_loop = EventLoop::<Closed>::with_user_event()
             .build()
             .map_err(|e| e.to_string())?;
@@ -352,7 +412,7 @@ struct Page {
     /// While fingers are down, how far the page was scrolled when the first came down.
     touch_scroll: Option<f32>,
     /// What was last copied or cut, for pasting: plugged into the page, which copies and pastes through it.
-    clipboard: WindowClipboard,
+    clipboard: SharedClipboard,
     /// When the page's animations started: when it was opened or last reloaded.
     started: Instant,
     /// Something changed that needs a frame.
@@ -365,7 +425,10 @@ struct Page {
 
 impl Page {
     fn new(path: PathBuf, options: Options, mut doc: Document) -> Page {
-        let clipboard = WindowClipboard::default();
+        let clipboard = options
+            .clipboard
+            .clone()
+            .unwrap_or_else(|| SharedClipboard::new(WindowClipboard::default()));
         doc.set_clipboard(Some(Box::new(clipboard.clone())));
         Page {
             watched: watch_list(&path, &doc),

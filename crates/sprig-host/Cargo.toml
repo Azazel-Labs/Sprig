@@ -7,8 +7,14 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+default = ["system-clipboard"]
+# Copy and paste through the system's clipboard, with arboard. Without it the window keeps a clipboard of its own,
+# unless you give it yours (`Options::clipboard`).
+system-clipboard = ["dep:arboard"]
+
 [dependencies]
-arboard.workspace = true
+arboard = { workspace = true, optional = true }
 sprig-document.workspace = true
 sprig-wgpu.workspace = true
 winit.workspace = true
