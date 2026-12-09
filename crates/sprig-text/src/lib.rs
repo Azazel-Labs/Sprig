@@ -611,9 +611,14 @@ pub fn widest_word(text: &str, p: &Paragraph) -> f32 {
     for line in &p.lines {
         let mut word = 0.0f32;
         for g in &p.glyphs[line.glyphs.clone()] {
+            // A zero-width space is E2 80 8B in UTF-8.
             let at = g.cluster as usize;
-            if matches!(bytes.get(at), Some(b' ' | b'\t')) || text.get(at..).is_some_and(|t| t.starts_with('\u{200b}'))
-            {
+            let space = match bytes.get(at) {
+                Some(b' ' | b'\t') => true,
+                Some(0xe2) => bytes[at..].starts_with(&[0xe2, 0x80, 0x8b]),
+                _ => false,
+            };
+            if space {
                 widest = widest.max(word);
                 word = 0.0;
             } else {
