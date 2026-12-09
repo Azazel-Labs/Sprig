@@ -911,8 +911,20 @@ fn cut(
         !out
     });
     list.animated.retain(|&(c, _)| !cuts.iter().any(|r| r.contains(&c)));
-    // Each cut's end becomes how many commands went up to it, so a place finds what went before it by a
-    // search, not by counting them all: a cut is its start, and its length the difference from the one before.
+    // Cuts that meet are one (a slide's rows leave from one end, one after another), and each cut's end
+    // becomes how many commands went up to it, so a place finds what went before it by a search, not by counting
+    // them all: a cut is its start, and its length the difference from the one before.
+    let mut n = 0;
+    for k in 0..cuts.len() {
+        let r = cuts[k].clone();
+        if n > 0 && cuts[n - 1].end == r.start {
+            cuts[n - 1].end = r.end;
+        } else {
+            cuts[n] = r;
+            n += 1;
+        }
+    }
+    let cuts = &mut cuts[..n];
     let mut gone_by = 0;
     for r in cuts.iter_mut() {
         gone_by += r.end - r.start;
