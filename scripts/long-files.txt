@@ -1,7 +1,6 @@
 # Rust files longer than scripts/long-files.py's limit (1500 lines) when it came in, with their length then.
 # Each may only shrink; split one into modules and run `python3 scripts/long-files.py --update`.
 generated crates/sprig-dom/src/entities.rs
- 6419 crates/sprig-document/src/lib.rs
  6339 crates/sprig-layout/src/lib.rs
  5290 crates/sprig-render/src/lib.rs
  3890 crates/sprig-style/src/props.rs
