@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.65.3 — A click while typing goes through
+
+- In the playground, clicking a button while typing in a text field pressed nothing: the hidden text box that
+  takes the keyboard was hidden as the field let go of focus, the browser handed focus to the page, and the page
+  read that as leaving the canvas, letting go of the press. The canvas now takes the keyboard back before the
+  text box hides, and focus moving nowhere is checked once the browser settles it.
+
 ## 0.65.2 — Splices restyle siblings, not their subtrees
 
 - When the selectors that test a child's place among its siblings test it only of the element they style
