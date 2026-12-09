@@ -2512,7 +2512,8 @@ impl RenderCore {
                     scale,
                     call,
                 } => {
-                    // An effect that only moved draws where it is now: its shapes are made again each frame. One
+                    // An effect that moved, or whose inputs changed (set live, or a transition of them starting or
+                    // ending), draws where it is now with what it has now: its shapes are made again each frame. One
                     // drawn another way, or coming into or out of view, is in another pass's items.
                     let shape = host_shape(&xf_at(&b.xf_info, rec.xform as usize), shape);
                     let page = self.passes[rec.pass as usize].bounds;
@@ -2526,7 +2527,7 @@ impl RenderCore {
                         break;
                     };
                     match (&mut h.effect, bounds) {
-                        (Some(e), Some(bounds)) if h.node == *node && e.scale == *scale && *e.call == **call => {
+                        (Some(e), Some(bounds)) if h.node == *node && e.scale == *scale => {
                             e.call = call.clone();
                             (h.shape, h.bounds) = (shape, bounds);
                         }

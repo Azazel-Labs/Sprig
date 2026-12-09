@@ -7,6 +7,10 @@
 //! custom property does, so a class or `:hover` can change them, and inline styles set them live from code; an
 //! input the page doesn't set takes its default.
 //!
+//! An input transitions as any animatable property does, typed by its param: `transition: --lightning-brightness
+//! 300ms ease-out` (or `all`) eases a number or length from where it was to its new value, and a color through
+//! premultiplied mixes. The effect is then drawn each frame with the values of that moment ([`Ramp`]).
+//!
 //! ```
 //! use sprig_fx::effect::{Effect, Effects, Frame, Inputs, Param};
 //! use sprig_fx::{Fill, Fx};
@@ -44,6 +48,7 @@ use std::sync::Arc;
 
 use sprig_layout::RRect;
 use sprig_style::token::tokenize;
+use sprig_style::transition::{Easing, mix_color};
 use sprig_style::values::{Color, Input, LengthCtx};
 
 use crate::Fx;
@@ -92,6 +97,50 @@ pub enum Value {
     /// A number, or a length in pixels.
     Number(f32),
     Color(Color),
+}
+
+impl Value {
+    /// The value `e` of the way from `self` to `to` (`e` may pass 0 or 1, as an overshooting curve does): numbers
+    /// in a line, colors premultiplied, as CSS mixes them. Values of different kinds don't mix: `to` is taken.
+    pub fn mix(self, to: Value, e: f32) -> Value {
+        match (self, to) {
+            (Value::Number(a), Value::Number(b)) => Value::Number(a + (b - a) * e),
+            (Value::Color(a), Value::Color(b)) => Value::Color(mix_color(a, b, e)),
+            _ => to,
+        }
+    }
+}
+
+/// An input on its way from one value to the one its custom property has now: a transition of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ramp {
+    /// Where it starts from.
+    pub from: Value,
+    /// When it starts, in the document's seconds, after any delay.
+    pub start: f64,
+    /// Seconds.
+    pub duration: f32,
+    pub easing: Easing,
+}
+
+impl Ramp {
+    /// How far through it is at `time`: below 0 before it starts, past 1 once it's over.
+    pub fn progress(&self, time: f64) -> f32 {
+        if self.duration <= 0.0 {
+            return if time >= self.start { 1.0 } else { 0.0 };
+        }
+        ((time - self.start) / f64::from(self.duration)) as f32
+    }
+
+    /// When it's over.
+    pub fn end(&self) -> f64 {
+        self.start + f64::from(self.duration)
+    }
+
+    /// Its value at `time`, on the way to `to`.
+    pub fn at(&self, to: Value, time: f64) -> Value {
+        self.from.mix(to, self.easing.at(self.progress(time)))
+    }
 }
 
 /// One input of an effect: its name, what it is, and its value where the page doesn't set it.
@@ -229,11 +278,20 @@ impl Registered {
         Call {
             registered: self.clone(),
             values,
+            ramps: Box::new([]),
             seed,
-            reach: if reach.is_finite() { reach.max(0.0) } else { 0.0 },
+            reach: finite_reach(reach),
         }
     }
 }
+
+/// A reach that's usable: none for one that's negative or not a number.
+fn finite_reach(reach: f32) -> f32 {
+    if reach.is_finite() { reach.max(0.0) } else { 0.0 }
+}
+
+/// How many inputs a call mixes on the stack while it ramps; one with more takes the heap.
+const STACK_INPUTS: usize = 16;
 
 /// The effects a page can name, by name. Cloning shares them.
 #[derive(Clone, Default)]
@@ -306,14 +364,18 @@ impl fmt::Debug for Effects {
     }
 }
 
-/// One element's effect, as a display list draws it: the effect, its inputs' values, and its seed. Two are equal
-/// when they draw the same: the same effect, registered once, with the same values and seed.
+/// One element's effect, as a display list draws it: the effect, its inputs' values (where any that are
+/// transitioning are headed), the transitions, and its seed. Two are equal when they draw the same: the same
+/// effect, registered once, with the same values, transitions and seed.
 #[derive(Clone)]
 pub struct Call {
     registered: Registered,
     values: Box<[Value]>,
+    /// The inputs transitioning, by param index, in order.
+    ramps: Box<[(usize, Ramp)]>,
     pub seed: u32,
-    /// How far past the element's border box it draws, in pixels: [`Effect::reach`] for its inputs.
+    /// How far past the element's border box it draws, in pixels: [`Effect::reach`] for its inputs (the larger of
+    /// where transitioning ones start and end).
     pub reach: f32,
 }
 
@@ -322,21 +384,76 @@ impl Call {
         &self.registered.name
     }
 
+    /// Its inputs, those transitioning at where they're headed.
     pub fn inputs(&self) -> Inputs<'_> {
         Inputs::new(&self.registered.params, &self.values)
     }
 
+    /// The call with inputs transitioning: each `(param index, ramp)` from its ramp's start to the value it has.
+    /// Its reach covers both ends (what an overshooting curve draws past the larger is cut off).
+    pub fn ramped(mut self, ramps: impl IntoIterator<Item = (usize, Ramp)>) -> Call {
+        let mut ramps: Vec<(usize, Ramp)> = ramps.into_iter().filter(|r| r.0 < self.values.len()).collect();
+        if ramps.is_empty() {
+            return self;
+        }
+        ramps.sort_by_key(|r| r.0);
+        ramps.dedup_by_key(|r| r.0);
+        let mut from = self.values.to_vec();
+        for (i, r) in &ramps {
+            from[*i] = r.from;
+        }
+        let reach = finite_reach(
+            self.registered
+                .effect
+                .reach(&Inputs::new(&self.registered.params, &from)),
+        );
+        self.reach = self.reach.max(reach);
+        self.ramps = ramps.into();
+        self
+    }
+
+    /// The inputs transitioning, by param index.
+    pub fn ramps(&self) -> &[(usize, Ramp)] {
+        &self.ramps
+    }
+
+    /// `f` of its inputs at `time`: those transitioning where they are then.
+    pub fn with_inputs_at<R>(&self, time: f64, f: impl FnOnce(Inputs<'_>) -> R) -> R {
+        let params = &self.registered.params;
+        if self.ramps.is_empty() {
+            return f(Inputs::new(params, &self.values));
+        }
+        let mix = |values: &mut [Value]| {
+            values.copy_from_slice(&self.values);
+            for (i, r) in self.ramps.iter() {
+                values[*i] = r.at(self.values[*i], time);
+            }
+        };
+        let n = self.values.len();
+        if n <= STACK_INPUTS {
+            let mut stack = [Value::Number(0.0); STACK_INPUTS];
+            mix(&mut stack[..n]);
+            f(Inputs::new(params, &stack[..n]))
+        } else {
+            let mut heap = vec![Value::Number(0.0); n];
+            mix(&mut heap);
+            f(Inputs::new(params, &heap))
+        }
+    }
+
     /// Draws its frame at `time` around `shape` (page pixels) into `fx`, adding to what's there.
     pub fn paint(&self, fx: &mut Fx, shape: RRect, time: f64) {
-        self.registered.effect.paint(
-            fx,
-            &Frame {
-                shape,
-                time,
-                seed: self.seed,
-                inputs: self.inputs(),
-            },
-        );
+        self.with_inputs_at(time, |inputs| {
+            self.registered.effect.paint(
+                fx,
+                &Frame {
+                    shape,
+                    time,
+                    seed: self.seed,
+                    inputs,
+                },
+            )
+        });
     }
 
     /// The pixels it may draw for `shape`, `[x0, y0, x1, y1]`: its border box grown by its reach.
@@ -351,6 +468,7 @@ impl PartialEq for Call {
     fn eq(&self, other: &Call) -> bool {
         Arc::ptr_eq(&self.registered.effect, &other.registered.effect)
             && self.values == other.values
+            && self.ramps == other.ramps
             && self.seed == other.seed
     }
 }
@@ -360,6 +478,7 @@ impl fmt::Debug for Call {
         f.debug_struct("Call")
             .field("name", &self.registered.name)
             .field("values", &self.values)
+            .field("ramps", &self.ramps)
             .field("seed", &self.seed)
             .field("reach", &self.reach)
             .finish()
@@ -483,6 +602,66 @@ mod tests {
         assert!(effects.unregister("dot"));
         assert!(!effects.unregister("dot"));
         assert!(effects.get("dot").is_none() && effects.get("wild").is_some());
+    }
+
+    #[test]
+    fn ramped_calls_draw_their_inputs_on_the_way() {
+        let mut effects = Effects::new();
+        effects.register("dot", Dot);
+        let dot = effects.get("dot").unwrap();
+        let red = Color::rgba(1.0, 0.0, 0.0, 1.0);
+        let plain = dot.call(7, |i, _| (i == 1).then_some(Value::Color(red)));
+        assert_eq!(plain.reach, 3.0);
+        let ramp = |from, start| Ramp {
+            from,
+            start,
+            duration: 2.0,
+            easing: Easing::LINEAR,
+        };
+        // Size from 9 at 1 s, color from transparent at 2 s; a ramp past the params is dropped.
+        let call = plain.clone().ramped([
+            (1, ramp(Value::Color(Color::TRANSPARENT), 2.0)),
+            (0, ramp(Value::Number(9.0), 1.0)),
+            (5, ramp(Value::Number(1.0), 0.0)),
+        ]);
+        assert_eq!(call.ramps().len(), 2);
+        assert_eq!(call.ramps()[0].0, 0, "in order of param");
+        assert_eq!(call.reach, 9.0, "the larger end");
+        assert!(call != plain);
+        let at = |t: f64| call.with_inputs_at(t, |i| (i.number("size"), i.color("color")));
+        assert_eq!(at(0.0), (9.0, Color::TRANSPARENT), "before: where they start");
+        assert_eq!(at(2.0).0, 6.0);
+        assert_eq!(at(3.0).1, Color::rgba(1.0, 0.0, 0.0, 0.5), "premultiplied: red at half");
+        assert_eq!(at(9.0), (3.0, red), "after: where they're headed");
+        assert_eq!(call.inputs().number("size"), 3.0, "inputs are where they're headed");
+        // What's drawn is what the inputs are at the time.
+        let shape = RRect::new(
+            sprig_layout::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+            },
+            Default::default(),
+        );
+        let (mut a, mut b) = (Fx::new(), Fx::new());
+        call.paint(&mut a, shape, 2.0);
+        dot.call(7, |i, _| {
+            Some([Value::Number(6.0), Value::Color(Color::TRANSPARENT)][i])
+        })
+        .paint(&mut b, shape, 2.0);
+        assert_eq!(a.instances(), b.instances());
+        assert_eq!(
+            Value::Number(1.0).mix(Value::Color(red), 0.2),
+            Value::Color(red),
+            "kinds don't mix"
+        );
+        assert_eq!(ramp(Value::Number(0.0), 1.0).end(), 3.0);
+        let now = Ramp {
+            duration: 0.0,
+            ..ramp(Value::Number(0.0), 1.0)
+        };
+        assert_eq!((now.progress(0.5), now.progress(1.0)), (0.0, 1.0));
     }
 
     #[test]

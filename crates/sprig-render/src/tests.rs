@@ -573,9 +573,11 @@ fn effects_patched_and_ticked_are_what_a_fresh_core_makes() {
         .zap.hot { --lightning-color: #fc6 }
         #t { transition: transform 1s linear }
         #t.on { transform: translate(30px, 10px) }
-        #f { opacity: 0.4 }</style></head>
+        #f { opacity: 0.4 }
+        #b { transition: --lightning-reach 0.5s linear, --lightning-color 0.5s ease-out }
+        #b.wide { --lightning-reach: 14px; --lightning-color: #6cf }</style></head>
         <body><div class="zap" id="z"></div><div class="zap" id="t"></div>
-        <div id="f"><div class="zap"></div></div></body></html>"#;
+        <div id="f"><div class="zap"></div></div><div class="zap" id="b"></div></body></html>"#;
     let viewport = Viewport {
         width: 200.0,
         height: 200.0,
@@ -592,6 +594,7 @@ fn effects_patched_and_ticked_are_what_a_fresh_core_makes() {
     replay.apply(&mut core, "first");
     assert!(!core.fx.is_empty(), "the effects drew");
     let (z, t) = (doc.element_by_id("z").unwrap(), doc.element_by_id("t").unwrap());
+    let b = doc.element_by_id("b").unwrap();
     type Step = (&'static str, Box<dyn Fn(&mut Document)>);
     let steps: Vec<Step> = vec![
         ("tick", Box::new(|d| d.set_time(0.1))),
@@ -601,8 +604,15 @@ fn effects_patched_and_ticked_are_what_a_fresh_core_makes() {
         ("moved", Box::new(|d| d.set_time(1.5))),
         ("cold", Box::new(move |d| _ = d.set_class(z, "hot", false))),
         ("later", Box::new(|d| d.set_time(2.0))),
+        ("widen", Box::new(move |d| _ = d.set_class(b, "wide", true))),
+        ("widening", Box::new(|d| d.set_time(2.2))),
+        ("narrow", Box::new(move |d| _ = d.set_class(b, "wide", false))),
+        ("narrowing", Box::new(|d| d.set_time(2.25))),
+        ("narrowed", Box::new(|d| d.set_time(3.0))),
     ];
     let mut ticks = 0;
+    // Inputs set live, or transitioning, patch in place: what changes is the call, not the boxes.
+    let in_place = ["hot", "cold", "widen", "narrow", "narrowed"];
     for (name, change) in steps {
         change(&mut doc);
         match doc.update(viewport) {
@@ -612,13 +622,15 @@ fn effects_patched_and_ticked_are_what_a_fresh_core_makes() {
             }
             Damage::Paint(ranges) => {
                 list.patch_scaled(&doc.current().unwrap().display_list, &ranges, scale);
-                core.patch(&list, &ranges, doc.engine_mut());
+                let patched = core.patch(&list, &ranges, doc.engine_mut());
+                assert!(patched || !in_place.contains(&name), "{name} was built again");
             }
             Damage::Splice(edit) => {
                 list.splice_scaled(&doc.current().unwrap().display_list, &edit, scale);
                 core.splice(&list, &edit, doc.engine_mut());
             }
             Damage::Full => {
+                assert!(!in_place.contains(&name), "{name} drew the page anew");
                 list = doc.current().unwrap().display_list.scaled(scale);
                 core.prepare(&list, doc.engine_mut());
             }

@@ -62,7 +62,7 @@ mod virtual_list;
 use extent::Extent;
 use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
 use sprig_paint::lottie::Animation;
-use sprig_paint::{Media, PaintIndex, Playing};
+use sprig_paint::{Media, PaintIndex, ParamRamp, Playing};
 use sprig_style::computed::{PointerEvents, Visibility};
 use sprig_style::transition::{Animatable, AnimatedValue, AnimatedValues, Ops, Track, transform_pair};
 use sprig_style::{CascadeInput, Feature, Origin, RestyleRoot, RuleIndex, StyleSheet, USER_AGENT_CSS, parse_sheet};
@@ -503,6 +503,7 @@ impl Document {
             .values()
             .any(|p| p.looping || time < p.animation.duration())
             || !self.media.tracks.is_empty()
+            || !self.media.ramps.is_empty()
             || self.input.moving()
             || self.draws_effects()
     }
@@ -879,7 +880,8 @@ impl Document {
                 translated,
             );
         let mut from = std::mem::take(&mut frame.styles.transition_from);
-        let transitioned = animated | (!from.is_empty() || !self.media.tracks.is_empty())
+        let transitioned = animated
+            | (!from.is_empty() || !self.media.tracks.is_empty() || !self.media.ramps.is_empty())
             && transition(
                 &mut self.media,
                 &frame.styles,
@@ -1955,6 +1957,14 @@ fn transition(
     };
     for (node, was) in from.drain(..) {
         let Some(style) = styles.get(node) else { continue };
+        ramp_inputs(
+            media,
+            style,
+            node,
+            &was,
+            &style.length_ctx(styles.root, viewport),
+            repaint,
+        );
         let now = AnimatedValues::of(style);
         for p in Animatable::ALL {
             let running = media.track(node, p);
@@ -2050,7 +2060,122 @@ fn transition(
         }
         stays
     });
+    // The same of effects' inputs.
+    let effects = media.effects.clone();
+    media.ramps.retain(|r| {
+        let stays = time < r.ramp.end()
+            && (!restyled
+                || styles.get(r.node).is_some_and(|s| {
+                    let ctx = s.length_ctx(styles.root, viewport);
+                    input_target(&effects, s, &r.property, &ctx) == Some(r.to)
+                        && s.transitions
+                            .as_ref()
+                            .is_some_and(|tr| tr.of_custom(&r.property).is_some())
+                }));
+        if !stays {
+            repaint.push(r.node);
+        }
+        stays
+    });
     repaint.len() > before
+}
+
+/// Starts, turns and stops transitions of the inputs of `node`'s effects after a restyle: those whose custom
+/// properties changed from `was` to what `style` has now, read as their params' kinds (lengths with `ctx`).
+fn ramp_inputs(
+    media: &mut Media,
+    style: &ComputedStyle,
+    node: NodeId,
+    was: &AnimatedValues,
+    ctx: &sprig_style::values::LengthCtx,
+    repaint: &mut Vec<NodeId>,
+) {
+    if Arc::ptr_eq(&was.custom, &style.custom) || media.effects.is_empty() {
+        return;
+    }
+    let Some(names) = &style.effect else { return };
+    let effects = media.effects.clone();
+    let time = media.time;
+    for name in names.iter() {
+        let Some(e) = effects.get(name) else { continue };
+        for (i, param) in e.params().iter().enumerate() {
+            let property = e.property(i);
+            let before = was
+                .custom
+                .iter()
+                .rev()
+                .find(|(n, _)| &**n == property)
+                .map(|(_, v)| &**v);
+            let after = style.custom_property(property);
+            if before == after {
+                continue;
+            }
+            let value = |text: Option<&str>| {
+                text.and_then(|t| param.parse(t, ctx, style.color))
+                    .unwrap_or(param.default)
+            };
+            let to = value(after);
+            let running = media.ramp(node, property);
+            let old = running.map(|k| &media.ramps[k]);
+            // From where it is: a running transition's value now, or the value before.
+            let start = old.map_or_else(|| value(before), |r| r.ramp.at(r.to, time));
+            let timing = style.transitions.as_ref().and_then(|t| t.of_custom(property));
+            let ramp = timing.filter(|_| start != to).map(|tm| {
+                // Going back to where a running transition started takes as long as it took to get here.
+                let factor = match old {
+                    Some(r) if r.ramp.from == to && time >= r.ramp.start => r.ramp.progress(time).clamp(0.0, 1.0),
+                    _ => 1.0,
+                };
+                let delay = if tm.delay < 0.0 { tm.delay * factor } else { tm.delay };
+                ParamRamp {
+                    node,
+                    property: Arc::from(property),
+                    to,
+                    ramp: sprig_fx::effect::Ramp {
+                        from: start,
+                        start: time + f64::from(delay),
+                        duration: tm.duration * factor,
+                        easing: tm.easing,
+                    },
+                }
+            });
+            match (running, ramp) {
+                (Some(k), Some(r)) => media.ramps[k] = r,
+                (None, Some(r)) => {
+                    let at = media
+                        .ramps
+                        .partition_point(|x| (x.node, &*x.property) < (node, property));
+                    media.ramps.insert(at, r);
+                }
+                (Some(k), None) => {
+                    media.ramps.remove(k);
+                }
+                (None, None) => continue,
+            }
+            repaint.push(node);
+        }
+    }
+}
+
+/// The value custom property `property` gives the input of one of `style`'s effects that reads it, or that
+/// input's default where it's unset: `None` if none of its effects reads it.
+fn input_target(
+    effects: &sprig_fx::effect::Effects,
+    style: &ComputedStyle,
+    property: &str,
+    ctx: &sprig_style::values::LengthCtx,
+) -> Option<sprig_fx::effect::Value> {
+    let names = style.effect.as_ref()?;
+    names.iter().filter_map(|n| effects.get(n)).find_map(|e| {
+        let i = (0..e.params().len()).find(|&i| e.property(i) == property)?;
+        let param = &e.params()[i];
+        Some(
+            style
+                .custom_property(property)
+                .and_then(|t| param.parse(t, ctx, style.color))
+                .unwrap_or(param.default),
+        )
+    })
 }
 
 /// Whether two transforms are the same but for rounding.
@@ -2128,6 +2253,100 @@ mod tests {
         assert!(doc.unregister_effect("lightning"));
         assert!(draw(&mut doc) == plain, "taken away: nothing drawn");
         assert!(!doc.is_animating());
+    }
+
+    /// An effect's inputs transition as their params type them: a number eases from where it was, going back
+    /// partway takes as long as it took to get there, it ends drawing the value the style has, and one without a
+    /// transition (or set to the same) just changes. Mid-transition the CPU renderer that redraws only what
+    /// changed draws each frame as a fresh render does.
+    #[test]
+    fn effect_inputs_transition() {
+        let html = r#"<html><head><style>body { margin: 0; background: black }
+            div { width: 40px; height: 20px; margin: 12px; effect: lightning }
+            #z { transition: --lightning-brightness 1s linear, --lightning-color 1s linear }
+            #z.on { --lightning-brightness: 3; --lightning-color: #f00 }
+            #a { transition: all 1s linear } #a.on { --lightning-reach: 20px }
+            #n.on { --lightning-brightness: 3 }</style></head>
+            <body><div id="z"></div><div id="a"></div><div id="n"></div></body></html>"#;
+        let vp = Viewport {
+            width: 100.0,
+            height: 140.0,
+            auto_height: false,
+        };
+        let mut doc = Document::from_html("ramp.html", html);
+        doc.register_effect("lightning", sprig_fx::lightning::Lightning::default());
+        let (z, a, n) = (
+            doc.element_by_id("z").unwrap(),
+            doc.element_by_id("a").unwrap(),
+            doc.element_by_id("n").unwrap(),
+        );
+        doc.update(vp);
+        let call = |doc: &Document, node: NodeId| {
+            let list = &doc.current().unwrap().display_list;
+            list.cmds
+                .iter()
+                .find_map(|c| match c {
+                    Cmd::Effect { node: m, call, .. } if *m == node => Some(call.clone()),
+                    _ => None,
+                })
+                .expect("drawn")
+        };
+        let brightness =
+            |doc: &Document, node: NodeId, t: f64| call(doc, node).with_inputs_at(t, |i| i.number("brightness"));
+        let start = brightness(&doc, z, 0.0);
+        for node in [z, a, n] {
+            doc.set_class(node, "on", true);
+        }
+        doc.update(vp);
+        let props = |doc: &Document| {
+            let ramps = doc.media.ramps.iter();
+            ramps.map(|r| (r.node, r.property.to_string())).collect::<Vec<_>>()
+        };
+        // In order of element and property.
+        let expected: Vec<(NodeId, String)> = vec![
+            (z, "--lightning-brightness".into()),
+            (z, "--lightning-color".into()),
+            (a, "--lightning-reach".into()),
+        ];
+        assert_eq!(props(&doc), expected);
+        assert!((brightness(&doc, z, 0.5) - (start + 3.0) / 2.0).abs() < 1e-4, "halfway");
+        assert_eq!(brightness(&doc, n, 0.5), 3.0, "no transition: at once");
+        let red = call(&doc, z).with_inputs_at(1.0, |i| i.color("color"));
+        assert_eq!(red, sprig_style::values::Color::rgba(1.0, 0.0, 0.0, 1.0));
+        let wide = call(&doc, a);
+        assert!(wide.reach >= 20.0, "reach covers where it's headed: {}", wide.reach);
+        assert!(doc.is_animating());
+        // Mid-way frames change nothing but the time, and draw as fresh ones do.
+        let mut cpu = sprig_paint::cpu::Renderer::new();
+        for t in [0.2, 0.35, 0.5] {
+            doc.set_time(t);
+            let damage = doc.update(vp);
+            assert!(matches!(damage, Damage::None), "at {t}: {damage:?}");
+            let frame = doc.current().unwrap().clone();
+            let incremental = cpu
+                .render(&frame.display_list, doc.engine_mut(), Some(&[]))
+                .pixels
+                .clone();
+            assert!(
+                incremental == doc.render(&frame, 1.0).pixels,
+                "at {t}: as a fresh render"
+            );
+        }
+        // Back from halfway: from where it is, in half the time.
+        doc.set_class(z, "on", false);
+        doc.update(vp);
+        let back = &doc.media.ramps[doc.media.ramp(z, "--lightning-brightness").unwrap()];
+        assert!((back.ramp.duration - 0.5).abs() < 1e-4, "{}", back.ramp.duration);
+        use sprig_fx::effect::Value;
+        assert!(matches!(back.ramp.from, Value::Number(v) if (v - (start + 3.0) / 2.0).abs() < 1e-4));
+        assert_eq!(back.to, Value::Number(start));
+        // Over: the style's values, and nothing left running.
+        doc.set_time(1.6);
+        doc.update(vp);
+        assert!(doc.media.ramps.is_empty(), "{:?}", doc.media.ramps);
+        assert!(call(&doc, z).ramps().is_empty() && call(&doc, a).ramps().is_empty());
+        assert_eq!(brightness(&doc, z, 1.6), start);
+        assert_eq!(call(&doc, a).with_inputs_at(1.6, |i| i.number("reach")), 20.0);
     }
 
     #[test]

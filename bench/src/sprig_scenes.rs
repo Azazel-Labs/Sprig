@@ -8,9 +8,10 @@ use sprig::{Damage, Document, NodeId, User, Viewport, VirtualList};
 use sprig_wgpu::{Renderer, wgpu};
 
 use crate::scenes::{
-    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, FEED_ROWS, LIST_HEIGHT, LONG_ROWS, NARROW, NUMBERS_HEIGHT, SPINNER_JSON,
-    SPINNERS_HEIGHT, Scene, WIDTH, buttons_html, dashboard_html, inline_dashboard_html, live_number, long_list_html,
-    numbers_html, row_label_into, rows_html, scroll_offset, spinner_time, spinners_html, value_into,
+    BUTTONS_HEIGHT, DASHBOARD_HEIGHT, EFFECT_CARDS, EFFECT_COLUMNS, EFFECTS_HEIGHT, FEED_ROWS, LIST_HEIGHT, LONG_ROWS,
+    NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT, Scene, WIDTH, buttons_html, dashboard_html, effects_html,
+    inline_dashboard_html, live_number, long_list_html, numbers_html, row_label_into, rows_html, scroll_offset,
+    spinner_time, spinners_html, value_into,
 };
 use crate::{Frames, Stats, measure_with};
 
@@ -242,6 +243,31 @@ fn scene_in(gpu: &mut Option<Gpu>, mut submit: &mut dyn FnMut(), scene: Scene, f
                 |i| {
                     doc.set_time(spinner_time(i));
                     let damage = doc.update(viewport(WIDTH, SPINNERS_HEIGHT));
+                    upload(gpu, &mut doc, damage)
+                },
+                &mut submit,
+            )
+        }
+        Scene::Effects => {
+            let mut doc = Document::from_html("effects.html", &effects_html());
+            doc.register_effect("lightning", sprig::fx::lightning::Lightning::default());
+            let damage = doc.update(viewport(WIDTH, EFFECTS_HEIGHT));
+            upload(gpu, &mut doc, damage);
+            let cards = elements(&doc, "div")[1..].to_vec();
+            measure_with(
+                frames,
+                |i| {
+                    doc.set_time(spinner_time(i));
+                    if i % 30 == 0 {
+                        // A row warms up, and the one before it cools down.
+                        let rows = EFFECT_CARDS / EFFECT_COLUMNS;
+                        let (row, last) = ((i / 30) % rows, (i / 30 + rows - 1) % rows);
+                        for k in 0..EFFECT_COLUMNS {
+                            doc.set_class(cards[last * EFFECT_COLUMNS + k], "hot", false);
+                            doc.set_class(cards[row * EFFECT_COLUMNS + k], "hot", true);
+                        }
+                    }
+                    let damage = doc.update(viewport(WIDTH, EFFECTS_HEIGHT));
                     upload(gpu, &mut doc, damage)
                 },
                 &mut submit,

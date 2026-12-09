@@ -1704,6 +1704,9 @@ fn time(i: &mut Input<'_, '_>) -> Option<f32> {
 /// A `transition-property` name other than `none`: one Sprig animates, or one it doesn't (reported, see
 /// [`crate::sheet`]). The CSS-wide keywords aren't names.
 fn transition_property(name: &str) -> Option<TransitionProperty> {
+    if name.starts_with("--") && name.len() > 2 {
+        return Some(TransitionProperty::Custom(Arc::from(name)));
+    }
     let name = lowercase(name);
     if matches!(
         name.as_ref(),
@@ -3651,6 +3654,30 @@ mod tests {
                 TP::Other("width".into()),
                 TP::One(A::Color)
             ]))]
+        );
+        // Custom properties keep their case; `all` covers them.
+        let t = parse_str("transition", "--Glow-Size 2s linear, opacity 1s").unwrap();
+        assert_eq!(
+            t[0],
+            Decl::TransitionProperty(Arc::from([TP::Custom("--Glow-Size".into()), TP::One(A::Opacity)]))
+        );
+        let list = Transitions {
+            property: Arc::from([TP::Custom("--Glow-Size".into()), TP::One(A::Opacity)]),
+            duration: Arc::from([2.0, 1.0]),
+            delay: Arc::from([0.0]),
+            easing: Arc::from([E::LINEAR, E::EASE]),
+        };
+        assert_eq!(list.of_custom("--Glow-Size").map(|t| t.duration), Some(2.0));
+        assert_eq!(list.of_custom("--glow-size"), None);
+        assert_eq!(list.of(A::Opacity).map(|t| t.duration), Some(1.0));
+        assert_eq!(
+            Transitions {
+                property: Arc::from([TP::All]),
+                ..list
+            }
+            .of_custom("--x")
+            .map(|t| t.duration),
+            Some(2.0)
         );
         assert_eq!(
             parse_str("transition-timing-function", "cubic-bezier(0.1, -0.5, 0.9, 1.5)").unwrap(),

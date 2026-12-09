@@ -1073,6 +1073,19 @@ pub struct Media {
     pub highlights: Vec<Highlight>,
     /// The effects elements can name with `effect`, registered by the host.
     pub effects: sprig_fx::effect::Effects,
+    /// The running transitions of effects' inputs, in order of element and custom property, one at most for
+    /// each: an element's effect is drawn with them (see [`sprig_fx::effect::Call::ramped`]).
+    pub ramps: Vec<ParamRamp>,
+}
+
+/// A transition of an effect's input, for one element: the custom property it's read from, the value it's headed
+/// to (what the property says now), and how it gets there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamRamp {
+    pub node: NodeId,
+    pub property: Arc<str>,
+    pub to: sprig_fx::effect::Value,
+    pub ramp: sprig_fx::effect::Ramp,
 }
 
 /// Text selected on the page: bytes of one of the layout's texts, drawn under in a color. Only the glyphs of
@@ -1114,6 +1127,17 @@ impl Media {
         }
         self.tracks
             .binary_search_by(|t| (t.node, t.property).cmp(&(node, p)))
+            .ok()
+    }
+
+    /// Where `node`'s transition of custom property `property` is in `ramps`, if it has one running.
+    #[inline]
+    pub fn ramp(&self, node: NodeId, property: &str) -> Option<usize> {
+        if self.ramps.is_empty() {
+            return None;
+        }
+        self.ramps
+            .binary_search_by(|r| (r.node, &*r.property).cmp(&(node, property)))
             .ok()
     }
 
@@ -4209,7 +4233,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Effect `name` as `node` draws it, if it's registered: each input from its custom property, or its default
-    /// where that's unset or isn't one.
+    /// where that's unset or isn't one, and those transitioning on their way there.
     fn effect_call(
         &self,
         node: NodeId,
@@ -4219,9 +4243,18 @@ impl<'a> Builder<'a> {
     ) -> Option<sprig_fx::effect::Call> {
         let e = self.media.effects.get(name)?;
         let seed = sprig_fx::effect::seed(node.index() as u32);
-        Some(e.call(seed, |i, property| {
+        let call = e.call(seed, |i, property| {
             e.params()[i].parse(style.custom_property(property)?, ctx, style.color)
-        }))
+        });
+        if self.media.ramps.is_empty() {
+            return Some(call);
+        }
+        let ramps = (0..e.params().len()).filter_map(|i| {
+            self.media
+                .ramp(node, e.property(i))
+                .map(|k| (i, self.media.ramps[k].ramp))
+        });
+        Some(call.ramped(ramps))
     }
 
     /// How far past its border box element `style` draws effects.

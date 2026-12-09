@@ -1369,7 +1369,9 @@ fn effects_match_the_cpu_reference() {
         .zap.hot { --lightning-color: #fc6; --lightning-strikes: 3 }
         #r { border-radius: 12px }
         #o { opacity: 0.5 }
-        #m.moved { margin-left: 40px }</style></head>
+        #m.moved { margin-left: 40px }
+        #r { transition: --lightning-reach 0.4s ease-out, --lightning-color 0.4s linear }
+        #r.wide { --lightning-reach: 16px; --lightning-color: #f6a }</style></head>
         <body><div class="zap" id="z"></div><div class="zap" id="r"></div>
         <div id="o"><div class="zap"></div></div><div class="zap" id="m"></div></body></html>"#;
     let mut doc = Document::from_html("effects.html", html);
@@ -1385,6 +1387,7 @@ fn effects_match_the_cpu_reference() {
     let mut list = doc.current().unwrap().display_list.scaled(scale);
     gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
     let (z, m) = (doc.element_by_id("z").unwrap(), doc.element_by_id("m").unwrap());
+    let r = doc.element_by_id("r").unwrap();
     type Step = (f64, Option<Box<dyn Fn(&mut Document)>>);
     let steps: Vec<Step> = vec![
         (0.0, None),
@@ -1393,6 +1396,10 @@ fn effects_match_the_cpu_reference() {
         (0.4, None),
         (0.5, Some(Box::new(move |d| _ = d.set_class(m, "moved", true)))),
         (0.7, None),
+        (0.8, Some(Box::new(move |d| _ = d.set_class(r, "wide", true)))),
+        (0.95, None),
+        (1.1, None),
+        (1.4, None),
     ];
     let (mut clock_only, mut last): (usize, Option<Vec<u8>>) = (0, None);
     for (time, change) in steps {

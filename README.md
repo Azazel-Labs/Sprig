@@ -414,7 +414,8 @@ that taper, discs, rings, arcs, pies and rounded rectangles, each one GPU instan
 coverage, with dashes, gradients, glow, additive light and lines thinner than a pixel that fade instead of
 breaking up. An app registers an effect under a name, and a page names it in CSS: `effect: <name>` draws it
 around the element every frame, at the document's time, on the CPU and the GPU alike. Its inputs are custom
-properties, `--<name>-<input>`, so they cascade, and a class, `:hover` or an inline style changes them live:
+properties, `--<name>-<input>`, so they cascade, a class, `:hover` or an inline style changes them live, and
+they transition, typed by the effect's params (numbers and lengths ease, colors mix):
 
 ```rust
 doc.register_effect("lightning", sprig::fx::lightning::Lightning::default()); // or your own `impl Effect`
@@ -422,7 +423,8 @@ doc.register_effect("lightning", sprig::fx::lightning::Lightning::default()); //
 
 ```css
 .card { effect: lightning; --lightning-color: #7fb4ff; --lightning-reach: 14px }
-.card:hover { --lightning-strikes: 4 }
+.card:hover { --lightning-strikes: 4; --lightning-reach: 22px }
+.card { transition: --lightning-reach 0.6s ease-out } /* or `all` */
 ```
 
 `examples/effects.html` (in the playground) shows several. An effect is a stateless function of the element's box,

@@ -33,6 +33,9 @@ pub enum Scene {
     /// Startup with the dashboard's styles written in `style` attributes instead of a style sheet. Sprig's
     /// only (the others have no style sheets to begin with), and run only when asked for by key.
     InlineStartup,
+    /// A grid of cards that each draw a registered lightning effect, a frame of time apart; every 30 frames a
+    /// row's cards take a class whose effect inputs transition. Sprig's only, run only when asked for by key.
+    Effects,
 }
 
 pub const SCENES: &[Scene] = &[
@@ -49,7 +52,7 @@ pub const SCENES: &[Scene] = &[
 ];
 
 /// Scenes run only when asked for by key, and only in Sprig: they measure Sprig against itself.
-pub const SPRIG_ONLY: &[Scene] = &[Scene::InlineStartup];
+pub const SPRIG_ONLY: &[Scene] = &[Scene::InlineStartup, Scene::Effects];
 
 impl Scene {
     pub fn key(self) -> &'static str {
@@ -65,6 +68,7 @@ impl Scene {
             Scene::LongList => "long-list",
             Scene::Feed => "feed",
             Scene::InlineStartup => "inline-startup",
+            Scene::Effects => "effects",
         }
     }
 
@@ -81,6 +85,7 @@ impl Scene {
             Scene::LongList => "Long list",
             Scene::Feed => "Feed",
             Scene::InlineStartup => "Inline startup",
+            Scene::Effects => "Effects",
         }
     }
 
@@ -190,6 +195,27 @@ pub const ARC_WIDTH: f32 = 4.0;
 pub const DOT_RADIUS: f32 = 4.0;
 
 /// The time of frame `i`, in seconds.
+/// The effects grid: cards in rows of EFFECT_COLUMNS, each drawing lightning around itself.
+pub const EFFECT_CARDS: usize = 48;
+pub const EFFECT_COLUMNS: usize = 6;
+pub const EFFECTS_HEIGHT: f32 = 900.0;
+
+pub fn effects_html() -> String {
+    let mut html = format!(
+        r#"<html><head><style>{THEME}
+        .grid {{ display: grid; grid-template-columns: repeat({EFFECT_COLUMNS}, 120px); gap: 40px; padding: 30px }}
+        .card {{ height: 60px; border-radius: 8px; background: #1c2040; effect: lightning; --lightning-reach: 12px;
+                 transition: --lightning-reach 0.4s ease-out, --lightning-color 0.4s linear }}
+        .card.hot {{ --lightning-reach: 20px; --lightning-color: #fc6 }}
+        </style></head><body><div class="grid">"#
+    );
+    for _ in 0..EFFECT_CARDS {
+        html.push_str(r#"<div class="card"></div>"#);
+    }
+    html.push_str("</div></body></html>");
+    html
+}
+
 pub fn spinner_time(i: usize) -> f64 {
     (i + 1) as f64 / 60.0
 }

@@ -80,6 +80,10 @@ pub enum TransitionProperty {
     /// `all`: every property Sprig animates.
     All,
     One(Animatable),
+    /// A custom property, `--name` (as written: custom property names are case-sensitive). Sprig animates those
+    /// that are parameters of a registered effect, typed by it (`sprig_fx::effect::Param`); `all` covers them
+    /// too.
+    Custom(Arc<str>),
     /// A property Sprig doesn't animate: it changes at once. Its declaration is reported.
     Other(Arc<str>),
 }
@@ -210,11 +214,20 @@ impl Transitions {
     /// How `p` transitions, if it does: the last entry that names it (or `all`), when its duration and delay
     /// add up to more than nothing.
     pub fn of(&self, p: Animatable) -> Option<Timing> {
-        let i = self.property.iter().rposition(|q| match q {
-            TransitionProperty::All => true,
-            TransitionProperty::One(a) => *a == p,
-            TransitionProperty::Other(_) => false,
-        })?;
+        self.timing(|q| matches!(q, TransitionProperty::One(a) if *a == p))
+    }
+
+    /// How custom property `name` (`--` and all) transitions, if it does: as [`Transitions::of`].
+    pub fn of_custom(&self, name: &str) -> Option<Timing> {
+        self.timing(|q| matches!(q, TransitionProperty::Custom(n) if **n == *name))
+    }
+
+    /// The timing of the last entry that's `all` or `names`, if it runs for any time.
+    fn timing(&self, names: impl Fn(&TransitionProperty) -> bool) -> Option<Timing> {
+        let i = self
+            .property
+            .iter()
+            .rposition(|q| matches!(q, TransitionProperty::All) || names(q))?;
         let at = |n: usize| i % n.max(1);
         let duration = self.duration.get(at(self.duration.len())).copied().unwrap_or(0.0);
         let delay = self.delay.get(at(self.delay.len())).copied().unwrap_or(0.0);
@@ -721,6 +734,8 @@ pub struct AnimatedValues {
     pub opacity: f32,
     /// As written: its lengths are resolved against the element's box ([`Ops::of`]).
     pub transform: Arc<[TransformFn]>,
+    /// The custom properties, as written: those that are a registered effect's parameters transition too.
+    pub custom: Arc<[(Arc<str>, Arc<str>)]>,
 }
 
 impl AnimatedValues {
@@ -732,6 +747,7 @@ impl AnimatedValues {
             border_color: style.border_color.map(|c| c.resolve(style.color)),
             opacity: style.opacity,
             transform: style.transform.clone(),
+            custom: style.custom.clone(),
         }
     }
 
