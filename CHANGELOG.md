@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.49.0 — Shared inline styles
+
+- Faster: elements with equal `style` attributes now share one computed style, as elements matching the same
+  rules already did. A page built from inline styles starts about 2.6 times faster (a dashboard of them:
+  36 ms to 14 ms) with a fifth of the allocations. Elements without a `style` attribute find their shared
+  style as quickly as before.
+- Restyling no longer copies a whole computed style for each element it visits: a new style waits in the
+  cascade's scratch until it's stored. On some processors that copy had made Restyle about a third slower.
+- The playground's status line holds still: timings are fixed width to two decimals and smoothed by a Kalman
+  filter, a hitch count stands beside them, and the page's input and animation events moved to its tooltip.
+- Bench: a new Sprig-only scene, Inline startup (`--scene inline-startup`), builds the dashboard with every
+  style in a `style` attribute. Compare and Profile name the runner's processor in their summaries.
+
 ## 0.48.1 — Smaller scroll chunks
 
 - Scroll containers cull in 32 pixel chunks instead of 128, so a list scrolled steadily moves a row or two into
