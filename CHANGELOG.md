@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.68.0 — Screen density
+
+- Sprig knows, or says it doesn't, how big a CSS pixel is on the glass. `ScreenDensity` is CSS pixels an inch with a
+  `DensitySource`: `Measured` from the screen's own report of its size, `Guessed`, or `Unknown`, which is CSS's
+  inch of 96 pixels, so there's always something to go by. `Document::set_screen_density`, `screen_density` and
+  `inches(0.15)`, for a gesture measured in inches rather than pixels that are tiny on a dense phone.
+- Input distances are inches now (`InputDistances`, `Document::set_input_distances`): how far a press moves before
+  it drags, a finger's slop before it scrolls, and how near clicks land to count together. The defaults are the
+  4, 8 and 4 pixels they were, on a screen of CSS's inch, so nothing moves until a host says the screen is denser.
+- The winit window measures it: the monitor's EDID from the registry on Windows, CoreGraphics' display size on
+  macOS, the EDID in `/sys/class/drm` on Linux. It tells the document when it opens, when its scale changes and
+  when it moves to another screen, and throws away a size that disagrees with the screen's pixels. It prints what
+  it found; `Options::screen_density` overrides it. The playground guesses (150 on a coarse pointer, 96
+  otherwise), and `Playground::set_screen_density` takes what a page knows better.
+- From C: `sprig_document_set_screen_density` with `SPRIG_DENSITY_MEASURED`, `_GUESSED` or `_UNKNOWN`,
+  `sprig_document_screen_density`, `sprig_document_inches`, `sprig_document_set_input_distances`, and
+  `sprig_edid_size_mm` for an engine that has a monitor's EDID bytes. Android and iOS helpers come with a mobile
+  host (see docs/input.md for what each system offers).
+
 ## 0.67.2 — Transforms at any display scale
 
 - Animated transforms turn about their own boxes again in a native window on a display scaled past 100%. The
