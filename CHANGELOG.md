@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.55.1 — Safe alignment
+
+- `justify-content`, `align-content`, `align-items`, `align-self`, `justify-items`, `justify-self` and the
+  `place-` shorthands take `safe` and `unsafe` before a positional keyword: `justify-content: safe end` puts a
+  row whose items overflow it at its start instead of past its left edge, where it couldn't be scrolled to.
+  `unsafe` keeps the alignment however much overflows; with neither, an absolutely positioned box is kept inside
+  its containing block when it fits.
+- In a right-to-left flex row whose only content is text (a button's label, say), the text now starts at the
+  right edge, as the row's items do.
+- 36 more of the browser layout tests pass: the `safe` and `unsafe` cases.
+
 ## 0.55.0 — Right to left
 
 - `direction: rtl` lays a box out right to left: flex rows run from the right edge, grid columns count from the
