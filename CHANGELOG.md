@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.59.1 — Faster effect strokes
+
+- Effect strokes cost less to make each frame. `Fx` measures a polyline's segments once (twice only for a
+  gradient) and with a square root rather than `hypot`. It packs a stroke of one color once. It rounds colors
+  without calling into libm. Lightning, which strokes every bolt three times a frame, spent most of its time
+  there in the `effects` bench scene's profile.
+
 ## 0.59.0 — Effect inputs transition
 
 - An effect's inputs transition like any animatable property: `transition: --lightning-reach 0.6s ease-out`
