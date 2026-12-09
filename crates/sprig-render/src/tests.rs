@@ -908,6 +908,89 @@ fn examples_through_one_core_on_a_small_budget_draw_what_fresh_cores_do() {
     assert!(compared * 4 >= frames * 3, "{compared} of {frames} frames fit");
 }
 
+/// A spinner as a Lottie animation: an arc that turns and lengthens, and a dot that swells, each frame's masks new
+/// until it loops after a second.
+const SPINNER: &str = r##"{"v":"5.7.0","fr":60,"ip":0,"op":60,"w":48,"h":48,"layers":[
+  {"ty":4,"ind":1,"ip":0,"op":60,"st":0,
+   "ks":{"p":{"a":0,"k":[24,24]},"r":{"a":1,"k":[{"t":0,"s":[0],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},{"t":60,"s":[360]}]}},
+   "shapes":[{"ty":"el","p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[36,36]}},
+     {"ty":"st","c":{"a":0,"k":[0.36,0.36,0.84,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+     {"ty":"tm","s":{"a":0,"k":0},"o":{"a":0,"k":0},"m":1,
+      "e":{"a":1,"k":[{"t":0,"s":[8],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},
+                      {"t":30,"s":[75],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},{"t":60,"s":[8]}]}}]},
+  {"ty":4,"ind":2,"ip":0,"op":60,"st":0,
+   "ks":{"p":{"a":0,"k":[24,24]},"s":{"a":1,"k":[{"t":0,"s":[100,100],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},
+     {"t":30,"s":[175,175],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},{"t":60,"s":[100,100]}]}},
+   "shapes":[{"ty":"el","p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[8,8]}},
+     {"ty":"fl","c":{"a":0,"k":[0.36,0.36,0.84,1]},"o":{"a":0,"k":100},"r":1}]}]}"##;
+
+#[test]
+fn spinners_patched_frame_by_frame_on_a_small_budget_draw_what_fresh_cores_do() {
+    // Spinners at two sizes, through a core whose atlas has four pages: most frames are patches that find their
+    // masks among the last few looked up, the rest rasterize new ones, and every few frames the masks fill it, so
+    // the patch builds whole and lets the old frames' pages go. Each frame is what a fresh core draws.
+    let mut html = String::from(
+        r#"<html><head><style>body { margin: 0 } lottie { width: 48px; height: 48px }
+        .big { width: 72px; height: 72px }</style></head><body>"#,
+    );
+    for k in 0..12 {
+        let class = if k % 3 == 0 { "big" } else { "" };
+        html.push_str(&format!(r#"<lottie class="{class}" src="spinner.json" loop></lottie>"#));
+    }
+    html.push_str("</body></html>");
+    let viewport = Viewport {
+        width: 400.0,
+        height: 300.0,
+        auto_height: false,
+    };
+    let mut doc = Document::from_html("spinners.html", &html);
+    doc.set_animation("spinner.json", SPINNER).unwrap();
+    doc.update(viewport);
+    let mut list = doc.current().unwrap().display_list.clone();
+    let mut core = RenderCore::new(8192);
+    core.set_atlas_budget(256 * 1024);
+    let (mut replay, mut atlas) = (Replay::default(), AtlasReplay::default());
+    core.prepare(&list, doc.engine_mut());
+    atlas.apply(&core);
+    replay.apply(&mut core, "first");
+    let mut patched = 0;
+    for frame in 1..=90 {
+        doc.set_time(f64::from(frame) / 60.0);
+        match doc.update(viewport) {
+            Damage::None => core.set_time(doc.current().unwrap().display_list.time),
+            Damage::Paint(ranges) => {
+                list.patch_scaled(&doc.current().unwrap().display_list, &ranges, 1.0);
+                patched += usize::from(core.patch(&list, &ranges, doc.engine_mut()));
+            }
+            Damage::Splice(edit) => {
+                list.splice_scaled(&doc.current().unwrap().display_list, &edit, 1.0);
+                core.splice(&list, &edit, doc.engine_mut());
+            }
+            Damage::Full => {
+                list = doc.current().unwrap().display_list.clone();
+                core.prepare(&list, doc.engine_mut());
+            }
+        }
+        let step = format!("frame {frame}");
+        atlas.apply(&core);
+        replay.apply(&mut core, &step);
+        let mut fresh = RenderCore::new(8192);
+        let mut fresh_atlas = AtlasReplay::default();
+        let now = doc.current().unwrap().display_list.clone();
+        fresh.prepare(&now, doc.engine_mut());
+        fresh_atlas.apply(&fresh);
+        fresh.clear_writes();
+        assert!(
+            drawn_with(&core, Some(&atlas)) == drawn_with(&fresh, Some(&fresh_atlas)),
+            "{step} isn't what a fresh core draws: {:?}",
+            core.atlas_stats()
+        );
+    }
+    let stats = core.atlas_stats();
+    assert!(patched >= 60, "{patched} of 90 frames patched: {stats:?}");
+    assert!(stats.evicted_pages > 0, "{stats:?}");
+}
+
 /// A `w` by `h` image of one color, but for a lighter first column.
 fn solid(w: u32, h: u32, rgb: [u8; 3]) -> Arc<Image> {
     let mut px = Vec::new();
