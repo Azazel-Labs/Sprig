@@ -164,7 +164,7 @@ pub const PROPERTIES: &[PropSpec] = &[
         "[<gradient> || <position> [/ <size>]? || <repeat>]#, the last with a <color> or only one | none",
     ),
     p("background-color", "paint", "<color>"),
-    p("background-image", "paint", "<gradient># | none"),
+    p("background-image", "paint", "[<gradient> | url()]# | none"),
     p(
         "background-position",
         "paint",
@@ -493,7 +493,7 @@ pub enum Decl {
     GridRowEnd(GridLine),
     GridAutoFlow(GridAutoFlow),
     BackgroundColor(ColorValue),
-    BackgroundImage(Option<Arc<[Gradient]>>),
+    BackgroundImage(Option<Arc<[BgImage]>>),
     BackgroundPosition(Option<Arc<[(Length, Length)]>>),
     BackgroundSize(Option<Arc<[BgSize]>>),
     BackgroundRepeat(Option<Arc<[[BgRepeat; 2]]>>),
@@ -979,7 +979,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 }
                 return Ok(());
             }
-            // Layers split by commas, the first on top, each a gradient; `background`'s can also have a position,
+            // Layers split by commas, the first on top, each a gradient or an image's url(); `background`'s can also have a position,
             // a size after it and a repeat, and its last a color, or be only one.
             if i.ends_in_comma() {
                 return Err(None);
@@ -998,16 +998,24 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 }
                 let (mut image, mut at, mut size, mut repeat) = (None, None, None, None);
                 while !part.at_end() {
-                    if let Some(Tok::Function(f)) = part.peek() {
-                        let lower = lowercase(f);
-                        if lower == "url" {
-                            return Err(Some(DeclError::Planned { milestone: "M1" }));
+                    if image.is_none()
+                        && let Some(url) = take_url(&mut part)
+                    {
+                        let url = url?;
+                        if url.is_empty() {
+                            return Err(None);
                         }
-                        if lower.ends_with("gradient") && image.is_none() {
-                            part.next();
-                            image = Some(gradient(f, &mut part.args().ok_or(None)?).ok_or(None)?);
-                            continue;
-                        }
+                        image = Some(BgImage::Url(url.into()));
+                        continue;
+                    }
+                    if let Some(Tok::Function(f)) = part.peek()
+                        && lowercase(f).ends_with("gradient")
+                        && image.is_none()
+                    {
+                        part.next();
+                        let g = gradient(f, &mut part.args().ok_or(None)?).ok_or(None)?;
+                        image = Some(BgImage::Gradient(g));
+                        continue;
                     }
                     if !shorthand {
                         return Err(None);
@@ -1311,19 +1319,8 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
         "fill" | "stroke" => {
             let paint = if i.eat_ident("none") {
                 SvgFill::None
-            } else if let Some(Tok::Function(f)) = i.peek()
-                && f.eq_ignore_ascii_case("url")
-            {
-                i.next();
-                let mut a = i.args().ok_or(None)?;
-                let id = match a.next() {
-                    Some(Tok::Hash(id)) => id,
-                    Some(Tok::Str(s)) => s.strip_prefix('#').ok_or(None)?,
-                    _ => return Err(None),
-                };
-                if !a.at_end() {
-                    return Err(None);
-                }
+            } else if let Some(url) = take_url(i) {
+                let id = url?.strip_prefix('#').ok_or(None)?;
                 let fallback = if i.at_end() || i.eat_ident("none") {
                     None
                 } else {
@@ -2028,25 +2025,17 @@ fn mask(i: &mut Input<'_, '_>) -> Result<MaskValue, Option<DeclError>> {
     if i.eat_ident("none") {
         return Ok(MaskValue::None);
     }
+    if let Some(url) = take_url(i) {
+        let id = url?.strip_prefix('#').ok_or(Some(DeclError::UnsupportedValue {
+            reason: "a mask's url() names an svg mask element by #id; images aren't loaded",
+        }))?;
+        return Ok(MaskValue::Url(id.into()));
+    }
     let Some(Tok::Function(f)) = i.next() else {
         return Err(None);
     };
     let lower = lowercase(f);
     let mut a = i.args().ok_or(None)?;
-    if lower == "url" {
-        let id = match a.next().ok_or(None)? {
-            Tok::Hash(id) => id,
-            Tok::Str(s) => s.strip_prefix('#').ok_or(Some(DeclError::UnsupportedValue {
-                reason: "a mask's url() names an svg mask element by #id; images aren't loaded",
-            }))?,
-            _ => return Err(None),
-        };
-        return if a.at_end() {
-            Ok(MaskValue::Url(id.into()))
-        } else {
-            Err(None)
-        };
-    }
     if !lower.ends_with("gradient") {
         return Err(None);
     }
@@ -2059,24 +2048,40 @@ fn mask(i: &mut Input<'_, '_>) -> Result<MaskValue, Option<DeclError>> {
     Ok(MaskValue::Image(Arc::new(g)))
 }
 
+/// A `url()`, unquoted or quoted, if one is next: the address it names, or `Err` when it's malformed.
+fn take_url<'a>(i: &mut Input<'_, 'a>) -> Option<Result<&'a str, Option<DeclError>>> {
+    match i.peek()? {
+        Tok::Url(s) => {
+            i.next();
+            Some(Ok(s))
+        }
+        Tok::Function(f) if f.eq_ignore_ascii_case("url") => {
+            i.next();
+            let Some(mut a) = i.args() else {
+                return Some(Err(None));
+            };
+            Some(match a.next() {
+                Some(Tok::Str(s)) if a.at_end() => Ok(s),
+                _ => Err(None),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// A `clip-path` value.
 fn clip_path(i: &mut Input<'_, '_>) -> Option<ClipPathValue> {
     if i.eat_ident("none") {
         return Some(ClipPathValue::None);
+    }
+    if let Some(url) = take_url(i) {
+        return Some(ClipPathValue::Url(url.ok()?.strip_prefix('#')?.into()));
     }
     let Some(Tok::Function(f)) = i.next() else {
         return None;
     };
     let mut a = i.args()?;
     let shape = match lowercase(f).as_str() {
-        "url" => {
-            let id = match a.next()? {
-                Tok::Hash(id) => id,
-                Tok::Str(s) => s.strip_prefix('#')?,
-                _ => return None,
-            };
-            return a.at_end().then(|| ClipPathValue::Url(id.into()));
-        }
         "inset" => {
             let lengths = |a: &mut Input<'_, '_>| {
                 let mut v = Vec::with_capacity(4);
@@ -3487,7 +3492,10 @@ mod tests {
     #[test]
     fn repeating_and_conic_gradients_parse() {
         let first = |name, v| match &parse_str(name, v).unwrap()[0] {
-            Decl::BackgroundImage(Some(g)) => g[0].clone(),
+            Decl::BackgroundImage(Some(g)) => match &g[0] {
+                BgImage::Gradient(g) => g.clone(),
+                url => panic!("{url:?}"),
+            },
             Decl::Mask(MaskValue::Image(g)) => (**g).clone(),
             other => panic!("{name}: {other:?}"),
         };
@@ -3536,10 +3544,48 @@ mod tests {
     }
 
     #[test]
+    fn backgrounds_take_image_urls() {
+        let urls = |name, v| match &parse_str(name, v).unwrap()[0] {
+            Decl::BackgroundImage(Some(l)) => l
+                .iter()
+                .map(|g| match g {
+                    BgImage::Url(u) => u.to_string(),
+                    BgImage::Gradient(_) => "gradient".into(),
+                })
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(urls("background-image", "url(a.png)"), ["a.png"]);
+        assert_eq!(urls("background-image", "URL( 'b c.png' )"), ["b c.png"]);
+        assert_eq!(
+            urls(
+                "background",
+                "url(icons/a.png) center / 10px no-repeat, linear-gradient(red, blue) red"
+            ),
+            ["icons/a.png", "gradient"]
+        );
+        let d = parse_str("background", "no-repeat url(\"x.png\") 5px 6px").unwrap();
+        assert_eq!(d[4], Decl::BackgroundRepeat(Some([[BgRepeat::NoRepeat; 2]].into())));
+        for bad in [
+            "url()",
+            "url(a b)",
+            "url(a.png) url(b.png)",
+            "url(\"a\" \"b\")",
+            "url(a.png) red",
+        ] {
+            assert!(parse_str("background-image", bad).is_err(), "{bad}");
+        }
+        assert!(parse_str("background", "url(a.png) url(b.png)").is_err());
+    }
+
+    #[test]
     fn backgrounds_take_image_layers_and_a_color() {
         let red = Decl::BackgroundColor(ColorValue::Color(Color::from_hex(0xff0000)));
         let layers = |d: &Decl| match d {
-            Decl::BackgroundImage(Some(l)) => l.iter().map(|g| g.repeating).collect::<Vec<_>>(),
+            Decl::BackgroundImage(Some(l)) => l
+                .iter()
+                .map(|g| matches!(g, BgImage::Gradient(g) if g.repeating))
+                .collect::<Vec<_>>(),
             Decl::BackgroundImage(None) => vec![],
             other => panic!("{other:?}"),
         };

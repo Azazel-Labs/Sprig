@@ -35,7 +35,7 @@ use sprig_style::computed::{
 };
 use sprig_style::transition::{Animatable, Track};
 use sprig_style::values::{
-    BG_ORIGIN, BgRepeat, BgSize, Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn,
+    BG_ORIGIN, BgImage, BgRepeat, BgSize, Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn,
 };
 use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextAlign, TextEngine};
 
@@ -1087,6 +1087,9 @@ pub struct Media {
     /// The `img` elements whose `src` is loaded, with their image: what's drawn. Kept up to date with their
     /// attributes by whoever loads images.
     pub images: FastMap<NodeId, Arc<sprig_image::Image>>,
+    /// Loaded images by the address that names them: what an `img`'s `src` and a `background-image`'s `url()`
+    /// name. Backgrounds whose image is missing draw nothing.
+    pub sources: FastMap<String, Arc<sprig_image::Image>>,
     /// Seconds since the animations started.
     pub time: f64,
     /// Each scrolled scroll container's offset, `(x, y)`: how far its content is moved left and up. Those
@@ -4483,14 +4486,77 @@ impl<'a> Builder<'a> {
         }
         // The image layers, the last at the bottom, each in its tile.
         if let Some(layers) = &style.background_image {
-            for (k, g) in layers.iter().enumerate().rev() {
-                let Some((rect, tile)) = layer_tile(style, k, padding_shape.rect, ctx) else {
-                    continue;
-                };
-                self.cmds.push(Cmd::Fill {
-                    shape,
-                    paint: gradient(g, rect, current, ctx, tile),
-                });
+            let area = padding_shape.rect;
+            for (k, layer) in layers.iter().enumerate().rev() {
+                match layer {
+                    BgImage::Gradient(g) => {
+                        let Some((rect, repeat)) = layer_tile(style, k, area, ctx, None) else {
+                            continue;
+                        };
+                        // A gradient that fills the area is drawn without a tile.
+                        let tile = (rect != area).then_some(Tile {
+                            origin: [rect.x, rect.y],
+                            size: [rect.w, rect.h],
+                            repeat,
+                        });
+                        self.cmds.push(Cmd::Fill {
+                            shape,
+                            paint: gradient(g, rect, current, ctx, tile),
+                        });
+                    }
+                    BgImage::Url(src) => {
+                        let Some(image) = self.media.sources.get(&**src) else {
+                            continue;
+                        };
+                        let natural = (image.width() as f32, image.height() as f32);
+                        let Some((rect, repeat)) = layer_tile(style, k, area, ctx, Some(natural)) else {
+                            continue;
+                        };
+                        let tile = Tile {
+                            origin: [rect.x, rect.y],
+                            size: [rect.w, rect.h],
+                            repeat,
+                        };
+                        let image = Arc::clone(image);
+                        let smooth = style.image_rendering == ImageRendering::Auto;
+                        // Drawn once on an axis it doesn't repeat on: only where the tile is.
+                        let b = shape.rect;
+                        let (x0, x1) = match repeat[0] {
+                            true => (b.x, b.right()),
+                            false => (rect.x.max(b.x), rect.right().min(b.right())),
+                        };
+                        let (y0, y1) = match repeat[1] {
+                            true => (b.y, b.bottom()),
+                            false => (rect.y.max(b.y), rect.bottom().min(b.bottom())),
+                        };
+                        if !(x1 > x0 && y1 > y0) {
+                            continue;
+                        }
+                        let inside = Rect::new(x0, y0, x1 - x0, y1 - y0);
+                        if inside == b {
+                            self.cmds.push(Cmd::Image {
+                                image,
+                                tile,
+                                shape,
+                                smooth,
+                            });
+                            continue;
+                        }
+                        let rounded = !shape.is_rect();
+                        if rounded {
+                            self.cmds.push(Cmd::PushClip(shape));
+                        }
+                        self.cmds.push(Cmd::Image {
+                            image,
+                            tile,
+                            shape: RRect::new(inside, [0.0; 4]),
+                            smooth,
+                        });
+                        if rounded {
+                            self.cmds.push(Cmd::PopClip);
+                        }
+                    }
+                }
             }
         }
         for s in style.box_shadow.iter().rev().filter(|s| s.inset) {
@@ -5275,22 +5341,41 @@ fn map4<T: Copy, U>(a: [T; 4], mut f: impl FnMut(T) -> U) -> [U; 4] {
     [f(a[0]), f(a[1]), f(a[2]), f(a[3])]
 }
 
-/// Where background layer `k` of a box with padding box `area` is drawn: the rect of its first tile, and the
-/// tile (`None` when that one fills the area, as with the initial size and position); `None` when it's empty.
-fn layer_tile(style: &ComputedStyle, k: usize, area: Rect, ctx: &LengthCtx) -> Option<(Rect, Option<Tile>)> {
+/// Where background layer `k` of a box with padding box `area` is drawn: the rect of its first tile, and on which
+/// axes it repeats; `None` when it's empty. `natural` is an image's size, `None` for a gradient's.
+fn layer_tile(
+    style: &ComputedStyle,
+    k: usize,
+    area: Rect,
+    ctx: &LengthCtx,
+    natural: Option<(f32, f32)>,
+) -> Option<(Rect, [bool; 2])> {
     fn nth<T: Copy>(list: &Option<Arc<[T]>>, k: usize, initial: T) -> T {
         list.as_ref().map_or(initial, |l| l[k % l.len()])
     }
     let size = nth(&style.background_size, k, BgSize::AUTO);
     let repeat = nth(&style.background_repeat, k, [BgRepeat::Repeat; 2]);
     let (x, y) = nth(&style.background_position, k, BG_ORIGIN);
-    // A gradient has no size of its own: auto, cover and contain are the area's.
-    let (w0, h0) = match size {
-        BgSize::Size(w, h) => (
-            w.map_or(area.w, |l| l.resolve(area.w, ctx)),
-            h.map_or(area.h, |l| l.resolve(area.h, ctx)),
-        ),
-        BgSize::Cover | BgSize::Contain => (area.w, area.h),
+    // A gradient has no size of its own: auto, cover and contain are the area's. An image's auto is its natural
+    // size, or its shape when the other side is set, and cover and contain scale it to the area.
+    let (w0, h0) = match (size, natural.filter(|&(w, h)| w > 0.0 && h > 0.0)) {
+        (BgSize::Size(w, h), natural) => {
+            let w = w.map(|l| l.resolve(area.w, ctx));
+            let h = h.map(|l| l.resolve(area.h, ctx));
+            match (w, h, natural) {
+                (Some(w), Some(h), _) => (w, h),
+                (Some(w), None, Some((nw, nh))) => (w, w * nh / nw),
+                (None, Some(h), Some((nw, nh))) => (h * nw / nh, h),
+                (None, None, Some(n)) => n,
+                (w, h, None) => (w.unwrap_or(area.w), h.unwrap_or(area.h)),
+            }
+        }
+        (BgSize::Cover | BgSize::Contain, Some((nw, nh))) => {
+            let (sx, sy) = (area.w / nw, area.h / nh);
+            let s = if size == BgSize::Cover { sx.max(sy) } else { sx.min(sy) };
+            (nw * s, nh * s)
+        }
+        (BgSize::Cover | BgSize::Contain, None) => (area.w, area.h),
     };
     // `round` fits a whole number of tiles; when it's on one axis, an auto size on the other keeps the shape.
     let round = repeat.map(|r| r == BgRepeat::Round);
@@ -5317,12 +5402,7 @@ fn layer_tile(style: &ComputedStyle, k: usize, area: Rect, ctx: &LengthCtx) -> O
         w,
         h,
     );
-    let tile = (rect != area).then(|| Tile {
-        origin: [rect.x, rect.y],
-        size: [w, h],
-        repeat: repeat.map(|r| r != BgRepeat::NoRepeat),
-    });
-    Some((rect, tile))
+    Some((rect, repeat.map(|r| r != BgRepeat::NoRepeat)))
 }
 
 /// Resolves a gradient against the box it's laid out in, drawn in `tile`. A repeating one whose stops span less

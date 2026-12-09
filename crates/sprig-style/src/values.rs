@@ -351,6 +351,15 @@ pub struct Gradient {
     pub repeating: bool,
 }
 
+/// One `background-image` layer: a gradient, or an image by its address.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BgImage {
+    Gradient(Gradient),
+    /// The image a `url()` names, which a document loads by that name as it loads an `img`'s `src`. One that
+    /// isn't loaded draws nothing.
+    Url(Arc<str>),
+}
+
 /// One axis of a background layer's `background-repeat`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BgRepeat {

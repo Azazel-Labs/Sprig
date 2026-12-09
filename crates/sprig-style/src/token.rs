@@ -70,6 +70,9 @@ pub enum Tok<'a> {
     /// `#` and the name after it.
     Hash(&'a str),
     Str(&'a str),
+    /// An unquoted `url(...)`: what's between its parentheses, without the whitespace around it. A quoted one is
+    /// a [`Tok::Function`] with a [`Tok::Str`] argument.
+    Url(&'a str),
     Number(f32),
     Percentage(f32),
     Dimension(f32, &'a str),
@@ -92,6 +95,33 @@ pub enum Tok<'a> {
 pub struct Token<'a> {
     pub tok: Tok<'a>,
     pub span: Span,
+}
+
+/// The unquoted `url(` whose body starts at `from` (just past the parenthesis): its token and where the token
+/// ends, past the `)`. `None` when the body is quoted, which is a function and a string. One with a quote, a
+/// parenthesis or whitespace inside, or no `)`, is a bad string.
+fn unquoted_url(text: &str, from: usize) -> Option<(Tok<'_>, usize)> {
+    let b = text.as_bytes();
+    if b.get(from - 1) != Some(&b'(') {
+        return None;
+    }
+    let body = from + b[from..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+    if matches!(b.get(body), Some(b'"' | b'\'')) {
+        return None;
+    }
+    let mut j = body;
+    while j < b.len() && !matches!(b[j], b')' | b'"' | b'\'' | b'(') && !b[j].is_ascii_whitespace() {
+        j += if b[j] == b'\\' { 2 } else { 1 };
+    }
+    let j = j.min(b.len());
+    let close = j + b[j..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+    if b.get(close) == Some(&b')') {
+        Some((Tok::Url(&text[body..j]), close + 1))
+    } else {
+        // Up to the `)`, or the end, so what follows tokenizes as it would after a whole url.
+        let end = b[j..].iter().position(|&c| c == b')').map_or(b.len(), |k| j + k + 1);
+        Some((Tok::BadString, end))
+    }
 }
 
 /// Tokens of `text`, comments dropped. Spans are relative to `text`.
@@ -172,7 +202,11 @@ pub fn tokenize_into<'a>(text: &'a str, out: &mut Vec<Token<'a>>) {
             }
             _ if starts_ident(&b[i..]) => {
                 i = name_end(b, i);
-                if b.get(i) == Some(&b'(') {
+                let url = text[start..i].eq_ignore_ascii_case("url");
+                if url && let Some((tok, end)) = unquoted_url(text, i + 1) {
+                    i = end;
+                    tok
+                } else if b.get(i) == Some(&b'(') {
                     i += 1;
                     Tok::Function(&text[start..i - 1])
                 } else {
@@ -317,6 +351,21 @@ mod tests {
             ]
         );
         assert_eq!(toks("'a b' \"c"), [Tok::Str("a b"), Tok::Whitespace, Tok::BadString]);
+        assert_eq!(toks("url( a/b.png )"), [Tok::Url("a/b.png")]);
+        assert_eq!(
+            toks("URL(#x) red"),
+            [Tok::Url("#x"), Tok::Whitespace, Tok::Ident("red")]
+        );
+        assert_eq!(
+            toks("url(\"a b.png\")"),
+            [Tok::Function("url"), Tok::Str("a b.png"), Tok::RParen]
+        );
+        assert_eq!(
+            toks("url(a b) red"),
+            [Tok::BadString, Tok::Whitespace, Tok::Ident("red")]
+        );
+        assert_eq!(toks("url(a"), [Tok::BadString]);
+        assert_eq!(toks("url()"), [Tok::Url("")]);
         assert_eq!(
             toks("-x @media"),
             [Tok::Ident("-x"), Tok::Whitespace, Tok::AtKeyword("media")]

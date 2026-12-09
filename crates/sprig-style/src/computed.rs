@@ -3,8 +3,8 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::values::{
-    BgRepeat, BgSize, Color, ColorValue, Gradient, GridAreas, GridLine, Length, LengthAuto, LengthCtx, Root, Shadow,
-    Size, Track, TrackSize, TransformFn,
+    BgImage, BgRepeat, BgSize, Color, ColorValue, Gradient, GridAreas, GridLine, Length, LengthAuto, LengthCtx, Root,
+    Shadow, Size, Track, TrackSize, TransformFn,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,7 +621,7 @@ pub struct ComputedStyle {
     // Paint.
     pub background_color: ColorValue,
     /// The background's image layers, the first on top; `None` for none.
-    pub background_image: Option<Arc<[Gradient]>>,
+    pub background_image: Option<Arc<[BgImage]>>,
     /// Each image layer's `background-position`, `-size` and `-repeat` (x then y), a list repeated when it's
     /// shorter than the layers; `None` when every layer has the initial value.
     pub background_position: Option<Arc<[(Length, Length)]>>,

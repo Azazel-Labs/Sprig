@@ -17,7 +17,7 @@
 //! `img` elements show images: [`Document::load_image`] (or [`Document::set_image`], or [`Document::open`], which
 //! reads them from beside the page) loads what a `src` names, in any format [`sprig_image`] reads (PNG, QOI, BMP,
 //! TGA, and DDS or KTX2 with or without BC1 to BC7 blocks), and the next update lays out and repaints the
-//! elements that show it.
+//! elements that show it. A `background-image: url()` names an image the same way.
 //!
 //! A list too long to keep a row for every item is a [`VirtualList`]: a screenful of rows in a scroll container,
 //! reused as it scrolls.
@@ -70,7 +70,9 @@ use sprig_dom::{Atom, Atoms, Attr, NodeKind, StyleLink, Tree, diag, json};
 use sprig_paint::lottie::Animation;
 use sprig_paint::{Media, PaintIndex, ParamRamp, Playing};
 use sprig_style::computed::{PointerEvents, Visibility};
+use sprig_style::props::Decl;
 use sprig_style::transition::{Animatable, AnimatedValue, AnimatedValues, Ops, Track, transform_pair};
+use sprig_style::values::BgImage;
 use sprig_style::{CascadeInput, Feature, Origin, RestyleRoot, RuleIndex, StyleSheet, USER_AGENT_CSS, parse_sheet};
 
 /// A style sheet's name and the diagnostics parsing it produced.
@@ -109,6 +111,9 @@ pub struct Document {
     scrolled: Vec<NodeId>,
     /// Elements moved by [`Document::set_translate`] since the last update.
     translated: Vec<NodeId>,
+    /// Boxes to paint again whole with nothing else about them changed: those whose background image was set or
+    /// removed since the last update.
+    repainted: Vec<NodeId>,
     /// How far each scroll container asked about can scroll in the live frame's layout (see
     /// [`Document::scroll_range`]), until it's laid out again.
     scroll_ranges: Vec<(NodeId, (f32, f32))>,
@@ -123,8 +128,6 @@ pub struct Document {
     lotties: Vec<NodeId>,
     /// The `img` elements, found again whenever nodes are added.
     imgs: Vec<NodeId>,
-    /// Loaded images, by the `src` that names them.
-    images: std::collections::HashMap<String, Arc<sprig_image::Image>>,
     /// Whether the tree has an `svg` element, found again whenever nodes are added: without one, a text that
     /// changes is never part of a drawing, and [`Document::set_text`] needn't look for one above it.
     has_svg: bool,
@@ -165,6 +168,7 @@ struct UpdateWork {
     svgs_changed: Vec<NodeId>,
     scrolled: Vec<NodeId>,
     translated: Vec<NodeId>,
+    repainted: Vec<NodeId>,
     moved: Vec<NodeId>,
     nodes: Vec<NodeId>,
     texts: Vec<usize>,
@@ -181,6 +185,7 @@ impl UpdateWork {
         self.svgs_changed.clear();
         self.scrolled.clear();
         self.translated.clear();
+        self.repainted.clear();
         self.moved.clear();
         self.nodes.clear();
         self.texts.clear();
@@ -386,6 +391,7 @@ impl Document {
             svgs_changed: Vec::new(),
             scrolled: Vec::new(),
             translated: Vec::new(),
+            repainted: Vec::new(),
             scroll_ranges: Vec::new(),
             extents: Vec::new(),
             extents_stale: true,
@@ -394,7 +400,6 @@ impl Document {
             media: Media::default(),
             lotties,
             imgs,
-            images: Default::default(),
             has_svg,
             restructured: false,
             splices: Default::default(),
@@ -483,8 +488,8 @@ impl Document {
         Ok(warnings)
     }
 
-    /// Loads the images of `img` elements whose `src` isn't loaded yet, relative to `dir`, reporting the ones
-    /// that can't be read.
+    /// Loads the images that `img` elements' `src` and `background-image`'s `url()` name and that aren't loaded
+    /// yet, relative to `dir`, reporting the ones that can't be read.
     pub fn load_images(&mut self, dir: &Path) {
         let mut linked = Vec::new();
         self.load_images_with(|src| {
@@ -500,21 +505,57 @@ impl Document {
     /// `read`, which returns an image file's bytes from its `src` or why it can't: for a host that keeps its files
     /// somewhere other than a directory.
     pub fn load_images_with(&mut self, mut read: impl FnMut(&str) -> Result<Vec<u8>, String>) {
-        let mut srcs: Vec<(String, Span)> = Vec::new();
+        let mut srcs: Vec<(String, SourceId, Span)> = Vec::new();
+        let mut want = |src: &str, source, span| {
+            if !self.media.sources.contains_key(src) && !srcs.iter().any(|(s, ..)| s == src) {
+                srcs.push((src.to_string(), source, span));
+            }
+        };
         for &n in &self.imgs {
-            if let Some(src) = self.attr(n, "src")
-                && !self.images.contains_key(src)
-                && !srcs.iter().any(|(s, _)| s == src)
-            {
-                srcs.push((src.to_string(), self.tree.node(n).span));
+            if let Some(src) = self.attr(n, "src") {
+                want(src, self.page, self.tree.node(n).span);
             }
         }
-        for (src, span) in srcs {
+        // Background images, in the sheets (whether a rule matches yet or not) and in inline styles.
+        let urls = |decls: &[sprig_style::sheet::Declaration], want: &mut dyn FnMut(&str, Span)| {
+            for d in decls {
+                if let Decl::BackgroundImage(Some(layers)) = &d.decl {
+                    for layer in layers.iter() {
+                        if let BgImage::Url(src) = layer {
+                            want(src, d.span);
+                        }
+                    }
+                }
+            }
+        };
+        for sheet in &self.sheets {
+            for rule in &sheet.rules {
+                urls(&rule.declarations, &mut |src, span| want(src, sheet.source, span));
+            }
+        }
+        if let Some(style) = self.atoms.get("style") {
+            for n in self.tree.descendants(self.tree.root()) {
+                let Some(text) = self
+                    .tree
+                    .element(n)
+                    .and_then(|e| e.attr(style))
+                    .map(|a| a.value.as_str())
+                else {
+                    continue;
+                };
+                if text.contains("url(") {
+                    let decls = sprig_style::parse_inline(text, self.page, 0, &mut Vec::new());
+                    let span = self.tree.node(n).span;
+                    urls(&decls, &mut |src, _| want(src, self.page, span));
+                }
+            }
+        }
+        for (src, source, span) in srcs {
             let result = read(&src).and_then(|bytes| self.load_image(&src, &bytes).map_err(|e| e.to_string()));
             if let Err(e) = result {
                 self.parse_diagnostics.push(Diagnostic::error(
                     "missing-image",
-                    self.page,
+                    source,
                     span,
                     format!("can't load the image `{src}`: {e}"),
                 ));
@@ -522,26 +563,47 @@ impl Document {
         }
     }
 
-    /// Loads (or replaces) the image that `img` elements with `src` show, from an image file's bytes, in any
-    /// format [`sprig_image::Image::decode`] reads.
+    /// Loads (or replaces) the image that `img` elements with `src`, and backgrounds with `url(src)`, show, from an
+    /// image file's bytes, in any format [`sprig_image::Image::decode`] reads.
     pub fn load_image(&mut self, src: &str, bytes: &[u8]) -> Result<(), sprig_image::Error> {
         let image = sprig_image::Image::decode(bytes)?;
         self.set_image(src, Arc::new(image));
         Ok(())
     }
 
-    /// Sets (or replaces) the image that `img` elements with `src` show: one decoded already, or made from pixels
-    /// ([`sprig_image::Image::from_rgba8`]), or shared with other documents.
+    /// Sets (or replaces) the image that `img` elements with `src`, and backgrounds with `url(src)`, show: one
+    /// decoded already, or made from pixels ([`sprig_image::Image::from_rgba8`]), or shared with other documents.
     pub fn set_image(&mut self, src: &str, image: Arc<sprig_image::Image>) {
-        self.images.insert(src.to_string(), image);
-        self.find_shown();
+        let before = self.media.sources.insert(src.to_string(), image);
+        if before.is_none_or(|b| !Arc::ptr_eq(&b, &self.media.sources[src])) {
+            self.find_shown();
+            self.repaint_backgrounds(src);
+        }
     }
 
-    /// Forgets the image `img` elements with `src` show: they're empty until it's set again.
+    /// Forgets the image `img` elements with `src`, and backgrounds with `url(src)`, show: they're empty until
+    /// it's set again.
     pub fn remove_image(&mut self, src: &str) {
-        if self.images.remove(src).is_some() {
+        if self.media.sources.remove(src).is_some() {
             self.find_shown();
+            self.repaint_backgrounds(src);
         }
+    }
+
+    /// Repaints the boxes whose background shows the image `src` names, at the next update.
+    fn repaint_backgrounds(&mut self, src: &str) {
+        let Some((frame, _)) = &self.current else {
+            return;
+        };
+        let styles = &frame.styles;
+        let shows = |n: NodeId| {
+            styles
+                .get(n)
+                .and_then(|s| s.background_image.as_ref())
+                .is_some_and(|l| l.iter().any(|l| matches!(l, BgImage::Url(u) if &**u == src)))
+        };
+        let nodes = self.tree.descendants(self.tree.root()).filter(|&n| shows(n));
+        self.repainted.extend(nodes);
     }
 
     /// Finds again the image each `img` element shows, for paint and layout (see [`Media::images`]): those whose
@@ -557,7 +619,7 @@ impl Document {
                 .tree
                 .element(n)
                 .and_then(|e| e.attr(src))
-                .and_then(|s| self.images.get(s.value.as_str()));
+                .and_then(|s| self.media.sources.get(s.value.as_str()));
             if let Some(image) = image {
                 shown.insert(n, Arc::clone(image));
             }
@@ -925,6 +987,7 @@ impl Document {
         std::mem::swap(&mut self.svgs_changed, &mut work.svgs_changed);
         std::mem::swap(&mut self.scrolled, &mut work.scrolled);
         std::mem::swap(&mut self.translated, &mut work.translated);
+        std::mem::swap(&mut self.repainted, &mut work.repainted);
         let damage = self.update_with(viewport, &mut work);
         work.clear();
         self.work = work;
@@ -939,6 +1002,7 @@ impl Document {
             svgs_changed,
             scrolled,
             translated,
+            repainted,
             moved,
             nodes,
             texts,
@@ -1062,8 +1126,13 @@ impl Document {
             }
         }
         // Moved boxes are repainted as restyled ones are.
-        let restyled = !changes.is_empty() || !svgs_changed.is_empty() || !translated.is_empty() || transitioned;
+        let restyled = !changes.is_empty()
+            || !svgs_changed.is_empty()
+            || !translated.is_empty()
+            || !repainted.is_empty()
+            || transitioned;
         nodes.append(translated);
+        nodes.append(repainted);
         let mut patchable = true;
         // Whether the list took the layout's new shape in a splice: then the whole list is new to a renderer.
         let mut reshaped = false;
@@ -1716,6 +1785,7 @@ impl Document {
         if live {
             self.scrolled.clear();
             self.translated.clear();
+            self.repainted.clear();
             self.scroll_ranges.clear();
         }
         let mut aside = Layouter::default();
@@ -5371,6 +5441,72 @@ mod tests {
         assert!(doc.load_image("bad.png", b"not an image").is_err());
         step(&mut doc, |d| d.remove_image("halves.png"));
         assert_eq!(height(&doc, "e"), 0.0);
+    }
+
+    #[test]
+    fn backgrounds_show_images_sized_placed_and_repeated() {
+        let html = r#"<html><head><style>
+            body { margin: 0 }
+            div { width: 40px; image-rendering: pixelated }
+            #t { height: 20px; background: url(halves.png) }
+            #c { height: 40px; background: url("halves.png") center / contain no-repeat }
+            #s { height: 10px; background: url(halves.png) 0 0 / 20px auto repeat-x }
+            #s.other { background-image: url(other.png) }
+            #s:hover { background-image: url(hover.png) }
+        </style></head><body>
+            <div id="t"></div><div id="c"></div><div id="s"></div>
+            <div id="i" style="height: 10px; background: url(inline.png), linear-gradient(#0f0, #0f0)"></div>
+        </body></html>"#;
+        let mut doc = Document::from_html("bg.html", html);
+        // What the sheets and inline styles name, whether a rule matches yet or not.
+        let mut asked = Vec::new();
+        doc.load_images_with(|src| {
+            asked.push(src.to_string());
+            Err("not here".into())
+        });
+        asked.sort();
+        assert_eq!(asked, ["halves.png", "hover.png", "inline.png", "other.png"]);
+        assert_eq!(
+            doc.diagnostics().iter().filter(|d| d.code == "missing-image").count(),
+            4
+        );
+        doc.update(viewport());
+        let pixels = |doc: &mut Document, at: &[(u32, u32)]| {
+            let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+            at.iter().map(|&(x, y)| image.pixel(x, y)).collect::<Vec<_>>()
+        };
+        const R: [u8; 4] = [255, 0, 0, 255];
+        const B: [u8; 4] = [0, 0, 255, 255];
+        const W: [u8; 4] = [255, 255, 255, 255];
+        const G: [u8; 4] = [0, 255, 0, 255];
+        // Nothing loaded: the image layers draw nothing, the gradient under one still does.
+        assert_eq!(pixels(&mut doc, &[(1, 10), (5, 40), (5, 65), (5, 75)]), [W, W, W, G]);
+        step(&mut doc, |d| d.set_image("halves.png", halves()));
+        // Its natural size, repeated; contained and centered, once; 20 px wide keeping its shape, across only.
+        let at = [
+            (0, 1),
+            (2, 1),
+            (4, 19),
+            (6, 19),
+            (5, 25),
+            (5, 35),
+            (35, 35),
+            (5, 55),
+            (5, 65),
+            (15, 65),
+            (25, 65),
+            (35, 65),
+        ];
+        assert_eq!(pixels(&mut doc, &at), [R, B, R, B, W, R, B, W, R, B, R, B]);
+        let s = doc.element_by_id("s").unwrap();
+        step(&mut doc, |d| _ = d.set_class(s, "other", true));
+        assert_eq!(pixels(&mut doc, &[(5, 65)]), [W]);
+        step(&mut doc, |d| d.set_image("other.png", halves()));
+        assert_eq!(pixels(&mut doc, &[(5, 65), (15, 65)]), [R, B]);
+        step(&mut doc, |d| d.set_image("inline.png", halves()));
+        assert_eq!(pixels(&mut doc, &[(0, 75), (2, 75)]), [R, B]);
+        step(&mut doc, |d| d.remove_image("halves.png"));
+        assert_eq!(pixels(&mut doc, &[(0, 1), (5, 35), (5, 65)]), [W, W, R]);
     }
 
     #[test]
