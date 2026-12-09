@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.64.0 — Background images
+
+- `background-image: url(tile.png)` (and `background`) draws an image as a background layer, among gradients in
+  any number of layers. `background-size: auto` is the image's own size, one length keeps its shape, and `cover`
+  and `contain` scale it to the padding box; `background-position` and `background-repeat` (`repeat-x`,
+  `no-repeat`, `round`) place and tile it, and `image-rendering: pixelated` applies.
+- An image is found by its address for an `img`'s `src` and a background's `url()` alike: `Document::load_image`,
+  `set_image` and `remove_image` (and the C API's) change both, and the next update repaints just the boxes that
+  show it. `Document::load_images` loads what the style sheets and inline styles name too, whether a rule matches
+  yet or not, so a hover's image is ready before the hover.
+- The tokenizer reads an unquoted `url(...)` as one token, as CSS does, so `url(icons/a.png)` and `url(1x.png)`
+  parse; `fill`, `mask` and `clip-path` take it as before.
+
 ## 0.63.0 — Embedding from C
 
 - `sprig-capi` embeds Sprig in C, C++ or anything that calls C: a static and a shared library, and a header,
