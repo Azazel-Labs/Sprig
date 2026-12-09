@@ -6,7 +6,7 @@ has the plan, the subset and the milestones; read it before changing what Sprig 
 ## Keep the subset honest
 
 - **Only what runs fast.** Add a CSS feature when it can be computed, laid out and painted without a slow path. If
-  it can't, it goes in `UNSUPPORTED` (in `crates/sprig-style/src/props.rs`) with a reason.
+  it can't, it goes in `UNSUPPORTED` (in `crates/sprig-style/src/props/table.rs`) with a reason.
 - **Nothing is silently ignored.** Anything Sprig doesn't use is a diagnostic with a code, a span and, where there's
   one, a fix: unknown and invalid input is an error, planned features are warnings naming their milestone, and
   unsupported ones are warnings saying why. When support changes, update the property and element tables (which
@@ -26,7 +26,7 @@ has the plan, the subset and the milestones; read it before changing what Sprig 
   `sprig_jobs::split`, and its results are applied in order, so the frame is the same on one thread or many: test
   it on a pool of several threads against a fresh frame. `sprig-flow`, the box layout, is Sprig's own: it began as a copy of taffy and keeps
   taffy's MIT license and notice (`crates/sprig-flow/LICENSE`).
-- `crates/sprig-render/src/paint.wgsl` ports the coverage math of `crates/sprig-paint/src/cpu.rs`: change them
+- `crates/sprig-render/src/paint.wgsl` ports the coverage math of `crates/sprig-paint/src/cpu.rs` and `cpu/`: change them
   together. `sprig-wgpu`'s parity test renders every example and a page of every item kind both ways and fails
   when they differ by more than rounding (`SPRIG_PARITY_IMAGES=1` keeps the images).
 - The workspace lints forbid `unsafe`, except in `sprig-capi`, the C boundary, where each block says why it's sound.
