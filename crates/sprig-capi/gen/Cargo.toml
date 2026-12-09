@@ -1,0 +1,17 @@
+[package]
+name = "sprig-capi-gen"
+description = "Writes sprig-capi's C header, include/sprig.h, from its Rust sources, and checks the committed one is current"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+
+[lints]
+workspace = true

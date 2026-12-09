@@ -1,0 +1,32 @@
+[package]
+name = "sprig-capi"
+description = "Sprig's C API: documents, input and the render core behind a C ABI, for engines and apps in any language, drawn with their own GPU code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lib]
+# libsprig_capi.a or sprig_capi.lib to link statically, a shared library to load, and the crate for Rust tests.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+# Threads on, as a Rust user of Sprig gets them: big batches of work split across rayon's pool.
+sprig-ui = { workspace = true, features = ["threads"] }
+
+[dev-dependencies]
+# The header generator, so a test fails when include/sprig.h is stale.
+sprig-capi-gen = { path = "gen" }
+
+# The workspace's lints, but for unsafe code: the C boundary takes raw pointers, so this crate denies it rather than
+# forbidding it, and lib.rs allows it here alone. Every unsafe block says why it's sound.
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unused_qualifications = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

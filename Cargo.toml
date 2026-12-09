@@ -23,6 +23,8 @@ members = [
     "crates/sprig-ui",
     "crates/sprig-cli",
     "crates/sprig-web",
+    "crates/sprig-capi",
+    "crates/sprig-capi/gen",
     "conform",
 ]
 
