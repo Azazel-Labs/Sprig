@@ -198,6 +198,9 @@ struct Shared {
     parent: Option<StyleId>,
     root: (u32, u32),
     matched: Vec<(u32, u32)>,
+    /// The `style` attribute of the element the style was made for, empty without one: elements with the same
+    /// inline declarations share a style too.
+    inline: String,
     style: Option<StyleId>,
     viewport_dependent: bool,
     /// When it was last made or shared (see `Scratch::shared_clock`).
@@ -827,11 +830,19 @@ impl<'a> Cascader<'a> {
         // What else the style comes from: inline declarations, and an svg element's presentation attributes.
         let svg = element.is_some_and(|e| !s.svg_tags.is_empty() && s.svg_tags.contains(&e.tag));
         let in_svg = !s.svg_tags.is_empty() && tree.element(node).is_some_and(|e| s.svg_tags.contains(&e.tag));
-        let slot = if own || s.no_share {
+        // An element's own declarations from a `style` attribute alone are part of what a shared style is found
+        // by; an svg element's presentation attributes aren't, so it never shares.
+        let inline = match element {
+            Some(e) if !svg => Some(e.attr(self.style_attr).map_or("", |a| &*a.value)),
+            Some(_) => None,
+            None => Some(""),
+        };
+        let slot = if s.no_share {
             None
-        } else {
+        } else if let Some(inline) = inline {
             let mut h = FastHasher::default();
             s.matched.hash(&mut h);
+            inline.hash(&mut h);
             parent.0.hash(&mut h);
             let root = (styles.root.font_size.to_bits(), styles.root.line_height.to_bits());
             root.hash(&mut h);
@@ -848,6 +859,7 @@ impl<'a> Cascader<'a> {
                     && e.parent == Some(parent)
                     && e.root == root
                     && e.matched == s.matched
+                    && e.inline == inline
             });
             if let Some(e) = found {
                 e.used = s.shared_clock;
@@ -867,12 +879,16 @@ impl<'a> Cascader<'a> {
             e.root = root;
             e.matched.clear();
             e.matched.extend_from_slice(&s.matched);
+            e.inline.clear();
+            e.inline.push_str(inline);
             let gone = [e.parent.replace(parent), e.style.take()];
             styles.retain(parent);
             for id in gone.into_iter().flatten() {
                 styles.release(id);
             }
             Some(slot)
+        } else {
+            None
         };
         // The parent's style is read while the rest of the store is written.
         let Styles {
@@ -887,6 +903,7 @@ impl<'a> Cascader<'a> {
             diags,
             seen,
             viewport_dependent: false,
+            reported: false,
         };
         let source = self.source;
         let mut inline_decls = std::mem::take(&mut self.scratch.inline);
@@ -992,6 +1009,10 @@ impl<'a> Cascader<'a> {
         if ctx.viewport_dependent {
             *viewport_dependent = true;
         }
+        // A style whose inline declarations had something to report isn't shared, so that another element with the
+        // same `style` attribute is reported where its own declarations are. (The slot, never filled, is found by
+        // nothing.)
+        let slot = slot.filter(|_| !(own && ctx.reported));
         if let Some(slot) = slot {
             self.scratch.shared[slot].viewport_dependent = ctx.viewport_dependent;
         }
@@ -1008,10 +1029,13 @@ struct Ctx<'a> {
     diags: &'a mut Vec<Diagnostic>,
     seen: &'a mut FastSet<(SourceId, u32, &'static str)>,
     viewport_dependent: bool,
+    /// Whether anything was reported, seen before or not.
+    reported: bool,
 }
 
 impl Ctx<'_> {
     fn report(&mut self, d: Diagnostic) {
+        self.reported = true;
         if self.seen.insert((d.source, d.span.start, d.code)) {
             self.diags.push(d);
         }
@@ -1659,6 +1683,45 @@ mod tests {
         assert_eq!(changes.len(), 201);
         // The grid, then a card, its label, value and button.
         assert_eq!(d.styles.scratch.made, 5);
+    }
+
+    /// Elements with the same `style` attribute share a style as elements matching the same rules do; one whose
+    /// inline declarations have something to report doesn't, so each is reported where it's written.
+    #[test]
+    fn inline_styles_are_shared() {
+        let mut html = String::from(r#"<div id="a">"#);
+        for i in 0..40 {
+            let color = if i % 2 == 0 { "red" } else { "blue" };
+            html.push_str(&format!(
+                r#"<div style="padding: 4px; background: {color}"><p style="margin: 0">L{i}</p></div>"#
+            ));
+        }
+        html.push_str(r#"<p style="margin: 0; float: sideways">x</p><p style="margin: 0; float: sideways">y</p>"#);
+        html.push_str("</div>");
+        let mut d = doc(&html, "");
+        let a = d.node("a");
+        let bad = d.diags.iter().filter(|g| g.code == "invalid-value").count();
+        assert_eq!(bad, 2, "{:?}", d.diags);
+        d.styles.scratch.made = 0;
+        restyle(
+            CascadeInput {
+                tree: &d.tree,
+                atoms: &mut d.atoms,
+                sheets: &d.sheets,
+                index: &d.index,
+                source: SourceId(0),
+                viewport: (800.0, 600.0),
+            },
+            &mut d.styles,
+            &[RestyleRoot { node: a, deep: true }],
+            &mut d.diags,
+        );
+        // The outer div, a red and a blue box, the paragraph in each, and the two with a mistake each.
+        assert_eq!(d.styles.scratch.made, 7);
+        let boxes: Vec<NodeId> = d.tree.children(a).collect();
+        let background = |n: NodeId| d.styles.get(n).unwrap().background_color;
+        assert_eq!(background(boxes[0]), background(boxes[2]));
+        assert_ne!(background(boxes[0]), background(boxes[1]));
     }
 
     /// Elements changing from one shared style to another are told apart from the rest just as each would be
