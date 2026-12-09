@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.47.0 — No built-in find and replace
+
+- Removed: `Document::delete`, `find`, `replace_next`, `replace_all` and `FindOptions`, added in 0.46.0. An app's Find and Replace are its own to build, on `Document::select`, `selection`, `value` and `insert_text`. Copy, cut, paste and select all stay.
+
 ## 0.46.0 — Find, replace and the system clipboard
 
 - `Document::find` finds text and selects the match, for an app's Find. It searches after the user's selection and wraps past the end. In the field being edited it searches the field; otherwise it searches the text on the page the user can select, and scrolls its scroll containers to show it. `FindOptions` searches backwards and matches case. It returns the element the match is in, for a host that scrolls the page itself.
