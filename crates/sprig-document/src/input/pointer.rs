@@ -16,11 +16,9 @@ use super::{Button, Gesture, Pointer, PointerKind, Response};
 use crate::focus::{KeyOutcome, User};
 use crate::{Document, NodeId};
 
-/// How far a touch moves, in CSS pixels, before it's a drag rather than a tap.
-const SLOP: f32 = 8.0;
 /// How soon and how near a click follows the last to count with it (a double or triple click).
+/// (How near is [`crate::InputDistances::multi_click`].)
 const MULTI_CLICK_TIME: f64 = 0.5;
-const MULTI_CLICK_DISTANCE: f32 = 4.0;
 /// A fling's time constant in seconds (its speed falls by e in it), the speed in pixels a second it needs to
 /// start, and the speed it stops at.
 const FLING_TAU: f32 = 0.325;
@@ -223,7 +221,7 @@ impl Document {
             r.taken = true;
         }
         if let Drag::Lift(node) = t.drag
-            && (p.x - t.start.0).hypot(p.y - t.start.1) > crate::drag::DRAG_START
+            && (p.x - t.start.0).hypot(p.y - t.start.1) > self.density.drag_px
         {
             // A drag, not a click.
             self.cancel_press(user);
@@ -236,7 +234,7 @@ impl Document {
         }
         if t.drag == Drag::SelectText {
             // A pointer that barely moves while it clicks selects nothing.
-            let far = (p.x - t.start.0).hypot(p.y - t.start.1) > MULTI_CLICK_DISTANCE;
+            let far = (p.x - t.start.0).hypot(p.y - t.start.1) > self.density.multi_click_px;
             if far || self.has_page_selection(user) {
                 self.drag_page_selection(user, p.x, p.y);
             }
@@ -349,7 +347,7 @@ impl Document {
         match t.drag {
             Drag::None => {
                 let (dx, dy) = (p.x - t.start.0, p.y - t.start.1);
-                if dx.hypot(dy) < SLOP {
+                if dx.hypot(dy) < self.density.slop_px {
                     return Response::over(t.origin.is_some_and(|n| !self.fills_page(n)));
                 }
                 let pans = if dx.abs() > dy.abs() {
@@ -508,7 +506,7 @@ impl Document {
         }
         let time = self.event_time(&p);
         let c = &mut self.input.pointers.clicks[u];
-        let near = (c.at.0 - at.0).hypot(c.at.1 - at.1) <= MULTI_CLICK_DISTANCE;
+        let near = (c.at.0 - at.0).hypot(c.at.1 - at.1) <= self.density.multi_click_px;
         let again = c.count > 0 && time - c.time <= MULTI_CLICK_TIME && near;
         c.count = if again { c.count % 3 + 1 } else { 1 };
         c.time = time;

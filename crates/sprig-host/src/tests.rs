@@ -34,6 +34,7 @@ impl Pipeline {
         page.input(Input::Resized {
             size: SIZE,
             scale: SCALE,
+            density: ScreenDensity::UNKNOWN,
         });
         let (inbox, page_inbox) = mpsc::channel();
         let (send, frames) = mpsc::channel();
@@ -158,6 +159,7 @@ fn the_page_thread_sends_what_changed_in_each_frame() {
     pipe.send(Input::Resized {
         size: bigger,
         scale: SCALE,
+        density: ScreenDensity::UNKNOWN,
     });
     let (_, view) = pipe.changed(view);
     assert_eq!(view.0, bigger);

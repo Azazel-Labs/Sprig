@@ -6,7 +6,10 @@ use sprig::{Button, Gesture, Input, KeyEvent, PadAxis, PadButton};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::{CPU_MAX_SIDE, Canvas, Page, Screen, drag_data, drag_json, draw_on_cpu, drawn_json, modifiers, pointer};
+use crate::{
+    CPU_MAX_SIDE, Canvas, Page, Screen, drag_data, drag_json, draw_on_cpu, drawn_json, modifiers, pointer,
+    screen_density,
+};
 
 /// The frames in a row the canvas may have nothing to draw into before drawing fails: a second's worth.
 const MISSED_FRAMES: u32 = 60;
@@ -20,6 +23,7 @@ pub struct Playground {
     pixels: Vec<u8>,
     /// Fields are typed into on Sprig's on-screen keyboard, not the browser's.
     on_screen_keyboard: bool,
+    density: sprig::ScreenDensity,
 }
 
 /// The message of the panic that stopped this module, if one did.
@@ -48,6 +52,7 @@ pub async fn playground(canvas: HtmlCanvasElement) -> Playground {
         page: None,
         pixels: Vec::new(),
         on_screen_keyboard: false,
+        density: sprig::ScreenDensity::UNKNOWN,
     }
 }
 
@@ -67,6 +72,7 @@ impl Playground {
     pub fn load(&mut self, name: &str, html: &str) {
         let mut page = Page::new(name, html);
         page.set_on_screen_keyboard(self.on_screen_keyboard);
+        page.doc.set_screen_density(self.density);
         self.page = Some(page);
         if let Ok(gpu) = &mut self.gpu {
             gpu.screen.forget();
@@ -115,6 +121,15 @@ impl Playground {
         self.on_screen_keyboard = on;
         if let Some(page) = &mut self.page {
             page.set_on_screen_keyboard(on);
+        }
+    }
+
+    /// Says how many CSS pixels make an inch on the screen, and how sure that is: `measured`, `guessed` or
+    /// anything else for unknown (see [`screen_density`]). Drags and taps go by inches on the glass.
+    pub fn set_screen_density(&mut self, css_px_per_inch: f32, source: &str) {
+        self.density = screen_density(css_px_per_inch, source);
+        if let Some(page) = &mut self.page {
+            page.doc.set_screen_density(self.density);
         }
     }
 

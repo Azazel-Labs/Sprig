@@ -645,6 +645,49 @@ fn edits_from_the_host_redraw() {
 }
 
 #[test]
+fn a_document_learns_how_dense_its_screen_is() {
+    let doc = page(PAGE);
+    // SAFETY: `doc` is live until freed; the pointers are to locals.
+    unsafe {
+        let mut source = 99;
+        assert_eq!(sprig_document_screen_density(doc, &mut source), 96.0);
+        assert_eq!(source, SPRIG_DENSITY_UNKNOWN);
+        assert_eq!(sprig_document_inches(doc, 0.5), 48.0);
+        assert_eq!(
+            sprig_document_set_screen_density(doc, 192.0, SPRIG_DENSITY_MEASURED),
+            SPRIG_OK
+        );
+        assert_eq!(sprig_document_screen_density(doc, &mut source), 192.0);
+        assert_eq!(source, SPRIG_DENSITY_MEASURED);
+        assert_eq!(sprig_document_inches(doc, 0.5), 96.0);
+        // A wrong measurement is refused and changes nothing; a wrong guess is no guess.
+        assert_ne!(
+            sprig_document_set_screen_density(doc, 5000.0, SPRIG_DENSITY_MEASURED),
+            SPRIG_OK
+        );
+        assert_eq!(sprig_document_screen_density(doc, std::ptr::null_mut()), 192.0);
+        assert_eq!(
+            sprig_document_set_screen_density(doc, f32::NAN, SPRIG_DENSITY_GUESSED),
+            SPRIG_OK
+        );
+        assert_eq!(sprig_document_screen_density(doc, &mut source), 96.0);
+        assert_eq!(source, SPRIG_DENSITY_UNKNOWN);
+        assert_ne!(sprig_document_set_screen_density(doc, 96.0, 7), SPRIG_OK);
+        assert_eq!(sprig_document_set_input_distances(doc, 0.15, 0.0, -1.0), SPRIG_OK);
+        sprig_document_free(doc);
+
+        let mut edid = [0u8; 128];
+        edid[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
+        (edid[21], edid[22]) = (60, 34);
+        let mut mm = [0.0f32; 2];
+        assert!(sprig_edid_size_mm(edid.as_ptr(), edid.len(), mm.as_mut_ptr()));
+        assert_eq!(mm, [600.0, 340.0]);
+        assert!(!sprig_edid_size_mm(edid.as_ptr(), 64, mm.as_mut_ptr()));
+        assert!(!sprig_edid_size_mm(std::ptr::null(), 0, mm.as_mut_ptr()));
+    }
+}
+
+#[test]
 fn the_cpu_renderer_draws_the_frame() {
     let doc = page(PAGE);
     // SAFETY: `doc` is live until freed, and `image` writable.

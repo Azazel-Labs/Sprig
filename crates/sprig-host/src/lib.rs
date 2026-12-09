@@ -34,7 +34,8 @@ use std::time::{Duration, Instant, SystemTime};
 pub use sprig_document::Clipboard;
 use sprig_document::{
     Button, Damage, DisplayList, Document, DragData, DragItem, FieldKind, FrameDelta, Gesture, Input as PageInput,
-    KeyEvent, KeyOutcome, KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
+    KeyEvent, KeyOutcome, KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, ScreenDensity, Severity,
+    User, Viewport,
 };
 use sprig_fx::effect::Effects;
 use sprig_wgpu::{ATLAS_BUDGET, IMAGE_ATLAS_BUDGET, Renderer, block_on, wgpu};
@@ -181,6 +182,11 @@ pub struct Options {
     pub vsync: bool,
     /// Show frames a second and frame times in the window's title, twice a second.
     pub show_fps: bool,
+    /// How big a CSS pixel is on the screen, in place of what the window finds (see
+    /// [`Document::set_screen_density`]): `None` (the default) measures the screen the window is on where the
+    /// system says how big it is (a monitor's EDID on Windows and Linux, the display's size on macOS), and
+    /// guesses CSS's inch where it doesn't.
+    pub screen_density: Option<ScreenDensity>,
 }
 
 /// What builds an app's UI each frame, from Rust: called with the page and its clock in seconds before each
@@ -204,6 +210,7 @@ impl Default for Options {
             image_atlas_budget: IMAGE_ATLAS_BUDGET,
             vsync: true,
             show_fps: false,
+            screen_density: None,
         }
     }
 }
@@ -311,11 +318,14 @@ struct FileDrag {
 /// What the window tells the page, taken out of the system's events so it can go to another thread.
 #[derive(Clone, Debug)]
 enum Input {
-    /// The window's inner size in device pixels, and device pixels per CSS pixel.
+    /// The window's inner size in device pixels, device pixels per CSS pixel, and the screen's density.
     Resized {
         size: (u32, u32),
         scale: f32,
+        density: ScreenDensity,
     },
+    /// The window moved, maybe to another screen: that screen's density.
+    Density(ScreenDensity),
     Modifiers(ModifiersState),
     /// A key, named as a browser names it: `key` for what it means on the layout, `code` for where it is.
     Key {
@@ -369,11 +379,13 @@ impl Input {
         let resized = |size: PhysicalSize<u32>, scale: f64| Input::Resized {
             size: (size.width.max(1), size.height.max(1)),
             scale: scale as f32,
+            density: density::of_window(window),
         };
         let gesture = |pan: (f32, f32), scale: f32, rotation: f32| Input::Gesture { pan, scale, rotation };
         Some(match event {
             WindowEvent::Resized(size) => resized(*size, window.scale_factor()),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => resized(window.inner_size(), *scale_factor),
+            WindowEvent::Moved(_) => Input::Density(density::of_window(window)),
             WindowEvent::ModifiersChanged(m) => Input::Modifiers(m.state()),
             WindowEvent::KeyboardInput { event, .. } => Input::Key {
                 key: key_name(&event.logical_key),
@@ -552,6 +564,7 @@ impl Page {
                 self.watched = watch_list(&self.path, &doc);
                 if errors == 0 {
                     doc.set_clipboard(Some(Box::new(self.clipboard.clone())));
+                    doc.set_screen_density(self.doc.screen_density());
                     self.doc = doc;
                     self.printed = 0;
                     self.started = Instant::now();
@@ -646,13 +659,28 @@ impl Page {
         (self.size, (0.0, (self.scroll * self.scale).round()))
     }
 
+    /// Tells the page the screen's density, unless the options say another, printing it when it changes.
+    fn set_density(&mut self, found: ScreenDensity) {
+        let density = self.options.screen_density.unwrap_or(found);
+        if density != self.doc.screen_density() {
+            eprintln!(
+                "screen: {:.0} CSS pixels an inch ({})",
+                density.css_px_per_inch,
+                density.source.name()
+            );
+            self.doc.set_screen_density(density);
+        }
+    }
+
     fn input(&mut self, input: Input) {
         match input {
-            Input::Resized { size, scale } => {
+            Input::Resized { size, scale, density } => {
                 self.size = size;
                 self.scale = scale;
                 self.redraw = true;
+                self.set_density(density);
             }
+            Input::Density(density) => self.set_density(density),
             Input::Modifiers(m) => self.modifiers = m,
             Input::Key {
                 key,
@@ -1086,6 +1114,7 @@ impl Gfx {
         Input::Resized {
             size: (size.width.max(1), size.height.max(1)),
             scale: self.window.scale_factor() as f32,
+            density: density::of_window(&self.window),
         }
     }
 
@@ -1449,6 +1478,8 @@ fn render_thread(mut gfx: Gfx, frames: &Receiver<Frame>, back: &Sender<ToPage>) 
         }
     }
 }
+
+mod density;
 
 #[cfg(test)]
 mod tests;

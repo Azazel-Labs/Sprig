@@ -15,7 +15,7 @@
 use sprig::gpu::{Renderer, wgpu};
 use sprig::{
     AnimationEvent, AnimationEventKind, Damage, DisplayList, Document, DragData, DragItem, Input, KeyOutcome,
-    KeyboardMode, Modifiers, Pointer, PointerKind, Response, User, Viewport,
+    KeyboardMode, Modifiers, Pointer, PointerKind, Response, ScreenDensity, User, Viewport,
 };
 
 #[path = "../../sprig-cli/src/samples.rs"]
@@ -154,6 +154,17 @@ impl Page {
         let user = User::new(user).unwrap_or(User::FIRST);
         let r = self.doc.input(user, input);
         response_json(&self.doc, user, &r)
+    }
+}
+
+/// The density the page's script says the screen has: `css_px_per_inch`, `measured` or `guessed` (anything else
+/// is unknown, CSS's inch). A browser says nothing of a screen's size, so a page guesses, from whether its
+/// pointer is coarse (a phone's finger, about 150 CSS pixels an inch) or fine (a desktop's, about 96).
+pub fn screen_density(css_px_per_inch: f32, source: &str) -> ScreenDensity {
+    match source {
+        "measured" => ScreenDensity::measured(css_px_per_inch, 1.0).unwrap_or(ScreenDensity::UNKNOWN),
+        "guessed" => ScreenDensity::guessed(css_px_per_inch),
+        _ => ScreenDensity::UNKNOWN,
     }
 }
 

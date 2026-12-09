@@ -49,7 +49,8 @@ document's clock). Send `PointerMove`, `PointerDown`, `PointerUp`, `PointerLeave
 - A mouse or pen hovers, presses what it goes down on (and focuses it), and clicks on release over the same
   element. In a field it drags a selection, and a double click selects a word, a triple click everything. On a
   scrollbar it drags the thumb, and pressing the lane beside the thumb pages toward it.
-- A touch doesn't hover. It presses where it lands, and a tap focuses and clicks. Past an 8 px slop it scrolls the
+- A touch doesn't hover. It presses where it lands, and a tap focuses and clicks. Past a slop of 1/12 inch (8 px on a screen of CSS's inch; see
+  [Screen density](#screen-density-inches-on-the-glass)) it scrolls the
   scroll container it landed in, when that element's `touch-action` allows the axis, and flings on when let go
   moving. Otherwise (`touch-action: none`, say, on a drawing surface or a virtual joystick) it's a drag that
   hovers and presses as it goes. A second finger turns both into a pan and pinch.
@@ -154,7 +155,7 @@ text or a link from another program) coming over the window. Either way the page
 <div class="photos" dropzone="files image/*">Drop images here</div>
 ```
 
-- `draggable="true"` lets the mouse or a pen drag the element once it moves 4 px with the button down; a press
+- `draggable="true"` lets the mouse or a pen drag the element once it moves 1/24 inch (4 px at CSS's inch) with the button down; a press
   that doesn't move is still a click. The element follows the pointer, painted alone like `set_offset`, and goes
   back when the drag ends (`drag-image="none"` keeps it in place). It carries one item of kind `drag-type`
   (`element` when left out) whose value is `drag-value` (its `id` when left out). `Document::set_drag_data`
@@ -182,6 +183,35 @@ at the drop (a browser tells files' types while they hover and their names only 
 both do this; from C it's `sprig_document_drag` with `SprigDragItem`s. winit 0.30 says nothing of where a file
 drag is, so the window takes it to be where the pointer was last seen and tells the drop at the first move after
 it (within a tenth of a second).
+
+## Screen density: inches on the glass
+
+A pixel isn't a length: a phone's CSS pixel can be half a monitor's. So how far a press moves before it drags, how
+far a finger moves before it scrolls rather than taps, and how near two clicks land to count as a double click are
+inches on the glass (`InputDistances`: 1/24, 1/12 and 1/24 of an inch by default), turned into CSS pixels by the
+screen's density. Set them with `doc.set_input_distances` (a drag threshold of 0.15 inch for a touch-first app,
+say).
+
+`ScreenDensity` is how many CSS pixels make an inch on the screen the document is on, and how sure that is: a
+`DensitySource` of `Measured` (from the screen's own report of its size), `Guessed` (an estimate from the kind of
+device), or `Unknown`. It's always something to go by: unknown is CSS's inch of 96 pixels, which is what the scale
+a system picks aims at. Tell the document with `doc.set_screen_density`; read it back with `doc.screen_density()`,
+and turn inches into CSS pixels with `doc.inches(0.15)` for a gesture of your own.
+
+- The winit window measures it and tells the document when it opens, when its scale changes and when it moves to
+  another screen. On Windows it reads the monitor's EDID from the registry; on macOS it asks CoreGraphics for the
+  display's size; on Linux it reads the EDID from `/sys/class/drm`. A size that disagrees with the screen's pixels
+  (a projector's, an EDID giving an aspect ratio where its millimeters go) is thrown away, leaving it unknown. The
+  window prints what it found; `Options::screen_density` overrides it.
+- The browser has no way to know: the playground guesses 150 on a coarse pointer (a phone or tablet) and 96
+  otherwise. `Playground::set_screen_density` and `sprig_web::screen_density` take what a page knows better.
+- From C, `sprig_document_set_screen_density(doc, css_px_per_inch, SPRIG_DENSITY_MEASURED)` (or `_GUESSED`,
+  `_UNKNOWN`), `sprig_document_screen_density`, `sprig_document_inches` and `sprig_document_set_input_distances`.
+  `sprig_edid_size_mm` reads a screen's size from EDID bytes an engine already has, and `edid_size_mm` and
+  `ScreenDensity::of_size` (pixels, millimeters, scale) do the same in Rust.
+- On Android, `DisplayMetrics.xdpi` and `ydpi` are the panel's measured density in device pixels (divide by the
+  scale, `density`); on iOS there's no API, and a table of models is the usual answer. Sprig's own helpers for
+  them come with a mobile host; until then the host passes what it reads.
 
 ## When the window loses the keyboard
 

@@ -32,9 +32,6 @@ use crate::focus::{KeyOutcome, User};
 use crate::input::{Input, Response};
 use crate::{Document, Translate};
 
-/// How far a mouse or pen moves, in CSS pixels, before pressing a draggable element drags it.
-pub(crate) const DRAG_START: f32 = 4.0;
-
 /// What a dragged item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

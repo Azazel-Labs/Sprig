@@ -476,6 +476,8 @@ function drawInPage() {
         sprigModule = m;
         sprig = await m.playground(gpuCanvas);
         sprig.set_on_screen_keyboard(osk.checked);
+        // A browser doesn't say how big the screen is: a finger's screen is a phone's, denser than a desktop's.
+        sprig.set_screen_density(matchMedia("(pointer: coarse)").matches ? 150 : 96, "guessed");
         startInput();
         startLoop();
       })

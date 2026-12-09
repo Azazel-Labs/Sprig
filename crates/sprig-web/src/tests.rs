@@ -628,3 +628,15 @@ fn the_drag_sample_takes_tasks_and_images() {
     );
     assert_eq!(page.doc.dropped(User::FIRST).unwrap().1.items[0].name, "cat.png");
 }
+
+/// What a page's script says of the screen: a guess as a guess, a measure as a measure, nonsense as unknown.
+#[test]
+fn a_page_says_how_dense_its_screen_is() {
+    use sprig::DensitySource;
+    assert_eq!(screen_density(150.0, "guessed").source, DensitySource::Guessed);
+    assert_eq!(screen_density(150.0, "guessed").css_px_per_inch, 150.0);
+    assert_eq!(screen_density(171.0, "measured").source, DensitySource::Measured);
+    assert_eq!(screen_density(f32::NAN, "guessed"), ScreenDensity::UNKNOWN);
+    assert_eq!(screen_density(2.0, "measured"), ScreenDensity::UNKNOWN);
+    assert_eq!(screen_density(150.0, "who knows"), ScreenDensity::UNKNOWN);
+}

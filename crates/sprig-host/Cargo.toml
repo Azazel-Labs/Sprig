@@ -20,5 +20,18 @@ sprig-fx.workspace = true
 sprig-wgpu.workspace = true
 winit.workspace = true
 
-[lints]
-workspace = true
+# The screen's size on the glass, for its density: the monitor's EDID from the registry.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Registry"] }
+
+# The workspace's, but for `unsafe`: allowed in the module that asks the system for the screen's size, and nowhere
+# else.
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unused_qualifications = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

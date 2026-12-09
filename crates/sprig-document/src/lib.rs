@@ -37,6 +37,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use density::{DensitySource, InputDistances, ScreenDensity, edid_size_mm};
 pub use drag::{Drag, DragData, DragItem, DragKind, DragSource};
 pub use edit::{EditError, Template};
 pub use events::{AnimationEvent, AnimationEventKind, Event, EventCursor, EventKind};
@@ -57,6 +58,7 @@ pub use sprig_text::{FaceInfo, GlyphSource, Glyphs, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
 
 mod animate;
+mod density;
 mod drag;
 mod edit;
 mod events;
@@ -158,6 +160,7 @@ pub struct Document {
     events: events::EventLog,
     /// Drags going on, and what was dropped: see [`Document::drag`].
     drags: drag::Drags,
+    density: density::Density,
     /// The keyframe animations' state between updates.
     animating: animate::Animating,
     /// Each user's selection on the page, outside text fields.
@@ -430,6 +433,7 @@ impl Document {
             input: Default::default(),
             events: Default::default(),
             drags: Default::default(),
+            density: Default::default(),
             animating: Default::default(),
             selections: Default::default(),
             clipboard: None,

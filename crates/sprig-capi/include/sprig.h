@@ -894,6 +894,55 @@ SprigStatus sprig_document_set_time(SprigDocument *doc, double seconds);
 // `doc` is null or a live document.
 bool sprig_document_is_animating(SprigDocument *doc);
 
+// Nothing told the document how dense its screen is (see `sprig_document_set_screen_density`).
+#define SPRIG_DENSITY_UNKNOWN 0u
+
+// The screen's density is an estimate: from the kind of device, a pixel ratio, a model with no table entry.
+#define SPRIG_DENSITY_GUESSED 1u
+
+// The screen's density is from its own report of its size (a monitor's EDID, the system's display size).
+#define SPRIG_DENSITY_MEASURED 2u
+
+// Tells the document how many CSS pixels make an inch on the glass of the screen it's shown on, and how sure
+// that is (`SPRIG_DENSITY_GUESSED` or `SPRIG_DENSITY_MEASURED`; `SPRIG_DENSITY_UNKNOWN` goes back to CSS's
+// inch of 96). Input distances (how far a press moves before it drags) are lengths on the glass, so they follow
+// it. A host tells it when it opens and when the window moves to another screen or its scale changes. A
+// density out of 30 to 800 is a wrong report: a measured one is refused, a guessed one taken as unknown.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStatus sprig_document_set_screen_density(SprigDocument *doc, float css_px_per_inch, uint32_t source);
+
+// How many CSS pixels make an inch on the document's screen (96 until a host says), with how sure that is in
+// `source` (`SPRIG_DENSITY_UNKNOWN` and the rest) when it isn't null. 96 for a null or unusable document.
+//
+// Safety:
+// `doc` is null or a live document; `source` is null or writable.
+float sprig_document_screen_density(SprigDocument *doc, uint32_t *source);
+
+// Sets how far, in inches on the glass, input moves before it means something else: `drag`, how far a mouse or
+// pen moves pressing a draggable element before it drags it; `touch_slop`, how far a finger moves before it
+// drags rather than taps; `multi_click`, how near clicks land to count together and how far a press moves before
+// it selects text. A value that's not above 0 keeps its default (4/96, 8/96 and 4/96 of an inch).
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStatus sprig_document_set_input_distances(SprigDocument *doc, float drag, float touch_slop, float multi_click);
+
+// `inches` on the glass of the document's screen, in CSS pixels, as near as its density is known.
+//
+// Safety:
+// `doc` is null or a live document.
+float sprig_document_inches(SprigDocument *doc, float inches);
+
+// A screen's size on the glass from its monitor's EDID (`len` bytes at `edid`), in millimeters written to `mm[0]`
+// across and `mm[1]` down: false, writing nothing, when it's not an EDID or says no size (a projector's). With
+// the screen's size in pixels and the scale, that's its density: device pixels an inch over the scale.
+//
+// Safety:
+// `edid` is null or points to `len` readable bytes; `mm` is null or points to two writable floats.
+bool sprig_edid_size_mm(const uint8_t *edid, size_t len, float *mm);
+
 // Brings the document's frame up to date for a target `width` by `height` pixels at `scale` pixels per CSS pixel
 // (the page lays out `width / scale` CSS pixels wide), doing only the work what changed since the last update
 // needs, and returns what changed. Input sent since is part of it. Call it once a frame, then
