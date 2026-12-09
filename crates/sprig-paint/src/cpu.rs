@@ -1227,9 +1227,11 @@ fn local(xf: &Xf, x: usize, y: usize) -> [f32; 2] {
     vector::apply(&xf.inv, [px, py])
 }
 
-/// How much of device pixel (x, y) a rounded rectangle in `xf`'s coordinates covers. Through a transform that
-/// only moves it, exactly (by area, for a plain rectangle); otherwise from the signed distance at the pixel's
-/// center, scaled to device pixels.
+/// How much of device pixel (x, y) a rounded rectangle in `xf`'s coordinates covers. A plain rectangle that's
+/// only moved, exactly, by area; otherwise as much of the pixel's square as lies inside the edge nearest its
+/// center, taken as straight there ([`edge_coverage`]), its distance and direction carried into device pixels
+/// through the transform (exact for any affine transform, skews and uneven scales too). As paint.wgsl's
+/// `coverage_x`.
 fn coverage(s: &RRect, xf: &Xf, x: usize, y: usize) -> f32 {
     if xf.moves_only() {
         let (fx, fy) = (x as f32 - xf.fwd[4], y as f32 - xf.fwd[5]);
@@ -1239,14 +1241,45 @@ fn coverage(s: &RRect, xf: &Xf, x: usize, y: usize) -> f32 {
             let h = ((fy + 1.0).min(r.bottom()) - fy.max(r.y)).clamp(0.0, 1.0);
             return w * h;
         }
-        return (0.5 - signed_distance(s, fx + 0.5, fy + 0.5)).clamp(0.0, 1.0);
+        let (d, n) = edge(s, fx + 0.5, fy + 0.5);
+        return edge_coverage(d, n);
     }
     let [lx, ly] = local(xf, x, y);
-    (0.5 - signed_distance(s, lx, ly) * xf.scale).clamp(0.0, 1.0)
+    let (d, n) = edge(s, lx, ly);
+    // The distance's gradient in device pixels: the normal through the inverse's transpose.
+    let i = &xf.inv;
+    let g = [i[0] * n[0] + i[1] * n[1], i[2] * n[0] + i[3] * n[1]];
+    let len = (g[0] * g[0] + g[1] * g[1]).sqrt();
+    if len <= 0.0 {
+        return 0.0;
+    }
+    edge_coverage(d * len, [g[0] / len, g[1] / len])
 }
 
-/// Distance from (x, y) to a rounded rectangle's edge: negative inside.
-fn signed_distance(s: &RRect, x: f32, y: f32) -> f32 {
+/// How much of a device pixel's square lies inside a straight edge `d` device pixels from its center (negative
+/// inside) whose outward normal is `n` (of length 1): the square seen along `n` spreads its area as a trapezoid,
+/// so this is where that trapezoid's area is cut. An edge along an axis gives `0.5 - d`; one at an angle spreads
+/// further, as a pixel's diagonal is longer. As paint.wgsl's `edge_coverage`.
+pub(crate) fn edge_coverage(d: f32, n: [f32; 2]) -> f32 {
+    let (nx, ny) = (n[0].abs(), n[1].abs());
+    let (a, b) = (nx.max(ny), nx.min(ny));
+    let (flat, end) = ((a - b) * 0.5, (a + b) * 0.5);
+    let t = d.abs();
+    // How much is covered on the side of the edge the center is on.
+    let near = if t <= flat {
+        0.5 + t / a
+    } else if t < end {
+        let u = end - t;
+        1.0 - u * u / (2.0 * a * b)
+    } else {
+        1.0
+    };
+    if d <= 0.0 { near } else { 1.0 - near }
+}
+
+/// Distance from (x, y) to a rounded rectangle's edge (negative inside), and the edge's outward normal there:
+/// along an axis by a side, out from the corner's center by a corner.
+fn edge(s: &RRect, x: f32, y: f32) -> (f32, [f32; 2]) {
     let r = s.rect;
     let (hw, hh) = (r.w / 2.0, r.h / 2.0);
     let (px, py) = (x - (r.x + hw), y - (r.y + hh));
@@ -1259,7 +1292,13 @@ fn signed_distance(s: &RRect, x: f32, y: f32) -> f32 {
     .min(hw.min(hh));
     let qx = px.abs() - hw + radius;
     let qy = py.abs() - hh + radius;
-    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+    let (sx, sy) = (if px < 0.0 { -1.0 } else { 1.0 }, if py < 0.0 { -1.0 } else { 1.0 });
+    if qx > 0.0 && qy > 0.0 {
+        let l = (qx * qx + qy * qy).sqrt();
+        return (l - radius, [sx * qx / l, sy * qy / l]);
+    }
+    let d = qx.max(qy) - radius;
+    if qx > qy { (d, [sx, 0.0]) } else { (d, [0.0, sy]) }
 }
 
 /// The blurred coverage of a rounded box at device pixel (x, y), blurred in the box's own coordinates.
@@ -1960,5 +1999,38 @@ mod tests {
             assert_eq!(round_px(x).to_bits(), x.round().to_bits(), "{x}");
         }
         assert!(round_px(f32::NAN).is_nan());
+    }
+
+    /// A straight edge's coverage is the area of the pixel's square inside it, at any angle and distance, to
+    /// within what 256 × 256 samples of the square can tell; along an axis it's `0.5 - d`, as before.
+    #[test]
+    fn edge_coverage_is_the_area_inside_a_straight_edge() {
+        let n = 256;
+        for k in 0..24 {
+            let angle = k as f32 * std::f32::consts::TAU / 24.0 + 0.1;
+            let normal = [angle.cos(), angle.sin()];
+            for step in -10..=10 {
+                let d = step as f32 * 0.09;
+                let mut inside = 0;
+                for i in 0..n {
+                    for j in 0..n {
+                        let (x, y) = ((i as f32 + 0.5) / n as f32 - 0.5, (j as f32 + 0.5) / n as f32 - 0.5);
+                        // A point is inside when it's on the inner side of the edge: its distance along the
+                        // normal is less than the center's distance to the edge says.
+                        if x * normal[0] + y * normal[1] + d < 0.0 {
+                            inside += 1;
+                        }
+                    }
+                }
+                let area = inside as f32 / (n * n) as f32;
+                let cov = edge_coverage(d, normal);
+                assert!((cov - area).abs() < 0.01, "angle {angle}, d {d}: {cov} against {area}");
+            }
+        }
+        for d in [-0.7, -0.5, -0.2, 0.0, 0.3, 0.5, 0.9] {
+            for n in [[1.0, 0.0], [0.0, -1.0]] {
+                assert_eq!(edge_coverage(d, n), (0.5 - d).clamp(0.0, 1.0), "{d} {n:?}");
+            }
+        }
     }
 }

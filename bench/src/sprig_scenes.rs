@@ -43,7 +43,8 @@ pub(crate) fn viewport(width: f32, height: f32) -> Viewport {
     }
 }
 
-/// Uploads what an update changed, if there's a GPU, and returns the bytes written.
+/// Uploads what an update changed, if there's a GPU, and returns the bytes written. A frame that changed nothing
+/// still moves the renderer's clock, as a host's does: transitions and effects draw from it.
 pub(crate) fn upload(gpu: &mut Option<Gpu>, doc: &mut Document, damage: Damage) -> u64 {
     let Some(g) = gpu else { return 0 };
     let Some(renderer) = g.renderer.as_mut() else { return 0 };
@@ -51,7 +52,7 @@ pub(crate) fn upload(gpu: &mut Option<Gpu>, doc: &mut Document, damage: Damage) 
         return 0;
     };
     match damage {
-        Damage::None => return 0,
+        Damage::None => renderer.set_time(frame.display_list.time),
         Damage::Paint(ranges) => {
             renderer.patch(&g.device, &g.queue, &frame.display_list, &ranges, engine);
             doc.give_back(ranges);

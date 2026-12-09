@@ -391,8 +391,9 @@ fn premul(c: u32) -> vec4<f32> {
     return vec4(v.rgb * v.a, v.a);
 }
 
-// Distance from p to a rounded rectangle's edge: negative inside.
-fn signed_distance(rect: vec4<f32>, radii: vec4<f32>, p: vec2<f32>) -> f32 {
+// Distance from p to a rounded rectangle's edge (negative inside) in x, and the edge's outward normal there in
+// yz: along an axis by a side, out from the corner's center by a corner (cpu.rs `edge`).
+fn edge(rect: vec4<f32>, radii: vec4<f32>, p: vec2<f32>) -> vec3<f32> {
     let h = rect.zw * 0.5;
     let q0 = p - (rect.xy + h);
     var r: f32;
@@ -403,7 +404,36 @@ fn signed_distance(rect: vec4<f32>, radii: vec4<f32>, p: vec2<f32>) -> f32 {
     }
     r = min(r, min(h.x, h.y));
     let q = abs(q0) - h + r;
-    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    let s = select(vec2(1.0), vec2(-1.0), q0 < vec2(0.0));
+    if q.x > 0.0 && q.y > 0.0 {
+        let l = sqrt(q.x * q.x + q.y * q.y);
+        return vec3(l - r, s * q / l);
+    }
+    let d = max(q.x, q.y) - r;
+    if q.x > q.y {
+        return vec3(d, s.x, 0.0);
+    }
+    return vec3(d, 0.0, s.y);
+}
+
+// How much of a pixel's square lies inside a straight edge d pixels from its center (negative inside) whose
+// outward normal is n: where the trapezoid the square spreads its area into along n is cut (cpu.rs
+// `edge_coverage`). An edge along an axis gives 0.5 - d.
+fn edge_coverage(d: f32, n: vec2<f32>) -> f32 {
+    let m = abs(n);
+    let a = max(m.x, m.y);
+    let b = min(m.x, m.y);
+    let flat = (a - b) * 0.5;
+    let end = (a + b) * 0.5;
+    let t = abs(d);
+    var near = 1.0;
+    if t <= flat {
+        near = 0.5 + t / a;
+    } else if t < end {
+        let u = end - t;
+        near = 1.0 - u * u / (2.0 * a * b);
+    }
+    return select(1.0 - near, near, d <= 0.0);
 }
 
 // How much of the pixel whose top-left corner is p a rounded rectangle covers.
@@ -413,10 +443,12 @@ fn coverage(rect: vec4<f32>, radii: vec4<f32>, p: vec2<f32>) -> f32 {
         let h = clamp(min(p.y + 1.0, rect.y + rect.w) - max(p.y, rect.y), 0.0, 1.0);
         return w * h;
     }
-    return clamp(0.5 - signed_distance(rect, radii, p + 0.5), 0.0, 1.0);
+    let e = edge(rect, radii, p + 0.5);
+    return edge_coverage(e.x, e.yz);
 }
 
-// How much of device pixel p a rounded rectangle in transform x's coordinates covers (cpu.rs `coverage`).
+// How much of device pixel p a rounded rectangle in transform x's coordinates covers (cpu.rs `coverage`): the
+// distance and normal carried into device pixels through the inverse's transpose.
 fn coverage_x(rect: vec4<f32>, radii: vec4<f32>, x: u32, p: vec2<f32>) -> f32 {
     if x == 0u {
         return coverage(rect, radii, p);
@@ -425,7 +457,13 @@ fn coverage_x(rect: vec4<f32>, radii: vec4<f32>, x: u32, p: vec2<f32>) -> f32 {
     if f.t.w == 0.0 {
         return coverage(rect, radii, p - f.t.xy);
     }
-    return clamp(0.5 - signed_distance(rect, radii, local(x, p + 0.5)) * f.t.z, 0.0, 1.0);
+    let e = edge(rect, radii, local(x, p + 0.5));
+    let g = vec2(f.im.x * e.y + f.im.y * e.z, f.im.z * e.y + f.im.w * e.z);
+    let len = sqrt(g.x * g.x + g.y * g.y);
+    if len <= 0.0 {
+        return 0.0;
+    }
+    return edge_coverage(e.x * len, g / len);
 }
 
 fn clip_coverage(clip: u32, p: vec2<f32>) -> f32 {
