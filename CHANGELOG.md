@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.45.3 — Cuts merged
+
+- Faster: cutting children out of the list merges cuts that meet into one first. A slide's rows leave from one end, one after another, so moving every command place after them now searches one or two cuts, not one per row.
+
 ## 0.45.2 — Runs found past a slide
 
 - Faster: a full GPU build moves a glyph run that only moved from the instances it was drawn with last time, even when commands before it were taken out of the list or put into it, as a sliding scroll container's rows are. It looks for the run's last record near where the last run it found was, instead of only at the same command index, so after a slide no run has to look up each of its glyphs again.
