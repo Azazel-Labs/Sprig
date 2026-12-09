@@ -3,6 +3,8 @@
 //! across the tree. The structural pseudo-classes (`:first-child`, `:nth-child(2n+1)`, `:last-of-type` and the
 //! rest) are in: adding or removing a child restyles its parent's subtree, and only when a rule uses one.
 
+use std::cell::RefCell;
+
 use sprig_dom::{Atom, Atoms, ElementState, NodeId, NodeKind, Span, Tree, USERS};
 
 use crate::token::{Tok, Token, lowercase};
@@ -532,18 +534,36 @@ fn attribute(toks: &[Token<'_>], span: Span, atoms: &mut Atoms) -> Result<AttrSe
 }
 
 /// Atoms matching needs, interned once per document.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct MatchAtoms {
     pub disabled: Atom,
+    /// Positions among siblings found so far: make one `MatchAtoms` per pass over a tree that doesn't change,
+    /// as the cascade does, for these to hold.
+    nth: RefCell<NthCache>,
 }
 
 impl MatchAtoms {
     pub fn new(atoms: &mut Atoms) -> MatchAtoms {
         MatchAtoms {
             disabled: atoms.intern("disabled"),
+            nth: RefCell::default(),
         }
     }
 }
+
+/// What `:nth-*` matching found: the cascade styles siblings one after another, so each one's position is the
+/// one before's plus one, and counting from the end is the parent's count less that. Without it, striping n rows
+/// would walk n²/2 siblings.
+#[derive(Debug, Default)]
+struct NthCache {
+    /// The last few elements' positions from the first: (element, counting its type only, position).
+    recent: Vec<(NodeId, bool, i32)>,
+    /// The elements in a parent: (parent, the type counted or `None` for all, how many).
+    counts: Vec<(NodeId, Option<Atom>, i32)>,
+}
+
+/// How many [`NthCache::recent`] keeps: enough for a few selectors' kinds at once.
+const NTH_RECENT: usize = 8;
 
 /// Whether `sel` matches element `node`.
 pub fn matches(sel: &Selector, tree: &Tree, node: NodeId, ma: &MatchAtoms) -> bool {
@@ -580,22 +600,51 @@ fn parent_element(tree: &Tree, node: NodeId) -> Option<NodeId> {
 
 /// Where element `node` is among its element siblings, from 1: from the last when `last`, and among those with
 /// its tag only when `of_type`. Walks the siblings on that side.
-fn position(tree: &Tree, node: NodeId, last: bool, of_type: bool) -> i32 {
+fn position(tree: &Tree, node: NodeId, last: bool, of_type: bool, ma: &MatchAtoms) -> i32 {
     let tag = tree.element(node).map(|e| e.tag);
-    let mut p = 1;
+    let counts = |e: &sprig_dom::Element| !of_type || Some(e.tag) == tag;
+    let mut cache = ma.nth.borrow_mut();
+    // From the first: back to the start, or to a sibling whose position is known.
+    let mut from_start = 1;
     let mut cur = node;
-    loop {
-        let n = tree.node(cur);
-        let Some(s) = (if last { n.next_sibling() } else { n.prev_sibling() }) else {
-            return p;
-        };
+    while let Some(s) = tree.node(cur).prev_sibling() {
         if let Some(e) = tree.element(s)
-            && (!of_type || Some(e.tag) == tag)
+            && counts(e)
         {
-            p += 1;
+            if let Some(&(_, _, p)) = cache.recent.iter().find(|&&(n, t, _)| n == s && t == of_type) {
+                from_start += p;
+                break;
+            }
+            from_start += 1;
         }
         cur = s;
     }
+    if !cache.recent.iter().any(|&(n, t, _)| n == node && t == of_type) {
+        if cache.recent.len() == NTH_RECENT {
+            cache.recent.remove(0);
+        }
+        cache.recent.push((node, of_type, from_start));
+    }
+    if !last {
+        return from_start;
+    }
+    // From the last: the parent's count, made once, less the elements before.
+    let Some(parent) = tree.node(node).parent() else {
+        return 1;
+    };
+    let key = of_type.then_some(tag).flatten();
+    let total = match cache.counts.iter().find(|&&(p, t, _)| p == parent && t == key) {
+        Some(&(_, _, n)) => n,
+        None => {
+            let n = tree
+                .children(parent)
+                .filter(|&c| tree.element(c).is_some_and(counts))
+                .count() as i32;
+            cache.counts.push((parent, key, n));
+            n
+        }
+    };
+    total - from_start + 1
 }
 
 fn element_siblings(tree: &Tree, node: NodeId, forward: bool) -> bool {
@@ -653,8 +702,10 @@ fn compound_matches(c: &Compound, tree: &Tree, node: NodeId, ma: &MatchAtoms) ->
             Pseudo::FirstChild => !element_siblings(tree, node, false),
             Pseudo::LastChild => !element_siblings(tree, node, true),
             Pseudo::OnlyChild => !element_siblings(tree, node, false) && !element_siblings(tree, node, true),
-            &Pseudo::Nth { a, b, last, of_type } => nth_matches(a, b, position(tree, node, last, of_type)),
-            Pseudo::OnlyOfType => position(tree, node, false, true) == 1 && position(tree, node, true, true) == 1,
+            &Pseudo::Nth { a, b, last, of_type } => nth_matches(a, b, position(tree, node, last, of_type, ma)),
+            Pseudo::OnlyOfType => {
+                position(tree, node, true, true, ma) == 1 && position(tree, node, false, true, ma) == 1
+            }
             Pseudo::Root => n
                 .parent()
                 .is_some_and(|p| matches!(tree.node(p).kind, NodeKind::Document)),
@@ -783,6 +834,66 @@ mod tests {
             "", "2n+", "n2", "1.5", "2m+1", "odd 1", "2n+1n", "+ 3", "- n + 3", "3 2",
         ] {
             assert_eq!(ab(bad), None, "{bad}");
+        }
+    }
+
+    /// Positions remembered over a pass are the ones counted afresh, whatever order elements are asked about
+    /// in: siblings in turn (as the cascade goes), backwards, or jumping about, in lists nested in each other.
+    #[test]
+    fn remembered_positions_are_counted_ones() {
+        let mut atoms = Atoms::default();
+        let mut html = String::from("<div>");
+        let mut seed = 7u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for i in 0..60 {
+            html.push_str(match next() % 5 {
+                0 => "<p>x</p>",
+                1 => "text",
+                2 => "<ul><li>a</li><b>b</b><li>c</li></ul>",
+                _ => "<li>y</li>",
+            });
+            if i % 17 == 0 {
+                html.push_str("<section><li>1</li><li>2</li>t<p>3</p><li>4</li></section>");
+            }
+        }
+        html.push_str("</div>");
+        let m = parse(SourceId(0), &html, &mut atoms);
+        let t = &m.tree;
+        let els: Vec<_> = t.descendants(t.root()).filter(|&n| t.element(n).is_some()).collect();
+        let sels: Vec<Selector> = [
+            ":nth-child(odd)",
+            ":nth-child(3n+2)",
+            ":nth-last-child(-n+4)",
+            ":nth-of-type(2n)",
+            ":nth-last-of-type(3)",
+            ":first-of-type",
+            ":last-of-type",
+            ":only-of-type",
+        ]
+        .iter()
+        .map(|s| sel(s, &mut atoms).unwrap().remove(0))
+        .collect();
+        let fresh = |atoms: &mut Atoms, n| -> Vec<bool> {
+            sels.iter().map(|s| matches(s, t, n, &MatchAtoms::new(atoms))).collect()
+        };
+        let want: Vec<Vec<bool>> = els.iter().map(|&n| fresh(&mut atoms, n)).collect();
+        let mut orders: Vec<Vec<usize>> = vec![(0..els.len()).collect(), (0..els.len()).rev().collect()];
+        let mut jumpy: Vec<usize> = (0..els.len()).collect();
+        for i in (1..jumpy.len()).rev() {
+            jumpy.swap(i, next() as usize % (i + 1));
+        }
+        orders.push(jumpy);
+        for order in orders {
+            let ma = MatchAtoms::new(&mut atoms);
+            for &i in &order {
+                let got: Vec<bool> = sels.iter().map(|s| matches(s, t, els[i], &ma)).collect();
+                assert_eq!(got, want[i], "element {i}");
+            }
         }
     }
 

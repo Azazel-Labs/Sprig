@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.65.1 — `:nth-child` in linear time
+
+- Matching `:nth-child()` and its family remembers positions over a cascade: each sibling's is the one before's
+  plus one, and counting from the end takes the parent's count once. Striping a list of n rows walked n²/2
+  siblings; it now walks n.
+
 ## 0.65.0 — UIs without markup, `:nth-child`, and the Rust behind the playground
 
 - Immediate mode and retained widgets need no markup: `Document::new()` is an empty page, and
