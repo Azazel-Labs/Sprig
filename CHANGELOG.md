@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.67.1 — Native samples
+
+- `sprig view im.rs`, `widgets.rs` and `both.rs` run the samples built from Rust in a real window, as an app runs
+  them: the page and the app on a thread of their own, drawn on another. Before, they ran only in the browser's
+  playground, held to its frame rate. `sprig_host::run_app` (`sprig::window::run_app`) runs any such app: it's
+  made on the page's thread and builds before each update.
+- `--fps` (`Options::show_fps`) shows frames a second and the mean and longest frame times in the window's title.
+  `--no-vsync` (`Options::vsync` off) draws as fast as frames go, to see how fast Sprig is.
+- VS Code tasks in `.vscode/tasks.json` run the samples in release builds: "Sprig: run a sample" picks one, capped
+  at the display's refresh or uncapped, and there are tasks for immediate mode, the widgets, both together, drag
+  and drop, and the stress page uncapped.
+
 ## 0.67.0 — Drag and drop
 
 - Drag and drop, one system for elements dragged on the page and the system's drags coming over the window (files
