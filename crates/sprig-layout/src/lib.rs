@@ -440,9 +440,10 @@ fn flex_place(style: &ComputedStyle) -> Option<Place> {
     };
     let align = match style.align_items.map(|a| a.keyword) {
         None | Some(ItemAlign::Stretch) => None,
-        Some(ItemAlign::Start | ItemAlign::FlexStart) => Some(0.0),
+        // The block axis has no direction of its own, so the self- keywords match the plain ones there.
+        Some(ItemAlign::Start | ItemAlign::SelfStart | ItemAlign::FlexStart) => Some(0.0),
         Some(ItemAlign::Center) => Some(0.5),
-        Some(ItemAlign::End | ItemAlign::FlexEnd) => Some(1.0),
+        Some(ItemAlign::End | ItemAlign::SelfEnd | ItemAlign::FlexEnd) => Some(1.0),
         Some(ItemAlign::Baseline) => return None,
     };
     Some(Place { justify, align })
@@ -679,7 +680,7 @@ impl Leaf {
             && let Some(Some((_, p))) = &self.unwrapped
         {
             let text = &self.content.text;
-            let w = if text.contains([' ', '\t']) {
+            let w = if text.contains(sprig_text::WORD_BREAKS) {
                 sprig_text::widest_word(text, p)
             } else {
                 p.content_width
@@ -3574,6 +3575,7 @@ impl Lengths<'_> {
             Size::MaxContent => sprig_flow::Dimension::max_content(),
             Size::FitContent => sprig_flow::Dimension::fit_content(),
             Size::Stretch => sprig_flow::Dimension::stretch(),
+            Size::Content => sprig_flow::Dimension::content(),
         }
     }
 
@@ -3745,6 +3747,8 @@ fn item_align(a: Aligned<ItemAlign>) -> sprig_flow::AlignItems {
     let keyword = match a.keyword {
         ItemAlign::Start => A::START,
         ItemAlign::End => A::END,
+        ItemAlign::SelfStart => A::SELF_START,
+        ItemAlign::SelfEnd => A::SELF_END,
         ItemAlign::FlexStart => A::FLEX_START,
         ItemAlign::FlexEnd => A::FLEX_END,
         ItemAlign::Center => A::CENTER,
@@ -3858,7 +3862,10 @@ fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative
             FlexWrap::NoWrap => sprig_flow::FlexWrap::NoWrap,
             FlexWrap::Wrap => sprig_flow::FlexWrap::Wrap,
             FlexWrap::WrapReverse => sprig_flow::FlexWrap::WrapReverse,
+            FlexWrap::Balance => sprig_flow::FlexWrap::Balance,
+            FlexWrap::BalanceReverse => sprig_flow::FlexWrap::BalanceReverse,
         },
+        flex_line_count: s.flex_line_count,
         flex_basis: l.dimension(s.flex_basis),
         flex_grow: s.flex_grow,
         flex_shrink: s.flex_shrink,

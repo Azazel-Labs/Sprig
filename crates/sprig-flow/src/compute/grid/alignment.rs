@@ -8,7 +8,9 @@ use crate::style::{
     AlignContent, AlignItems, AlignItemsKeyword, AlignSelf, AvailableSpace, CoreStyle, GridItemStyle, Overflow,
     Position,
 };
-use crate::tree::{Layout, LayoutPartialTreeExt, NodeId, OofCandidates, SizingMode};
+use crate::tree::{
+    Layout, LayoutInput, LayoutPartialTreeExt, NodeId, OofCandidates, RequestedAxis, RunMode, SizingMode,
+};
 use crate::util::sys::f32_max;
 use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
 
@@ -327,6 +329,9 @@ pub(super) fn align_and_position_item(
     }
     .maybe_apply_aspect_ratio(aspect_ratio);
 
+    // A height measured from the item's contents is not definite, so percentages within the item
+    // must not resolve against it.
+    let mut height_is_definite = true;
     let height = height.or_else(|| {
         if position.is_out_of_flow()
             && let (Some(top), Some(bottom)) = (inset_vertical.start, inset_vertical.end)
@@ -338,6 +343,7 @@ pub(super) fn align_and_position_item(
             return Some(match resolution {
                 SizingKeywordResolution::Exact(height) => height,
                 SizingKeywordResolution::Measure(available_height) => {
+                    height_is_definite = false;
                     keyword_measured_size.height.unwrap_or_else(|| {
                         tree.measure_child_size(
                             node,
@@ -380,6 +386,7 @@ pub(super) fn align_and_position_item(
 
     // Layout node
     let size = if position.is_out_of_flow() && (width.is_none() || height.is_none()) {
+        height_is_definite &= height.is_some();
         tree.measure_child_size_both(
             node,
             Size { width, height },
@@ -393,13 +400,21 @@ pub(super) fn align_and_position_item(
         Size { width, height }
     };
 
-    let mut layout_output = tree.perform_child_layout(
+    let mut layout_output = tree.compute_child_layout(
         node,
-        size,
-        containing_block_size.map(Some),
-        grid_area_minus_item_margins_size.map(AvailableSpace::Definite),
-        SizingMode::InherentSize,
-        Line::FALSE,
+        LayoutInput {
+            run_mode: RunMode::PerformLayout,
+            sizing_mode: SizingMode::InherentSize,
+            axis: RequestedAxis::Both,
+            known_dimensions: size,
+            known_dimensions_are_definite: Size {
+                width: true,
+                height: height_is_definite,
+            },
+            parent_size: containing_block_size.map(Some),
+            available_space: grid_area_minus_item_margins_size.map(AvailableSpace::Definite),
+            vertical_margins_are_collapsible: Line::FALSE,
+        },
     );
 
     // Resolve final size

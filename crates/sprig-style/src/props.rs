@@ -106,11 +106,16 @@ pub const PROPERTIES: &[PropSpec] = &[
         "none | auto | initial | <grow> <shrink>? <basis>? | <basis>",
     ),
     p("flex-direction", "flex", "row | row-reverse | column | column-reverse"),
-    p("flex-wrap", "flex", "nowrap | wrap | wrap-reverse"),
+    p("flex-wrap", "flex", "nowrap | [wrap | wrap-reverse] || balance"),
     p("flex-flow", "flex", "<flex-direction> || <flex-wrap>"),
+    p("flex-line-count", "flex", "<integer [1,inf]>"),
     p("flex-grow", "flex", "<number>"),
     p("flex-shrink", "flex", "<number>"),
-    p("flex-basis", "flex", SIZE),
+    p(
+        "flex-basis",
+        "flex",
+        "content | <length> | <percentage> | auto | min-content | max-content | fit-content | stretch",
+    ),
     p("justify-content", "flex", CONTENT),
     p("align-content", "flex", CONTENT),
     p("align-items", "flex", ITEMS),
@@ -467,6 +472,7 @@ pub enum Decl {
     ColumnGap(Length),
     FlexDirection(FlexDirection),
     FlexWrap(FlexWrap),
+    FlexLineCount(u16),
     FlexGrow(f32),
     FlexShrink(f32),
     FlexBasis(Size),
@@ -827,11 +833,11 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 let b = if i.at_end() {
                     Size::Length(Length::Percent(0.0))
                 } else {
-                    i.size(false).ok_or(None)?
+                    flex_basis(i).ok_or(None)?
                 };
                 (g, s, b)
             } else {
-                (1.0, 1.0, i.size(false).ok_or(None)?)
+                (1.0, 1.0, flex_basis(i).ok_or(None)?)
             };
             push(out, Decl::FlexGrow(g));
             push(out, Decl::FlexShrink(s));
@@ -842,7 +848,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
         "flex-flow" => {
             while !i.at_end() {
                 if let Some(Tok::Ident(s)) = i.peek() {
-                    if s.contains("wrap") {
+                    if s.contains("wrap") || s.eq_ignore_ascii_case("balance") {
                         push(out, Decl::FlexWrap(flex_wrap(i)?));
                     } else {
                         push(out, Decl::FlexDirection(flex_direction(i)?));
@@ -852,9 +858,13 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                 }
             }
         }
+        "flex-line-count" => {
+            let n = i.number().filter(|v| *v >= 1.0 && v.fract() == 0.0).ok_or(None)?;
+            push(out, Decl::FlexLineCount(n.min(f32::from(u16::MAX)) as u16));
+        }
         "flex-grow" => push(out, Decl::FlexGrow(i.number().filter(|v| *v >= 0.0).ok_or(None)?)),
         "flex-shrink" => push(out, Decl::FlexShrink(i.number().filter(|v| *v >= 0.0).ok_or(None)?)),
-        "flex-basis" => push(out, Decl::FlexBasis(i.size(false).ok_or(None)?)),
+        "flex-basis" => push(out, Decl::FlexBasis(flex_basis(i).ok_or(None)?)),
         "justify-content" => push(out, Decl::JustifyContent(content_align(i)?)),
         "align-content" => push(out, Decl::AlignContent(content_align(i)?)),
         "align-items" => push(out, Decl::AlignItems(item_align(i)?)),
@@ -2361,12 +2371,27 @@ fn flex_direction(i: &mut Input<'_, '_>) -> Result<FlexDirection, Option<DeclErr
     }
 }
 
+/// `nowrap`, or `wrap` or `wrap-reverse` and `balance` in either order (each at most once, at least one of them).
 fn flex_wrap(i: &mut Input<'_, '_>) -> Result<FlexWrap, Option<DeclError>> {
-    match i.ident().map(lowercase).as_deref() {
-        Some("nowrap") => Ok(FlexWrap::NoWrap),
-        Some("wrap") => Ok(FlexWrap::Wrap),
-        Some("wrap-reverse") => Ok(FlexWrap::WrapReverse),
-        _ => Err(None),
+    let (mut wrap, mut balance) = (None, false);
+    while let Some(Tok::Ident(s)) = i.peek() {
+        match lowercase(s).as_ref() {
+            "nowrap" if wrap.is_none() && !balance => {
+                i.next();
+                return Ok(FlexWrap::NoWrap);
+            }
+            "wrap" if wrap.is_none() => wrap = Some(FlexWrap::Wrap),
+            "wrap-reverse" if wrap.is_none() => wrap = Some(FlexWrap::WrapReverse),
+            "balance" if !balance => balance = true,
+            _ => break,
+        }
+        i.next();
+    }
+    match (wrap, balance) {
+        (Some(FlexWrap::WrapReverse), true) => Ok(FlexWrap::BalanceReverse),
+        (_, true) => Ok(FlexWrap::Balance),
+        (Some(w), false) => Ok(w),
+        (None, false) => Err(None),
     }
 }
 
@@ -2403,6 +2428,14 @@ fn content_align(i: &mut Input<'_, '_>) -> Result<Option<Aligned<ContentAlign>>,
     }
 }
 
+/// A flex basis: a size, or `content`.
+fn flex_basis(i: &mut Input<'_, '_>) -> Option<Size> {
+    if i.eat_ident("content") {
+        return Some(Size::Content);
+    }
+    i.size(false)
+}
+
 fn item_align(i: &mut Input<'_, '_>) -> Result<Option<Aligned<ItemAlign>>, Option<DeclError>> {
     let safety = align_safety(i);
     let positional = |keyword| Ok(Some(Aligned { keyword, safety }));
@@ -2412,8 +2445,10 @@ fn item_align(i: &mut Input<'_, '_>) -> Result<Option<Aligned<ItemAlign>>, Optio
     };
     match i.ident().map(lowercase).as_deref() {
         Some("normal") if safety == AlignSafety::Default => Ok(None),
-        Some("start" | "self-start" | "left") => positional(ItemAlign::Start),
-        Some("end" | "self-end" | "right") => positional(ItemAlign::End),
+        Some("start" | "left") => positional(ItemAlign::Start),
+        Some("end" | "right") => positional(ItemAlign::End),
+        Some("self-start") => positional(ItemAlign::SelfStart),
+        Some("self-end") => positional(ItemAlign::SelfEnd),
         Some("flex-start") => positional(ItemAlign::FlexStart),
         Some("flex-end") => positional(ItemAlign::FlexEnd),
         Some("center") => positional(ItemAlign::Center),
@@ -2600,6 +2635,7 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::ColumnGap(v) => s.column_gap = *v,
         Decl::FlexDirection(v) => s.flex_direction = *v,
         Decl::FlexWrap(v) => s.flex_wrap = *v,
+        Decl::FlexLineCount(v) => s.flex_line_count = *v,
         Decl::FlexGrow(v) => s.flex_grow = *v,
         Decl::FlexShrink(v) => s.flex_shrink = *v,
         Decl::FlexBasis(v) => s.flex_basis = *v,
@@ -2865,6 +2901,33 @@ mod tests {
     }
 
     #[test]
+    fn flex_wrap_balance_parses() {
+        let wrap = |v: &str| parse_str("flex-wrap", v);
+        assert_eq!(wrap("balance").unwrap(), [Decl::FlexWrap(FlexWrap::Balance)]);
+        assert_eq!(wrap("wrap balance").unwrap(), [Decl::FlexWrap(FlexWrap::Balance)]);
+        assert_eq!(
+            wrap("balance wrap-reverse").unwrap(),
+            [Decl::FlexWrap(FlexWrap::BalanceReverse)]
+        );
+        assert_eq!(wrap("wrap-reverse").unwrap(), [Decl::FlexWrap(FlexWrap::WrapReverse)]);
+        assert_eq!(wrap("nowrap").unwrap(), [Decl::FlexWrap(FlexWrap::NoWrap)]);
+        for bad in ["nowrap balance", "balance balance", "wrap wrap-reverse", "no-wrap"] {
+            assert!(wrap(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            parse_str("flex-flow", "column balance").unwrap(),
+            [
+                Decl::FlexDirection(FlexDirection::Column),
+                Decl::FlexWrap(FlexWrap::Balance)
+            ]
+        );
+        assert_eq!(parse_str("flex-line-count", "3").unwrap(), [Decl::FlexLineCount(3)]);
+        for bad in ["0", "1.5", "-2", "auto"] {
+            assert!(parse_str("flex-line-count", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn letter_spacing_parses() {
         assert_eq!(
             parse_str("letter-spacing", "normal").unwrap(),
@@ -2899,7 +2962,11 @@ mod tests {
         );
         assert_eq!(
             parse_str("justify-self", "SAFE self-end").unwrap(),
-            [Decl::JustifySelf(a(ItemAlign::End, AlignSafety::Safe))]
+            [Decl::JustifySelf(a(ItemAlign::SelfEnd, AlignSafety::Safe))]
+        );
+        assert_eq!(
+            parse_str("align-self", "self-start").unwrap(),
+            [Decl::AlignSelf(a(ItemAlign::SelfStart, AlignSafety::Default))]
         );
         assert_eq!(
             parse_str("place-content", "center safe end").unwrap(),
@@ -3207,6 +3274,12 @@ mod tests {
                 Decl::FlexBasis(Size::Length(Length::Percent(0.0)))
             ]
         );
+        assert_eq!(parse_str("flex", "content").unwrap()[2], Decl::FlexBasis(Size::Content));
+        assert_eq!(
+            parse_str("flex-basis", "content").unwrap(),
+            [Decl::FlexBasis(Size::Content)]
+        );
+        assert!(parse_str("width", "content").is_err());
         assert_eq!(
             parse_str("border-top-left-radius", "4px").unwrap(),
             [Decl::BorderRadius(0, Length::Px(4.0))]

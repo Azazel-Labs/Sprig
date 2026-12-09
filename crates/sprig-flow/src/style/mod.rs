@@ -662,6 +662,12 @@ pub struct Style<S: CheapCloneStr = DefaultCheapStr> {
     pub flex_direction: FlexDirection,
     /// Should elements wrap, or stay in a single line?
     pub flex_wrap: FlexWrap,
+    /// The minimum number of lines a multi-line container's items are divided into
+    /// (`flex-line-count`). When items are balanced ([`FlexWrap::Balance`] or
+    /// [`FlexWrap::BalanceReverse`]) they are balanced into at least this many lines, and every
+    /// multi-line container divides definite cross-axis space between this many lines when
+    /// measuring its items. Defaults to 1.
+    pub flex_line_count: u16,
 
     // Flexbox item properties
     /// Sets the initial main axis size of the item
@@ -742,6 +748,7 @@ impl<S: CheapCloneStr> Style<S> {
         // Flexbox
         flex_direction: FlexDirection::Row,
         flex_wrap: FlexWrap::NoWrap,
+        flex_line_count: 1,
         flex_grow: 0.0,
         flex_shrink: 1.0,
         flex_basis: Dimension::AUTO,
@@ -1088,6 +1095,10 @@ impl<S: CheapCloneStr> FlexboxContainerStyle for Style<S> {
         self.flex_wrap
     }
     #[inline(always)]
+    fn flex_line_count(&self) -> u16 {
+        self.flex_line_count
+    }
+    #[inline(always)]
     fn gap(&self) -> Size<LengthPercentage> {
         self.gap
     }
@@ -1113,6 +1124,10 @@ impl<T: FlexboxContainerStyle> FlexboxContainerStyle for &'_ T {
     #[inline(always)]
     fn flex_wrap(&self) -> FlexWrap {
         (*self).flex_wrap()
+    }
+    #[inline(always)]
+    fn flex_line_count(&self) -> u16 {
+        (*self).flex_line_count()
     }
     #[inline(always)]
     fn gap(&self) -> Size<LengthPercentage> {
@@ -1425,6 +1440,7 @@ mod tests {
             position: Default::default(),
             flex_direction: Default::default(),
             flex_wrap: Default::default(),
+            flex_line_count: 1,
             align_items: Default::default(),
             align_self: Default::default(),
             justify_items: Default::default(),
@@ -1537,12 +1553,12 @@ mod tests {
         assert_type_size::<GridTemplateComponent<String>>(56);
         assert_type_size::<GridPlacement<String>>(32);
         assert_type_size::<Line<GridPlacement<String>>>(64);
-        assert_type_size::<Style<String>>(552);
+        assert_type_size::<Style<String>>(560);
 
         // String-type dependent (Arc<str>)
         assert_type_size::<GridTemplateComponent<Arc<str>>>(56);
         assert_type_size::<GridPlacement<Arc<str>>>(24);
         assert_type_size::<Line<GridPlacement<Arc<str>>>>(48);
-        assert_type_size::<Style<Arc<str>>>(520);
+        assert_type_size::<Style<Arc<str>>>(528);
     }
 }
