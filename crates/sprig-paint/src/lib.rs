@@ -1249,7 +1249,7 @@ fn window_rect(layout: &LayoutResult, media: &Media, i: usize) -> [f32; 4] {
     let b = &layout.boxes[i];
     let p = b.padding_box();
     let (x, y) = media.scroll_offset(b.node);
-    let (cx, cy) = ((p.w / 2.0).max(CHUNK), (p.h / 2.0).max(CHUNK));
+    let (cx, cy) = (CHUNK, CHUNK);
     let (x0, y0) = ((x / cx).floor() * cx, (y / cy).floor() * cy);
     [x0, y0, x0 + cx + p.w, y0 + cy + p.h]
 }
@@ -1425,13 +1425,13 @@ fn recycle_paths(paths: &mut lottie::Scratch, cmds: &mut Vec<Cmd>) {
     }
 }
 
-/// The least a scroll container's culling chunk is, in CSS pixels: see [`Window`].
+/// A scroll container's culling chunk, in CSS pixels: see [`Window`]. Crossing into a chunk draws about a chunk's
+/// worth of children, so a small one keeps those frames short.
 const CHUNK: f32 = 128.0;
 
 /// What of a scroll container's content is drawn: from the start of the chunk its scroll offset is in, as far
-/// as the scrollport reaches from the end of that chunk, a chunk being half the scrollport (or [`CHUNK`], when
-/// that's larger). The scrollport is always inside, with at most a chunk more. A child whose drawing is all
-/// outside isn't drawn; scrolling only moves the content, unless it's into a chunk where other children are
+/// as the scrollport reaches from the end of that chunk, a chunk being [`CHUNK`] pixels. The scrollport is always
+/// inside, with at most a chunk more. A child whose drawing is all outside isn't drawn; scrolling only moves the content, unless it's into a chunk where other children are
 /// drawn: then the window slides along ([`slide`]), the children that left cut from the list and those that came
 /// drawn into it, or the list is drawn again, from the children's reaches. Being a function of the scroll offset
 /// alone, a list patched and one built afresh at the same offset draw the same children.
