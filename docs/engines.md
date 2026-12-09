@@ -1,0 +1,61 @@
+# Sprig in a foreign engine
+
+How an engine with its own renderer draws Sprig, and what integrating it into one taught us. The worked example
+is [examples/lumina](../examples/lumina): Lumina is C++23 on Vulkan, its shaders are Slang, and its RHI has no
+vertex buffers or descriptor sets. Every draw gets one root pointer through a push constant, and every texture is
+a slot in one bindless heap. That's the far end from wgpu, which Sprig's own backend uses. If Sprig fits Lumina,
+it fits most engines.
+
+## The shape of it
+
+Sprig's C API (`sprig.h`) splits the work like this:
+
+- **Sprig owns:** markup, style, layout, text, input, animation clocks, and the draw data: nine buffers of
+  records, a mask atlas, an image atlas, the sizes of the layer targets, and the list of passes and their items.
+- **The engine owns:** every GPU object. Each frame it copies the writes Sprig lists into its buffers and
+  textures, then draws the passes with Sprig's paint shader, in its own render passes, between its own.
+
+The Lumina host is one C++ file of about 1,200 lines. That includes the demo's scene, input, the density query
+and a self-test against Sprig's CPU renderer. The backend part (uploads, targets, passes) is about 400 lines.
+The shader port is about 900 lines of Slang.
+
+## The four steps, in an engine's terms
+
+1. **Size.** Make each buffer at least `sprig_core_capacity` bytes. A grown buffer is written again whole, so the
+   old one can be freed: in Lumina, `RHI::Retire` then `RHI::Malloc(GPUOnly)`. Make the atlas
+   `sprig_core_atlas_size` square (R8 unorm) and the image atlas `sprig_core_image_atlas_size` square (RGBA8
+   unorm). Clear a new atlas to zero: wgpu zero-fills new textures, but Vulkan, D3D12 and Metal don't.
+2. **Copy.** Copy the buffer writes, the atlas writes and the image writes, then call `sprig_core_clear_writes`.
+   With frames in flight, the GPU may still be reading last frame's records, so stage the bytes and copy them on
+   the GPU timeline (Lumina: one transient block plus `CmdMemcpyBatch` and `CmdCopyMemoryToTexture`). Don't
+   write into memory a frame in flight is drawing from.
+3. **Targets.** Keep a texture of each `sprig_core_targets` size: RGBA8 unorm, sampled and renderable.
+4. **Draw.** Draw the targets from last to first, then the root. In each, draw the passes whose `target` it is,
+   from last to first (pass 0 is the root's only pass). Each drawn pass begins by opening the target, which
+   clears it the first time, even when its only item is a canvas the host draws. Within a pass, draw its items
+   in order.
+
+A pass's globals are the 32 bytes at `globals_offset` in `SPRIG_BUFFER_GLOBALS`. In wgpu that's a dynamic offset.
+In a pointer-based engine it's the buffer's address plus the offset. An instance draw is four vertices as a
+triangle strip with `instanceCount = end - first` and `firstInstance = first`. The shader indexes records by
+instance index, so the engine's instance index has to include `firstInstance`: `SV_VulkanInstanceID` in Slang,
+`instance_index` in WGSL, `[[instance_id]]` plus base instance in Metal. D3D12's `SV_InstanceID` doesn't
+include it, so pass `first` in a root constant there.
+
+## Gaps the Lumina port found
+
+Each gap is what got in the way, and what Sprig does about it. The plan is G3 in [design.md](design.md).
+
+| Gap | What happened | Fix |
+|---|---|---|
+| The shader is WGSL only | Lumina compiles Slang to SPIR-V. The paint shader (900 lines) was ported by hand, and a hand port drifts. | Ship the paint shader as Slang/HLSL too, from the C API, kept equal to the WGSL by a test that renders both. Split the shader into math and a binding prelude, so an engine swaps how records are fetched without touching the math. |
+| The contract is written in wgpu's words | "Bind group 0 at dynamic offset", "vertex buffer 1": a pointer/bindless engine has to translate each one. | State the contract as data first (which record, at which index, read how), then give the wgpu binding as one way to satisfy it. |
+| Clip-space y | The WGSL negates y for wgpu. Vulkan's clip space has +y down, so the Slang port must not. | Say so in the header. The Slang source takes the convention as a constant. |
+| The root is always cleared | The contract clears the root to the canvas color. An engine overlaying UI on its frame has to load instead, and the canvas color then can't be drawn at all. | S4: see-through by default. A canvas color, when there is one, is an instance drawn over what's there, not a clear. |
+| A pass with only a canvas | A backend that opens a target at its first draw never clears a pass whose only item is the host's canvas. The canvas showed last frame's pixels. | Spell out "open at the start of each drawn pass" in the header, as this guide does, and have the C example draw a canvas. |
+| Layer formats | The root is the engine's format (BGRA8 in Lumina). Layers are RGBA8, and the host draws its canvas into whichever one Sprig hands it, so it needs a pipeline for each format. | Give the layer format in `SprigHostPlace`, so the host can pick its pipeline. |
+| Effects | `SPRIG_ITEM_EFFECT` needs the effect shader, which is WGSL only. The Lumina host skips them. | The same Slang/HLSL port as the paint shader. |
+| Screen density | Sprig's OS density code (EDID and display APIs) is in Rust in `sprig-host`. A C host has to write its own (Lumina: `GetDeviceCaps`). | `sprig_screen_density_for_window(native handle)` in the C API, calling the same code. |
+| Keys and wheels | The host maps its key codes to UI Events names and guesses a wheel notch's pixels. | Name tables for GLFW, SDL and Win32 virtual keys in the C API, and a wheel call that takes lines. |
+| GLFW inside the engine | Lumina links GLFW statically inside its runtime DLL. A host calling GLFW directly gets a second, uninitialized copy. | Nothing for Sprig to fix, but a reason the density helper takes a native window handle, not a GLFW one. |
+| Building | The engine needs a Rust toolchain to build `sprig_capi.dll`. | Fine for now. Prebuilt libraries could come later. |

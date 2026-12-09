@@ -615,6 +615,25 @@ frames reach the renderer as `FrameDelta`s, so:
   `FrameDelta` is recorded, so the render thread and foreign backends never see a handle.
 - Incremental paths still match fresh frames, with a test for each new one.
 
+### Then: what game UI expects
+
+Compared with game UI libraries that take HTML and CSS too (RmlUi most of all), Sprig's renderer, text, animation
+and speed are ahead, and these are the holes. Each is its own release, in this order, with a perf pass after
+each.
+
+| | Work |
+|---|---|
+| **G1** | Positioning as CSS does it: an absolute box against its nearest positioned ancestor, `position: fixed` against the viewport, `z-index` with stacking contexts. |
+| **G2** | The C API catches up: build and remove trees, read events, add fonts, IME composition, engine textures as images (with M5 and L2). |
+| **G3** | A paint shader any engine can use: the WGSL as Slang/HLSL from the C API, kept equal to it by a test, a binding-agnostic core, and the contract fixes the Lumina port found ([engines.md](engines.md)). |
+| **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). |
+| **G5** | Game art: `border-image` nine-slice, sprite-sheet regions as images, image tinting. |
+| **G6** | Form controls: checkbox, radio, range, `select`, `textarea`. |
+| **G7** | Data binding in markup, and a localization hook for text. |
+| **G8** | MSDF text for big and scaled text, and live reload that keeps scroll, focus and what's been typed. |
+
+Scripting stays open until a language is picked (see Scripting).
+
 ## Status
 
 M0 works end to end: `sprig render examples/dashboard.html` draws the page through every stage. Where it differs
