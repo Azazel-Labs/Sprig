@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.67.0 — Drag and drop
+
+- Drag and drop, one system for elements dragged on the page and the system's drags coming over the window (files
+  from the desktop, text or a link from another program). `draggable="true"` lets the mouse or a pen drag an
+  element once it moves 4 px; it follows the pointer, painted alone, and goes back when the drag ends. It carries
+  an item of kind `drag-type` with value `drag-value` (its `id` when left out). `dropzone="files image/*"`,
+  `dropzone="task"` and the like make an element a drop target for what its list names: `files`, `text`, `url`,
+  a MIME type, an extension or a `drag-type`.
+- `:dragging`, `:drop` (`:drop(valid)`) and `:drop(active)` style the element dragged, every target that takes
+  it, and the one it would land on.
+- The event log has `DragStart`, `DragEnter`, `DragLeave`, `Drop { x, y }` and `DragEnd { dropped }`. A drop
+  answers `KeyOutcome::Dropped(target)`, and `Document::dropped(user)` has what landed until the next update.
+- `Document::drag(user)` inspects a drag before it lands: where it came from (`DragSource::External` or an
+  element), what it carries (`DragData`: `DragItem`s with a `DragKind`, MIME type, file name and path, text or
+  value), where it is and what it's over. `set_drag_data` changes what an element's drag carries, and
+  `cancel_drag` calls one off, as Escape and losing the keyboard do.
+- Hosts send the system's drag as `Input::DragEnter`, `DragOver`, `DragLeave` and `Drop`; the response's `taken`
+  says whether a target there takes it, for the cursor. The window passes winit's file drags in. winit 0.30 doesn't
+  say where they are, so it uses where the pointer was last seen and tells a drop at the first move after it. The
+  playground passes the browser's drags in. From C it's `sprig_document_drag` with `SprigDragItem`s,
+  `sprig_document_dropped_count` and `sprig_document_dropped_item`, and `SPRIG_OUTCOME_DROPPED`.
+- `examples/drag.html`, in the playground's menu too: a board of tasks to drag between columns, and a target for
+  images from the desktop.
+
 ## 0.66.1 — Sliders move without style text; fields in moved windows
 
 - A text field in a window placed with a translate (every immediate-mode window), or scaled or turned, works where
