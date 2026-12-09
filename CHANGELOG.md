@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.62.0 — Layout conformance
+
+- Conformance passes 6472 of its 6800 Chrome-measured cases, up from 5838, with none going down: block +66, flex
+  +256, grid +276, block-in-grid +16, float +12, and a few elsewhere.
+- `flex-wrap: balance` (`wrap balance`, `wrap-reverse balance`, in either order, through `flex-flow` too) shares a
+  wrapping container's items out so its longest line is as short as it can be, and `flex-line-count: <integer>`
+  asks for at least that many lines, dividing a definite cross size between them.
+- `flex-basis: content`, alone or in the `flex` shorthand, sizes an item from its content, ignoring its width or
+  height.
+- `self-start` and `self-end` in `align-self`, `align-items`, `justify-self` and `justify-items` follow the item's
+  own `direction`: a right-to-left item in a left-to-right container aligns to its right edge. They used to be read
+  as `start` and `end`.
+- A percentage height inside a box whose height comes from its content (a flex item that isn't stretched, an
+  absolutely positioned or keyword-sized box) acts as `auto`, as browsers do.
+- Zero-width spaces break words for min-content widths, so text that breaks only at them shrinks to its widest
+  word.
+
 ## 0.61.0 — Images
 
 - `<img src="...">` draws images. A new crate, `sprig-image`, decodes PNG, QOI, BMP, TGA, DDS and KTX2 files (told
