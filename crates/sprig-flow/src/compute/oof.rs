@@ -726,8 +726,9 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
     // Resolve any sizing keywords (min-content, max-content, fit-content, fit-content(...),
     // stretch) in the size styles. An explicitly sized axis takes precedence over the
     // automatic size below.
+    let mut keyword_height_is_measured = false;
     if size_style.width.is_sizing_keyword() || size_style.height.is_sizing_keyword() {
-        resolve_absolute_sizing_keywords(
+        keyword_height_is_measured = resolve_absolute_sizing_keywords(
             tree,
             candidate.node,
             &mut known_dimensions,
@@ -787,6 +788,11 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         }
     }
 
+    // A height that is measured from the box's content (rather than coming from its styles, its
+    // containing block, or an aspect ratio) is not definite: percentage heights of the box's
+    // children do not resolve against it.
+    let height_is_definite = known_dimensions.height.is_some() && !keyword_height_is_measured;
+
     let final_size = match (known_dimensions.width, known_dimensions.height) {
         (Some(width), Some(height)) => Size { width, height },
         _ => {
@@ -807,7 +813,7 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         known_dimensions: final_size.map(Some),
         known_dimensions_are_definite: Size {
             width: true,
-            height: true,
+            height: height_is_definite,
         },
         parent_size: area_size.map(Some),
         available_space,
