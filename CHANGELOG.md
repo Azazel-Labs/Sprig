@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.46.0 — Find, replace and the system clipboard
+
+- `Document::find` finds text and selects the match, for an app's Find. It searches after the user's selection and wraps past the end. In the field being edited it searches the field; otherwise it searches the text on the page the user can select, and scrolls its scroll containers to show it. `FindOptions` searches backwards and matches case. It returns the element the match is in, for a host that scrolls the page itself.
+- `Document::replace_next` replaces the selected match in a field and selects the next one. `replace_all` replaces every match and returns how many. Password fields are never searched.
+- `Document::delete` deletes the selection in a field, for an Edit menu's Delete.
+- `sprig view` copies and pastes through the system clipboard, so text moves between a page and other programs. Where there's no system clipboard, it keeps one of its own.
+- Isolated layers have a memory cap. Once a frame's `isolation: isolate` layers and masks use the budget (32 million texels, 128 MiB, by default), later isolated layers fade each thing they draw, as plain `opacity` does. A page with many isolated layers in motion can no longer run the GPU out of memory. `RenderCore::set_layer_budget` (or `Renderer::set_layer_budget`) changes the cap.
+
 ## 0.45.3 — Cuts merged
 
 - Faster: cutting children out of the list merges cuts that meet into one first. A slide's rows leave from one end, one after another, so moving every command place after them now searches one or two cuts, not one per row.
