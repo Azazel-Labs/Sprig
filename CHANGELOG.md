@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.45.0 — Cheap opacity and a pluggable clipboard
+
+- `opacity` now multiplies the alpha of everything an element draws, nested ones multiplied together, instead of drawing the element into an offscreen layer. A thousand fading elements cost about what a thousand elements cost, and animating opacity still runs on the GPU from the clock. The difference from a browser: parts that overlap inside a translucent element show through each other.
+- `isolation: isolate` gets the browser's behavior back for an element: its `opacity` draws it and its contents into one layer and fades that. Use it where overlapping parts must fade as one, such as a card being cross-faded. SVG groups (`<g opacity>`) work the same way. A color's own alpha, as in `rgb(0 0 0 / 50%)`, works as before and needs neither.
+- The animation stress page no longer stalls on load or runs out of GPU memory. Each of its 4800 fading, turning tiles used to be a layer the size of the page.
+- `Document::set_clipboard` plugs in a clipboard, any type that implements `Clipboard`: the system's, an engine's, or your own. Ctrl+C, Ctrl+X and Ctrl+V (and Shift+Delete, Shift+Insert) then copy to it and paste from it with no other host code, in fields and for text selected on the page. Without one, the `Copied`, `Cut` and `Paste` outcomes work as before.
+- `Document::copy`, `cut`, `paste` and `select_all` do what those keys do, for an app's Edit menu or context menu. `paste` types the text you give it, such as from a browser's paste event.
+- `sprig view` copies and pastes through the new clipboard API, with a clipboard of the window's own that survives a reload.
+
 ## 0.44.4 — Drawn in one go
 
 - Faster: the children a slide or splice draws in are now drawn in one go, in the order they go in, and the commands already in the list move once, rather than once per child drawn. The paint index is lent to the builder once rather than per child.
