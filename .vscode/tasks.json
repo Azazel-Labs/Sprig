@@ -1,0 +1,104 @@
+{
+  // Native samples in a real window, drawn on the GPU as an app would draw them: release builds, the page on a
+  // thread of its own, the renderer on another. The window's title shows frames a second and frame times.
+  // "uncapped" turns vsync off to show how fast Sprig really goes; the others run at the display's refresh.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Sprig: run a sample",
+      "detail": "Pick a sample and whether vsync caps it",
+      "type": "process",
+      "command": "cargo",
+      "args": ["run", "--release", "-q", "-p", "sprig-cli", "--", "view", "${input:sample}", "--fps", "${input:vsync}"],
+      "options": { "cwd": "${workspaceFolder:Sprig}" },
+      "problemMatcher": ["$rustc"],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+    },
+    {
+      "label": "Sprig: immediate mode (im.rs)",
+      "detail": "The whole UI built from Rust every frame, like Dear ImGui; drag the windows by their titles",
+      "type": "process",
+      "command": "cargo",
+      "args": ["run", "--release", "-q", "-p", "sprig-cli", "--", "view", "im.rs", "--fps"],
+      "options": { "cwd": "${workspaceFolder:Sprig}" },
+      "problemMatcher": ["$rustc"],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+    },
+    {
+      "label": "Sprig: retained widgets (widgets.rs)",
+      "detail": "A quest board built once with the ui! macro, following Rust values from then on",
+      "type": "process",
+      "command": "cargo",
+      "args": ["run", "--release", "-q", "-p", "sprig-cli", "--", "view", "widgets.rs", "--fps"],
+      "options": { "cwd": "${workspaceFolder:Sprig}" },
+      "problemMatcher": ["$rustc"],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+    },
+    {
+      "label": "Sprig: two front ends on one page (both.rs)",
+      "detail": "A game menu in retained widgets and an immediate-mode debug overlay, side by side",
+      "type": "process",
+      "command": "cargo",
+      "args": ["run", "--release", "-q", "-p", "sprig-cli", "--", "view", "both.rs", "--fps"],
+      "options": { "cwd": "${workspaceFolder:Sprig}" },
+      "problemMatcher": ["$rustc"],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+    },
+    {
+      "label": "Sprig: drag and drop (drag.html)",
+      "detail": "Drag tasks between columns; drop files from Explorer on the image target",
+      "type": "process",
+      "command": "cargo",
+      "args": ["run", "--release", "-q", "-p", "sprig-cli", "--", "view", "examples/drag.html", "--fps"],
+      "options": { "cwd": "${workspaceFolder:Sprig}" },
+      "problemMatcher": ["$rustc"],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+    },
+    {
+      "label": "Sprig: stress test, uncapped (stress.html)",
+      "detail": "Thousands of animated tiles with vsync off: the frame rate Sprig can reach",
+      "type": "process",
+      "command": "cargo",
+      "args": ["run", "--release", "-q", "-p", "sprig-cli", "--", "view", "examples/stress.html", "--fps", "--no-vsync"],
+      "options": { "cwd": "${workspaceFolder:Sprig}" },
+      "problemMatcher": ["$rustc"],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "sample",
+      "type": "pickString",
+      "description": "Which sample?",
+      "options": [
+        "im.rs",
+        "widgets.rs",
+        "both.rs",
+        "examples/drag.html",
+        "examples/input.html",
+        "examples/players.html",
+        "examples/menu.html",
+        "examples/dashboard.html",
+        "examples/grid-dashboard.html",
+        "examples/flex-cards.html",
+        "examples/effects.html",
+        "examples/animation.html",
+        "examples/transforms.html",
+        "examples/loader.html",
+        "examples/text.html",
+        "examples/stress.html"
+      ],
+      "default": "im.rs"
+    },
+    {
+      "id": "vsync",
+      "type": "pickString",
+      "description": "Cap it at the display's refresh?",
+      "options": [
+        { "label": "vsync (display refresh)", "value": "--vsync" },
+        { "label": "uncapped", "value": "--no-vsync" }
+      ],
+      "default": "--vsync"
+    }
+  ]
+}

@@ -13,7 +13,8 @@ sprig: render, check and inspect Sprig pages
 
 usage:
   sprig render <page.html> [-o out.png] [--size WxH|Wxauto] [--scale N] [--time S] [--gpu] [--system-fonts]
-  sprig view   <page.html> [--size WxH] [--system-fonts] [--on-screen-keyboard] [--one-thread]
+  sprig view   <page.html | im.rs | widgets.rs | both.rs> [--size WxH] [--system-fonts] [--on-screen-keyboard]
+               [--one-thread] [--fps] [--no-vsync]
   sprig check  <page.html> [--json] [--size WxH|Wxauto] [--system-fonts]
   sprig dump   <page.html> [--json] [--size WxH|Wxauto] [--system-fonts]
   sprig playground [--port N] [--no-open] [--export DIR]
@@ -21,7 +22,8 @@ usage:
   sprig --version
 
 render   draws the page with the CPU reference renderer and writes a PNG (default: next to the page)
-view     opens the page in a window, drawn on the GPU, and reloads it when its files change
+view     opens the page in a window, drawn on the GPU, and reloads it when its files change; im.rs,
+         widgets.rs and both.rs run the samples built from Rust, as an app would run them
 check    reports every problem in the markup and styles; exits 1 if any is an error
 dump     prints the laid-out boxes and text with their positions
 playground  serves a page on this machine to edit markup in and see Sprig draw it as you type
@@ -37,6 +39,8 @@ spec     prints the supported HTML and CSS subset as JSON
 --on-screen-keyboard  type into text fields on Sprig's own on-screen keyboard, opened by Enter or a click
          on a field, instead of this machine's keyboard
 --one-thread  run the page and draw it on the window's thread, rather than each on a thread of its own
+--fps    show frames a second and frame times in the window's title
+--no-vsync  draw frames as fast as they go rather than at the display's refresh (--vsync, the default)
 --port   the playground's port on 127.0.0.1; 0 picks a free one (default 8642)
 --no-open  don't open the playground in a browser
 --export   write the playground as a static site to DIR instead, drawing in the browser with sprig-web
@@ -58,6 +62,8 @@ struct Args {
     system_fonts: bool,
     on_screen_keyboard: bool,
     one_thread: bool,
+    fps: bool,
+    vsync: bool,
 }
 
 fn parse_size(s: &str) -> Option<Viewport> {
@@ -97,6 +103,8 @@ fn parse_args() -> Result<Args, String> {
         system_fonts: false,
         on_screen_keyboard: false,
         one_thread: false,
+        fps: false,
+        vsync: true,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -135,6 +143,9 @@ fn parse_args() -> Result<Args, String> {
             "--system-fonts" => args.system_fonts = true,
             "--on-screen-keyboard" => args.on_screen_keyboard = true,
             "--one-thread" => args.one_thread = true,
+            "--fps" => args.fps = true,
+            "--vsync" => args.vsync = true,
+            "--no-vsync" => args.vsync = false,
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`\n\n{USAGE}")),
             _ if args.page.is_none() => args.page = Some(a.into()),
             _ => return Err(format!("unexpected argument `{a}`\n\n{USAGE}")),
@@ -203,7 +214,22 @@ fn run(args: Args) -> Result<ExitCode, String> {
             options.on_screen_keyboard = args.on_screen_keyboard;
             options.threads = !args.one_thread;
             options.effects = samples::effects();
-            sprig::window::run(&page, options)?;
+            options.show_fps = args.fps;
+            options.vsync = args.vsync;
+            let name = page.to_string_lossy().into_owned();
+            // A sample built from Rust, unless there's a file by that name.
+            let built = samples::SAMPLES.iter().any(|(n, html)| *n == name && html.is_empty());
+            if built && !page.exists() {
+                let doc = samples::document(&name, "");
+                let make = move |doc: &mut Document| -> sprig::window::FrameFn {
+                    doc.set_event_log(true);
+                    let mut app = samples::app(&name, doc).expect("a sample built from Rust");
+                    Box::new(move |doc, time| app.frame(doc, time))
+                };
+                sprig::window::run_app(page.to_string_lossy().as_ref(), doc, options, Box::new(make))?;
+            } else {
+                sprig::window::run(&page, options)?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         "render" | "check" | "dump" => {

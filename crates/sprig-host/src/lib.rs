@@ -176,7 +176,20 @@ pub struct Options {
     /// The bytes the renderer's atlas of images may take, [`IMAGE_ATLAS_BUDGET`] (64 MiB) by default (see
     /// [`Renderer::set_image_atlas_budget`]).
     pub image_atlas_budget: u64,
+    /// Wait for the display's refresh to present each frame (the default); without it frames are drawn as fast as
+    /// the page and the GPU go, to see how fast that is.
+    pub vsync: bool,
+    /// Show frames a second and frame times in the window's title, twice a second.
+    pub show_fps: bool,
 }
+
+/// What builds an app's UI each frame, from Rust: called with the page and its clock in seconds before each
+/// update, it handles what input did since the last frame (the document's events) and builds or changes the UI.
+pub type FrameFn = Box<dyn FnMut(&mut Document, f64)>;
+
+/// Makes the app on the page's thread, given the page to mount on: see [`run_app`]. It's sent to that thread, so
+/// it's `Send`; the app it makes stays there and needn't be.
+pub type MakeApp = Box<dyn FnOnce(&mut Document) -> FrameFn + Send>;
 
 impl Default for Options {
     fn default() -> Options {
@@ -189,6 +202,8 @@ impl Default for Options {
             effects: Effects::new(),
             atlas_budget: ATLAS_BUDGET,
             image_atlas_budget: IMAGE_ATLAS_BUDGET,
+            vsync: true,
+            show_fps: false,
         }
     }
 }
@@ -207,8 +222,24 @@ pub fn run(page: &Path, options: Options) -> Result<(), String> {
     let mut doc = Document::open(page).map_err(|e| format!("can't read {}: {e}", page.display()))?;
     configure(&mut doc, &options);
     report(&doc, page, "opened");
-    let threads = options.threads;
-    let page = Page::new(page.to_path_buf(), options, doc);
+    run_page(Page::new(page.to_path_buf(), options, doc))
+}
+
+/// Opens a window titled `name` on `doc` (an empty `Document::new()`, or one an app's markup made) and runs the
+/// app `make` mounts on it until the window's closed, as an app would run: the page and the app on a thread of
+/// their own, drawn on another (unless [`Options::threads`] is off). Each frame the app builds before the page's
+/// update; nothing is reloaded from files.
+pub fn run_app(name: &str, doc: Document, options: Options, make: MakeApp) -> Result<(), String> {
+    let mut doc = doc;
+    configure(&mut doc, &options);
+    let mut page = Page::new(PathBuf::from(name), options, doc);
+    page.watched.clear();
+    page.make = Some(make);
+    run_page(page)
+}
+
+fn run_page(page: Page) -> Result<(), String> {
+    let threads = page.options.threads;
     if threads {
         let event_loop = EventLoop::<Closed>::with_user_event()
             .build()
@@ -227,6 +258,7 @@ pub fn run(page: &Path, options: Options) -> Result<(), String> {
     } else {
         let mut app = App {
             page,
+            app: None,
             gfx: None,
             list: None,
             error: None,
@@ -459,6 +491,8 @@ struct Page {
     exit: bool,
     /// The page was read again since the last frame: its text engine numbers its fonts afresh.
     reloaded: bool,
+    /// Makes the app that builds the page from Rust, until it's made on the page's thread.
+    make: Option<MakeApp>,
 }
 
 impl Page {
@@ -492,6 +526,7 @@ impl Page {
             redraw: true,
             exit: false,
             reloaded: false,
+            make: None,
         }
     }
 
@@ -502,6 +537,9 @@ impl Page {
 
     /// Reads the page again if any of its files changed.
     fn poll_files(&mut self) {
+        if self.watched.is_empty() {
+            return;
+        }
         let changed = self.watched.iter().any(|(p, t)| modified(p) != *t);
         if !changed {
             return;
@@ -569,11 +607,18 @@ impl Page {
     }
 
     /// Brings the frame up to date for the window's size and the clock, and says what changed.
-    fn update(&mut self) -> Damage {
+    fn update(&mut self, app: &mut Option<FrameFn>) -> Damage {
         self.tell_file_drag(false);
         // Changes made through the document (hover, active) are found by its update, so it runs every frame;
         // with nothing changed it returns at once.
-        self.doc.set_time(self.now());
+        let now = self.now();
+        self.doc.set_time(now);
+        if let Some(make) = self.make.take() {
+            *app = Some(make(&mut self.doc));
+        }
+        if let Some(app) = app {
+            app(&mut self.doc, now);
+        }
         // A fling or a gamepad's stick scrolling the page, past what's on it.
         let (_, dy) = self.doc.take_unscrolled();
         if dy != 0.0 {
@@ -911,6 +956,52 @@ struct Gfx {
     /// The format Sprig draws in: the surface's, without sRGB encoding.
     view_format: wgpu::TextureFormat,
     renderer: Renderer,
+    /// Frames a second for the title, when asked for.
+    fps: Option<Fps>,
+}
+
+/// Counts frames presented, for the window's title: frames a second, and the mean and longest frame time, twice
+/// a second.
+struct Fps {
+    title: String,
+    frames: u32,
+    since: Instant,
+    last: Instant,
+    worst: Duration,
+}
+
+impl Fps {
+    fn new(title: String) -> Fps {
+        let now = Instant::now();
+        Fps {
+            title,
+            frames: 0,
+            since: now,
+            last: now,
+            worst: Duration::ZERO,
+        }
+    }
+
+    /// A frame was presented.
+    fn tick(&mut self, window: &Window) {
+        let now = Instant::now();
+        self.worst = self.worst.max(now - self.last);
+        self.last = now;
+        self.frames += 1;
+        let spent = now - self.since;
+        if spent >= Duration::from_millis(500) {
+            let fps = f64::from(self.frames) / spent.as_secs_f64();
+            let mean = spent.as_secs_f64() * 1000.0 / f64::from(self.frames);
+            let worst = self.worst.as_secs_f64() * 1000.0;
+            window.set_title(&format!(
+                "{} - {fps:.0} fps, {mean:.2} ms a frame, longest {worst:.2} ms",
+                self.title
+            ));
+            self.frames = 0;
+            self.since = now;
+            self.worst = Duration::ZERO;
+        }
+    }
 }
 
 impl Gfx {
@@ -918,8 +1009,10 @@ impl Gfx {
         let name = page
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let title = format!("{name} - Sprig");
+        let fps = options.show_fps.then(|| Fps::new(title.clone()));
         let attrs = Window::default_attributes()
-            .with_title(format!("{name} - Sprig"))
+            .with_title(title)
             .with_inner_size(LogicalSize::new(options.size.0, options.size.1));
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| e.to_string())?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -953,7 +1046,11 @@ impl Gfx {
             format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: if options.vsync {
+                wgpu::PresentMode::AutoVsync
+            } else {
+                wgpu::PresentMode::AutoNoVsync
+            },
             desired_maximum_frame_latency: 2,
             alpha_mode: caps
                 .alpha_modes
@@ -979,6 +1076,7 @@ impl Gfx {
             config,
             view_format,
             renderer,
+            fps,
         })
     }
 
@@ -1022,6 +1120,9 @@ impl Gfx {
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         self.queue.present(texture);
+        if let Some(fps) = &mut self.fps {
+            fps.tick(&self.window);
+        }
         true
     }
 }
@@ -1029,6 +1130,8 @@ impl Gfx {
 /// The window with everything on its thread.
 struct App {
     page: Page,
+    /// The app building the page from Rust, if there is one, once it's made.
+    app: Option<FrameFn>,
     gfx: Option<Gfx>,
     /// The display list on the GPU, in device pixels, and the scale it was made at.
     list: Option<(DisplayList, f32)>,
@@ -1045,7 +1148,7 @@ impl App {
             self.list = None;
             g.renderer.forget_glyphs();
         }
-        let damage = page.update();
+        let damage = page.update(&mut self.app);
         let scale = page.scale;
         let frame = page.doc.current().expect("a frame after an update");
         match (&damage, &mut self.list) {
@@ -1254,6 +1357,7 @@ fn page_thread(mut page: Page, inbox: &Receiver<ToPage>, frames: &Sender<Frame>)
     let mut next_poll = Instant::now();
     // The scale the render thread last drew at.
     let mut sent: Option<f32> = None;
+    let mut app = None;
     loop {
         let first = if !spares.is_empty() {
             inbox.try_recv().map_err(|e| match e {
@@ -1286,7 +1390,7 @@ fn page_thread(mut page: Page, inbox: &Receiver<ToPage>, frames: &Sender<Frame>)
         }
         let Some(mut delta) = spares.pop() else { continue };
         page.redraw = false;
-        let mut damage = page.update();
+        let mut damage = page.update(&mut app);
         let view = page.view();
         let fresh = std::mem::take(&mut page.reloaded);
         if sent != Some(page.scale) {

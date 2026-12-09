@@ -40,12 +40,18 @@ for the plan and for what differs from a browser today. Rust 1.93 or later.
 sprig render page.html [-o page.png] [--size WxH|Wxauto] [--scale N]   draw the page to a PNG (--gpu: on the GPU,
                                                                        --time S: S seconds into its animations)
 sprig view   page.html [--size WxH]                                    a live window that reloads as you edit
+sprig view   im.rs | widgets.rs | both.rs                              the samples built from Rust, in a window as an
+                                                                       app runs them (--fps: rate in the title,
+                                                                       --no-vsync: uncapped)
 sprig check  page.html [--json]                                        report every problem; exit 1 on errors
 sprig dump   page.html [--json]                                        the laid-out boxes and text
 sprig playground [--port N] [--no-open]                                edit a page in a browser and see it drawn as you type
                                                                        (--export DIR: as a static site, drawn in the browser)
 sprig spec                                                             the supported subset, as JSON
 ```
+
+In VS Code, the Sprig folder's tasks (`.vscode/tasks.json`) run these samples in release builds: pick one with
+"Sprig: run a sample", capped at the display's refresh or uncapped.
 
 ## Playground
 
