@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.52.0 — Data binding
+
+- New: `sprig-bind`, the `bind` feature of `sprig` (`sprig::bind`): data binding for any page, markup written by
+  hand included. A `Var<T>` is a value that knows who reads it, and a binding is a closure that keeps a node's
+  text (`Bindings::text`, `text_with`), a class (`class`), an attribute (`attr`) or a field's value (`value`) what
+  it returns. A binding depends on whatever values it read the last time it ran, so one that reads one value or
+  another follows the right one.
+- Writes only mark bindings. `Bindings::flush`, once a frame before the update, runs those marked, each once
+  however many of its values changed, through the document's own setters. A frame where nothing was written runs
+  no closures and the update is `Damage::None`.
+- `Bindings::input` binds a text field both ways: give `Bindings::take_events` the document's events and what's
+  typed is written to the value. `Bindings::effect` runs any code of yours when what it read changes. The `bind!`
+  macro clones the values a closure reads into it.
+
 ## 0.51.0 — Your own clipboard in the window
 
 - The window's system clipboard is now a default feature, `system-clipboard`, of `sprig-host` and of `sprig-ui`.
