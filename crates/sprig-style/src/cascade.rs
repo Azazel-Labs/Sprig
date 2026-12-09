@@ -184,6 +184,9 @@ struct Scratch {
     diffed_next: usize,
     /// Makes every style anew, for the tests to compare sharing with.
     no_share: bool,
+    /// The style [`Cascader::styled`] last made, until it's stored: kept here rather than returned, so the
+    /// many elements that share a style never move one around (see [`Styled`]).
+    fresh: Option<ComputedStyle>,
     /// How many styles were made, not shared, for the tests.
     #[cfg(test)]
     made: usize,
@@ -241,11 +244,12 @@ const DIFFED: usize = 8;
 /// can share a hash's set without pushing each other out.
 const SHARED_WAYS: usize = 4;
 
-/// What [`Cascader::style_of`] made: a new style, or one an element made before to share.
-// A new style moves into the store once; boxing it would allocate.
-#[allow(clippy::large_enum_variant)]
+/// What [`Cascader::style_of`] made: a new style, in `Scratch::fresh` (and the shared slot it fills, if any), or
+/// one an element made before to share. Small, so returning it costs nothing: with the style in it, returning it
+/// copied the whole style for every element, shared or not, wherever the compiler didn't inline the return away.
+#[derive(Clone, Copy)]
 enum Styled {
-    Fresh(ComputedStyle, Option<usize>),
+    Fresh(Option<usize>),
     Shared(StyleId),
 }
 
@@ -584,9 +588,9 @@ impl<'a> Cascader<'a> {
             let parent = n.parent().and_then(|p| styles.id(p)).unwrap_or(document);
             let is_root = n.parent() == Some(self.tree.root());
             let styled = self.style_of(node, parent, rematch, styles, diags);
-            let style = match &styled {
-                Styled::Fresh(s, _) => s,
-                Styled::Shared(id) => styles.style(*id),
+            let style = match styled {
+                Styled::Fresh(_) => self.scratch.fresh.as_ref().expect("a fresh style"),
+                Styled::Shared(id) => styles.style(id),
             };
             let root = is_root.then(|| Root {
                 font_size: style.font_size,
@@ -597,9 +601,10 @@ impl<'a> Cascader<'a> {
                 styles.root = root;
             }
             let old = styles.take(node);
-            let (same, layout) = match (old, &styled) {
-                (Some(o), &Styled::Shared(id)) => self.diff(styles, o, id),
-                (Some(o), Styled::Fresh(style, _)) => {
+            let (same, layout) = match (old, styled) {
+                (Some(o), Styled::Shared(id)) => self.diff(styles, o, id),
+                (Some(o), Styled::Fresh(_)) => {
+                    let style = self.scratch.fresh.as_ref().expect("a fresh style");
                     let o = styles.style(o);
                     let same = o == style;
                     (same, !same && affects_layout(o, style))
@@ -611,9 +616,9 @@ impl<'a> Cascader<'a> {
                 && changes.is_some()
                 && let Some(o) = old
             {
-                let new = match &styled {
-                    Styled::Fresh(s, _) => s,
-                    Styled::Shared(id) => styles.style(*id),
+                let new = match styled {
+                    Styled::Fresh(_) => self.scratch.fresh.as_ref().expect("a fresh style"),
+                    Styled::Shared(id) => styles.style(id),
                 };
                 let o = styles.style(o);
                 let from = (o.transitions.is_some() || new.transitions.is_some())
@@ -634,7 +639,8 @@ impl<'a> Cascader<'a> {
                     }
                     id
                 }
-                Styled::Fresh(style, slot) => {
+                Styled::Fresh(slot) => {
+                    let style = self.scratch.fresh.take().expect("a fresh style");
                     let id = if same {
                         old.expect("same as the old style")
                     } else {
@@ -1024,7 +1030,8 @@ impl<'a> Cascader<'a> {
         {
             self.scratch.made += 1;
         }
-        Styled::Fresh(style, slot)
+        self.scratch.fresh = Some(style);
+        Styled::Fresh(slot)
     }
 }
 
