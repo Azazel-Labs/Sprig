@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.65.4 — Style sheets written in Rust; widgets are calls
+
+- `sprig::css!` (with the `components` feature, which `im` and `widgets` bring) is a style sheet written as CSS
+  in Rust, with Rust comments, giving its text for `Document::set_stylesheet`. It's parsed as it compiles, and
+  what Sprig would leave out at run time (an unknown property, a value it can't read, a refused selector,
+  `!important`) is a compile error on the token it starts at, with the fix when Sprig knows one. Where Rust
+  can't read CSS as tokens, write it with a space: `2 em` for `2em`, `# "3ecf8e"` for `#3ecf8e`; or pass one
+  string, which is checked as it is.
+- The quest board sample styles itself with it.
+- In `ui!`, a widget is always written as a call, `separator()`, `row() { .. }`, so widgets read apart from plain
+  elements (`div.quest { .. }`) and editors color them as calls. A widget without its parentheses is a compile
+  error that says how to write it.
+
 ## 0.65.3 — A click while typing goes through
 
 - In the playground, clicking a button while typing in a text field pressed nothing: the hidden text box that
