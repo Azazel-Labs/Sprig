@@ -325,3 +325,56 @@ fn glyph_runs_moved_past_a_slide_draw_what_looking_them_up_draws() {
     }
     assert!(full >= 5, "{full} full builds");
 }
+
+#[test]
+fn layers_past_the_budget_fade_what_they_draw_and_patch_as_a_fresh_build_draws() {
+    let page = r##"<html><head><style>
+        body { margin: 0; background: white }
+        div { width: 100px; height: 40px; background: #36c; opacity: 0.6; isolation: isolate }
+        div:hover { opacity: 0.3 }
+    </style></head><body>
+        <div id="a"></div><div></div><div></div><div></div><div id="e"></div>
+    </body></html>"##;
+    let viewport = Viewport {
+        width: 200.0,
+        height: 300.0,
+        auto_height: false,
+    };
+    let mut doc = Document::from_html("budget.html", page);
+    doc.update(viewport);
+    let mut list = doc.current().unwrap().display_list.clone();
+    let built = |list: &DisplayList, doc: &mut Document| {
+        let mut core = RenderCore::new(8192);
+        // Room for two and a half of them: the third goes past it.
+        core.set_layer_budget(10_000);
+        core.prepare(list, doc.engine_mut());
+        core
+    };
+    let mut core = built(&list, &mut doc);
+    let mut replay = Replay::default();
+    replay.apply(&mut core, "first");
+    let layers = core.passes().iter().skip(1).filter(|p| p.composited).count();
+    let fades = core.cpu_clips.iter().filter(|c| c.flags & FADES != 0).count();
+    assert_eq!((layers, fades), (3, 2), "three layers, then fades");
+    for (name, id) in [("faded", "e"), ("layer", "a")] {
+        let node = doc.element_by_id(id).unwrap();
+        doc.set_hovered(User::FIRST, Some(node));
+        let Damage::Paint(ranges) = doc.update(viewport) else {
+            panic!("{name}: hovering repaints");
+        };
+        list.patch_scaled(&doc.current().unwrap().display_list, &ranges, 1.0);
+        assert!(core.patch(&list, &ranges, doc.engine_mut()), "{name}: patched");
+        replay.apply(&mut core, name);
+        let fresh = built(&list, &mut doc);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&core.cpu_clips),
+            bytemuck::cast_slice::<_, u8>(&fresh.cpu_clips),
+            "{name}: the fades are a fresh build's"
+        );
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&core.cpu_colds),
+            bytemuck::cast_slice::<_, u8>(&fresh.cpu_colds),
+            "{name}: the composites are a fresh build's"
+        );
+    }
+}

@@ -101,6 +101,10 @@ const ATLAS_SIZE: u32 = 2048;
 /// Stride of the per-pass uniforms (the minimum uniform offset alignment WebGPU guarantees).
 pub const GLOBALS_STRIDE: u64 = 256;
 
+/// The texels a frame's layers may have to begin with (see [`RenderCore::set_layer_budget`]): 128 MiB of
+/// RGBA8, four 4K frames' worth.
+pub const LAYER_BUDGET: u64 = 1 << 25;
+
 /// One item to draw, as a command makes it. Which fields mean what depends on `kind` (see `paint.wgsl`). It's
 /// kept in three parts: a [`Hot`] record every instance has, its color in a buffer of colors alone (so a patch
 /// that only recolors, a theme or a hover, uploads four bytes an instance), and for all but bare glyphs a [`Cold`]
@@ -554,6 +558,10 @@ const NOT_WHOLE: u32 = u32::MAX;
 /// How many records either side of where a glyph run's was a full build looks for it, when the commands before it
 /// changed in number: about as many as a scroll container's rows that slide in or out at once draw.
 const PREV_REACH: isize = 48;
+
+/// [`CmdRecord::first`] of a `PushLayer` that has no composite (yet): one built as a fade past the layer budget
+/// has its fade's clip record there, as a `PushOpacity` does.
+const NO_COMPOSITE: u32 = u32::MAX;
 
 /// [`CmdRecord::key`] of a glyph run a patch gave other glyphs (text that changes, a counter or a clock): it's
 /// written whole the next time it's patched without hashing its glyphs to compare, as the text most likely
@@ -1273,6 +1281,9 @@ pub struct RenderCore {
     targets: Vec<(u32, u32)>,
     depths: Vec<u32>,
     order: Vec<usize>,
+    /// The texels a build's layers may have before the next one fades what it draws instead (see
+    /// [`RenderCore::set_layer_budget`]).
+    layer_budget: u64,
     hosts: Vec<HostSlot>,
     canvas: Color,
     /// The page size of the display list uploaded last.
@@ -1347,6 +1358,7 @@ impl RenderCore {
             targets: Vec::new(),
             depths: Vec::new(),
             order: Vec::new(),
+            layer_budget: LAYER_BUDGET,
             hosts: Vec::new(),
             canvas: Color::WHITE,
             page: (0.0, 0.0),
@@ -1502,6 +1514,15 @@ impl RenderCore {
         &self.targets
     }
 
+    /// Caps the texels a frame's layers may have, [`LAYER_BUDGET`] to begin with. Once the `isolation: isolate`
+    /// layers composited so far and the textures masks draw in have this many, a layer opened after that fades
+    /// each thing it draws on its own, as an opacity without `isolation` does, where what overlaps shows through.
+    /// A layer still open when the cap is reached may go past it by as much as the frame. It takes effect from
+    /// the next [`prepare`](RenderCore::prepare).
+    pub fn set_layer_budget(&mut self, texels: u64) {
+        self.layer_budget = texels;
+    }
+
     /// The color the root target is cleared to (straight alpha).
     pub fn canvas(&self) -> Color {
         self.canvas
@@ -1577,6 +1598,7 @@ impl RenderCore {
             hosts: std::mem::take(&mut self.hosts),
             records: std::mem::take(&mut self.back_records),
             scratch: std::mem::take(&mut self.build_scratch),
+            layer_budget: self.layer_budget,
         };
         let mut built = Build::run(list, &mut self.atlas, engine, &self.changing, spare);
         // The atlas filled up: let the paths' masks go and put this list's back (an animation's are new every
@@ -1616,6 +1638,7 @@ impl RenderCore {
             open,
             masks,
             item_pool,
+            faded,
             ..
         } = built;
         (self.back_hot, self.back_records) = (prev.hot, prev.records);
@@ -1624,6 +1647,7 @@ impl RenderCore {
             open,
             masks,
             items: item_pool,
+            faded,
         };
         self.hot_epoch = (!full).then_some(self.atlas.epoch);
 
@@ -1849,6 +1873,9 @@ impl RenderCore {
             run_whole: NOT_WHOLE,
             moving: false,
             any_moving: false,
+            layer_budget: self.layer_budget,
+            layer_texels: 0,
+            faded: Vec::new(),
         };
         let mut writes = std::mem::take(&mut self.patch_writes);
         writes.clear();
@@ -1928,7 +1955,7 @@ impl RenderCore {
                     closes = None;
                     continue;
                 }
-                Cmd::PushLayer { opacity } => {
+                Cmd::PushLayer { opacity } if rec.count == 1 || rec.first == NO_COMPOSITE => {
                     // The composite's opacity is in its cold record, and the transition of it in its kind.
                     if rec.count == 1 {
                         let at = rec.first as usize;
@@ -1941,7 +1968,10 @@ impl RenderCore {
                     }
                     continue;
                 }
-                Cmd::PushOpacity { opacity } => {
+                // A layer built as a fade past the budget has its fade's record, as a `PushOpacity` does.
+                Cmd::PushOpacity { opacity } | Cmd::PushLayer { opacity }
+                    if matches!(cmd, Cmd::PushOpacity { .. }) || (rec.count == 0 && rec.first != NO_COMPOSITE) =>
+                {
                     // Everything inside refers to its record: rewriting that fades it all.
                     let k = rec.first as usize;
                     match b.clips.get_mut(k) {
@@ -2424,6 +2454,11 @@ struct Build {
     /// one was built yet (until then, nothing is inside one).
     moving: bool,
     any_moving: bool,
+    /// The texels the layers may have, those the layers and masks closed so far have, and whether each open
+    /// `PushLayer` was built as a fade for want of them (see [`RenderCore::set_layer_budget`]).
+    layer_budget: u64,
+    layer_texels: u64,
+    faded: Vec<bool>,
 }
 
 /// The instances and records last uploaded, and the atlas epoch their glyphs are from, if all are: a full build
@@ -2460,6 +2495,7 @@ struct Spare {
     hosts: Vec<HostSlot>,
     records: Vec<CmdRecord>,
     scratch: Scratch,
+    layer_budget: u64,
 }
 
 /// A build's working lists: the cold records a patch wrote, the open passes, and the open masks.
@@ -2470,6 +2506,8 @@ struct Scratch {
     masks: Vec<MaskOpen>,
     /// The item lists of the passes before, emptied.
     items: Vec<Vec<PassItem>>,
+    /// Whether each open `PushLayer` was built as a fade, innermost last.
+    faded: Vec<bool>,
 }
 
 /// The instances a patched command is drawn into, in place: `at` up to `end`, which it doesn't `fit` when it
@@ -2531,6 +2569,7 @@ impl Build {
     ) -> Build {
         let page = [0, 0, list.size.0.ceil() as i32, list.size.1.ceil() as i32];
         let Spare {
+            layer_budget,
             prev,
             mut hot,
             mut colors,
@@ -2548,6 +2587,7 @@ impl Build {
                     mut open,
                     mut masks,
                     items: mut item_pool,
+                    mut faded,
                 },
         } = spare;
         for pass in passes.drain(..) {
@@ -2559,6 +2599,7 @@ impl Build {
         open.clear();
         open.push((0, 1.0, [0.0; 4], 0));
         masks.clear();
+        faded.clear();
         // Room for about as many instances as the last build drew, or for a first, an instance or two per command
         // and one per glyph with a quarter more to grow into: made once, not grown into by copying, and what a first
         // build leaves unused given back after (see [`fit`]). Cold records likewise, at most one per command.
@@ -2633,11 +2674,31 @@ impl Build {
             run_whole: NOT_WHOLE,
             moving: false,
             any_moving: false,
+            layer_budget,
+            layer_texels: 0,
+            faded,
         };
         if b.prev.epoch != Some(atlas.epoch) {
             b.prev.records.clear();
         }
+        let pop_fade = Cmd::PopOpacity;
         for (i, cmd) in list.cmds.iter().enumerate() {
+            // Past the budget, a layer is built as a fade: its contents draw in the pass it's in.
+            let fade;
+            let cmd = match cmd {
+                Cmd::PushLayer { opacity } => {
+                    let over = b.layer_texels >= b.layer_budget;
+                    b.faded.push(over);
+                    if over {
+                        fade = Cmd::PushOpacity { opacity: *opacity };
+                        &fade
+                    } else {
+                        cmd
+                    }
+                }
+                Cmd::PopLayer if b.faded.pop() == Some(true) => &pop_fade,
+                _ => cmd,
+            };
             b.roomy = changing.get(i).copied().unwrap_or(false);
             b.index = i;
             b.run_whole = NOT_WHOLE;
@@ -2676,7 +2737,8 @@ impl Build {
             // A `PopLayer`'s composite belongs to its `PushLayer` (see `pop_layer`); a `PushOpacity`'s record is
             // its clip record.
             let (first, count) = match cmd {
-                Cmd::PopLayer | Cmd::PushLayer { .. } | Cmd::PopOpacity => (first, 0),
+                Cmd::PushLayer { .. } => (NO_COMPOSITE, 0),
+                Cmd::PopLayer | Cmd::PopOpacity => (first, 0),
                 Cmd::PushOpacity { .. } => (b.clip, 0),
                 Cmd::PushTransform(_) => (b.xform, 0),
                 _ => (first, b.hot.len() as u32 - first),
@@ -2721,7 +2783,9 @@ impl Build {
                 open: self.open,
                 masks: self.masks,
                 items: self.item_pool,
+                faded: self.faded,
             },
+            layer_budget: self.layer_budget,
         }
     }
 
@@ -3655,6 +3719,8 @@ impl Build {
         let Some(b) = m.drawn.filter(|_| m.content) else {
             return;
         };
+        // The mask's texture and what it masks'.
+        self.layer_texels += 2 * texels(b);
         let mask = [b[0] as f32, b[1] as f32, (b[2] - b[0]) as f32, (b[3] - b[1]) as f32];
         // The composite isn't clipped: what it composites was, as it was drawn (as in cpu.rs).
         let saved = self.clip;
@@ -3720,6 +3786,7 @@ impl Build {
         }
         self.passes[index].bounds = b;
         self.passes[index].composited = true;
+        self.layer_texels += texels(b);
         // The composite isn't clipped: the layer's contents were, as they were drawn (as in cpu.rs).
         let saved = self.clip;
         self.clip = 0;
@@ -3847,6 +3914,11 @@ fn host_bounds(shape: &RRect, clip: Bounds, page: [i32; 4]) -> Option<[i32; 4]> 
         page,
     );
     (b[2] > b[0] && b[3] > b[1]).then_some(b)
+}
+
+/// How many pixels whole bounds cover.
+fn texels(b: [i32; 4]) -> u64 {
+    u64::from((b[2] - b[0]).max(0) as u32) * u64::from((b[3] - b[1]).max(0) as u32)
 }
 
 fn intersect_px(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {

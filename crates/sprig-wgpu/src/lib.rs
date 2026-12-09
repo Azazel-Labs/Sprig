@@ -477,6 +477,11 @@ impl Renderer {
         &self.core
     }
 
+    /// Caps the texels the layers of a frame may have: see [`RenderCore::set_layer_budget`].
+    pub fn set_layer_budget(&mut self, texels: u64) {
+        self.core.set_layer_budget(texels);
+    }
+
     /// Uploads a display list (in device pixels: see [`DisplayList::scaled`]) to draw with [`Renderer::render`].
     /// Glyphs not drawn before are rasterized into the atlas from the outlines `engine` gives: the document's
     /// [`TextEngine`](sprig_text::TextEngine), or a [`Glyphs`](sprig_text::Glyphs) of the renderer's own when it draws on

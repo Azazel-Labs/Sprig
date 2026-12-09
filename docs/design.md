@@ -285,7 +285,10 @@ but not one each: the render core packs the layers at one depth (how many layers
 rectangle each, and the backend draws all of them in one render pass, switching only the scissor and the uniforms
 between them. A page of a dozen masked animations costs two render passes, not two dozen, and the textures come
 from a pool that keeps them across frames. A layer with a canvas in it keeps a texture of its own, as the host
-drawing there may assume.
+drawing there may assume. Their memory is capped: once a frame's layers and masks hold
+`RenderCore::set_layer_budget`'s texels (32 million to begin with, 128 MiB), an isolated layer opened after that is
+drawn as a plain fade instead, overlaps showing through, so a page of many isolated layers in motion, each covering
+its clip, costs at most that much and doesn't run the GPU out of memory.
 
 **Vector drawing.** An `svg` is a box like a `canvas`: a block whose children aren't laid out. It's sized by
 CSS, then by its `width` and `height` attributes, with its `viewBox`'s aspect ratio filling in a missing side,
