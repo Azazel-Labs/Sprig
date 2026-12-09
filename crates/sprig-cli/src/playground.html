@@ -40,12 +40,13 @@ button { cursor: pointer }
 button:hover, select:hover { border-color: var(--accent) }
 input[type=number] { width: 70px }
 /* Its width comes from its basis, never its text, so a status that grows or shrinks can't wrap the header and
-   resize the drawing (which would draw again, and change the status again). */
+   resize the drawing (which would draw again, and change the status again). Its fields are padded to fixed widths
+   in tabular figures, so the numbers change in place instead of moving. */
 #status {
   flex: 1 1 14em; min-width: 0; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-#status.busy::before { content: "drawing… "; color: var(--accent) }
+#status.busy:empty::before { content: "drawing…"; color: var(--accent) }
 #status.failed { color: var(--error) }
 main { flex: 1; display: flex; min-height: 0 }
 main.swapped { flex-direction: row-reverse }
@@ -319,7 +320,7 @@ async function drawOnServer() {
     img.alt = "The page as Sprig draws it";
     img.src = "data:image/png;base64," + r.png;
     img.decode().catch(() => {}).then(() => view.replaceChildren(img));
-    show(r, `round trip ${(performance.now() - started).toFixed(0)} ms`);
+    show(r, "round trip", performance.now() - started);
   } catch (e) {
     if (e.name === "AbortError" || seq < shown) return;
     shown = seq;
@@ -363,6 +364,7 @@ function drawInPage() {
   if (key !== loaded) {
     sprig.load(req.name, req.html);
     animationStatus = "";
+    resetTimings();
     loaded = key;
     setTyping(null);
     clockStart = performance.now();
@@ -396,7 +398,7 @@ function drawInPage() {
   }
   fit(canvas, r, req);
   if (canvas.parentNode !== view) view.replaceChildren(canvas, ime);
-  show(r, `in this page ${(performance.now() - started).toFixed(1)} ms`);
+  show(r, "in this page", performance.now() - started);
   if (r.renderer !== "webgpu") status.title += ` (on the CPU: ${sprig.cpu_reason()})`;
 }
 
@@ -652,17 +654,70 @@ function fail(message) {
   status.classList.add("failed");
 }
 
-function show(r, took) {
-  // The last animation event the page's keyframe animations reported, as a browser names it.
+// Frame times jump about from frame to frame, so the status shows each one through a Kalman filter: an estimate
+// of the steady time and how sure it is, moved toward each new frame's time by how far it can trust it. A frame
+// far over the estimate (by more than four of its standard deviations, and by a millisecond at least) is a hitch:
+// it's counted and kept out of the estimate. A run of them means the steady time itself changed: the estimate
+// starts again from there, and the run isn't counted after all. The noise is relative (the process drifts by
+// about 2% of the time a frame, a frame's time is off by about 20%), so fast and slow pages filter alike.
+class Kalman {
+  constructor(q = 0.0004, r = 0.04, run = 5) { this.q = q; this.r = r; this.run = run; this.reset(); }
+  reset() { this.x = null; this.p = 0; this.over = 0; }
+  // Takes one frame's time, and gives what that does to the count of hitches.
+  add(z) {
+    const scale = Math.max(this.x ?? z, 0.1) ** 2;
+    if (this.x === null) { this.x = z; this.p = this.r * scale; return 0; }
+    const p = this.p + this.q * scale;
+    const s = p + this.r * scale;
+    if (z - this.x > Math.max(4 * Math.sqrt(s), 1)) {
+      if (++this.over < this.run) { this.p = p; return 1; }
+      const counted = this.over - 1;
+      this.over = 0;
+      this.x = z;
+      this.p = this.r * Math.max(z, 0.1) ** 2;
+      return -counted;
+    }
+    this.over = 0;
+    const k = p / s;
+    this.x += k * (z - this.x);
+    this.p = (1 - k) * p;
+    return 0;
+  }
+}
+const filters = { layout: new Kalman(), draw: new Kalman(), took: new Kalman() };
+let hitches = 0, lastHitch = 0;
+function resetTimings() {
+  for (const f of Object.values(filters)) f.reset();
+  hitches = 0;
+  lastHitch = 0;
+}
+
+// Pads to a width in figure spaces, as wide as a digit in tabular figures.
+const pad = (text, width) => String(text).padStart(width, "\u2007");
+const ms = (value) => pad(value.toFixed(2), 5) + " ms";
+
+function show(r, label, took) {
+  // The last animation event the page's keyframe animations reported, as a browser names it: kept for the tooltip,
+  // not the status line, so the numbers stay put.
   const last = (r.animations || []).at(-1);
   if (last) animationStatus = `animation${last.kind} ${last.target} (${last.name}, ${last.elapsed.toFixed(2)} s)`;
   const renderer = r.renderer === "wasm" ? "WebAssembly (CPU)" : r.renderer === "webgpu" ? "WebGPU" : r.renderer.toUpperCase();
+  filters.layout.add(r.layout_ms);
+  filters.draw.add(r.draw_ms);
+  const counted = filters.took.add(took);
+  hitches += counted;
+  if (counted > 0) lastHitch = took;
+  // The numbers first, so a narrow header cuts the renderer's name rather than them.
   status.textContent =
-    `${renderer} · layout ${r.layout_ms.toFixed(1)} ms · draw ${r.draw_ms.toFixed(1)} ms` +
-    ` · ${r.width}×${r.height} · ${took}` + (inputStatus ? ` · ${inputStatus}` : "") +
-    (animationStatus ? ` · ${animationStatus}` : "");
-  // In full on hover, when it's cut short.
-  status.title = status.textContent;
+    `layout ${ms(filters.layout.x)} · draw ${ms(filters.draw.x)} · ${label} ${ms(filters.took.x)}` +
+    ` · hitches ${pad(hitches, 3)} · ${renderer}`;
+  // The latest frame's own times, and what the page last reported, on hover.
+  status.title =
+    `This frame: layout ${r.layout_ms.toFixed(2)} ms, draw ${r.draw_ms.toFixed(2)} ms, ${label} ${took.toFixed(2)} ms` +
+    ` at ${r.width}×${r.height}` +
+    "\nThe status shows them smoothed by a Kalman filter; a hitch is a frame far over the smoothed time." +
+    (hitches ? `\nLast hitch: ${lastHitch.toFixed(2)} ms` : "") +
+    (inputStatus ? `\nInput: ${inputStatus}` : "") + (animationStatus ? `\nAnimation: ${animationStatus}` : "");
   const items = [];
   for (const note of r.notes) items.push(item("note", "playground", note, null, ""));
   for (const d of r.diagnostics) {
