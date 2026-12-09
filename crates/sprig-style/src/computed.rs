@@ -78,6 +78,10 @@ pub enum FlexWrap {
     NoWrap,
     Wrap,
     WrapReverse,
+    /// `balance` (or `wrap balance`): wraps, sharing the items out so the longest line is as short as it can be.
+    Balance,
+    /// `wrap-reverse balance`.
+    BalanceReverse,
 }
 
 /// `justify-content` and `align-content`.
@@ -560,6 +564,8 @@ pub struct ComputedStyle {
     // Flex.
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
+    /// `flex-line-count`: the fewest lines a wrapping container divides its items into.
+    pub flex_line_count: u16,
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: Size,
@@ -700,6 +706,7 @@ impl ComputedStyle {
             column_gap: zero,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
+            flex_line_count: 1,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Size::Auto,
@@ -904,6 +911,7 @@ pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         || a.column_gap != b.column_gap
         || a.flex_direction != b.flex_direction
         || a.flex_wrap != b.flex_wrap
+        || a.flex_line_count != b.flex_line_count
         || a.flex_grow != b.flex_grow
         || a.flex_shrink != b.flex_shrink
         || a.flex_basis != b.flex_basis

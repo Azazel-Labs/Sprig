@@ -106,8 +106,9 @@ pub const PROPERTIES: &[PropSpec] = &[
         "none | auto | initial | <grow> <shrink>? <basis>? | <basis>",
     ),
     p("flex-direction", "flex", "row | row-reverse | column | column-reverse"),
-    p("flex-wrap", "flex", "nowrap | wrap | wrap-reverse"),
+    p("flex-wrap", "flex", "nowrap | [wrap | wrap-reverse] || balance"),
     p("flex-flow", "flex", "<flex-direction> || <flex-wrap>"),
+    p("flex-line-count", "flex", "<integer [1,inf]>"),
     p("flex-grow", "flex", "<number>"),
     p("flex-shrink", "flex", "<number>"),
     p("flex-basis", "flex", SIZE),
@@ -459,6 +460,7 @@ pub enum Decl {
     ColumnGap(Length),
     FlexDirection(FlexDirection),
     FlexWrap(FlexWrap),
+    FlexLineCount(u16),
     FlexGrow(f32),
     FlexShrink(f32),
     FlexBasis(Size),
@@ -831,7 +833,7 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
         "flex-flow" => {
             while !i.at_end() {
                 if let Some(Tok::Ident(s)) = i.peek() {
-                    if s.contains("wrap") {
+                    if s.contains("wrap") || s.eq_ignore_ascii_case("balance") {
                         push(out, Decl::FlexWrap(flex_wrap(i)?));
                     } else {
                         push(out, Decl::FlexDirection(flex_direction(i)?));
@@ -840,6 +842,10 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
                     return Err(None);
                 }
             }
+        }
+        "flex-line-count" => {
+            let n = i.number().filter(|v| *v >= 1.0 && v.fract() == 0.0).ok_or(None)?;
+            push(out, Decl::FlexLineCount(n.min(f32::from(u16::MAX)) as u16));
         }
         "flex-grow" => push(out, Decl::FlexGrow(i.number().filter(|v| *v >= 0.0).ok_or(None)?)),
         "flex-shrink" => push(out, Decl::FlexShrink(i.number().filter(|v| *v >= 0.0).ok_or(None)?)),
@@ -2332,12 +2338,27 @@ fn flex_direction(i: &mut Input<'_, '_>) -> Result<FlexDirection, Option<DeclErr
     }
 }
 
+/// `nowrap`, or `wrap` or `wrap-reverse` and `balance` in either order (each at most once, at least one of them).
 fn flex_wrap(i: &mut Input<'_, '_>) -> Result<FlexWrap, Option<DeclError>> {
-    match i.ident().map(lowercase).as_deref() {
-        Some("nowrap") => Ok(FlexWrap::NoWrap),
-        Some("wrap") => Ok(FlexWrap::Wrap),
-        Some("wrap-reverse") => Ok(FlexWrap::WrapReverse),
-        _ => Err(None),
+    let (mut wrap, mut balance) = (None, false);
+    while let Some(Tok::Ident(s)) = i.peek() {
+        match lowercase(s).as_ref() {
+            "nowrap" if wrap.is_none() && !balance => {
+                i.next();
+                return Ok(FlexWrap::NoWrap);
+            }
+            "wrap" if wrap.is_none() => wrap = Some(FlexWrap::Wrap),
+            "wrap-reverse" if wrap.is_none() => wrap = Some(FlexWrap::WrapReverse),
+            "balance" if !balance => balance = true,
+            _ => break,
+        }
+        i.next();
+    }
+    match (wrap, balance) {
+        (Some(FlexWrap::WrapReverse), true) => Ok(FlexWrap::BalanceReverse),
+        (_, true) => Ok(FlexWrap::Balance),
+        (Some(w), false) => Ok(w),
+        (None, false) => Err(None),
     }
 }
 
@@ -2571,6 +2592,7 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::ColumnGap(v) => s.column_gap = *v,
         Decl::FlexDirection(v) => s.flex_direction = *v,
         Decl::FlexWrap(v) => s.flex_wrap = *v,
+        Decl::FlexLineCount(v) => s.flex_line_count = *v,
         Decl::FlexGrow(v) => s.flex_grow = *v,
         Decl::FlexShrink(v) => s.flex_shrink = *v,
         Decl::FlexBasis(v) => s.flex_basis = *v,
@@ -2826,6 +2848,33 @@ mod tests {
                 "{} accepts none of {candidates:?}",
                 p.name
             );
+        }
+    }
+
+    #[test]
+    fn flex_wrap_balance_parses() {
+        let wrap = |v: &str| parse_str("flex-wrap", v);
+        assert_eq!(wrap("balance").unwrap(), [Decl::FlexWrap(FlexWrap::Balance)]);
+        assert_eq!(wrap("wrap balance").unwrap(), [Decl::FlexWrap(FlexWrap::Balance)]);
+        assert_eq!(
+            wrap("balance wrap-reverse").unwrap(),
+            [Decl::FlexWrap(FlexWrap::BalanceReverse)]
+        );
+        assert_eq!(wrap("wrap-reverse").unwrap(), [Decl::FlexWrap(FlexWrap::WrapReverse)]);
+        assert_eq!(wrap("nowrap").unwrap(), [Decl::FlexWrap(FlexWrap::NoWrap)]);
+        for bad in ["nowrap balance", "balance balance", "wrap wrap-reverse", "no-wrap"] {
+            assert!(wrap(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            parse_str("flex-flow", "column balance").unwrap(),
+            [
+                Decl::FlexDirection(FlexDirection::Column),
+                Decl::FlexWrap(FlexWrap::Balance)
+            ]
+        );
+        assert_eq!(parse_str("flex-line-count", "3").unwrap(), [Decl::FlexLineCount(3)]);
+        for bad in ["0", "1.5", "-2", "auto"] {
+            assert!(parse_str("flex-line-count", bad).is_err(), "{bad}");
         }
     }
 

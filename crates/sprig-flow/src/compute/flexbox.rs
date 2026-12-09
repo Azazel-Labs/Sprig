@@ -24,6 +24,8 @@ use crate::{BoxGenerationMode, BoxSizing, Dimension, Direction, RequestedAxis};
 use super::common::alignment::apply_alignment_fallback;
 use super::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
 
+mod balance;
+
 /// The intermediate results of a flexbox calculation for a single item
 struct FlexItem {
     /// The identifier for the associated node
@@ -216,6 +218,11 @@ struct AlgoConstants {
     is_wrap: bool,
     /// Is the wrap direction inverted
     is_wrap_reverse: bool,
+    /// Are items balanced across lines (`flex-wrap: balance`)?
+    is_balance: bool,
+    /// The requested minimum number of lines (`flex-line-count`). `Some` for every
+    /// multi-line container, `None` for `nowrap`.
+    line_count: Option<u16>,
 
     /// The item's min_size style
     min_size: Size<Option<f32>>,
@@ -270,6 +277,12 @@ impl AlgoConstants {
     /// See <https://github.com/w3c/csswg-drafts/issues/13414>
     #[inline]
     fn divided_cross_space(&self, cross_available_space: f32) -> f32 {
+        if let Some(line_count) = self.line_count
+            && line_count > 1
+        {
+            let line_count = line_count as f32;
+            return (cross_available_space - (line_count - 1.0) * self.gap.cross(self.dir)) / line_count;
+        }
         cross_available_space
     }
 }
@@ -448,7 +461,11 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     // 5. Collect flex items into flex lines.
     debug_log!("collect_flex_lines");
     let mut flex_lines = Lines::take();
-    collect_flex_lines(&constants, available_space, &mut flex_items, &mut flex_lines);
+    if constants.is_balance {
+        collect_balanced_flex_lines(&constants, available_space, &mut flex_items, &mut flex_lines);
+    } else {
+        collect_flex_lines(&constants, available_space, &mut flex_items, &mut flex_lines);
+    }
 
     // If container size is undefined, determine the container's main size
     // and then re-resolve gaps based on newly determined size
@@ -709,6 +726,12 @@ fn compute_constants(
     let flex_wrap = style.flex_wrap();
     let is_wrap = flex_wrap.is_multi_line();
     let is_wrap_reverse = flex_wrap.is_reverse();
+    let is_balance = flex_wrap.is_balance();
+    let line_count = if is_wrap {
+        Some(style.flex_line_count().max(1))
+    } else {
+        None
+    };
 
     let aspect_ratio = style.aspect_ratio();
     let padding = style
@@ -798,6 +821,8 @@ fn compute_constants(
         is_column,
         is_wrap,
         is_wrap_reverse,
+        is_balance,
+        line_count,
         min_size: style
             .min_size()
             .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
@@ -1434,6 +1459,94 @@ fn collect_flex_lines<'a>(
     }
 }
 
+/// Collect flex items into balanced flex lines (`flex-wrap: balance`), such that the largest
+/// line is as small as possible.
+///
+/// See <https://drafts.csswg.org/css-flexbox-2/#balance-values>
+fn collect_balanced_flex_lines<'a>(
+    constants: &AlgoConstants,
+    available_space: Size<AvailableSpace>,
+    flex_items: &'a mut [FlexItem],
+    lines: &mut Vec<FlexLine<'a>>,
+) {
+    if flex_items.is_empty() {
+        return;
+    }
+
+    // If the container's known main size is derived from its own content (and is thus indefinite)
+    // then items are balanced without a size limit, matching how the container was sized under a
+    // min/max-content constraint.
+    let main_axis_available_space = if constants.known_main_size_is_definite {
+        match constants.max_size.main(constants.dir) {
+            Some(max_size) => AvailableSpace::Definite({
+                let available = available_space.main(constants.dir).into_option().unwrap_or(max_size);
+                // If the container's main size is not definite then it is at most the max main size,
+                // so the max size (and not the available space) is the limit that items wrap against.
+                let available = if constants.has_definite_main_size {
+                    available
+                } else {
+                    available.min(max_size)
+                };
+                available.maybe_max(constants.min_size.main(constants.dir))
+            }),
+            // A column container's automatic main size is content-based, so definite available space
+            // handed down by an ancestor does not constrain where its lines wrap. Automatic widths
+            // resolve against available space, so rows do wrap against it.
+            None if !constants.dir.is_row()
+                && !constants.has_definite_main_size
+                && available_space.main(constants.dir).is_definite() =>
+            {
+                AvailableSpace::MaxContent
+            }
+            None => available_space.main(constants.dir),
+        }
+    } else {
+        AvailableSpace::MaxContent
+    };
+
+    // If we're sizing under a min-content constraint then we take every possible wrapping
+    // opportunity and place each item in its own line, the same as greedy wrapping (the
+    // min-content main size of a multi-line container is the size of its largest item).
+    if main_axis_available_space == AvailableSpace::MinContent {
+        lines.reserve(flex_items.len());
+        let mut items = flex_items;
+        while !items.is_empty() {
+            let (line_items, rest) = items.split_at_mut(1);
+            lines.push(FlexLine {
+                items: line_items,
+                cross_size: 0.0,
+                offset_cross: 0.0,
+            });
+            items = rest;
+        }
+        return;
+    }
+
+    let line_break_size = main_axis_available_space.into_option().unwrap_or(f32::INFINITY);
+    let min_line_count = constants.line_count.unwrap_or(1) as usize;
+    let item_counts = balance::balanced_line_item_counts(
+        flex_items
+            .iter()
+            .map(|item| item.hypothetical_outer_size.main(constants.dir)),
+        line_break_size,
+        constants.gap.main(constants.dir),
+        min_line_count,
+    );
+
+    lines.reserve(item_counts.len());
+    let mut items = flex_items;
+    for count in item_counts {
+        let (line_items, rest) = items.split_at_mut(count);
+        lines.push(FlexLine {
+            items: line_items,
+            cross_size: 0.0,
+            offset_cross: 0.0,
+        });
+        items = rest;
+    }
+    debug_assert!(items.is_empty());
+}
+
 /// Compute whether each of an item's known dimensions should be treated as definite when performing
 /// layout on the item. An item's post-flexing main size is only treated as definite if the container
 /// has a definite main size or the item's used flex basis is definite.
@@ -1501,6 +1614,35 @@ fn determine_container_main_size(
                 // available space (via `flex-line-count`), in which case fit-content sizing
                 // uses its max-content size: the longest line when items are balanced across
                 // the minimum line count without a size limit.
+                if constants.is_balance {
+                    let min_line_count = constants.line_count.unwrap_or(1);
+                    let item_count = lines.iter().map(|line| line.items.len()).sum::<usize>();
+                    if item_count == 0 {
+                        return size;
+                    }
+                    let mut item_lengths: Vec<f32> = Vec::with_capacity(item_count);
+                    for line in lines.iter() {
+                        for child in line.items.iter() {
+                            item_lengths.push(item_main_length(child));
+                        }
+                    }
+                    let item_counts = balance::balanced_line_item_counts(
+                        item_lengths.iter().copied(),
+                        f32::INFINITY,
+                        main_axis_gap,
+                        min_line_count.max(1) as usize,
+                    );
+                    let mut widest_line_length: f32 = 0.0;
+                    let mut index = 0;
+                    for count in item_counts {
+                        let line_length: f32 = item_lengths[index..index + count].iter().sum::<f32>()
+                            + sum_axis_gaps(main_axis_gap, count);
+                        widest_line_length = widest_line_length.max(line_length);
+                        index += count;
+                    }
+                    let max_content_size = widest_line_length + main_content_box_inset;
+                    return f32_max(size, max_content_size.min(main_axis_available_space));
+                }
 
                 if lines.len() > 1 {
                     f32_max(size, main_axis_available_space)

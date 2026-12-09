@@ -108,7 +108,7 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   `:last-child`, `:only-child`, `:root`; and for one of up to eight users (players at one screen), `:hover-by(n)`,
   `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)`.
 - **Layout:** `display: block | flow-root | flex | grid | none`, sizes (with `fit-content` and `stretch`) and limits, `box-sizing`, margins, padding, gaps, every
-  flex and alignment property (with `safe` and `unsafe`), grid templates with `repeat()`, `minmax()` and `fr`, named lines and areas (`grid-template-areas`, `grid-template`,
+  flex and alignment property (with `safe` and `unsafe`, and `flex-wrap: balance` with `flex-line-count`), grid templates with `repeat()`, `minmax()` and `fr`, named lines and areas (`grid-template-areas`, `grid-template`,
   `grid-area`), implicit track sizes, line placement and spans, `direction: ltr | rtl` (and the `dir` attribute: rows,
   grid columns and start/end alignment mirror; glyphs within a line are still set left to right),
   `position: relative | absolute`, `overflow`, `float: left | right` and `clear` (blocks and formatting contexts
