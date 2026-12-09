@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.51.0 — Your own clipboard in the window
+
+- The window's system clipboard is now a default feature, `system-clipboard`, of `sprig-host` and of `sprig-ui`.
+  Turn it off and arboard isn't compiled: the window keeps a clipboard of its own.
+- New: `window::Options::clipboard` takes a clipboard of your own (an engine's, an app framework's, a test's),
+  any `Clipboard` wrapped in a `window::SharedClipboard`. Clones share one clipboard, so the host can keep one to
+  read what the page copied. `sprig_host::Clipboard` is re-exported.
+- Breaking: `window::Options` is no longer `Copy` (it's still `Clone`), now that it can hold a clipboard.
+
 ## 0.50.0 — Named grid areas
 
 - Grid lines can be named: `grid-template-columns: [full-start] 1fr [main-start] 60ch [main-end] 1fr [full-end]`,
