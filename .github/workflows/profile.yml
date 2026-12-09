@@ -85,6 +85,9 @@ jobs:
           {
             echo "## Where Sprig's frames go"
             echo
+            # Changes can measure differently on different processors, and runners differ.
+            echo "On $(lscpu | sed -n 's/^Model name: *//p')"
+            echo
           } >> "$GITHUB_STEP_SUMMARY"
           for scene in $SCENES; do
             data="$RUNNER_TEMP/perf/$scene.data"

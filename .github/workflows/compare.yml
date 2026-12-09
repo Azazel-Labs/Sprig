@@ -64,6 +64,9 @@ jobs:
           {
             echo "## Sprig at head and at base"
             echo
+            # Changes can measure differently on different processors, and runners differ.
+            echo "On $(lscpu | sed -n 's/^Model name: *//p')"
+            echo
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           for round in $(seq 1 "${ROUNDS:-3}"); do
