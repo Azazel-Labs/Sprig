@@ -2312,6 +2312,7 @@ fn transition(
                     duration: tm.duration * factor,
                     easing: tm.easing,
                     pivot: [0.0; 4],
+                    scale: 1.0,
                     animation: None,
                 }
             });
@@ -2495,6 +2496,36 @@ mod tests {
             height: 600.0,
             auto_height: true,
         }
+    }
+
+    /// A keyframe animation's moves are drawn at the scale the page is, as a still transform's are.
+    #[test]
+    fn keyframe_moves_scale_with_the_page() {
+        let page = |rule: &str| {
+            format!(
+                "<html><head><style>body {{ margin: 0; background: white }} @keyframes go {{ from {{ transform: \
+                 translate(40px, 10px) rotate(30deg) }} to {{ transform: translate(40px, 10px) rotate(30deg) }} }} \
+                 div {{ width: 20px; height: 10px; background: #36c; {rule} }}</style></head><body><div></div>\
+                 </body></html>"
+            )
+        };
+        let draw = |rule: &str| {
+            let mut doc = Document::from_html("moves.html", &page(rule));
+            let viewport = Viewport {
+                width: 120.0,
+                height: 60.0,
+                auto_height: false,
+            };
+            doc.set_time(0.3);
+            doc.update(viewport);
+            let frame = doc.current().unwrap().clone();
+            doc.render(&frame, 2.0).pixels
+        };
+        let still = draw("transform: translate(40px, 10px) rotate(30deg)");
+        assert!(
+            draw("animation: go 1s linear infinite") == still,
+            "an animation's moves at 2x"
+        );
     }
 
     /// A registered effect draws from the custom properties its element has now, set live as any style is; the

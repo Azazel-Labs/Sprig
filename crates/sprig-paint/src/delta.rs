@@ -147,7 +147,13 @@ impl FrameDelta {
             }
             *fonts_sent = 0;
         }
-        self.tracks.clone_from(&list.tracks);
+        // A transform's pivot and moves are in its commands' pixels, so they scale with them.
+        if one {
+            self.tracks.clone_from(&list.tracks);
+        } else {
+            self.tracks.clear();
+            self.tracks.extend(list.tracks.iter().map(|t| t.scaled(scale)));
+        }
         self.animated.clone_from(&list.animated);
         self.fonts_from = *fonts_sent;
         self.fonts.clear();

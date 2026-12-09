@@ -303,6 +303,9 @@ pub struct Track {
     /// lands on `(x, y)` (they differ by a translate the host added before the transform). It's in the
     /// coordinates its command is drawn in, so paint sets it in a display list's copy; zeros elsewhere.
     pub pivot: [f32; 4],
+    /// Device pixels per CSS pixel its keyframes' moves are drawn at: 1 until [`Track::scaled`] (`from` and `to`
+    /// are scaled themselves; the keyframes are shared, and scaled as they're read).
+    pub scale: f32,
     /// A keyframe animation's keyframes and how it plays; `from` and `to` are then both the element's own value,
     /// what's drawn while it has no effect. `None` for a transition.
     pub animation: Option<Arc<crate::animation::Animation>>,
@@ -327,7 +330,10 @@ impl Track {
     pub fn at(&self, time: f64) -> AnimatedValue {
         match &self.animation {
             Some(a) => match a.progress(a.held.map_or(time - self.start, f64::from), self.duration) {
-                Some(p) => a.value_at(p),
+                Some(p) => match a.value_at(p) {
+                    AnimatedValue::Transform(t) if self.scale != 1.0 => AnimatedValue::Transform(t.scaled(self.scale)),
+                    v => v,
+                },
                 None => self.to,
             },
             None => self.from.mix(self.to, self.progress(time)),
@@ -369,6 +375,7 @@ impl Track {
             from: value(self.from),
             to: value(self.to),
             pivot: self.pivot.map(|v| v * s),
+            scale: self.scale * s,
             ..self.clone()
         }
     }

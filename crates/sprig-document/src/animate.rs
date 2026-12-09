@@ -360,6 +360,7 @@ impl Animating {
                         duration: timing.duration,
                         easing: timing.easing,
                         pivot: [0.0; 4],
+                        scale: 1.0,
                         animation: Some(Arc::new(Animation {
                             name: name.clone(),
                             delay: timing.delay,

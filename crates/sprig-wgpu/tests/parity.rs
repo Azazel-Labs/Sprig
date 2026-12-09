@@ -1294,8 +1294,12 @@ fn a_renderer_thread_matches_the_cpu_reference() {
         .card:hover { background: linear-gradient(90deg, #ddf, #fdd); border-color: #88f }
         .heavy { font-weight: 800 }
         .fade { transition: background-color 1s linear }
+        @keyframes turn { from { transform: translate(6px, 4px) rotate(0deg) scale(0.5) }
+                          to { transform: translate(6px, 4px) rotate(360deg) scale(1.2) } }
+        .turn { width: 40px; height: 24px; margin: 30px 0 0 200px; background: #36c; animation: turn 2s linear infinite }
     </style></head><body>
         <div class="card fade" id="a"><p id="p">Hover me</p></div>
+        <div class="turn"></div>
         <div class="card" id="b">Second <b>card</b></div>
     </body></html>"##;
     let mut doc = Document::from_html("threads.html", html);
@@ -1316,6 +1320,7 @@ fn a_renderer_thread_matches_the_cpu_reference() {
         ("heavy", Box::new(move |d| _ = d.set_class(a, "heavy", true))),
         ("fade", Box::new(move |d| d.set_hovered(User::FIRST, Some(a)))),
         ("tick", Box::new(move |d| d.set_time(0.5))),
+        ("turned", Box::new(move |d| d.set_time(0.8))),
         ("shorter", Box::new(move |d| _ = d.set_text(text, "Fox"))),
     ];
     let (send, frames) = mpsc::sync_channel::<(&'static str, FrameDelta, Image)>(1);
