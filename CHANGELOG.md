@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.69.0 — Positioning as CSS does it
+
+- `position: static` is its own value again, and the initial one: a static box's insets do nothing, and it doesn't
+  hold absolute boxes. Before, `static` meant `relative`, so every box held what was absolutely positioned inside
+  it. An absolute box is placed against its nearest positioned ancestor now, or one with a transform, an effect or
+  containment, or else the viewport. A page that leaned on every box being positioned needs `position: relative`
+  on the box it meant.
+- `position: fixed`, placed against the viewport, unless a transform, an effect or containment holds it.
+- `z-index`, with stacking contexts. Boxes with a negative `z-index` are drawn under their stacking context's
+  in-flow content, positioned boxes over it, and those with a `z-index` of 0 or more over those, lifted out of
+  boxes that don't make a stacking context. A flex or grid item's `z-index` counts when it isn't positioned.
+- Paint and hit testing follow it: an out-of-flow box is drawn under its containing block, so a scroll container
+  or a clip between them neither scrolls nor clips it, and a fixed box stays put as what's under it scrolls. Text
+  changed inside such a box still lays out in place. Where it differs from a browser is in docs/design.md.
+- examples/lumina: Sprig drawn natively in Lumina, a C++ engine on Vulkan with a bindless RHI, through the C API
+  and a Slang port of the paint shader; docs/engines.md is what integrating into a foreign engine takes, and the
+  gaps it found.
+- The conformance suite passes 6486 of 6800 cases, 14 more.
+
 ## 0.68.0 — Screen density
 
 - Sprig knows, or says it doesn't, how big a CSS pixel is on the glass. `ScreenDensity` is CSS pixels an inch with a
