@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.56.0 — Reflector
+
+- New: `sprig-reflector`, the `reflector` feature of `sprig` (`sprig::reflector`): Sprig's inspector. `outline`
+  lists a page's elements in order with their depth and a label (`h1#title “Hello”`), `details` gives one
+  element's selector, where it's drawn, its attributes, the computed style that matters most and its text, and
+  `problems` lists the page's diagnostics.
+- `Reflector` shows them in a panel built with the widgets, in a document of its own, so inspecting changes nothing
+  of the page: an outline to pick from, by click, keyboard or gamepad, a Pick button for pointing at the page
+  instead, the picked element's details and the page's problems. `Reflector::highlight` is where the host
+  outlines the picked element over the page, and an element removed from the page is let go.
+- `ui!`: a tag that's also a widget's name (`button`, `label`, `progress`) is the plain element when a class
+  follows it, so `button.line { .. }` is a `<button>` and `button("Go")` stays the widget.
+
 ## 0.55.1 — Safe alignment
 
 - `justify-content`, `align-content`, `align-items`, `align-self`, `justify-items`, `justify-self` and the
