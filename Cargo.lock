@@ -1797,14 +1797,14 @@ dependencies = [
 
 [[package]]
 name = "sprig-bind"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-document",
 ]
 
 [[package]]
 name = "sprig-cli"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "png",
  "sprig-ui",
@@ -1812,23 +1812,24 @@ dependencies = [
 
 [[package]]
 name = "sprig-components"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-document",
 ]
 
 [[package]]
 name = "sprig-conform"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-ui",
 ]
 
 [[package]]
 name = "sprig-document"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-dom",
+ "sprig-fx",
  "sprig-jobs",
  "sprig-layout",
  "sprig-paint",
@@ -1838,27 +1839,26 @@ dependencies = [
 
 [[package]]
 name = "sprig-dom"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-hash",
 ]
 
 [[package]]
 name = "sprig-flow"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "smallvec",
 ]
 
 [[package]]
 name = "sprig-fx"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "bytemuck",
  "png",
  "sprig-document",
  "sprig-layout",
- "sprig-paint",
  "sprig-style",
  "sprig-wgpu",
  "wgpu",
@@ -1866,21 +1866,22 @@ dependencies = [
 
 [[package]]
 name = "sprig-hash"
-version = "0.57.0"
+version = "0.58.0"
 
 [[package]]
 name = "sprig-host"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "arboard",
  "sprig-document",
+ "sprig-fx",
  "sprig-wgpu",
  "winit",
 ]
 
 [[package]]
 name = "sprig-im"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "png",
  "sprig-components",
@@ -1890,7 +1891,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-jobs"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "rayon",
  "smallvec",
@@ -1898,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-layout"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-dom",
  "sprig-flow",
@@ -1909,9 +1910,10 @@ dependencies = [
 
 [[package]]
 name = "sprig-paint"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-dom",
+ "sprig-fx",
  "sprig-hash",
  "sprig-layout",
  "sprig-style",
@@ -1920,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-reflector"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-document",
  "sprig-widgets",
@@ -1928,10 +1930,11 @@ dependencies = [
 
 [[package]]
 name = "sprig-render"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "bytemuck",
  "sprig-document",
+ "sprig-fx",
  "sprig-hash",
  "sprig-paint",
  "sprig-style",
@@ -1940,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-style"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-dom",
  "sprig-hash",
@@ -1948,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-text"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "glyphux-gpu",
  "sprig-hash",
@@ -1956,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-ui"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-bind",
  "sprig-components",
@@ -1978,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-web"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-ui",
  "wasm-bindgen",
@@ -1988,11 +1991,12 @@ dependencies = [
 
 [[package]]
 name = "sprig-wgpu"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "bytemuck",
  "png",
  "sprig-document",
+ "sprig-fx",
  "sprig-paint",
  "sprig-render",
  "sprig-text",
@@ -2001,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-widgets"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "sprig-bind",
  "sprig-components",
@@ -2011,7 +2015,7 @@ dependencies = [
 
 [[package]]
 name = "sprig-widgets-macros"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "proc-macro2",
  "quote",

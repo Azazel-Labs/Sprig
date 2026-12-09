@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.58.0 — Registered effects
+
+- Effects are registered, not built in: `Document::register_effect(name, effect)` (or `set_effects` with a whole
+  `sprig_fx::effect::Effects`) and a page names one in CSS, `effect: <name>` (a list draws several), to draw it
+  around the element every frame at the document's time. An `Effect` declares its inputs (`Param::number`,
+  `length`, `color`), says how far past the border box it reaches, and paints a frame into an `Fx` from the box,
+  the time, a seed of the element's own and its inputs, keeping no state, so every renderer draws the same frame.
+- Inputs are custom properties, `--<name>-<input>`: they cascade and inherit, so a class, `:hover` or an inline
+  style changes them live; lengths take any unit, colors `currentcolor`; one the page leaves out, or sets to
+  something it can't read, takes its default. `lightning::Lightning` is lightning as such an effect (color,
+  core, arcs, strikes, rate, reach, span, aura, width, glow, brightness).
+- Both renderers draw effects. The CPU renderer redraws only effects when only the clock moved; the GPU renderer
+  makes their shapes each frame into a buffer of their own (`Buffer::Effects`, `Buffer::EffectGlobals`,
+  `PassItem::Effect`, `RenderCore::effect_place`) and draws them with `sprig_fx::SHADER` between its own
+  instances, in order. Effects move with patches and transforms without a new build, are clipped to their clip's
+  bounds, and fade with the opacities around them. `Document::is_animating` is true while the page draws one.
+- `sprig::fx` is always in: the `fx` feature does nothing now. The playground, `sprig render` and `sprig view`
+  register lightning, and the playground has `effects.html`.
+
 ## 0.57.0 — Effects
 
 - New: `sprig-fx`, the `fx` feature of `sprig` (`sprig::fx`): vector effects drawn by the thousand. Lines,
