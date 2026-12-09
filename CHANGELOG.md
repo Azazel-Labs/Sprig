@@ -9,6 +9,9 @@
 - `:nth-child(an+b)`, `:nth-last-child()`, `:nth-of-type()`, `:nth-last-of-type()`, `:first-of-type`,
   `:last-of-type` and `:only-of-type`, with `odd`, `even`, `3`, `2n+1` and `-n+3` (not the `of S` form). A child
   coming, going or moving restyles its parent's subtree, as `:first-child` did, and only while some rule uses one.
+- Spinners is back to 0.59's speed: a path mask drawn again (as an animation's are, frame after frame) is found
+  inline where paths are drawn, and only a miss goes through the atlas's evict-and-retry path, which 0.60 had
+  put in front of every lookup.
 - An effect or engine-drawn element on a page taller than the GPU target no longer sets a scissor past the
   target's edge (a wgpu validation error).
 
