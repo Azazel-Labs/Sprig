@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.45.1 — Smaller chunks
+
+- Changed: a scroll container's culling chunk is now 128 pixels, rather than half the scrollport. Crossing into a chunk draws only the children that came into it (since 0.44.2), so a smaller chunk means fewer children drawn per crossing, and shorter frames when it happens. The 10,000-row Scrolling scene's slowest frames (p99) drop by about half.
+- Faster: cutting children out of the list finds how many commands went before each place by a binary search over running totals, rather than by summing over every cut.
+
 ## 0.45.0 — Cheap opacity and a pluggable clipboard
 
 - `opacity` now multiplies the alpha of everything an element draws, nested ones multiplied together, instead of drawing the element into an offscreen layer. A thousand fading elements cost about what a thousand elements cost, and animating opacity still runs on the GPU from the clock. The difference from a browser: parts that overlap inside a translucent element show through each other.
