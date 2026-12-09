@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.53.0 — Components
+
+- New: `sprig-components`, the `components` feature of `sprig` (`sprig::components`): Sprig's components (a
+  button, a checkbox, a radio button, a slider, a progress bar, a text field, a window, a collapsing section, a
+  tree node, a plot, rows, groups and grids), each its markup and where its parts are, and `THEME`, the default
+  theme that styles them. A page that writes the same markup by hand looks the same as immediate mode's widgets.
+- `components::Kit` parses their templates into a page once, puts copies in (`Kit::insert`) and finds their parts:
+  the text node of a label, the element children go in, a slider's fill and knob. Components of your own get
+  their templates parsed the first time they're put in.
+- Breaking: immediate mode's widgets are built from these components, so their classes are `sp-` instead of
+  `im-` (`sp-button`, `sp-window`, `sp-root`), the theme's colors are `--sp-accent` and the rest instead of
+  `--im-`, and the theme's style sheet is named `sprig-components` instead of `sprig-im`. `sprig_im::THEME` is
+  still there, the same sheet. The `im` feature turns `components` on.
+
 ## 0.52.0 — Data binding
 
 - New: `sprig-bind`, the `bind` feature of `sprig` (`sprig::bind`): data binding for any page, markup written by
