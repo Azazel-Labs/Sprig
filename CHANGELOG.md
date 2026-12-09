@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.66.0 — Every front end reads every event
+
+- The event log is no longer drained: `Document::events()` lists what input did since the last update, the same
+  for every reader, and each update starts the next frame's list. Immediate mode, the widgets and the app's own code
+  on one page each see every click; before, the first to drain took them all. `Document::animation_events()`
+  lists where animations got to in the last update, until the next. `drain_events` and `drain_animation_events`
+  are gone.
+- `EventCursor` is where a reader got to: one that runs more than once a frame reads each event once with
+  `cursor.read(&doc)`. Immediate mode and the widgets keep one each. It's plain data, so it goes wherever its
+  document goes.
+- A new playground sample, `both.rs`, puts both on one page: a game menu built once with `ui!`, under an
+  immediate-mode debug overlay that shows what each costs a frame (immediate mode's widgets built, the menu's
+  bindings run, none in a quiet frame) and writes the menu's volume from its own slider.
+
 ## 0.65.5 — Nodes built without markup; a lighter playground frame
 
 - `Document::create_element(parent, before, tag, attrs)` and `Document::create_text(parent, before, text)` build
