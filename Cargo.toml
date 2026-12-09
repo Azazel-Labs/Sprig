@@ -8,6 +8,7 @@ members = [
     "crates/sprig-text",
     "crates/sprig-flow",
     "crates/sprig-layout",
+    "crates/sprig-image",
     "crates/sprig-paint",
     "crates/sprig-render",
     "crates/sprig-wgpu",
@@ -44,6 +45,7 @@ sprig-style = { path = "crates/sprig-style", version = "0.60.0" }
 sprig-text = { path = "crates/sprig-text", version = "0.60.0" }
 sprig-flow = { path = "crates/sprig-flow", version = "0.60.0" }
 sprig-layout = { path = "crates/sprig-layout", version = "0.60.0" }
+sprig-image = { path = "crates/sprig-image", version = "0.60.0" }
 sprig-paint = { path = "crates/sprig-paint", version = "0.60.0" }
 sprig-document = { path = "crates/sprig-document", version = "0.60.0" }
 sprig-im = { path = "crates/sprig-im", version = "0.60.0" }

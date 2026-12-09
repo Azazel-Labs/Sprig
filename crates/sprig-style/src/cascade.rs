@@ -138,6 +138,9 @@ pub struct Styles {
     /// animatable values before, for the caller to start transitions from. Restyles add to it; the caller takes
     /// them.
     pub transition_from: Vec<(NodeId, crate::transition::AnimatedValues)>,
+    /// Replaced elements' natural sizes in CSS pixels (an `img`'s image), set by whoever loads what they show:
+    /// layout sizes them by these where CSS and their attributes leave it to them.
+    pub natural_sizes: FastMap<NodeId, (f32, f32)>,
     /// Diagnostics already reported, so restyling doesn't report them again.
     seen: FastSet<(SourceId, u32, &'static str)>,
     /// What a restyle keeps for the next.

@@ -12,7 +12,7 @@ use sprig_text::{FontId, GlyphSource, OutlineSegment};
 use std::ops::Range;
 
 use crate::vector::{self, FillRule, Path, PathStyle, Polylines, Transform, flatten, max_scale, signed_area, stroke};
-use crate::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Rgba8, Stop};
+use crate::{Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, PathGradient, RRect, Rgba8, Stop, Tile};
 
 /// An image in straight-alpha RGBA8, rows top to bottom.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -785,6 +785,12 @@ impl Raster {
                     self.xfs.pop();
                 }
             }
+            Cmd::Image {
+                image,
+                tile,
+                shape,
+                smooth,
+            } => self.image(image, tile, shape, *smooth),
             // `render_with` draws canvases.
             Cmd::Host { .. } => {}
             Cmd::Effect { shape, scale, call, .. } => self.effect(shape, *scale, call),
@@ -986,6 +992,29 @@ impl Raster {
                     let [lx, ly] = local(&xf, x, y);
                     paint_at(paint, lx, ly)
                 });
+                self.put(x, y, color, cov);
+            }
+        }
+    }
+
+    fn image(&mut self, image: &sprig_image::Image, tile: &Tile, shape: &RRect, smooth: bool) {
+        if !(tile.size[0] > 0.0 && tile.size[1] > 0.0) {
+            return;
+        }
+        let r = shape.rect;
+        let Some(reg) = self.region([r.x, r.y, r.right(), r.bottom()]) else {
+            return;
+        };
+        let xf = self.xf();
+        let s = image_sampling(image, tile, xf.scale, smooth);
+        let rgba = image.rgba(s.level);
+        for y in reg.y0..reg.y1 {
+            for x in reg.x0..reg.x1 {
+                let cov = coverage(shape, &xf, x, y);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let color = image_color(rgba, &s, tile, local(&xf, x, y));
                 self.put(x, y, color, cov);
             }
         }
@@ -1195,6 +1224,73 @@ pub fn bilinear(mask: &GlyphMask, u: f32, v: f32) -> f32 {
     let top = at(i, j) * (1.0 - fu) + at(i + 1, j) * fu;
     let bottom = at(i, j + 1) * (1.0 - fu) + at(i + 1, j + 1) * fu;
     top * (1.0 - fv) + bottom * fv
+}
+
+/// How an image command samples its image (see [`image_sampling`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImageSampling {
+    /// The mip level it draws, and that level's size.
+    pub level: u32,
+    pub size: (u32, u32),
+    /// The level's texels a unit of the tile spans, across and down.
+    pub texels: [f32; 2],
+    /// Whether it takes the nearest texel, rather than blending the four around.
+    pub nearest: bool,
+}
+
+/// How an image drawn in `tile` through a transform that scales by `scale` is sampled, as the GPU renderer
+/// samples it: from the mip level with at least one texel for each drawn pixel the less shrunk way
+/// ([`sprig_image::Image::level_for`]), blended bilinearly; or, when not `smooth` and drawn at its size or bigger,
+/// from the image itself, nearest.
+pub fn image_sampling(image: &sprig_image::Image, tile: &Tile, scale: f32, smooth: bool) -> ImageSampling {
+    let (w, h) = image.size();
+    let per = |n: u32, len: f32| n as f32 / (len * scale).abs();
+    let shrink = per(w, tile.size[0]).min(per(h, tile.size[1]));
+    let nearest = !smooth && shrink <= 1.0;
+    let level = if nearest { 0 } else { image.level_for(shrink) };
+    let size = image.level_size(level);
+    ImageSampling {
+        level,
+        size,
+        texels: [size.0 as f32 / tile.size[0], size.1 as f32 / tile.size[1]],
+        nearest,
+    }
+}
+
+/// The premultiplied color an image shows at `p` in its tile's coordinates, from `rgba`, the level `s` samples
+/// (texel (i, j)'s center at i + 0.5, j + 0.5 in texels): on a repeating axis texels wrap around, on another
+/// they stop at the edge, so the level's edge pixels carry on past it. As paint.wgsl's `image_color`.
+pub fn image_color(rgba: &[u8], s: &ImageSampling, tile: &Tile, p: [f32; 2]) -> [f32; 4] {
+    let (w, h) = (s.size.0 as i64, s.size.1 as i64);
+    let u = (p[0] - tile.origin[0]) * s.texels[0];
+    let v = (p[1] - tile.origin[1]) * s.texels[1];
+    let fetch = |x: i64, y: i64| -> [f32; 4] {
+        let x = if tile.repeat[0] {
+            x.rem_euclid(w)
+        } else {
+            x.clamp(0, w - 1)
+        };
+        let y = if tile.repeat[1] {
+            y.rem_euclid(h)
+        } else {
+            y.clamp(0, h - 1)
+        };
+        let i = ((y * w + x) * 4) as usize;
+        std::array::from_fn(|k| f32::from(rgba[i + k]) / 255.0)
+    };
+    if s.nearest {
+        return fetch(u.floor() as i64, v.floor() as i64);
+    }
+    let (x, y) = (u - 0.5, v - 0.5);
+    let (i, j) = (x.floor(), y.floor());
+    let (fx, fy) = (x - i, y - j);
+    let (i, j) = (i as i64, j as i64);
+    let (a, b, c, d) = (fetch(i, j), fetch(i + 1, j), fetch(i, j + 1), fetch(i + 1, j + 1));
+    std::array::from_fn(|k| {
+        let top = a[k] * (1.0 - fx) + b[k] * fx;
+        let bottom = c[k] * (1.0 - fx) + d[k] * fx;
+        top * (1.0 - fy) + bottom * fy
+    })
 }
 
 /// Where a canvas goes in device pixels: its shape moved, or the bounds of its shape through a transform that

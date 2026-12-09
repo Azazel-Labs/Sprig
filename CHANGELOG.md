@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.61.0 — Images
+
+- `<img src="...">` draws images. A new crate, `sprig-image`, decodes PNG, QOI, BMP, TGA, DDS and KTX2 files (told
+  apart by their first bytes), the last two with their block-compressed BC1–BC5 and BC7 textures and their own mip
+  levels. An `Image` is shared as an `Arc`; each mip level is made the first time something draws at that size
+  (decoded from its blocks, or halved from the level above) as premultiplied, sRGB-encoded RGBA8, so an image drawn
+  small never decodes its full size.
+- An `img` is sized by its `width` and `height` attributes, then its CSS size, then the image's own, keeping the
+  image's shape when only one side is given; with no image yet it's empty. `object-fit` (`fill`, `contain`,
+  `cover`, `none`, `scale-down`), `object-position`, `border-radius` and `image-rendering` (`pixelated` and
+  `crisp-edges` sample the nearest texel) work. It's a block for now, not inline.
+- `Document::open` loads the images a page names, from beside it, and says which it couldn't (`missing-image`).
+  A host gives its own with `Document::load_image(src, bytes)` or `set_image(src, Arc<Image>)`, and takes one
+  back with `remove_image`; changing an `img`'s `src` shows what's loaded under the new one.
+- The CPU renderer and the GPU draw the same pixels: bilinear sampling, or the nearest texel when an image is
+  drawn pixelated and not shrunk. On the GPU, images go into an atlas of their own (RGBA8, binding 6 of the
+  shader), packed in 256-texel pages as glyphs are, each level once however many boxes draw it. Its texture is made
+  only once a page draws an image. It grows to a budget, `RenderCore::set_image_atlas_budget` (also on `Renderer`,
+  and `Options::image_atlas_budget` for a window), 64 MiB to begin with; there, a full build lets go of the least
+  recently used pages it doesn't draw from. A level bigger than the whole atlas draws from a smaller one.
+- A backend copies `RenderCore::image_writes()` into its image atlas (`image_atlas_size()` on a side) as it does
+  `atlas_writes()`; each borrows the image's own pixels, so nothing is copied on the way.
+- The glyph atlas and the image atlas share one page packer.
+
 ## 0.60.0 — Atlas budget and eviction
 
 - The atlas of glyph and path masks is held to a budget: `RenderCore::set_atlas_budget(bytes)` (and

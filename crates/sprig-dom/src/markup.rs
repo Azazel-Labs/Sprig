@@ -150,7 +150,10 @@ pub const ELEMENTS: &[ElementSpec] = &[
         "lottie",
         "A Lottie (Bodymovin) animation from a JSON file (`src`), sized like an svg (`width`, `height`) and fitted into its content box; `loop` repeats it; its children are fallback content",
     ),
-    planned("img", "An image (`src`)", "M1"),
+    el(
+        "img",
+        "An image from a file (`src`): PNG, QOI, BMP, TGA, or DDS or KTX2 with or without BC1–BC7 blocks; sized by its `width` and `height`, then by the image; placed in its content box by `object-fit` and `object-position`. It's a block, not inline",
+    ),
     el(
         "input",
         "Single-line text entry, edited by each user apart with their own caret and selection, from a physical keyboard or a built-in on-screen one (`value`, `placeholder`, `maxlength`, `type=\"password\"`)",
@@ -998,7 +1001,7 @@ mod tests {
         let e = m.tree.element(div).unwrap();
         assert_eq!(e.id.map(|a| atoms.name(a)), Some("a"));
         assert_eq!(e.classes.iter().map(|&c| atoms.name(c)).collect::<Vec<_>>(), ["x", "y"]);
-        assert_eq!(codes(&m), ["planned-element"]);
+        assert!(codes(&m).is_empty(), "{:?}", codes(&m));
     }
 
     #[test]

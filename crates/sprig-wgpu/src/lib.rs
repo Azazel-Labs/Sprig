@@ -27,7 +27,7 @@ use sprig_paint::{DisplayList, NodeId, Splice};
 use sprig_render::{Buffer, GLOBALS_SIZE, GLOBALS_STRIDE, INSTANCE_STRIDE, PassItem, RenderCore, SHADER};
 use sprig_text::GlyphSource;
 
-pub use sprig_render::{ATLAS_BUDGET, ATLAS_PAGE, AtlasStats};
+pub use sprig_render::{ATLAS_BUDGET, ATLAS_PAGE, AtlasStats, IMAGE_ATLAS_BUDGET};
 pub use wgpu;
 
 /// What [`Renderer::render_with`] calls to draw a canvas.
@@ -142,7 +142,7 @@ const POOL_IDLE: u32 = 120;
 /// doesn't clear and keep a page-sized texture.
 const POOL_SLACK: u64 = 4;
 
-/// The atlas texture.
+/// An atlas texture: the glyph atlas, or the image atlas.
 struct AtlasTexture {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -151,8 +151,12 @@ struct AtlasTexture {
 
 impl AtlasTexture {
     fn new(device: &wgpu::Device, size: u32) -> AtlasTexture {
+        AtlasTexture::of(device, size, "sprig glyph atlas", wgpu::TextureFormat::R8Unorm)
+    }
+
+    fn of(device: &wgpu::Device, size: u32, label: &str, format: wgpu::TextureFormat) -> AtlasTexture {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("sprig glyph atlas"),
+            label: Some(label),
             size: wgpu::Extent3d {
                 width: size,
                 height: size,
@@ -161,7 +165,7 @@ impl AtlasTexture {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -373,6 +377,8 @@ pub struct Renderer {
     /// A 1 by 1 texture, for the bindings nothing samples.
     empty_view: wgpu::TextureView,
     atlas: AtlasTexture,
+    /// The image atlas, made when the first image is drawn.
+    images: Option<AtlasTexture>,
     pool: Vec<PoolTexture>,
     /// The id the next pool texture gets.
     pool_ids: u64,
@@ -431,6 +437,7 @@ impl Renderer {
                 texture(3),
                 storage(4),
                 storage(5),
+                texture(6),
             ],
         });
         let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -532,6 +539,7 @@ impl Renderer {
         let (fx_pipeline, fx_layout) = fx_pipeline(device, format);
         Renderer {
             atlas: AtlasTexture::new(device, core.atlas_size()),
+            images: None,
             core,
             pipeline,
             format,
@@ -567,6 +575,17 @@ impl Renderer {
     /// How full the atlas is, and what it has let go of: see [`RenderCore::atlas_stats`].
     pub fn atlas_stats(&self) -> AtlasStats {
         self.core.atlas_stats()
+    }
+
+    /// Caps the bytes the atlas of images may take: see [`RenderCore::set_image_atlas_budget`]. Its texture is
+    /// made only once a page draws an image.
+    pub fn set_image_atlas_budget(&mut self, bytes: u64) {
+        self.core.set_image_atlas_budget(bytes);
+    }
+
+    /// How full the image atlas is: see [`RenderCore::image_atlas_stats`].
+    pub fn image_atlas_stats(&self) -> AtlasStats {
+        self.core.image_atlas_stats()
     }
 
     /// Caps the texels the layers of a frame may have: see [`RenderCore::set_layer_budget`].
@@ -654,6 +673,42 @@ impl Renderer {
                     depth_or_array_layers: 1,
                 },
             );
+        }
+        // The image atlas, once something draws an image: one replaced starts empty, and the core sends every image
+        // drawn again.
+        let size = self.core.image_atlas_size();
+        let writes = self.core.image_writes().next().is_some();
+        let replace = match &self.images {
+            Some(t) => t.size != size,
+            None => writes,
+        };
+        if replace {
+            self.images =
+                writes.then(|| AtlasTexture::of(device, size, "sprig image atlas", wgpu::TextureFormat::Rgba8Unorm));
+            rebind = true;
+        }
+        if let Some(images) = &self.images {
+            for w in self.core.image_writes() {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &images.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: w.x, y: w.y, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    w.pixels,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(w.width * 4),
+                        rows_per_image: Some(w.height),
+                    },
+                    wgpu::Extent3d {
+                        width: w.width,
+                        height: w.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
         }
         for (b, gpu) in Buffer::ALL.into_iter().zip(&mut self.buffers) {
             // The instances' and colors' buffers are bound per draw, not in the bind group.
@@ -776,6 +831,12 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: buffer(Buffer::Colds),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(
+                        self.images.as_ref().map_or(&self.empty_view, |t| &t.view),
+                    ),
                 },
             ],
         }));

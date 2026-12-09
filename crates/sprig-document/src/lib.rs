@@ -14,6 +14,11 @@
 //! [`Document::open`]) loads them, [`Document::set_time`] moves the clock, and [`Document::update`] repaints
 //! what moved, as for any other change.
 //!
+//! `img` elements show images: [`Document::load_image`] (or [`Document::set_image`], or [`Document::open`], which
+//! reads them from beside the page) loads what a `src` names, in any format [`sprig_image`] reads (PNG, QOI, BMP,
+//! TGA, and DDS or KTX2 with or without BC1 to BC7 blocks), and the next update lays out and repaints the
+//! elements that show it.
+//!
 //! A list too long to keep a row for every item is a [`VirtualList`]: a screenful of rows in a scroll container,
 //! reused as it scrolls.
 //!
@@ -44,6 +49,7 @@ pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Source
 pub use sprig_jobs::{Jobs, Pool, Serial};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
 pub use sprig_paint::cpu::Image;
+pub use sprig_paint::sprig_image;
 pub use sprig_paint::{Cmd, DisplayList, FrameDelta, Mirror, RRect, Splice};
 pub use sprig_style::{ComputedStyle, Styles, spec_json};
 pub use sprig_text::{FaceInfo, GlyphSource, Glyphs, TextEngine};
@@ -115,6 +121,10 @@ pub struct Document {
     media: Media,
     /// The `lottie` elements, found again whenever nodes are added.
     lotties: Vec<NodeId>,
+    /// The `img` elements, found again whenever nodes are added.
+    imgs: Vec<NodeId>,
+    /// Loaded images, by the `src` that names them.
+    images: std::collections::HashMap<String, Arc<sprig_image::Image>>,
     /// Whether the tree has an `svg` element, found again whenever nodes are added: without one, a text that
     /// changes is never part of a drawing, and [`Document::set_text`] needn't look for one above it.
     has_svg: bool,
@@ -187,12 +197,22 @@ fn has_svg(tree: &Tree, atoms: &Atoms) -> bool {
 
 /// The `lottie` elements in a tree.
 fn find_lotties(tree: &Tree, atoms: &Atoms) -> Vec<NodeId> {
-    let Some(tag) = atoms.get("lottie") else {
+    find_tagged(tree, atoms, "lottie")
+}
+
+/// The elements with tag `name`, in tree order.
+fn find_tagged(tree: &Tree, atoms: &Atoms, name: &str) -> Vec<NodeId> {
+    let Some(tag) = atoms.get(name) else {
         return Vec::new();
     };
     tree.descendants(tree.root())
         .filter(|&n| tree.element(n).is_some_and(|e| e.tag == tag))
         .collect()
+}
+
+/// An image's natural size in CSS pixels: a pixel of it to a pixel.
+fn natural_size(image: &sprig_image::Image) -> (f32, f32) {
+    (image.width() as f32, image.height() as f32)
 }
 
 /// [`Document::scroll_range`] in a layout.
@@ -333,6 +353,7 @@ impl Document {
         // Searched for only when the page has their tags.
         let read_lottie = atoms.get("lottie").is_some_and(|tag| markup.read_tag(tag));
         let read_svg = atoms.svg().is_some_and(|tag| markup.read_tag(tag));
+        let read_img = atoms.get("img").is_some_and(|tag| markup.read_tag(tag));
         let tree = markup.tree;
         let lotties = if read_lottie {
             find_lotties(&tree, &atoms)
@@ -340,6 +361,11 @@ impl Document {
             Vec::new()
         };
         let has_svg = read_svg && has_svg(&tree, &atoms);
+        let imgs = if read_img {
+            find_tagged(&tree, &atoms, "img")
+        } else {
+            Vec::new()
+        };
         let lottie_attrs = [atoms.intern("src"), atoms.intern("loop")];
         let mut doc = Document {
             sources,
@@ -367,6 +393,8 @@ impl Document {
             features: Vec::new(),
             media: Media::default(),
             lotties,
+            imgs,
+            images: Default::default(),
             has_svg,
             restructured: false,
             splices: Default::default(),
@@ -392,6 +420,7 @@ impl Document {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         doc.load_links(&dir);
         doc.load_animations(&dir);
+        doc.load_images(&dir);
         Ok(doc)
     }
 
@@ -452,6 +481,108 @@ impl Document {
         self.svgs_changed.extend(nodes);
         self.find_playing();
         Ok(warnings)
+    }
+
+    /// Loads the images of `img` elements whose `src` isn't loaded yet, relative to `dir`, reporting the ones
+    /// that can't be read.
+    pub fn load_images(&mut self, dir: &Path) {
+        let mut linked = Vec::new();
+        self.load_images_with(|src| {
+            let file = dir.join(src);
+            let bytes = std::fs::read(&file).map_err(|e| e.to_string());
+            linked.push(file);
+            bytes
+        });
+        self.linked.extend(linked);
+    }
+
+    /// Loads the images of `img` elements whose `src` isn't loaded yet, as [`Document::load_images`] does, from
+    /// `read`, which returns an image file's bytes from its `src` or why it can't: for a host that keeps its files
+    /// somewhere other than a directory.
+    pub fn load_images_with(&mut self, mut read: impl FnMut(&str) -> Result<Vec<u8>, String>) {
+        let mut srcs: Vec<(String, Span)> = Vec::new();
+        for &n in &self.imgs {
+            if let Some(src) = self.attr(n, "src")
+                && !self.images.contains_key(src)
+                && !srcs.iter().any(|(s, _)| s == src)
+            {
+                srcs.push((src.to_string(), self.tree.node(n).span));
+            }
+        }
+        for (src, span) in srcs {
+            let result = read(&src).and_then(|bytes| self.load_image(&src, &bytes).map_err(|e| e.to_string()));
+            if let Err(e) = result {
+                self.parse_diagnostics.push(Diagnostic::error(
+                    "missing-image",
+                    self.page,
+                    span,
+                    format!("can't load the image `{src}`: {e}"),
+                ));
+            }
+        }
+    }
+
+    /// Loads (or replaces) the image that `img` elements with `src` show, from an image file's bytes, in any
+    /// format [`sprig_image::Image::decode`] reads.
+    pub fn load_image(&mut self, src: &str, bytes: &[u8]) -> Result<(), sprig_image::Error> {
+        let image = sprig_image::Image::decode(bytes)?;
+        self.set_image(src, Arc::new(image));
+        Ok(())
+    }
+
+    /// Sets (or replaces) the image that `img` elements with `src` show: one decoded already, or made from pixels
+    /// ([`sprig_image::Image::from_rgba8`]), or shared with other documents.
+    pub fn set_image(&mut self, src: &str, image: Arc<sprig_image::Image>) {
+        self.images.insert(src.to_string(), image);
+        self.find_shown();
+    }
+
+    /// Forgets the image `img` elements with `src` show: they're empty until it's set again.
+    pub fn remove_image(&mut self, src: &str) {
+        if self.images.remove(src).is_some() {
+            self.find_shown();
+        }
+    }
+
+    /// Finds again the image each `img` element shows, for paint and layout (see [`Media::images`]): those whose
+    /// image changed are laid out and painted again, sized by their new image's natural size.
+    fn find_shown(&mut self) {
+        let Some(src) = self.atoms.get("src") else {
+            return;
+        };
+        let mut shown = std::mem::take(&mut self.media.images);
+        let before = std::mem::take(&mut shown);
+        for &n in &self.imgs {
+            let image = self
+                .tree
+                .element(n)
+                .and_then(|e| e.attr(src))
+                .and_then(|s| self.images.get(s.value.as_str()));
+            if let Some(image) = image {
+                shown.insert(n, Arc::clone(image));
+            }
+        }
+        let sizes = self.current.as_mut().map(|c| &mut c.0.styles.natural_sizes);
+        let mut changed: Vec<NodeId> = Vec::new();
+        for (&n, image) in &shown {
+            if before.get(&n).is_none_or(|b| b != image) {
+                changed.push(n);
+            }
+        }
+        changed.extend(before.keys().filter(|n| !shown.contains_key(n)));
+        if let Some(sizes) = sizes {
+            for &n in &changed {
+                match shown.get(&n) {
+                    Some(image) => sizes.insert(n, natural_size(image)),
+                    None => sizes.remove(&n),
+                };
+            }
+        }
+        for &n in &changed {
+            self.svgs_changed.push(n);
+            self.texts_changed.push(n);
+        }
+        self.media.images = shown;
     }
 
     /// Sets the clock animations play by, in seconds from when they start. The next [`Document::update`]
@@ -592,6 +723,8 @@ impl Document {
         self.lotties = find_lotties(&self.tree, &self.atoms);
         self.has_svg = has_svg(&self.tree, &self.atoms);
         self.find_playing();
+        self.imgs = find_tagged(&self.tree, &self.atoms, "img");
+        self.find_shown();
     }
 
     /// Finds again what each `lottie` element plays, for paint and the clock (see [`Media::playing`]).
@@ -1316,6 +1449,18 @@ impl Document {
                 self.find_playing();
             }
         }
+        if matches!(name, "src" | "width" | "height")
+            && self
+                .atoms
+                .get("img")
+                .is_some_and(|l| self.tree.element(node).is_some_and(|e| e.tag == l))
+        {
+            if name == "src" {
+                self.find_shown();
+            } else {
+                self.texts_changed.push(node);
+            }
+        }
         if let Some(svg) = svg_root(&self.tree, &self.atoms, node) {
             self.svgs_changed.push(svg);
             // An svg's size comes from these.
@@ -1564,6 +1709,10 @@ impl Document {
             },
             &mut diagnostics,
         );
+        let mut styles = styles;
+        styles
+            .natural_sizes
+            .extend(self.media.images.iter().map(|(&n, image)| (n, natural_size(image))));
         if live {
             self.scrolled.clear();
             self.translated.clear();
@@ -5159,6 +5308,70 @@ mod tests {
             {"ty":"rc","p":{"a":1,"k":[{"t":0,"s":[10,50],"o":{"x":0,"y":0},"i":{"x":1,"y":1}},{"t":10,"s":[90,50]}]},
              "s":{"a":0,"k":[20,20]},"r":{"a":0,"k":0}},
             {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"r":1}]}]}"##;
+
+    /// A 4 by 2 image: red on the left half, blue on the right.
+    fn halves() -> Arc<sprig_image::Image> {
+        let mut px = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                px.extend_from_slice(if x < 2 { &[255, 0, 0, 255] } else { &[0, 0, 255, 255] });
+            }
+        }
+        Arc::new(sprig_image::Image::from_rgba8(4, 2, px).unwrap())
+    }
+
+    #[test]
+    fn imgs_show_their_images_sized_and_fitted() {
+        let html = r#"<html><head><style>
+            body { margin: 0 }
+            #a { width: 40px }
+            #b { width: 40px; height: 40px; object-fit: contain }
+            #d { width: 40px; image-rendering: pixelated }
+        </style></head><body>
+            <img id="a" src="halves.png">
+            <img id="b" src="halves.png">
+            <img id="c" src="missing.png" width="10" height="10">
+            <img id="d" src="halves.png">
+            <img id="e" src="halves.png">
+        </body></html>"#;
+        let mut doc = Document::from_html("img.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        let height = |doc: &Document, id: &str| {
+            let n = doc.element_by_id(id).unwrap();
+            doc.current().unwrap().layout.box_of(n).unwrap().rect.h
+        };
+        // Nothing to show yet: empty, but for the one whose attributes size it.
+        assert_eq!(height(&doc, "a"), 0.0);
+        assert_eq!(height(&doc, "c"), 10.0);
+        step(&mut doc, |d| d.set_image("halves.png", halves()));
+        // Its width given, its height keeps the image's shape; with neither, it's the image's size.
+        assert_eq!(height(&doc, "a"), 20.0);
+        assert_eq!(height(&doc, "b"), 40.0);
+        assert_eq!(height(&doc, "e"), 2.0);
+        let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+        assert_eq!(image.pixel(5, 10), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(35, 10), [0, 0, 255, 255]);
+        // Contained, centered in its 40 by 40 box (from y 20): white above and below the image.
+        assert_eq!(image.pixel(5, 25), [255, 255, 255, 255]);
+        assert_eq!(image.pixel(5, 40), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(5, 55), [255, 255, 255, 255]);
+        // Smooth blends the halves where they meet; pixelated doesn't (it starts at y 70).
+        let blended = image.pixel(19, 10);
+        assert!(blended[0] < 255 && blended[2] > 0, "{blended:?}");
+        assert_eq!(image.pixel(19, 80), [255, 0, 0, 255]);
+        assert_eq!(image.pixel(20, 80), [0, 0, 255, 255]);
+
+        // Another src shows what's loaded under it: nothing, until it's back.
+        let a = doc.element_by_id("a").unwrap();
+        step(&mut doc, |d| _ = d.set_attr(a, "src", Some("missing.png")));
+        assert_eq!(height(&doc, "a"), 0.0);
+        step(&mut doc, |d| _ = d.set_attr(a, "src", Some("halves.png")));
+        assert_eq!(height(&doc, "a"), 20.0);
+        // A load that fails says why.
+        assert!(doc.load_image("bad.png", b"not an image").is_err());
+        step(&mut doc, |d| d.remove_image("halves.png"));
+        assert_eq!(height(&doc, "e"), 0.0);
+    }
 
     #[test]
     fn lottie_plays_by_the_clock() {

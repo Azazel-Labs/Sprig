@@ -37,7 +37,7 @@ use sprig_document::{
     KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
 };
 use sprig_fx::effect::Effects;
-use sprig_wgpu::{ATLAS_BUDGET, Renderer, block_on, wgpu};
+use sprig_wgpu::{ATLAS_BUDGET, IMAGE_ATLAS_BUDGET, Renderer, block_on, wgpu};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState as Press, Ime, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent};
@@ -173,6 +173,9 @@ pub struct Options {
     /// The bytes the renderer's atlas of glyph and path masks may take, [`ATLAS_BUDGET`] (16 MiB) by default: past
     /// it, the least recently used pages of masks are let go of (see [`Renderer::set_atlas_budget`]).
     pub atlas_budget: u64,
+    /// The bytes the renderer's atlas of images may take, [`IMAGE_ATLAS_BUDGET`] (64 MiB) by default (see
+    /// [`Renderer::set_image_atlas_budget`]).
+    pub image_atlas_budget: u64,
 }
 
 impl Default for Options {
@@ -185,6 +188,7 @@ impl Default for Options {
             clipboard: None,
             effects: Effects::new(),
             atlas_budget: ATLAS_BUDGET,
+            image_atlas_budget: IMAGE_ATLAS_BUDGET,
         }
     }
 }
@@ -872,6 +876,7 @@ impl Gfx {
         surface.configure(&device, &config);
         let mut renderer = Renderer::new(&device, view_format);
         renderer.set_atlas_budget(options.atlas_budget);
+        renderer.set_image_atlas_budget(options.image_atlas_budget);
         Ok(Gfx {
             window,
             surface,

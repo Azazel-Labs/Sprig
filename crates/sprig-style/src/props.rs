@@ -290,6 +290,14 @@ pub const PROPERTIES: &[PropSpec] = &[
         "text",
         "solid | double | dotted | dashed | wavy",
     ),
+    // Images.
+    p("object-fit", "paint", "fill | contain | cover | none | scale-down"),
+    p("object-position", "paint", "<position>"),
+    inh(
+        "image-rendering",
+        "paint",
+        "auto | smooth | high-quality | pixelated | crisp-edges",
+    ),
     // Interaction.
     inh("visibility", "interaction", "visible | hidden"),
     inh(
@@ -527,6 +535,9 @@ pub enum Decl {
     TextDecorationColor(ColorValue),
     TextDecorationStyle(DecorationStyle),
     Visibility(Visibility),
+    ObjectFit(ObjectFit),
+    ObjectPosition((Length, Length)),
+    ImageRendering(ImageRendering),
     Cursor(Arc<str>),
     PointerEvents(PointerEvents),
     /// `None` for `auto`: the parent's.
@@ -1622,6 +1633,24 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             "pre" => WhiteSpace::Pre, "pre-wrap" => WhiteSpace::PreWrap, "pre-line" => WhiteSpace::PreWrap,
             "break-spaces" => WhiteSpace::PreWrap)),
         ),
+        "object-fit" => push(
+            out,
+            Decl::ObjectFit(kw!("fill" => ObjectFit::Fill, "contain" => ObjectFit::Contain,
+            "cover" => ObjectFit::Cover, "none" => ObjectFit::None, "scale-down" => ObjectFit::ScaleDown)),
+        ),
+        "object-position" => {
+            let at = position(i).ok_or(None)?;
+            if edge_offsets(i) {
+                return Err(Some(DeclError::UnsupportedValue { reason: EDGE_OFFSETS }));
+            }
+            push(out, Decl::ObjectPosition(at));
+        }
+        "image-rendering" => push(
+            out,
+            Decl::ImageRendering(kw!("auto" => ImageRendering::Auto, "smooth" => ImageRendering::Auto,
+            "high-quality" => ImageRendering::Auto, "pixelated" => ImageRendering::Pixelated,
+            "crisp-edges" => ImageRendering::Pixelated)),
+        ),
         "visibility" => push(
             out,
             Decl::Visibility(
@@ -2704,6 +2733,9 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::TextDecorationColor(v) => s.text_decoration_color = *v,
         Decl::TextDecorationStyle(v) => s.text_decoration_style = *v,
         Decl::Visibility(v) => s.visibility = *v,
+        Decl::ObjectFit(v) => s.object_fit = *v,
+        Decl::ObjectPosition(v) => s.object_position = *v,
+        Decl::ImageRendering(v) => s.image_rendering = *v,
         Decl::Cursor(v) => s.cursor = v.clone(),
         Decl::PointerEvents(v) => s.pointer_events = *v,
         Decl::UserSelect(v) => {
@@ -2788,6 +2820,9 @@ mod tests {
             ("font-style", "italic"),
             ("white-space", "nowrap"),
             ("visibility", "hidden"),
+            ("object-fit", "cover"),
+            ("object-position", "right 20%"),
+            ("image-rendering", "pixelated"),
             ("fill-rule", "evenodd"),
             ("clip-rule", "evenodd"),
             ("clip-path", "circle(50%)"),

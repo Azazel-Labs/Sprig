@@ -48,6 +48,7 @@ code { font-family: monospace }
 hr { margin: 0.5em 0; border-top: 1px solid #c0c0c0 }
 canvas { display: block; width: 300px; height: 150px }
 svg, lottie { display: block; overflow: hidden }
+img { display: block }
 button {
   display: flex; box-sizing: border-box; width: fit-content; align-items: center; justify-content: center;
   padding: 1px 6px; border: 1px solid #767676; border-radius: 3px; background-color: #efefef;

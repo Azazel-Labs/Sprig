@@ -180,6 +180,14 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   easing, holds and motion paths. It draws through the same vector paths as svg, between the page's own boxes
   and text, and each clock tick repaints just its commands. `sprig check` names what a file uses that
   isn't drawn.
+- **Images:** `<img src="logo.png">` draws a PNG, QOI, BMP, TGA, DDS or KTX2 file (block-compressed BC1–BC5
+  and BC7 included, decoded on load), sized by its `width` and `height` attributes, its CSS size or the image's own,
+  keeping the image's shape when only one is given. `object-fit` (`fill`, `contain`, `cover`, `none`,
+  `scale-down`), `object-position`, `border-radius` and `image-rendering: pixelated` work; an image drawn smaller
+  draws from a smaller mip level. `Document::open` loads what a page names beside it, and a host gives its own with
+  `Document::load_image(src, bytes)` or `set_image(src, image)`. The GPU keeps images in an atlas of their own,
+  held to a budget (`RenderCore::set_image_atlas_budget`, 64 MiB to begin with), made only once a page draws one.
+  An `img` is a block for now, not inline.
 - **Text:** the `font` shorthand, `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`,
   `letter-spacing` (in svg text too), `text-transform` (`uppercase`, `lowercase`, `capitalize`, in svg text too), and `text-decoration`
   (`underline`, `overline`, `line-through`, in any color) with its `-line`, `-color` and `-style` (`solid`, `double`, `dotted`, `dashed`, `wavy`)
@@ -517,6 +525,8 @@ for b in sprig::render::Buffer::ALL {
 }
 my_gpu.ensure_atlas(core.atlas_size()); // R8, square
 for w in core.atlas_writes() { my_gpu.copy_to_atlas(w.x, w.y, w.width, w.height, w.pixels); }
+if core.image_writes().next().is_some() { my_gpu.ensure_image_atlas(core.image_atlas_size()); } // RGBA8
+for w in core.image_writes() { my_gpu.copy_to_image_atlas(w.x, w.y, w.width, w.height, w.pixels); }
 for w in core.writes() { my_gpu.copy_to_buffer(w.buffer, w.offset, w.data); }
 core.clear_writes();
 for (i, pass) in core.passes().iter().enumerate().rev() {
@@ -540,6 +550,7 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-text` | Fonts, shaping and paragraph layout through Glyphux |
 | `sprig-flow` | Box layout: CSS block, flexbox and grid, grown from taffy (MIT) |
 | `sprig-layout` | Styles and text into boxes, laid out by `sprig-flow` |
+| `sprig-image` | Images: PNG, QOI, BMP, TGA, DDS and KTX2 decoded, block-compressed textures included, with lazy mip levels |
 | `sprig-paint` | The display list and the CPU reference renderer |
 | `sprig-render` | The GPU renderer's core: draw data and one shader, for any GPU API |
 | `sprig-wgpu` | The GPU renderer on wgpu (native and WebGPU): a thin backend over `sprig-render` |

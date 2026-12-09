@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 sprig-hash.workspace = true
+sprig-image.workspace = true
 sprig-dom.workspace = true
 sprig-style.workspace = true
 sprig-text.workspace = true

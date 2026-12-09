@@ -19,6 +19,7 @@ pub mod vector;
 pub use delta::{FrameDelta, Mirror};
 pub use splice::{slide, splice};
 pub use sprig_dom::NodeId;
+pub use sprig_image;
 
 use sprig_hash::FastMap;
 use std::ops::Range;
@@ -29,8 +30,8 @@ pub use sprig_layout::RRect;
 use sprig_layout::{BoxLayout, Held, InlineSpan, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{
-    BorderStyle, ClipPathValue, ComputedStyle, Decoration, DecorationStyle, Isolation, MaskValue, Overflow,
-    ScrollbarWidth, TextOverflow, UserSelect, Visibility,
+    BorderStyle, ClipPathValue, ComputedStyle, Decoration, DecorationStyle, ImageRendering, Isolation, MaskValue,
+    ObjectFit, Overflow, ScrollbarWidth, TextOverflow, UserSelect, Visibility,
 };
 use sprig_style::transition::{Animatable, Track};
 use sprig_style::values::{
@@ -484,6 +485,16 @@ pub enum Cmd {
         style: vector::PathStyle,
         brush: Brush,
     },
+    /// An image, its whole drawn in `tile` (repeated on the axes it repeats, drawn once on the others), showing
+    /// only inside `shape`: an `img`'s content box, or a background's area. Through a transform, it's drawn
+    /// in the transform's coordinates. Blended between its pixels when `smooth`, or else (drawn bigger than it
+    /// is) each pixel a square of its color. See [`cpu::image_sampling`] for how it's sampled.
+    Image {
+        image: Arc<sprig_image::Image>,
+        tile: Tile,
+        shape: RRect,
+        smooth: bool,
+    },
     /// A `canvas` element's content box, where the host draws (a game view, a 3D model, video) after what came
     /// before and under what comes after, inside the clips and layers that are open.
     Host {
@@ -812,6 +823,7 @@ impl Cmd {
                 | Cmd::InsetShadow { .. }
                 | Cmd::Glyphs { .. }
                 | Cmd::Path { .. }
+                | Cmd::Image { .. }
         )
     }
 
@@ -872,6 +884,9 @@ impl Cmd {
             Cmd::PushClipPath(c) => c.transform = xf(&c.transform),
             Cmd::Path { transform, .. } => *transform = xf(transform),
             Cmd::Host { shape, .. } | Cmd::Effect { shape, .. } => *shape = rr(*shape),
+            Cmd::Image { tile, shape, .. } => {
+                (*shape, tile.origin) = (rr(*shape), p(tile.origin));
+            }
             Cmd::PopClip
             | Cmd::PushLayer { .. }
             | Cmd::PopLayer
@@ -1027,6 +1042,21 @@ impl Cmd {
                 node: *node,
                 shape: rr(*shape),
             },
+            Cmd::Image {
+                image,
+                tile,
+                shape,
+                smooth,
+            } => Cmd::Image {
+                image: image.clone(),
+                tile: Tile {
+                    origin: tile.origin.map(|v| v * s),
+                    size: tile.size.map(|v| v * s),
+                    repeat: tile.repeat,
+                },
+                shape: rr(*shape),
+                smooth: *smooth,
+            },
             Cmd::Effect {
                 node,
                 shape,
@@ -1054,6 +1084,9 @@ pub struct Media {
     /// The `lottie` elements whose `src` is loaded, with what they play: what's drawn. Kept up to date with
     /// their attributes and `animations` by whoever changes those.
     pub playing: FastMap<NodeId, Playing>,
+    /// The `img` elements whose `src` is loaded, with their image: what's drawn. Kept up to date with their
+    /// attributes by whoever loads images.
+    pub images: FastMap<NodeId, Arc<sprig_image::Image>>,
     /// Seconds since the animations started.
     pub time: f64,
     /// Each scrolled scroll container's offset, `(x, y)`: how far its content is moved left and up. Those
@@ -3802,6 +3835,76 @@ impl<'a> Builder<'a> {
     fn content(&mut self, b: &BoxLayout, style: &ComputedStyle) {
         self.svg_content(b, style);
         self.lottie_content(b, style);
+        self.image_content(b, style);
+    }
+
+    /// An `img` element's image, sized and placed in its content box by `object-fit` and `object-position`, and
+    /// clipped to it, rounded as the padding edge's corners continue inward.
+    fn image_content(&mut self, b: &BoxLayout, style: &ComputedStyle) {
+        if self.media.images.is_empty() || style.visibility != Visibility::Visible {
+            return;
+        }
+        let Some(image) = self.media.images.get(&b.node) else {
+            return;
+        };
+        let ctx = self.ctx(style);
+        let content = RRect::new(b.rect, radii(style, b.rect, &ctx))
+            .inset(b.border)
+            .inset(b.padding);
+        let c = content.rect;
+        let (iw, ih) = (image.width() as f32, image.height() as f32);
+        if !(c.w > 0.0 && c.h > 0.0) {
+            return;
+        }
+        let contain = (c.w / iw).min(c.h / ih);
+        let (w, h) = match style.object_fit {
+            ObjectFit::Fill => (c.w, c.h),
+            ObjectFit::Contain => (iw * contain, ih * contain),
+            ObjectFit::Cover => {
+                let s = (c.w / iw).max(c.h / ih);
+                (iw * s, ih * s)
+            }
+            ObjectFit::None => (iw, ih),
+            ObjectFit::ScaleDown => (iw * contain.min(1.0), ih * contain.min(1.0)),
+        };
+        let (px_, py_) = style.object_position;
+        let dest = Rect::new(c.x + px_.resolve(c.w - w, &ctx), c.y + py_.resolve(c.h - h, &ctx), w, h);
+        let tile = Tile {
+            origin: [dest.x, dest.y],
+            size: [w, h],
+            repeat: [false; 2],
+        };
+        let smooth = style.image_rendering == ImageRendering::Auto;
+        let image = image.clone();
+        let covers = dest.x <= c.x && dest.y <= c.y && dest.right() >= c.right() && dest.bottom() >= c.bottom();
+        if covers {
+            self.cmds.push(Cmd::Image {
+                image,
+                tile,
+                shape: content,
+                smooth,
+            });
+            return;
+        }
+        let (x0, y0) = (dest.x.max(c.x), dest.y.max(c.y));
+        let (x1, y1) = (dest.right().min(c.right()), dest.bottom().min(c.bottom()));
+        if !(x1 > x0 && y1 > y0) {
+            return;
+        }
+        let shape = RRect::new(Rect::new(x0, y0, x1 - x0, y1 - y0), [0.0; 4]);
+        let rounded = !content.is_rect();
+        if rounded {
+            self.cmds.push(Cmd::PushClip(content));
+        }
+        self.cmds.push(Cmd::Image {
+            image,
+            tile,
+            shape,
+            smooth,
+        });
+        if rounded {
+            self.cmds.push(Cmd::PopClip);
+        }
     }
 
     /// A `lottie` element's animation, at the media's time, fitted into its content box and centered. It plays
@@ -3938,6 +4041,7 @@ impl<'a> Builder<'a> {
         }
         !by_kind
             && (self.media.playing.is_empty() || !self.media.playing.contains_key(&node))
+            && (self.media.images.is_empty() || !self.media.images.contains_key(&node))
             && !self.media.animates(node)
     }
 

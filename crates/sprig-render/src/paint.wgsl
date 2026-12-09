@@ -28,6 +28,11 @@ const LAYER: u32 = 7u;
 const HOST: u32 = 8u;
 const MASKED: u32 = 9u;
 const CONIC: u32 = 10u;
+const IMAGE: u32 = 11u;
+// An image's flags (lib.rs `IMAGE_NEAREST`, `IMAGE_REPEAT_X`, `IMAGE_REPEAT_Y`).
+const IMAGE_NEAREST: u32 = 1u;
+const IMAGE_REPEAT_X: u32 = 2u;
+const IMAGE_REPEAT_Y: u32 = 4u;
 const TAU: f32 = 6.2831855;
 
 struct Globals {
@@ -79,6 +84,8 @@ struct Stop {
 @group(0) @binding(3) var atlas: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read> xforms: array<Xform>;
 @group(0) @binding(5) var<storage, read> colds: array<Cold>;
+// Images' mip levels, premultiplied and sRGB-encoded (lib.rs `ImageAtlas`).
+@group(0) @binding(6) var images: texture_2d<f32>;
 @group(1) @binding(0) var layer: texture_2d<f32>;
 // A mask's layer, for what it masks (MASKED).
 @group(1) @binding(1) var mask_layer: texture_2d<f32>;
@@ -558,6 +565,35 @@ fn mask_texel(base: vec2<f32>, size: vec2<f32>, i: vec2<f32>) -> f32 {
     return textureLoad(atlas, vec2<i32>(base + i), 0).r;
 }
 
+// Texel i of the image level whose atlas corner is base and whose size is size: clamped to its edge texels, or
+// wrapped around on an axis that repeats (cpu.rs `image_color`).
+fn image_texel(base: vec2<i32>, size: vec2<i32>, flags: u32, i: vec2<i32>) -> vec4<f32> {
+    let wrapped = ((i % size) + size) % size;
+    let clamped = clamp(i, vec2(0), size - 1);
+    let repeats = vec2((flags & IMAGE_REPEAT_X) != 0u, (flags & IMAGE_REPEAT_Y) != 0u);
+    return textureLoad(images, base + select(clamped, wrapped, repeats), 0);
+}
+
+// An image's color at local point c: its tile's origin in aux0.xy and the level's texels to a unit of it in
+// aux0.zw, the level's atlas corner in aux1.x and its size in aux1.y (16 bits each), its flags in aux1.z
+// (cpu.rs `image_color`).
+fn image_color(v: Varyings, c: vec2<f32>) -> vec4<f32> {
+    let base = vec2<i32>(vec2(v.aux1.x & 0xffffu, v.aux1.x >> 16u));
+    let size = vec2<i32>(vec2(v.aux1.y & 0xffffu, v.aux1.y >> 16u));
+    let flags = v.aux1.z;
+    let u = (c - v.aux0.xy) * v.aux0.zw;
+    if (flags & IMAGE_NEAREST) != 0u {
+        return image_texel(base, size, flags, vec2<i32>(floor(u)));
+    }
+    let q = u - 0.5;
+    let i = floor(q);
+    let f = q - i;
+    let k = vec2<i32>(i);
+    let top = mix(image_texel(base, size, flags, k), image_texel(base, size, flags, k + vec2(1, 0)), f.x);
+    let bottom = mix(image_texel(base, size, flags, k + vec2(0, 1)), image_texel(base, size, flags, k + vec2(1, 1)), f.x);
+    return mix(top, bottom, f.y);
+}
+
 // A path's gradient at local point c (lib.rs `PathGradient::t`): the matrix to unit space in radii and aux0.zw,
 // the focal point in aux1.xy, whether it's radial in aux1.z and the spread in aux1.w.
 fn path_paint(v: Varyings, c: vec2<f32>) -> vec4<f32> {
@@ -843,6 +879,10 @@ fn shade(v: Varyings) -> vec4<f32> {
             }
             cov = param * m;
             src = textureLoad(layer, vec2<i32>(p - v.rect.xy + v.radii.xy), 0);
+        }
+        case IMAGE: {
+            cov = coverage_x(v.rect, v.radii, x, p);
+            src = image_color(v, lc);
         }
         case HOST: {
             // A canvas the host drew into a texture whose top-left corner is page pixel aux0.xy.

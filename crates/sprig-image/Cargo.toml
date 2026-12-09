@@ -1,0 +1,16 @@
+[package]
+name = "sprig-image"
+description = "Part of Sprig, a fast UI system styled with HTML and CSS conventions: images from PNG, QOI, BMP, TGA, DDS and KTX2 files, or pixels of your own, uncompressed or in BC1 to BC7 blocks, with their mip levels in premultiplied RGBA8 made when first drawn. Depend on sprig-ui, which brings in all of Sprig."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords = ["ui", "image", "png", "dds", "ktx2"]
+categories = ["gui", "game-development", "graphics", "multimedia::images"]
+
+[dependencies]
+png.workspace = true
+
+[lints]
+workspace = true

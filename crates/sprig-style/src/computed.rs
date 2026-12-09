@@ -286,6 +286,33 @@ pub enum PointerEvents {
     None,
 }
 
+/// `object-fit`: how an image fills its element's content box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObjectFit {
+    /// Stretched to the box.
+    #[default]
+    Fill,
+    /// As big as fits whole, keeping its shape.
+    Contain,
+    /// As small as covers the box, keeping its shape; what's past the box is cut.
+    Cover,
+    /// At its own size.
+    None,
+    /// At its own size, or as `contain` when that's smaller.
+    ScaleDown,
+}
+
+/// `image-rendering`: how an image drawn bigger than it is fills the pixels between its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageRendering {
+    /// Blended between its pixels.
+    #[default]
+    Auto,
+    /// Each pixel a square of its color (`pixelated`, or `crisp-edges`): for pixel art. Drawn smaller, it's
+    /// blended as `auto` is.
+    Pixelated,
+}
+
 /// `user-select`: whether the user can select the element's text with the pointer. `auto` takes the parent's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserSelect {
@@ -640,6 +667,10 @@ pub struct ComputedStyle {
     pub text_decoration_style: DecorationStyle,
     /// The lines drawn through the element's text, set by [`ComputedStyle::finish_decorations`].
     pub decorations: Decorations,
+    /// How an image fills its content box, and where it goes in it (both not inherited).
+    pub object_fit: ObjectFit,
+    pub object_position: (Length, Length),
+    pub image_rendering: ImageRendering,
     // Interaction.
     pub visibility: Visibility,
     pub cursor: Arc<str>,
@@ -758,6 +789,9 @@ impl ComputedStyle {
             text_decoration_color: ColorValue::CurrentColor,
             text_decoration_style: DecorationStyle::Solid,
             decorations: Decorations::default(),
+            object_fit: ObjectFit::Fill,
+            object_position: (Length::Percent(50.0), Length::Percent(50.0)),
+            image_rendering: ImageRendering::Auto,
             visibility: Visibility::Visible,
             cursor: Arc::from("auto"),
             pointer_events: PointerEvents::Auto,
@@ -786,6 +820,7 @@ impl ComputedStyle {
             text_shadow: parent.text_shadow.clone(),
             letter_spacing: parent.letter_spacing,
             decorations: parent.decorations,
+            image_rendering: parent.image_rendering,
             visibility: parent.visibility,
             cursor: parent.cursor.clone(),
             pointer_events: parent.pointer_events,

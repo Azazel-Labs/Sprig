@@ -1435,3 +1435,51 @@ fn effects_match_the_cpu_reference() {
     }
     assert!(clock_only >= 3, "{clock_only} frames drawn from the clock alone");
 }
+
+const IMAGES: &str = r#"<html><head><style>
+body { margin: 0; padding: 6px; background: #f4f1ea }
+img { margin: 3px }
+.big { width: 120px }
+.pix { width: 96px; image-rendering: pixelated }
+.small { width: 10px }
+.cover { width: 80px; height: 80px; object-fit: cover; border-radius: 20px }
+.contain { width: 80px; height: 80px; object-fit: contain; object-position: left top; background: #ccd }
+.none { width: 30px; height: 30px; object-fit: none; object-position: 30% 70% }
+.fade { opacity: 0.5 }
+.tilt { width: 60px; transform: rotate(25deg) scale(1.3) }
+.ring { width: 70px; height: 50px; border: 4px solid #345; padding: 3px; border-radius: 12px }
+</style></head><body>
+<img src="p.png"><img class="big" src="p.png"><img class="pix" src="p.png"><img class="small" src="p.png">
+<img class="cover" src="p.png"><img class="contain" src="p.png"><img class="none" src="p.png">
+<img class="fade" src="p.png"><img class="tilt" src="p.png"><img class="ring" src="p.png">
+<img src="large.png" style="width: 75px">
+</body></html>"#;
+
+/// A `w` by `h` image that changes at every texel, with an edge that fades out.
+fn pattern(w: u32, h: u32) -> std::sync::Arc<sprig_document::sprig_image::Image> {
+    let mut px = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let a = if x + 2 >= w { 96 } else { 255 };
+            px.extend_from_slice(&[(x * 255 / w) as u8, (y * 255 / h) as u8, ((x ^ y) * 37 % 256) as u8, a]);
+        }
+    }
+    std::sync::Arc::new(sprig_document::sprig_image::Image::from_rgba8(w, h, px).unwrap())
+}
+
+#[test]
+fn images_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut doc = Document::from_html("images.html", IMAGES);
+    doc.set_image("p.png", pattern(24, 16));
+    // Drawn small, it's drawn from a smaller level.
+    doc.set_image("large.png", pattern(300, 200));
+    let viewport = Viewport {
+        width: 400.0,
+        height: 300.0,
+        auto_height: true,
+    };
+    for scale in [1.0, 1.5, 2.0] {
+        compare("images", &mut doc, &mut gpu, viewport, scale);
+    }
+}

@@ -1837,7 +1837,7 @@ impl Built {
                 };
                 let ctx = style.length_ctx(styles.root, (viewport.width, viewport.height));
                 rel.calcs.clear();
-                let ts = replaced.style(tree, n, style, &ctx, &mut rel);
+                let ts = replaced.style(tree, n, styles, style, &ctx, &mut rel);
                 self.boxes.set_calcs(n.index(), &ctx, &rel.calcs);
                 self.boxes.set_style(t, ts);
             }
@@ -1871,7 +1871,7 @@ impl Built {
                     if let Some(t) = info.flow {
                         let ctx = style.length_ctx(styles.root, (viewport.width, viewport.height));
                         let mut rel = Relative::default();
-                        let ts = Replaced::new(atoms).style(tree, n, style, &ctx, &mut rel);
+                        let ts = Replaced::new(atoms).style(tree, n, styles, style, &ctx, &mut rel);
                         self.boxes.set_calcs(n.index(), &ctx, &rel.calcs);
                         self.boxes.set_style(t, ts);
                         viewport_lengths = rel.viewport;
@@ -2393,8 +2393,8 @@ enum Styled {
     Like(sprig_flow::NodeId),
 }
 
-/// Elements whose children aren't laid out: a `canvas` or a `lottie`, whose children are fallback content, and an
-/// `svg`, whose children are its drawing. And an `input`, whose text box is centered in it top to bottom, as in
+/// Elements whose children aren't laid out: a `canvas` or a `lottie`, whose children are fallback content, an `img`,
+/// and an `svg`, whose children are its drawing. And an `input`, whose text box is centered in it top to bottom, as in
 /// browsers, whatever its display.
 #[derive(Clone, Copy)]
 struct Replaced {
@@ -2402,6 +2402,7 @@ struct Replaced {
     input: Option<Atom>,
     svg: Option<Atom>,
     lottie: Option<Atom>,
+    img: Option<Atom>,
     width: Option<Atom>,
     height: Option<Atom>,
     viewbox: Option<Atom>,
@@ -2414,6 +2415,7 @@ impl Replaced {
             input: atoms.get("input"),
             svg: atoms.get("svg"),
             lottie: atoms.get("lottie"),
+            img: atoms.get("img"),
             width: atoms.get("width"),
             height: atoms.get("height"),
             viewbox: atoms.get("viewbox"),
@@ -2427,6 +2429,11 @@ impl Replaced {
         })
     }
 
+    /// Whether `node` is an `img`, sized by its image.
+    fn is_img(&self, tree: &Tree, node: NodeId) -> bool {
+        self.img.is_some() && tree.element(node).is_some_and(|e| Some(e.tag) == self.img)
+    }
+
     /// Whether `node` is an `input`.
     fn is_input(&self, tree: &Tree, node: NodeId) -> bool {
         self.input.is_some() && tree.element(node).is_some_and(|e| Some(e.tag) == self.input)
@@ -2434,7 +2441,7 @@ impl Replaced {
 
     /// Whether `node`'s box is styled apart from others with the same computed style (see [`Builder::like`]).
     fn own_style(&self, tree: &Tree, node: NodeId) -> bool {
-        self.sized_by_attributes(tree, node) || self.is_input(tree, node)
+        self.sized_by_attributes(tree, node) || self.is_input(tree, node) || self.is_img(tree, node)
     }
 
     fn is(&self, tree: &Tree, node: NodeId) -> bool {
@@ -2442,21 +2449,30 @@ impl Replaced {
             Some(e.tag) == self.canvas
                 || (self.svg.is_some() && Some(e.tag) == self.svg)
                 || (self.lottie.is_some() && Some(e.tag) == self.lottie)
+                || (self.img.is_some() && Some(e.tag) == self.img)
         })
     }
 
     /// The element's sprig-flow style. An svg takes its size from its `width` and `height` attributes where CSS
     /// leaves it auto, and its aspect ratio from its `viewBox`; without either, it's 300 by 150, as in browsers.
-    /// A lottie sizes the same way, without a viewBox (its animation fits in whatever box it gets).
+    /// A lottie sizes the same way, without a viewBox (its animation fits in whatever box it gets). An img takes
+    /// its size from its `width` and `height` attributes, then from its image's natural size
+    /// ([`Styles::natural_sizes`]), and its aspect ratio from the image (or both attributes); one with neither is
+    /// empty.
     fn style(
         &self,
         tree: &Tree,
         node: NodeId,
+        styles: &Styles,
         style: &ComputedStyle,
         ctx: &LengthCtx,
         rel: &mut Relative,
     ) -> sprig_flow::Style {
         let mut t = to_flow(style, ctx, node, rel);
+        if self.is_img(tree, node) {
+            self.img_size(tree, node, styles.natural_sizes.get(&node).copied(), &mut t);
+            return t;
+        }
         if self.is_input(tree, node) && matches!(t.display, sprig_flow::Display::Block | sprig_flow::Display::FlowRoot)
         {
             t.display = sprig_flow::Display::Flex;
@@ -2492,6 +2508,48 @@ impl Replaced {
             t.aspect_ratio = ratio;
         }
         t
+    }
+}
+
+impl Replaced {
+    /// An img's size where CSS leaves it auto (see [`Replaced::style`]).
+    fn img_size(&self, tree: &Tree, node: NodeId, natural: Option<(f32, f32)>, t: &mut sprig_flow::Style) {
+        let value = |a: Option<Atom>| {
+            let e = tree.element(node)?;
+            a.and_then(|a| e.attr(a)).map(|a| a.value.as_str())
+        };
+        let (vw, vh) = (value(self.width), value(self.height));
+        let (aw, ah) = (vw.and_then(svg_length), vh.and_then(svg_length));
+        // Pixels, not percentages, give a ratio.
+        let px = |v: Option<&str>| {
+            v.filter(|v| !v.trim().ends_with('%'))
+                .and_then(|v| v.trim().trim_end_matches("px").trim().parse::<f32>().ok())
+        };
+        let ratio = natural
+            .filter(|&(w, h)| w > 0.0 && h > 0.0)
+            .map(|(w, h)| w / h)
+            .or_else(|| match (px(vw), px(vh)) {
+                (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+                _ => None,
+            });
+        if t.size.width.is_auto()
+            && let Some(w) = aw
+        {
+            t.size.width = w;
+        }
+        if t.size.height.is_auto()
+            && let Some(h) = ah
+        {
+            t.size.height = h;
+        }
+        if t.size.width.is_auto() && t.size.height.is_auto() {
+            let (w, h) = natural.unwrap_or((0.0, 0.0));
+            t.size.width = sprig_flow::Dimension::length(w);
+            t.size.height = sprig_flow::Dimension::length(h);
+        }
+        if t.aspect_ratio.is_none() && !(definite(t.size.width) && definite(t.size.height)) {
+            t.aspect_ratio = ratio;
+        }
     }
 }
 
@@ -3004,7 +3062,7 @@ impl Builder<'_> {
                 .boxes
                 .node_like(like, Kind::Element(node), &self.kids[base..]),
             None => {
-                let ts = self.replaced.style(self.tree, node, style, &ctx, &mut rel);
+                let ts = self.replaced.style(self.tree, node, self.styles, style, &ctx, &mut rel);
                 self.built.boxes.set_calcs(node.index(), &ctx, &rel.calcs);
                 if rel.viewport {
                     self.built.uses_viewport(node);

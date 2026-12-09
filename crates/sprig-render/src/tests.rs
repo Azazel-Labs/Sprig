@@ -161,6 +161,9 @@ fn replayed_writes_are_the_cores_records() {
 struct AtlasReplay {
     size: u32,
     texels: Vec<u8>,
+    /// The image atlas, four bytes a texel.
+    image_size: u32,
+    images: Vec<u8>,
 }
 
 impl AtlasReplay {
@@ -177,6 +180,19 @@ impl AtlasReplay {
                 self.texels[at..at + w.width as usize].copy_from_slice(&w.pixels[from..from + w.width as usize]);
             }
         }
+        if self.image_size != core.image_atlas_size() {
+            self.image_size = core.image_atlas_size();
+            self.images = vec![0; (self.image_size * self.image_size * 4) as usize];
+        }
+        for w in core.image_writes() {
+            assert_eq!(w.pixels.len(), (w.width * w.height * 4) as usize);
+            for row in 0..w.height {
+                let at = (((w.y + row) * self.image_size + w.x) * 4) as usize;
+                let from = (row * w.width * 4) as usize;
+                let n = (w.width * 4) as usize;
+                self.images[at..at + n].copy_from_slice(&w.pixels[from..from + n]);
+            }
+        }
     }
 }
 
@@ -188,6 +204,18 @@ impl AtlasReplay {
         for row in v..v + h {
             let at = (row * self.size + u) as usize;
             out.extend(self.texels[at..at + w as usize].iter().map(|&t| u32::from(t)));
+        }
+        out
+    }
+
+    /// The texels of the `w` by `h` image level whose top-left corner is `uv`, as RGBA words.
+    fn image(&self, uv: u32, w: u32, h: u32) -> Vec<u32> {
+        let (u, v) = (uv & 0xffff, uv >> 16);
+        let mut out = vec![w, h];
+        for row in v..v + h {
+            let at = ((row * self.image_size + u) * 4) as usize;
+            let texels = &self.images[at..at + (w * 4) as usize];
+            out.extend(texels.as_chunks::<4>().0.iter().map(|&t| u32::from_le_bytes(t)));
         }
         out
     }
@@ -565,6 +593,11 @@ fn drawn_with(core: &RenderCore, atlas: Option<&AtlasReplay>) -> Vec<Vec<u32>> {
                 words.extend(mask(corner(cold.aux0[0], cold.aux0[1]), h.rect[2], h.rect[3]));
                 cold.aux0[..2].fill(0.0);
             }
+            if let Some(a) = atlas.filter(|_| h.kind & KIND == IMAGE) {
+                let size = cold.aux1[1];
+                words.extend(a.image(cold.aux1[0], size & 0xffff, size >> 16));
+                cold.aux1[0] = 0;
+            }
             let stops = match h.kind & KIND {
                 LINEAR | RADIAL | CONIC => Some(std::mem::take(&mut cold.stops) as usize),
                 _ => None,
@@ -855,7 +888,11 @@ fn examples_through_one_core_on_a_small_budget_draw_what_fresh_cores_do() {
             let a = &core.atlas;
             let slots: Vec<AtlasSlot> = a.slots.values().chain(a.paths.values()).flatten().copied().collect();
             for (i, s) in slots.iter().enumerate() {
-                assert_ne!(a.pages[a.page_at(s.u(), s.v())].used, PageUse::Free, "{name} @{scale}x");
+                assert_ne!(
+                    a.packer.pages[a.packer.page_at(s.u(), s.v())].used,
+                    PageUse::Free,
+                    "{name} @{scale}x"
+                );
                 let apart = |t: &AtlasSlot| {
                     s.u() + s.w as u32 <= t.u()
                         || t.u() + t.w as u32 <= s.u()
@@ -869,4 +906,137 @@ fn examples_through_one_core_on_a_small_budget_draw_what_fresh_cores_do() {
     }
     assert!(evicted > 0, "{:?}", core.atlas_stats());
     assert!(compared * 4 >= frames * 3, "{compared} of {frames} frames fit");
+}
+
+/// A `w` by `h` image of one color, but for a lighter first column.
+fn solid(w: u32, h: u32, rgb: [u8; 3]) -> Arc<Image> {
+    let mut px = Vec::new();
+    for _ in 0..h {
+        for x in 0..w {
+            let c = if x == 0 { [255; 3] } else { rgb };
+            px.extend_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+    Arc::new(Image::from_rgba8(w, h, px).unwrap())
+}
+
+#[test]
+fn the_image_atlas_keeps_a_level_once_and_lets_unused_pages_go_at_its_limit() {
+    // Two pages square at its limit: four pages.
+    let mut images = ImageAtlas::new(512);
+    assert_eq!(images.size(), 512);
+    let (a, b) = (solid(200, 200, [255, 0, 0]), solid(200, 200, [0, 255, 0]));
+    images.begin();
+    let at = images.slot(&a, 0).unwrap();
+    assert_eq!(images.slot(&a, 0), Ok(at), "one slot an image level");
+    assert_eq!(images.pending.len(), 1, "copied once");
+    assert_ne!(images.slot(&a, 1), Ok(at), "another level, another slot");
+    images.slot(&b, 0).unwrap();
+    let big = solid(256, 256, [0, 0, 255]);
+    images.slot(&big, 0).unwrap();
+    // Full: a patch can't make room, and a full build lets go only what it hasn't drawn.
+    let c = solid(200, 200, [9, 9, 9]);
+    assert_eq!(images.slot(&c, 0), Err(()));
+    assert!(!images.evict(), "only a full build lets pages go");
+    images.begin();
+    images.may_evict = true;
+    images.slot(&a, 0).unwrap();
+    assert!(images.evict());
+    assert!(images.slot(&c, 0).is_ok());
+    assert!(images.slots.contains_key(&(a.id(), 0)), "drawn this build, kept");
+    assert!(images.stats().evicted_pages >= 1);
+    // What went isn't copied.
+    assert!(
+        images
+            .pending
+            .iter()
+            .all(|p| images.slots.contains_key(&(p.image.id(), p.level)))
+    );
+}
+
+#[test]
+fn images_through_one_core_on_a_small_budget_draw_what_fresh_cores_do() {
+    let html = r#"<html><head><style>
+        body { margin: 0; background: white }
+        img { margin: 4px }
+        .round { width: 90px; height: 60px; object-fit: cover; border-radius: 12px }
+        .pix { width: 64px; image-rendering: pixelated }
+        .tilt { width: 40px; transform: rotate(20deg) }
+        #h { background: #eee }
+        #h:hover { background: #ddf }
+    </style></head><body>
+        <div id="h">hover</div>
+        <img id="a" src="a.png"><img src="a.png" class="round"><img src="b.png" class="pix">
+        <img src="b.png" class="tilt"><img id="big" src="big.png" style="width: 100px">
+    </body></html>"#;
+    let viewport = Viewport {
+        width: 400.0,
+        height: 300.0,
+        auto_height: false,
+    };
+    let mut doc = Document::from_html("images.html", html);
+    doc.set_image("a.png", solid(40, 30, [200, 30, 30]));
+    doc.set_image("b.png", solid(16, 16, [30, 30, 200]));
+    // Bigger than the whole atlas: it draws from a smaller level.
+    doc.set_image("big.png", solid(600, 300, [30, 160, 30]));
+    doc.update(viewport);
+    let mut core = RenderCore::new(8192);
+    // One page square to begin with, at most two.
+    core.set_image_atlas_budget(512 * 512 * 4);
+    let (mut replay, mut atlas) = (Replay::default(), AtlasReplay::default());
+    let a = doc.element_by_id("a").unwrap();
+    let h = doc.element_by_id("h").unwrap();
+    let mut list = doc.current().unwrap().display_list.clone();
+    core.prepare(&list, doc.engine_mut());
+    type Step = (&'static str, Box<dyn Fn(&mut Document)>);
+    let steps: Vec<Step> = vec![
+        ("first", Box::new(|_| {})),
+        ("hover", Box::new(move |d| d.set_hovered(User::FIRST, Some(h)))),
+        ("src", Box::new(move |d| _ = d.set_attr(a, "src", Some("c.png")))),
+        (
+            "loaded",
+            Box::new(|d| d.set_image("c.png", solid(120, 90, [200, 200, 30]))),
+        ),
+        ("leave", Box::new(move |d| d.set_hovered(User::FIRST, None))),
+        ("back", Box::new(move |d| _ = d.set_attr(a, "src", Some("a.png")))),
+        ("gone", Box::new(|d| d.remove_image("b.png"))),
+    ];
+    let mut patched = 0;
+    for (name, change) in steps {
+        change(&mut doc);
+        match doc.update(viewport) {
+            Damage::None => {}
+            Damage::Paint(ranges) => {
+                list.patch_scaled(&doc.current().unwrap().display_list, &ranges, 1.0);
+                patched += usize::from(core.patch(&list, &ranges, doc.engine_mut()));
+            }
+            Damage::Splice(edit) => {
+                list.splice_scaled(&doc.current().unwrap().display_list, &edit, 1.0);
+                core.splice(&list, &edit, doc.engine_mut());
+            }
+            Damage::Full => {
+                list = doc.current().unwrap().display_list.clone();
+                core.prepare(&list, doc.engine_mut());
+            }
+        }
+        atlas.apply(&core);
+        replay.apply(&mut core, name);
+        let mut fresh = RenderCore::new(8192);
+        fresh.set_image_atlas_budget(512 * 512 * 4);
+        let mut fresh_atlas = AtlasReplay::default();
+        fresh.prepare(&list, doc.engine_mut());
+        fresh_atlas.apply(&fresh);
+        let drawn = drawn_with(&core, Some(&atlas));
+        assert!(
+            drawn == drawn_with(&fresh, Some(&fresh_atlas)),
+            "{name}: {:?}",
+            core.image_atlas_stats()
+        );
+        let images = (0..core.cpu_hot.len())
+            .filter(|&i| core.cpu_hot[i].kind & KIND == IMAGE)
+            .count();
+        assert!(images >= 3, "{name}: {images} images drawn");
+    }
+    assert!(patched >= 2, "{patched} patched");
+    assert!(core.image_atlas_stats().size <= 512);
 }

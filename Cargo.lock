@@ -1890,6 +1890,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprig-image"
+version = "0.60.0"
+dependencies = [
+ "png",
+]
+
+[[package]]
 name = "sprig-jobs"
 version = "0.60.0"
 dependencies = [
@@ -1915,6 +1922,7 @@ dependencies = [
  "sprig-dom",
  "sprig-fx",
  "sprig-hash",
+ "sprig-image",
  "sprig-layout",
  "sprig-style",
  "sprig-text",
