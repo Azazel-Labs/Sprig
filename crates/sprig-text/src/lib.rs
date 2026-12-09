@@ -600,7 +600,10 @@ fn fit_slack(width: f32) -> f32 {
     1e-3 + width * 1e-6
 }
 
-/// The widest run of glyphs between breakable spaces (spaces and tabs) on any line of `p`, laid out unwrapped
+/// The characters words break at when text is set at its min-content width: spaces, tabs and zero-width spaces.
+pub const WORD_BREAKS: [char; 3] = [' ', '\t', '\u{200b}'];
+
+/// The widest run of glyphs between breakable spaces (see [`WORD_BREAKS`]) on any line of `p`, laid out unwrapped
 /// from `text`: its widest word, as wide as the line breaking measures it, which is its min-content width.
 pub fn widest_word(text: &str, p: &Paragraph) -> f32 {
     let bytes = text.as_bytes();
@@ -608,7 +611,9 @@ pub fn widest_word(text: &str, p: &Paragraph) -> f32 {
     for line in &p.lines {
         let mut word = 0.0f32;
         for g in &p.glyphs[line.glyphs.clone()] {
-            if matches!(bytes.get(g.cluster as usize), Some(b' ' | b'\t')) {
+            let at = g.cluster as usize;
+            if matches!(bytes.get(at), Some(b' ' | b'\t')) || text.get(at..).is_some_and(|t| t.starts_with('\u{200b}'))
+            {
                 widest = widest.max(word);
                 word = 0.0;
             } else {
@@ -1400,7 +1405,7 @@ impl TextEngine {
             return w;
         }
         // One word: it's as wide as the whole text, already laid out.
-        if !text.contains([' ', '\t'])
+        if !text.contains(WORD_BREAKS)
             && let Some(u) = &entry.unwrapped
         {
             let w = u.content_width;
@@ -1413,11 +1418,16 @@ impl TextEngine {
             entry.min_content = Some(w);
             return w;
         }
-        // Right to left: every breakable space becomes a line break (same byte length, so the runs still fit),
-        // and the widest resulting line is the widest word. No-break spaces stay.
+        // Right to left: every breakable space becomes a line break of the same byte length (a zero-width space a
+        // line separator), so the runs still fit, and the widest resulting line is the widest word. No-break
+        // spaces stay.
         let mut words = std::mem::take(&mut self.words);
         words.clear();
-        words.extend(text.chars().map(|c| if c == ' ' || c == '\t' { '\n' } else { c }));
+        words.extend(text.chars().map(|c| match c {
+            ' ' | '\t' => '\n',
+            '\u{200b}' => '\u{2028}',
+            c => c,
+        }));
         let params = ParagraphParams {
             width: None,
             wrap: false,
@@ -1572,6 +1582,8 @@ mod tests {
             "Wrapping is a thing that happens to long text",
             "Total: $1,234.56 (12.5%) -> 99 / 100",
             "mixed\tTabs and  doubled  spaces",
+            "Zero\u{200b}width\u{200b}spaces\u{200b}break words",
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{200b}\u{5e2}\u{5d5}\u{5dc}\u{5dd} \u{5d5}\u{5e2}\u{5d5}\u{5d3}",
         ];
         let mut e = TextEngine::new();
         for text in texts {
@@ -1586,11 +1598,11 @@ mod tests {
                 };
                 e.layout(text, &runs, &params)
             };
-            // Lines start at the text's start, after a break, or after a space or tab.
+            // Lines start at the text's start, after a break, or after a space, tab or zero-width space.
             let whole = |p: &Paragraph| {
                 p.lines.iter().all(|l| {
                     let before = text[..l.range.start].chars().next_back();
-                    matches!(before, None | Some(' ' | '\t' | '\n'))
+                    matches!(before, None | Some(' ' | '\t' | '\n' | '\u{200b}'))
                 })
             };
             assert!(

@@ -679,7 +679,7 @@ impl Leaf {
             && let Some(Some((_, p))) = &self.unwrapped
         {
             let text = &self.content.text;
-            let w = if text.contains([' ', '\t']) {
+            let w = if text.contains(sprig_text::WORD_BREAKS) {
                 sprig_text::widest_word(text, p)
             } else {
                 p.content_width
