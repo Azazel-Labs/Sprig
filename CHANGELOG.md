@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.57.0 — Effects
+
+- New: `sprig-fx`, the `fx` feature of `sprig` (`sprig::fx`): vector effects drawn by the thousand. Lines,
+  polylines (round joins that cover each pixel once, so translucent ones don't darken at their corners, and
+  widths that change along them), discs, rings, arcs, pies and rounded rectangles, filled or outlined, are each
+  one GPU instance whose shader works out its coverage: no tessellation, no path rasterizing, nothing cached.
+  Strokes take round, butt or square caps, dashes, gradients along their length, glow, additive light and a
+  softer edge; lines thinner than a pixel fade instead of breaking up.
+- `FxRenderer` (feature `wgpu` of `sprig-fx`, on with `sprig`'s `wgpu`) draws them into a canvas's target from
+  `capture_with` and `render_with`, or into a pass of your own; `sprig_fx::cpu::render` draws them on the CPU,
+  the reference the GPU's are tested against (within 3 of 255 on every kind of shape).
+- `lightning::bolt` and `lightning::crackle`: lightning between two points, and around an element, as a game
+  draws its particles but kept nowhere. Each frame is a function of the time, so it's built afresh each frame: arcs
+  that crawl along the outline, bowing out, bolts that strike out with forks, sparks where they touch, and an
+  outline that glows, charged and flickering. `cargo run -p sprig-fx --features wgpu --example lightning`
+  draws it around a button.
+- Playground: a long press on the drawing is the page's, as in a game or an app: no text selection, callout or
+  context menu from the browser. If Sprig panics, the playground names the panic (what, and where) in the
+  status and the problems list and loads Sprig again, rather than freezing with every animation stopped. A frame
+  the canvas can't take is skipped rather than stopping the drawing; only a second of them in a row is an error.
+
 ## 0.56.0 — Reflector
 
 - New: `sprig-reflector`, the `reflector` feature of `sprig` (`sprig::reflector`): Sprig's inspector. `outline`
