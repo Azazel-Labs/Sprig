@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.55.0 — Right to left
+
+- `direction: rtl` lays a box out right to left: flex rows run from the right edge, grid columns count from the
+  right, and `start`, `end`, `flex-start` and `flex-end` mirror. `direction` is inherited, and the `dir="rtl"` and
+  `dir="ltr"` attributes set it, as in a browser.
+- Text inside an RTL box aligns to the right by default, and `text-align: start` and `end` follow the direction.
+  Glyphs within a line are still set left to right: there is no bidi reordering yet.
+- `text-align` takes `-webkit-left`, `-webkit-right` and `-webkit-center` (and the `-moz-` spellings), which also
+  align block children, not just text, as in a browser.
+- About 2000 more of the browser layout tests pass: the right-to-left copies of the flex, grid and block cases now
+  pass as often as the left-to-right ones.
+
 ## 0.54.0 — Retained widgets
 
 - New: `sprig-widgets`, the `widgets` feature of `sprig` (`sprig::widgets`): a tree of widgets built once, whose
