@@ -4873,6 +4873,10 @@ mod tests {
                 <rect y="20" width="30" height="20" fill="#000"/>
                 <rect x="10" y="20" width="30" height="20" fill="#000"/>
             </g>
+            <g opacity="0.5" style="isolation: isolate">
+                <rect x="42" y="20" width="10" height="20" fill="#000"/>
+                <rect x="47" y="20" width="10" height="20" fill="#000"/>
+            </g>
         </svg>
     </body></html>"##;
 
@@ -4896,10 +4900,14 @@ mod tests {
         assert_eq!(image.pixel(10, 90), [0, 0, 255, 255]);
         assert_eq!(image.pixel(30, 90), [0, 255, 0, 255]);
         assert_eq!(image.pixel(50, 90), [255, 0, 255, 255]);
-        // A half-opaque group is one layer: where its rects overlap is no darker.
+        // A half-opaque group fades each rect, so where they overlap is darker; isolated, it's one layer, and
+        // where they overlap is no darker.
         let gray = image.pixel(5, 110);
         assert!(gray[0] > 100 && gray[0] < 160, "{gray:?}");
-        assert_eq!(image.pixel(20, 110), gray);
+        let both = image.pixel(20, 110);
+        assert!(both[0] > 50 && both[0] < 80, "{both:?}");
+        assert_eq!(image.pixel(44, 110), gray);
+        assert_eq!(image.pixel(50, 110), gray);
 
         let id = |d: &Document, s| d.element_by_id(s).unwrap();
         let (a, c, cr, sr, p) = (

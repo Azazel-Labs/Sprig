@@ -316,7 +316,8 @@ in pixels from its corner), or in its bounds with `clipPathUnits="objectBounding
 its `href` names, moved by `x` and `y`, inheriting the use's paint where the target doesn't set its own; a
 `symbol` draws in a viewport the use's size, and a nested `svg` in its own `x`, `y`, `width` and `height`, both
 clipped to it. Uses nest up to eight deep, so one that names itself stops. A group's `opacity` fades what it draws
-(see Opacity) when it draws more than one shape, and multiplies into the colors of one that doesn't. A box that draws something from
+(see Opacity) when it draws more than one shape, or is a layer with `isolation: isolate`, and multiplies into the
+colors of one that doesn't. A box that draws something from
 another svg (a use, a `url()` clip, a gradient) is noted in the paint index, and a change in any svg repaints
 those boxes too.
 

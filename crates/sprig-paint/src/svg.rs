@@ -11,8 +11,8 @@ use std::sync::Arc;
 use sprig_dom::{Atoms, NodeId, NodeKind, Tree};
 use sprig_layout::{BoxLayout, Rect};
 use sprig_style::computed::{
-    self, ClipPathValue, ComputedStyle, Display, DominantBaseline, FontStyle, MaskType, MaskValue, SvgFill, SvgPaint,
-    TextAnchor, Visibility,
+    self, ClipPathValue, ComputedStyle, Display, DominantBaseline, FontStyle, Isolation, MaskType, MaskValue, SvgFill,
+    SvgPaint, TextAnchor, Visibility,
 };
 use sprig_style::values::{Color, ColorValue, Length};
 use sprig_text::{FontId, OutlineSegment, ParagraphParams, TextAlign, TextRun};
@@ -648,11 +648,14 @@ impl Builder<'_> {
             Role::Use => target.is_some_and(|t| self.svg_parsed(t, basis).is_some_and(|tp| tp.role != Role::Shape)),
             _ => false,
         };
-        let layered = own < 1.0 && many;
-        if layered {
-            self.cmds.push(Cmd::PushOpacity { opacity: own });
+        // A group fades what it draws, or with `isolation: isolate` is a layer faded whole (as a box is).
+        let layer = (own < 1.0 && many).then_some(style.isolation == Isolation::Isolate);
+        match layer {
+            Some(true) => self.cmds.push(Cmd::PushLayer { opacity: own }),
+            Some(false) => self.cmds.push(Cmd::PushOpacity { opacity: own }),
+            None => {}
         }
-        let inner = if layered { opacity } else { opacity * own };
+        let inner = if layer.is_some() { opacity } else { opacity * own };
         match p.role {
             Role::Other | Role::ClipPath | Role::Mask | Role::Symbol => {}
             Role::Text => self.svg_text(root, node, &t, inner, basis, via),
@@ -665,7 +668,7 @@ impl Builder<'_> {
             }
             Role::Use => {
                 let Some(target) = target.filter(|_| depth < MAX_USES) else {
-                    return self.svg_close(layered, masked, clipped);
+                    return self.svg_close(layer, masked, clipped);
                 };
                 let t = vector::concat(&t, &[1.0, 0.0, 0.0, 1.0, p.at[0], p.at[1]]);
                 // What the used element inherits comes from the use, where it doesn't set it itself.
@@ -702,13 +705,15 @@ impl Builder<'_> {
                 self.svg_shape(root, style, p.path, p.bbox, color, &svg, &t, inner, basis);
             }
         }
-        self.svg_close(layered, masked, clipped);
+        self.svg_close(layer, masked, clipped);
     }
 
-    /// Closes the layer, the mask and the clip [`Builder::svg_element`] opened.
-    fn svg_close(&mut self, layered: bool, masked: bool, clipped: bool) {
-        if layered {
-            self.cmds.push(Cmd::PopOpacity);
+    /// Closes the fade or layer (`Some(true)` for a layer), the mask and the clip [`Builder::svg_element`] opened.
+    fn svg_close(&mut self, layer: Option<bool>, masked: bool, clipped: bool) {
+        match layer {
+            Some(true) => self.cmds.push(Cmd::PopLayer),
+            Some(false) => self.cmds.push(Cmd::PopOpacity),
+            None => {}
         }
         if masked {
             self.cmds.push(Cmd::PopMask);
