@@ -180,6 +180,136 @@ impl AtlasReplay {
     }
 }
 
+impl AtlasReplay {
+    /// The texels of the `w` by `h` mask whose top-left corner is `uv` (u in the low 16 bits, v in the high).
+    fn mask(&self, uv: u32, w: u32, h: u32) -> Vec<u32> {
+        let (u, v) = (uv & 0xffff, uv >> 16);
+        let mut out = vec![w, h];
+        for row in v..v + h {
+            let at = (row * self.size + u) as usize;
+            out.extend(self.texels[at..at + w as usize].iter().map(|&t| u32::from(t)));
+        }
+        out
+    }
+}
+
+#[test]
+fn a_full_atlas_lets_its_least_recently_used_pages_go() {
+    let uv = |(u, v): (u32, u32)| u | v << 16;
+    // Four pages, at its limit; a mask a page big fills one (with its texel of padding).
+    let mut atlas = Atlas::sized(512, 8192, 512);
+    let mut corners = Vec::new();
+    for _ in 0..4 {
+        atlas.begin();
+        corners.push(atlas.allocate(255, 255, false).unwrap());
+    }
+    atlas.begin();
+    assert_eq!(atlas.allocate(255, 255, false), None, "full");
+    // This build drew from the oldest page, so of the others the least recently used goes: a quarter of them.
+    let epoch = atlas.epoch;
+    assert!(atlas.evict([uv(corners[0])].into_iter()));
+    assert_ne!(atlas.epoch, epoch, "what found a slot in the page looks it up again");
+    assert_eq!(atlas.allocate(255, 255, false), Some(corners[1]));
+    assert_eq!(atlas.stats().evicted_pages, 1);
+    // A mask four pages big: every page but the one in use this build may go, but they're no block.
+    assert_eq!(atlas.allocate(300, 300, false), None);
+    assert!(atlas.evict([uv(corners[1])].into_iter()));
+    assert_eq!(atlas.allocate(300, 300, false), None);
+    // Next build, nothing drawn yet: they all go, for one block.
+    atlas.begin();
+    assert!(atlas.evict(std::iter::empty()));
+    assert_eq!(atlas.allocate(300, 300, false), Some((0, 0)));
+    // Its pages go together.
+    atlas.begin();
+    assert_eq!(atlas.allocate(10, 10, false), None);
+    assert!(atlas.evict(std::iter::empty()));
+    assert_eq!(atlas.stats().used_pages, 0);
+}
+
+#[test]
+fn below_its_limit_the_atlas_lets_only_an_animations_pages_go() {
+    let mut atlas = Atlas::sized(512, 8192, 1024);
+    atlas.begin();
+    for _ in 0..3 {
+        atlas.allocate(255, 255, false).unwrap();
+    }
+    // A patch's new paths go on pages of their own.
+    atlas.stable_paths = false;
+    let churn = atlas.allocate(10, 10, true).unwrap();
+    atlas.paths.insert((8, [0; 4], [0; 2], 0), None);
+    atlas.paths.insert(
+        (7, [0; 4], [0; 2], 0),
+        Some(AtlasSlot {
+            uv: churn.0 | churn.1 << 16,
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+        }),
+    );
+    atlas.begin();
+    atlas.stable_paths = true;
+    assert_eq!(atlas.allocate(255, 255, false), None);
+    assert!(atlas.evict(std::iter::empty()), "the animation's page goes");
+    assert_eq!(
+        atlas.paths.len(),
+        1,
+        "and its masks with it, but not a path with nothing to draw"
+    );
+    assert!(atlas.allocate(255, 255, false).is_some());
+    atlas.begin();
+    assert_eq!(atlas.allocate(255, 255, false), None);
+    assert!(!atlas.evict(std::iter::empty()), "glyphs stay: it grows instead");
+}
+
+#[test]
+fn a_core_over_its_atlas_budget_draws_what_a_fresh_core_does() {
+    // Text that changes size step by step, with a glyph bigger than a page, through a core whose atlas has 16
+    // pages: its masks fill it in a few steps, and it lets the old sizes' go, while the line that stays put keeps
+    // drawing from where it is (or from where it's rasterized again).
+    let html = r#"<html><body style="margin:0;font-family:sans-serif">
+        <p style="font-size:14px">Static words that stay put the whole time.</p>
+        <p id="t">The quick brown fox jumps over the lazy dog 0123456789</p>
+        <div id="big" style="font-size:300px;line-height:1">W</div></body></html>"#;
+    let viewport = Viewport {
+        width: 1400.0,
+        height: 800.0,
+        auto_height: false,
+    };
+    let mut doc = Document::from_html("budget.html", html);
+    let t = doc.element_by_id("t").unwrap();
+    let big = doc.tree().children(doc.element_by_id("big").unwrap()).next().unwrap();
+    let mut used = RenderCore::new(8192);
+    used.set_atlas_budget(1024 * 1024);
+    let (mut replay, mut atlas) = (Replay::default(), AtlasReplay::default());
+    for (step, size) in [20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 36, 20]
+        .into_iter()
+        .enumerate()
+    {
+        _ = doc.set_attr(t, "style", Some(&format!("font-size:{size}px")));
+        _ = doc.set_text(big, ["W", "M", "Q"][step % 3]);
+        doc.update(viewport);
+        let list = doc.current().unwrap().display_list.clone();
+        used.prepare(&list, doc.engine_mut());
+        atlas.apply(&used);
+        replay.apply(&mut used, &format!("step {step}"));
+
+        let mut fresh = RenderCore::new(8192);
+        let mut fresh_atlas = AtlasReplay::default();
+        fresh.prepare(&list, doc.engine_mut());
+        fresh_atlas.apply(&fresh);
+        fresh.clear_writes();
+        assert!(
+            drawn_with(&used, Some(&atlas)) == drawn_with(&fresh, Some(&fresh_atlas)),
+            "step {step} ({size}px) isn't what a fresh core draws"
+        );
+    }
+    let stats = used.atlas_stats();
+    assert_eq!((stats.size, stats.limit, stats.pages), (1024, 1024, 16));
+    assert!(stats.evicted_pages > 0, "{stats:?}");
+    assert_eq!(stats.clears, 1, "only the cut to its budget empties it: {stats:?}");
+}
+
 #[test]
 fn a_core_that_forgot_its_glyphs_draws_another_document_as_a_fresh_core_does() {
     // Two pages through one core, each with a text engine of its own: once the core forgot the first page's
@@ -390,6 +520,17 @@ fn layers_past_the_budget_fade_what_they_draw_and_patch_as_a_fresh_build_draws()
 /// What a core draws, in order, pass by pass: each instance drawn with its color, and the rest of it (its cold
 /// record) in place of where that is, as words; each composite and canvas as what it composites or where.
 fn drawn(core: &RenderCore) -> Vec<Vec<u32>> {
+    drawn_with(core, None)
+}
+
+/// [`drawn`], each atlas corner (a glyph's, a path's, a mask clip's) given as the texels of the mask there in
+/// `atlas`, when there's one: what's drawn, wherever in the atlas it is.
+fn drawn_with(core: &RenderCore, atlas: Option<&AtlasReplay>) -> Vec<Vec<u32>> {
+    let mask = |uv: u32, w: f32, h: f32| match atlas {
+        Some(a) => a.mask(uv, w as u32, h as u32),
+        None => vec![uv],
+    };
+    let corner = |u: f32, v: f32| u as u32 | (v as u32) << 16;
     // A transform as the shader takes it: a relative one is its parent's, moved.
     let xform = |k: u32| {
         let x = core.cpu_xforms[k as usize];
@@ -403,14 +544,27 @@ fn drawn(core: &RenderCore) -> Vec<Vec<u32>> {
     let instance = |i: u32| {
         let h = core.cpu_hot[i as usize];
         let mut words = vec![h.kind, core.cpu_colors[i as usize]];
-        words.extend_from_slice(bytemuck::cast_slice(&[core.cpu_clips[h.clip as usize]]));
+        let mut clip = core.cpu_clips[h.clip as usize];
+        let clip_mask = (atlas.is_some() && clip.flags & FADES == 0 && clip.radii[3] < 0.0).then(|| {
+            let m = mask(corner(clip.radii[0], clip.radii[1]), clip.rect[2], clip.rect[3]);
+            clip.radii[..2].fill(0.0);
+            m
+        });
+        words.extend_from_slice(bytemuck::cast_slice(&[clip]));
+        words.extend(clip_mask.into_iter().flatten());
         words.extend(xform(h.transform));
         words.extend(h.rect.map(f32::to_bits));
-        if h.kind & KIND == BARE_GLYPH || h.more == 0 {
+        if h.kind & KIND == BARE_GLYPH {
+            words.extend(mask(h.more, h.rect[2], h.rect[3]));
+        } else if h.more == 0 {
             words.push(h.more);
         } else {
             // A gradient's stops as they are, not where.
             let mut cold = core.cpu_colds[h.more as usize];
+            if atlas.is_some() && h.kind & KIND == GLYPH {
+                words.extend(mask(corner(cold.aux0[0], cold.aux0[1]), h.rect[2], h.rect[3]));
+                cold.aux0[..2].fill(0.0);
+            }
             let stops = match h.kind & KIND {
                 LINEAR | RADIAL | CONIC => Some(std::mem::take(&mut cold.stops) as usize),
                 _ => None,
@@ -651,4 +805,68 @@ fn effects_patched_and_ticked_are_what_a_fresh_core_makes() {
         assert_eq!(slots(&core), slots(&fresh), "{name}");
     }
     assert!(ticks >= 2, "{ticks} frames from the clock alone");
+}
+
+#[test]
+fn examples_through_one_core_on_a_small_budget_draw_what_fresh_cores_do() {
+    // Every example at 1x then 2x through one core whose atlas has 64 pages: the 2x frame's masks crowd out the
+    // 1x frame's. Each frame whose masks fit is what a fresh core draws, and every slot the atlas keeps is on a
+    // page in use, apart from the rest.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut pages: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "html"))
+        .collect();
+    pages.sort();
+    let mut core = RenderCore::new(8192);
+    core.set_atlas_budget(4 << 20);
+    let mut atlas = AtlasReplay::default();
+    let (mut evicted, mut compared, mut frames) = (0, 0, 0);
+    for page in pages {
+        let name = page.file_stem().unwrap().to_string_lossy().into_owned();
+        let mut doc = Document::open(&page).unwrap();
+        doc.update(Viewport {
+            width: 1000.0,
+            height: 750.0,
+            auto_height: true,
+        });
+        // Each document numbers its fonts afresh, so one's font may be another's number.
+        core.forget_glyphs();
+        for scale in [1.0, 2.0] {
+            frames += 1;
+            let list = doc.current().unwrap().display_list.scaled(scale);
+            core.prepare(&list, doc.engine_mut());
+            atlas.apply(&core);
+            core.clear_writes();
+            let mut fresh = RenderCore::new(8192);
+            let mut fresh_atlas = AtlasReplay::default();
+            fresh.prepare(&list, doc.engine_mut());
+            fresh_atlas.apply(&fresh);
+            // A frame whose own masks take more pages than the budget has leaves some out.
+            if fresh.atlas_stats().used_pages <= core.atlas_stats().pages {
+                compared += 1;
+                assert!(
+                    drawn_with(&core, Some(&atlas)) == drawn_with(&fresh, Some(&fresh_atlas)),
+                    "{name} @{scale}x isn't what a fresh core draws: {:?}",
+                    core.atlas_stats()
+                );
+            }
+            let a = &core.atlas;
+            let slots: Vec<AtlasSlot> = a.slots.values().chain(a.paths.values()).flatten().copied().collect();
+            for (i, s) in slots.iter().enumerate() {
+                assert_ne!(a.pages[a.page_at(s.u(), s.v())].used, PageUse::Free, "{name} @{scale}x");
+                let apart = |t: &AtlasSlot| {
+                    s.u() + s.w as u32 <= t.u()
+                        || t.u() + t.w as u32 <= s.u()
+                        || s.v() + s.h as u32 <= t.v()
+                        || t.v() + t.h as u32 <= s.v()
+                };
+                assert!(slots[i + 1..].iter().all(apart), "{name} @{scale}x: masks overlap");
+            }
+        }
+        evicted = core.atlas_stats().evicted_pages;
+    }
+    assert!(evicted > 0, "{:?}", core.atlas_stats());
+    assert!(compared * 4 >= frames * 3, "{compared} of {frames} frames fit");
 }

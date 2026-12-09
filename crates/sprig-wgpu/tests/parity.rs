@@ -130,6 +130,8 @@ fn examples_match_the_cpu_reference() {
             height: 750.0,
             auto_height: true,
         };
+        // Each document numbers its fonts afresh, so one's font may be another's number.
+        gpu.renderer.forget_glyphs();
         compare(&name, &mut doc, &mut gpu, viewport, 1.0);
         compare(&name, &mut doc, &mut gpu, viewport, 2.0);
     }

@@ -27,6 +27,7 @@ use sprig_paint::{DisplayList, NodeId, Splice};
 use sprig_render::{Buffer, GLOBALS_SIZE, GLOBALS_STRIDE, INSTANCE_STRIDE, PassItem, RenderCore, SHADER};
 use sprig_text::GlyphSource;
 
+pub use sprig_render::{ATLAS_BUDGET, ATLAS_PAGE, AtlasStats};
 pub use wgpu;
 
 /// What [`Renderer::render_with`] calls to draw a canvas.
@@ -555,6 +556,17 @@ impl Renderer {
     /// The draw data it draws.
     pub fn core(&self) -> &RenderCore {
         &self.core
+    }
+
+    /// Caps the bytes the atlas of glyph and path masks may take, and lets its least recently used pages go past
+    /// that: see [`RenderCore::set_atlas_budget`].
+    pub fn set_atlas_budget(&mut self, bytes: u64) {
+        self.core.set_atlas_budget(bytes);
+    }
+
+    /// How full the atlas is, and what it has let go of: see [`RenderCore::atlas_stats`].
+    pub fn atlas_stats(&self) -> AtlasStats {
+        self.core.atlas_stats()
     }
 
     /// Caps the texels the layers of a frame may have: see [`RenderCore::set_layer_budget`].

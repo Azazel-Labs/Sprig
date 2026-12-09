@@ -510,6 +510,7 @@ layer, and after each call copies what the core lists, then replays its passes w
 
 ```rust
 let mut core = sprig::render::RenderCore::new(max_texture_size);
+core.set_atlas_budget(8 << 20); // glyph and path masks: 16 MiB by default, least recently used pages go past it
 core.prepare(&list, &mut glyphs); // or core.patch(&list, ranges, &mut glyphs)
 for b in sprig::render::Buffer::ALL {
     my_gpu.ensure_buffer(b, core.capacity(b)); // a buffer that grows is written whole after

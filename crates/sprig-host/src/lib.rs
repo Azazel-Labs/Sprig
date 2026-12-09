@@ -37,7 +37,7 @@ use sprig_document::{
     KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
 };
 use sprig_fx::effect::Effects;
-use sprig_wgpu::{Renderer, block_on, wgpu};
+use sprig_wgpu::{ATLAS_BUDGET, Renderer, block_on, wgpu};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState as Press, Ime, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent};
@@ -170,6 +170,9 @@ pub struct Options {
     /// The effects pages can name in CSS (`effect: <name>`), given to the page each time it's read (see
     /// [`Document::set_effects`]). None by default.
     pub effects: Effects,
+    /// The bytes the renderer's atlas of glyph and path masks may take, [`ATLAS_BUDGET`] (16 MiB) by default: past
+    /// it, the least recently used pages of masks are let go of (see [`Renderer::set_atlas_budget`]).
+    pub atlas_budget: u64,
 }
 
 impl Default for Options {
@@ -181,6 +184,7 @@ impl Default for Options {
             threads: true,
             clipboard: None,
             effects: Effects::new(),
+            atlas_budget: ATLAS_BUDGET,
         }
     }
 }
@@ -866,7 +870,8 @@ impl Gfx {
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);
-        let renderer = Renderer::new(&device, view_format);
+        let mut renderer = Renderer::new(&device, view_format);
+        renderer.set_atlas_budget(options.atlas_budget);
         Ok(Gfx {
             window,
             surface,

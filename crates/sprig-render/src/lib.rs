@@ -3,8 +3,10 @@
 //! A [`RenderCore`] turns a [`DisplayList`] into compact instance records, one per fill, border, shadow or glyph,
 //! drawn as instanced quads by one shader ([`SHADER`], in WGSL) whose fragment stage computes the same analytic
 //! coverage as the CPU reference renderer ([`sprig_paint::cpu`]). Glyphs and vector paths are rasterized once, by
-//! the CPU reference's rasterizer, into an atlas of coverage, so text matches it pixel for pixel. Opacity
-//! layers, masks and rounded canvases draw into textures of their own and composite back.
+//! the CPU reference's rasterizer, into an atlas of coverage, so text matches it pixel for pixel. The atlas is held
+//! to a budget ([`RenderCore::set_atlas_budget`]): past it, the pages of masks a frame doesn't draw are let go of,
+//! least recently used first. Opacity layers, masks and rounded canvases draw into textures of their own and
+//! composite back.
 //!
 //! It owns no GPU objects. A backend (Sprig's wgpu renderer, or one for an engine's own renderer) owns seven
 //! buffers, an atlas texture and the passes' textures, and after each call that changes the draw data:
@@ -12,7 +14,8 @@
 //! 1. makes each [`Buffer`] at least [`RenderCore::capacity`] bytes, replacing a smaller one (its contents are
 //!    written whole after any growth, so the new one can start empty), and the atlas texture
 //!    [`RenderCore::atlas_size`] texels square (R8 unorm; one replaced starts empty, and the core sends every mask
-//!    again);
+//!    again; a mask may be written over another the core let go of, and its texel of padding isn't written, so
+//!    nothing may sample past a mask's own texels);
 //! 2. copies [`RenderCore::atlas_writes`] and [`RenderCore::writes`] in order, then calls
 //!    [`RenderCore::clear_writes`];
 //! 3. after [`RenderCore::prepare`] (or a [`RenderCore::patch`] that returned `false`), makes a texture of
@@ -97,8 +100,18 @@ const REPEATING: u32 = 1;
 const TILED: u32 = 2;
 const TILE_X: u32 = 4;
 const TILE_Y: u32 = 8;
-/// Side of the glyph atlas texture to start with; a page that doesn't fit doubles it, up to the backend's limit.
+/// Side of the glyph atlas texture to start with; it doubles when a page's masks don't fit, up to its budget's side
+/// (see [`RenderCore::set_atlas_budget`]).
 const ATLAS_SIZE: u32 = 2048;
+/// The bytes the atlas of glyph and path masks may take to begin with (see [`RenderCore::set_atlas_budget`]): 16 MiB,
+/// a texture 4096 texels square.
+pub const ATLAS_BUDGET: u64 = 1 << 24;
+
+/// The side of the biggest atlas `bytes` holds, in whole pages: at least one, at most a `max`-texel texture's.
+fn atlas_side(bytes: u64, max: u32) -> u32 {
+    let side = bytes.isqrt().min(u64::from(max)) as u32;
+    (side / PAGE).max(1) * PAGE
+}
 /// Stride of the per-pass uniforms (the minimum uniform offset alignment WebGPU guarantees).
 pub const GLOBALS_STRIDE: u64 = 256;
 
@@ -853,11 +866,85 @@ fn recent_slot(key: &GlyphKey) -> usize {
     h.wrapping_mul(0x9e37_79b9) as usize >> 24 & (RECENT - 1)
 }
 
+/// Side of an atlas page, in texels: masks are packed on shelves within a page, a mask bigger than one takes a block
+/// of them, and pages are what the atlas lets go of when it's full at its limit (see [`Atlas::evict`]).
+const PAGE: u32 = 256;
+
+/// The faces whose tables [`Atlas::dense`] keeps from one build to the next: past this many, a build starts them
+/// again (they're a cache of [`Atlas::slots`], so nothing is rasterized again for it).
+const FACES: usize = 256;
+
+/// What a page of the atlas holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PageUse {
+    Free,
+    /// Shelves of masks of a [`Class`].
+    Shelves(Class),
+    /// Part of one mask bigger than a page, whose block's top-left page is `head`.
+    Block {
+        head: u32,
+        class: Class,
+    },
+}
+
+/// Masks likely to stay (glyphs, and paths a full build draws) or not (paths an animation's patch draws for the first
+/// time): kept on pages of their own, so an animation's leave whole pages behind when it moves on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Class {
+    Stable = 0,
+    Churn = 1,
+}
+
+#[derive(Clone, Copy)]
+struct Page {
+    used: PageUse,
+    /// The last build that put a mask on it or drew one from it, as far as is known (see [`Atlas::evict`]).
+    stamp: u32,
+}
+
+const FREE_PAGE: Page = Page {
+    used: PageUse::Free,
+    stamp: 0,
+};
+
+/// The page a class's masks are being packed on: its index, and its shelf being filled (top, height, next free x),
+/// in texels from the page's corner.
+#[derive(Clone, Copy, Default)]
+struct Shelf {
+    page: Option<u32>,
+    y: u32,
+    h: u32,
+    x: u32,
+}
+
+/// How full the atlas of glyph and path masks is, and what it has let go of (see [`RenderCore::atlas_stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AtlasStats {
+    /// Its texture's side, in texels (one byte each).
+    pub size: u32,
+    /// The side it may grow to: the budget's, or the backend's largest texture if that's less.
+    pub limit: u32,
+    /// Its pages, [`ATLAS_PAGE`] texels square, and how many hold masks.
+    pub pages: u32,
+    pub used_pages: u32,
+    /// The glyph and path masks it holds.
+    pub masks: usize,
+    /// Pages let go of to make room at its limit, since it was made.
+    pub evicted_pages: u64,
+    /// Times it was emptied whole: grown, or full at its limit with what one frame draws.
+    pub clears: u64,
+}
+
+/// Side of an atlas page, in texels: what [`AtlasStats::pages`] counts.
+pub const ATLAS_PAGE: u32 = PAGE;
+
 struct Atlas {
-    /// Its side, in texels.
+    /// Its side, in texels: a multiple of [`PAGE`].
     size: u32,
-    /// The biggest side it may grow to: the backend's largest texture.
+    /// The backend's largest texture.
     max: u32,
+    /// The biggest side it may grow to: a multiple of [`PAGE`], at most `max` (see [`RenderCore::set_atlas_budget`]).
+    limit: u32,
     /// The masks put in since a backend last copied them: where each goes, and where its pixels start in
     /// `pixels`. Kept from frame to frame for their room.
     pending: Vec<Pending>,
@@ -866,7 +953,7 @@ struct Atlas {
     /// The glyphs last looked up, in a slot each by their glyph, subpixel offset and size, ahead of `slots`: a
     /// run of text asks for the same few again and again.
     recent: Box<[Option<Recent>; RECENT]>,
-    /// The faces runs have drawn in since the atlas was last emptied, each with its index in `dense`.
+    /// The faces runs have drawn in since their tables were last started again, each with its index in `dense`.
     faces: FastMap<FaceKey, u32>,
     /// The face last looked up in `faces`, and its index: runs side by side are mostly in one.
     last_face: Option<(FaceKey, usize)>,
@@ -879,34 +966,41 @@ struct Atlas {
     /// for the same few masks in turn.
     recent_paths: [Option<(MaskKey, Option<AtlasSlot>)>; RECENT_PATHS],
     next_recent_path: usize,
-    /// The glyphs' shelf being filled, from the top down: its top, height, and the next free x.
-    shelf_y: u32,
-    shelf_h: u32,
-    next_x: u32,
-    /// The paths' shelf being filled, from the bottom up: the rows the full ones below it take, its height, and
-    /// the next free x. Paths keep their own shelves so that an animation's masks, new every frame, can be let go
-    /// of without the glyphs' (see [`Atlas::clear_paths`]).
-    path_rows: u32,
-    path_h: u32,
-    path_x: u32,
-    /// Whether new paths' masks go on the glyphs' shelves, to stay: while a full build draws a page, rather than
-    /// a patch an animation's next frame (see [`RenderCore::build`]).
+    /// Its pages, row by row, `size / PAGE` to a row.
+    pages: Vec<Page>,
+    /// Each class's page being packed.
+    shelves: [Shelf; 2],
+    /// Whether new paths' masks are [`Class::Stable`]: while a full build draws a page, rather than a patch an
+    /// animation's next frame (see [`RenderCore::build`]).
     stable_paths: bool,
+    /// The build being made, counted: what pages are stamped with.
+    build: u32,
+    /// Whether the build being made may let pages go when it runs out of room: a full build's, which knows every
+    /// mask it draws (see [`Build::evict`]).
+    may_evict: bool,
+    /// The pages, across and down, the last mask that found no room wanted.
+    wanted: (u32, u32),
+    /// Scratch for [`Atlas::evict`]: the pages let go of, by index.
+    gone: Vec<bool>,
+    evicted_pages: u64,
+    clears: u64,
     /// What rasterizing a path's or a clip's mask works in, kept: an animation asks for new ones every frame.
     mask: MaskScratch,
-    /// How many times it's been emptied: a slot found in one epoch is good until the next.
+    /// How many times masks were let go of: a slot found in one epoch is good until the next.
     epoch: u32,
 }
 
 impl Atlas {
-    fn new(max: u32) -> Atlas {
-        Atlas::sized(ATLAS_SIZE.min(max), max)
+    fn new(max: u32, limit: u32) -> Atlas {
+        Atlas::sized(ATLAS_SIZE.min(limit), max, limit)
     }
 
-    fn sized(size: u32, max: u32) -> Atlas {
+    fn sized(size: u32, max: u32, limit: u32) -> Atlas {
+        let cols = (size / PAGE) as usize;
         Atlas {
             size,
             max,
+            limit,
             pending: Vec::new(),
             pixels: Vec::new(),
             slots: FastMap::default(),
@@ -917,24 +1011,22 @@ impl Atlas {
             paths: FastMap::default(),
             recent_paths: [None; RECENT_PATHS],
             next_recent_path: 0,
-            shelf_y: 0,
-            shelf_h: 0,
-            next_x: 0,
-            path_rows: 0,
-            path_h: 0,
-            path_x: 0,
+            pages: vec![FREE_PAGE; cols * cols],
+            shelves: [Shelf::default(); 2],
             stable_paths: true,
+            build: 0,
+            may_evict: false,
+            wanted: (1, 1),
+            gone: Vec::new(),
+            evicted_pages: 0,
+            clears: 0,
             mask: MaskScratch::default(),
             epoch: 0,
         }
     }
 
-    /// Replaces it, empty, with one twice the size, when the backend allows that. Returns whether it did.
-    fn grow(&mut self) -> bool {
-        let size = self.size * 2;
-        if size > self.max {
-            return false;
-        }
+    /// Replaces it, empty, with one `size` on a side, keeping what its maps and lists have room for.
+    fn resize(&mut self, size: u32) {
         let Atlas {
             slots,
             paths,
@@ -944,46 +1036,90 @@ impl Atlas {
             pending,
             pixels,
             mask,
+            build,
+            gone,
+            evicted_pages,
+            clears,
             ..
-        } = std::mem::replace(self, Atlas::sized(size, self.max));
+        } = std::mem::replace(self, Atlas::sized(size, self.max, self.limit));
         // The maps keep their memory.
         (self.slots, self.paths, self.epoch, self.faces, self.dense) = (slots, paths, epoch, faces, dense);
-        (self.pending, self.pixels, self.mask) = (pending, pixels, mask);
+        (self.pending, self.pixels, self.mask, self.gone) = (pending, pixels, mask, gone);
+        (self.build, self.evicted_pages, self.clears) = (build, evicted_pages, clears);
         self.clear();
-        true
     }
 
-    /// How many rows its shelves fill.
-    fn used(&self) -> u32 {
-        self.shelf_y + self.shelf_h + self.path_rows + self.path_h
-    }
-
-    /// The first row of the paths' shelves: the glyphs' go no lower.
-    fn paths_top(&self) -> u32 {
-        self.size - self.path_rows - self.path_h
-    }
-
-    /// Empties the paths' shelves alone, when there are any, keeping the glyphs: a new epoch, so what drew with
-    /// a path's mask looks it up again. Returns whether it did.
-    fn clear_paths(&mut self) -> bool {
-        if self.path_rows + self.path_h == 0 {
+    /// Replaces it, empty, with one twice the size (or its limit, if that's less), when that's bigger. Returns
+    /// whether it did.
+    fn grow(&mut self) -> bool {
+        let size = (self.size * 2).min(self.limit);
+        if size <= self.size {
             return false;
         }
-        let top = self.paths_top();
-        self.epoch = self.epoch.wrapping_add(1);
-        // Their pixels stay in `pixels` until the next copy, unread.
-        self.pending.retain(|p| p.y < top);
-        self.paths.retain(|_, slot| slot.is_none_or(|slot| slot.uv >> 16 < top));
-        self.recent_paths = [None; RECENT_PATHS];
-        self.path_rows = 0;
-        self.path_h = 0;
-        self.path_x = 0;
+        self.resize(size);
         true
+    }
+
+    /// Starts a full build: a new stamp, and the faces' tables started again when there are too many to keep.
+    fn begin(&mut self) {
+        self.build = self.build.wrapping_add(1);
+        if self.faces.len() > FACES {
+            self.faces.clear();
+            self.last_face = None;
+            self.dense.truncate(FACES);
+        }
+    }
+
+    /// Its pages to a row.
+    fn cols(&self) -> u32 {
+        self.size / PAGE
+    }
+
+    /// The page texel `(u, v)` is on.
+    fn page_at(&self, u: u32, v: u32) -> usize {
+        ((v / PAGE) * self.cols() + u / PAGE) as usize
+    }
+
+    /// The page whose stamp stands for page `at`'s: the head of its block, if it's in one.
+    fn head(&self, at: usize) -> usize {
+        match self.pages[at].used {
+            PageUse::Block { head, .. } => head as usize,
+            _ => at,
+        }
+    }
+
+    /// The [`Class::Stable`] pages that hold masks: past half of them, a build grows the atlas (see
+    /// [`RenderCore::build`]).
+    fn stable_pages(&self) -> usize {
+        let stable = |p: &&Page| {
+            matches!(
+                p.used,
+                PageUse::Shelves(Class::Stable)
+                    | PageUse::Block {
+                        class: Class::Stable,
+                        ..
+                    }
+            )
+        };
+        self.pages.iter().filter(stable).count()
+    }
+
+    fn stats(&self) -> AtlasStats {
+        AtlasStats {
+            size: self.size,
+            limit: self.limit,
+            pages: self.pages.len() as u32,
+            used_pages: self.pages.iter().filter(|p| p.used != PageUse::Free).count() as u32,
+            masks: self.slots.values().chain(self.paths.values()).flatten().count(),
+            evicted_pages: self.evicted_pages,
+            clears: self.clears,
+        }
     }
 
     /// Empties it. The masks waiting to be copied go too: nothing draws them any more.
     fn clear(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        self.clears += 1;
         self.pending.clear();
         self.pixels.clear();
         self.slots.clear();
@@ -992,48 +1128,225 @@ impl Atlas {
         self.last_face = None;
         self.paths.clear();
         self.recent_paths = [None; RECENT_PATHS];
-        self.shelf_y = 0;
-        self.shelf_h = 0;
-        self.next_x = 0;
-        self.path_rows = 0;
-        self.path_h = 0;
-        self.path_x = 0;
+        self.pages.fill(FREE_PAGE);
+        self.shelves = [Shelf::default(); 2];
     }
 
-    /// Places a `w` by `h` mask with a texel of padding, or `None` when the atlas is full: a glyph's on the
-    /// shelves from the top, a path's on those from the bottom (unless [`Atlas::stable_paths`]).
+    /// Places a `w` by `h` mask with a texel of padding, or `None` when there's no room for it: on the shelves of
+    /// its class's page, or a new page's, or (bigger than a page) a block of free pages.
     fn allocate(&mut self, w: u32, h: u32, path: bool) -> Option<(u32, u32)> {
         let (pw, ph) = (w + 1, h + 1);
-        if pw > self.size || ph > self.size {
-            return None;
-        }
-        if !path || self.stable_paths {
-            if self.next_x + pw > self.size {
-                self.shelf_y += self.shelf_h;
-                self.shelf_h = 0;
-                self.next_x = 0;
-            }
-            if self.shelf_y + ph > self.paths_top() {
+        let class = if path && !self.stable_paths {
+            Class::Churn
+        } else {
+            Class::Stable
+        };
+        if pw > PAGE || ph > PAGE {
+            let (kw, kh) = (pw.div_ceil(PAGE), ph.div_ceil(PAGE));
+            let Some(head) = self.free_block(kw, kh) else {
+                self.wanted = (kw, kh);
                 return None;
+            };
+            let (cols, head32) = (self.cols() as usize, head as u32);
+            for row in 0..kh as usize {
+                for col in 0..kw as usize {
+                    self.pages[head + row * cols + col] = Page {
+                        used: PageUse::Block { head: head32, class },
+                        stamp: self.build,
+                    };
+                }
             }
-            let at = (self.next_x, self.shelf_y);
-            self.next_x += pw;
-            self.shelf_h = self.shelf_h.max(ph);
-            return Some(at);
+            return Some(self.corner(head));
         }
-        if self.path_x + pw > self.size {
-            self.path_rows += self.path_h;
-            self.path_h = 0;
-            self.path_x = 0;
+        let mut s = self.shelves[class as usize];
+        if let Some(page) = s.page {
+            if s.x + pw > PAGE {
+                s.y += s.h;
+                s.h = 0;
+                s.x = 0;
+            }
+            if s.y + ph <= PAGE {
+                let (u, v) = self.corner(page as usize);
+                let at = (u + s.x, v + s.y);
+                s.x += pw;
+                s.h = s.h.max(ph);
+                self.shelves[class as usize] = s;
+                self.pages[page as usize].stamp = self.build;
+                return Some(at);
+            }
         }
-        // A path's shelf grows upward, each mask against its bottom.
-        if self.path_rows + self.path_h.max(ph) > self.size - (self.shelf_y + self.shelf_h) {
+        let Some(page) = self.free_block(1, 1) else {
+            self.wanted = (1, 1);
+            return None;
+        };
+        self.pages[page] = Page {
+            used: PageUse::Shelves(class),
+            stamp: self.build,
+        };
+        self.shelves[class as usize] = Shelf {
+            page: Some(page as u32),
+            y: 0,
+            h: ph,
+            x: pw,
+        };
+        Some(self.corner(page))
+    }
+
+    /// Page `at`'s top-left texel.
+    fn corner(&self, at: usize) -> (u32, u32) {
+        let cols = self.cols() as usize;
+        ((at % cols) as u32 * PAGE, (at / cols) as u32 * PAGE)
+    }
+
+    /// The top-left page of the first `kw` by `kh` block of free pages, if there is one.
+    fn free_block(&self, kw: u32, kh: u32) -> Option<usize> {
+        self.best_block(kw, kh, |p| (p.used == PageUse::Free).then_some(0))
+    }
+
+    /// The top-left page of the `kw` by `kh` block every page of which `cost` takes (`None` for one it can't),
+    /// whose costliest page costs least: the first such, on a tie.
+    fn best_block(&self, kw: u32, kh: u32, cost: impl Fn(&Page) -> Option<u32>) -> Option<usize> {
+        let cols = self.cols();
+        if kw > cols || kh > cols {
             return None;
         }
-        let at = (self.path_x, self.size - self.path_rows - ph);
-        self.path_x += pw;
-        self.path_h = self.path_h.max(ph);
-        Some(at)
+        let mut best: Option<(u32, usize)> = None;
+        for row in 0..=cols - kh {
+            'at: for col in 0..=cols - kw {
+                let mut worst = 0;
+                for r in row..row + kh {
+                    for c in col..col + kw {
+                        let at = (r * cols + c) as usize;
+                        let Some(k) = cost(&self.pages[self.head(at)]) else {
+                            continue 'at;
+                        };
+                        worst = worst.max(k);
+                    }
+                }
+                let head = (row * cols + col) as usize;
+                if worst == 0 {
+                    return Some(head);
+                }
+                if best.is_none_or(|(b, _)| worst < b) {
+                    best = Some((worst, head));
+                }
+            }
+        }
+        best.map(|(_, head)| head)
+    }
+
+    /// Makes room, when a full build finds none: the pages holding the masks in `live` (all the build has drawn so
+    /// far) are stamped with this build, and of the rest, those the build hasn't touched are let go of, the least
+    /// recently stamped first, until a quarter of the pages are free and there's a block for the mask that wanted
+    /// one. Below its limit, only [`Class::Churn`] pages go: it grows instead. Returns whether any went: a new
+    /// epoch, so what found a slot in one of them looks it up again.
+    fn evict(&mut self, live: impl Iterator<Item = u32>) -> bool {
+        for uv in live {
+            let at = self.page_at(uv & 0xffff, uv >> 16);
+            let head = self.head(at);
+            self.pages[head].stamp = self.build;
+        }
+        let (build, at_limit) = (self.build, self.size >= self.limit);
+        // What letting a page go costs: 0 for a free one, more the more recently it was stamped, and `None` for one
+        // that can't go.
+        let cost = |p: &Page| -> Option<u32> {
+            let class = match p.used {
+                PageUse::Free => return Some(0),
+                PageUse::Shelves(class) | PageUse::Block { class, .. } => class,
+            };
+            (p.stamp != build && (at_limit || class == Class::Churn)).then(|| u32::MAX - build.wrapping_sub(p.stamp))
+        };
+        self.gone.clear();
+        self.gone.resize(self.pages.len(), false);
+        let mut free = self.pages.iter().filter(|p| p.used == PageUse::Free).count();
+        // The oldest first, among heads (a block goes whole).
+        let mut old: Vec<(u32, usize)> = (0..self.pages.len())
+            .filter(|&at| self.head(at) == at)
+            .filter_map(|at| Some((cost(&self.pages[at]).filter(|&c| c > 0)?, at)))
+            .collect();
+        old.sort_unstable();
+        let mut evicted = 0;
+        for &(_, head) in &old {
+            if free >= self.pages.len() / 4 {
+                break;
+            }
+            let n = self.free_page(head);
+            free += n;
+            evicted += n;
+        }
+        let (kw, kh) = self.wanted;
+        if self.free_block(kw, kh).is_none()
+            && let Some(head) = self.best_block(kw, kh, cost)
+        {
+            let cols = self.cols() as usize;
+            for row in 0..kh as usize {
+                for col in 0..kw as usize {
+                    let at = self.head(head + row * cols + col);
+                    evicted += self.free_page(at);
+                }
+            }
+        }
+        if evicted == 0 {
+            return false;
+        }
+        self.evicted_pages += evicted as u64;
+        self.epoch = self.epoch.wrapping_add(1);
+        let size = self.size;
+        let cols = size / PAGE;
+        let gone = &self.gone;
+        let gone_uv = |uv: u32| gone[((uv >> 16) / PAGE * cols + (uv & 0xffff) / PAGE) as usize];
+        let kept = |slot: &Option<AtlasSlot>| slot.is_none_or(|s| !gone_uv(s.uv));
+        self.slots.retain(|_, slot| kept(slot));
+        self.paths.retain(|_, slot| kept(slot));
+        for r in self.recent.iter_mut() {
+            if r.is_some_and(|(_, slot)| !kept(&slot)) {
+                *r = None;
+            }
+        }
+        for r in &mut self.recent_paths {
+            if r.is_some_and(|(_, slot)| !kept(&slot)) {
+                *r = None;
+            }
+        }
+        for page in self.dense.iter_mut().flatten().flatten() {
+            for known in page.iter_mut() {
+                if known.is_some_and(|slot| !kept(&slot)) {
+                    *known = None;
+                }
+            }
+        }
+        // Their pixels stay in `pixels` until the next copy, unread.
+        self.pending.retain(|p| !gone_uv(p.x | p.y << 16));
+        for s in &mut self.shelves {
+            if s.page.is_some_and(|p| gone[p as usize]) {
+                *s = Shelf::default();
+            }
+        }
+        true
+    }
+
+    /// Lets page `head` go, with the rest of its block if it heads one, marking them in `gone`. Returns how many
+    /// pages went.
+    fn free_page(&mut self, head: usize) -> usize {
+        match self.pages[head].used {
+            PageUse::Free => 0,
+            PageUse::Shelves(_) => {
+                self.pages[head] = FREE_PAGE;
+                self.gone[head] = true;
+                1
+            }
+            PageUse::Block { head: h, .. } => {
+                let mut n = 0;
+                for at in 0..self.pages.len() {
+                    if matches!(self.pages[at].used, PageUse::Block { head, .. } if head == h) {
+                        self.pages[at] = FREE_PAGE;
+                        self.gone[at] = true;
+                        n += 1;
+                    }
+                }
+                n
+            }
+        }
     }
 
     /// The index in `dense` of a run's face, emptying a kept table for one new since the atlas was emptied.
@@ -1434,7 +1747,7 @@ impl RenderCore {
             capacity: Buffer::START,
             writes: Vec::new(),
             prepared: false,
-            atlas: Atlas::new(max_texture),
+            atlas: Atlas::new(max_texture, atlas_side(ATLAS_BUDGET, max_texture)),
             passes: Vec::new(),
             targets: Vec::new(),
             depths: Vec::new(),
@@ -1695,27 +2008,27 @@ impl RenderCore {
             scratch: std::mem::take(&mut self.build_scratch),
             layer_budget: self.layer_budget,
         };
+        // A full build knows every mask it draws, so it may let the atlas's other pages go when there's no room
+        // (see [`Build::evict`]).
+        self.atlas.begin();
+        self.atlas.may_evict = true;
         let mut built = Build::run(list, &mut self.atlas, engine, &self.changing, spare);
-        // The atlas filled up: let the paths' masks go and put this list's back (an animation's are new every
-        // frame, and the glyphs' needn't be drawn again), then if that's not enough, start it again with only this
-        // list's masks, in a bigger one when they don't fit even then. What doesn't fit in the biggest the backend
-        // allows is left out.
-        if built.full && self.atlas.clear_paths() {
-            // The masks it makes again are an animation's frames: the page's paths are kept.
-            self.atlas.stable_paths = false;
-            built = Build::run(list, &mut self.atlas, engine, &self.changing, built.spare());
-        }
-        if built.full {
+        // Still full at its limit: start it again with only this list's masks (what's left of it may be in pieces
+        // too small, or this list may draw what eviction let go of). What doesn't fit even then is left out.
+        if built.full && self.atlas.size >= self.atlas.limit {
             self.atlas.clear();
             self.atlas.stable_paths = true;
+            self.atlas.may_evict = true;
             built = Build::run(list, &mut self.atlas, engine, &self.changing, built.spare());
         }
-        // One more than half full grows too, so the masks of the next frames of an animation fit beside these and
-        // a patch doesn't have to start over.
-        while (built.full || self.atlas.used() > self.atlas.size / 2) && self.atlas.grow() {
+        // Below it, full grows it instead, and so do glyphs on more than half its pages, so the masks of the next
+        // frames of an animation fit beside these and a patch doesn't have to start over.
+        while (built.full || self.atlas.stable_pages() > self.atlas.pages.len() / 2) && self.atlas.grow() {
             self.atlas.stable_paths = true;
+            self.atlas.may_evict = true;
             built = Build::run(list, &mut self.atlas, engine, &self.changing, built.spare());
         }
+        self.atlas.may_evict = false;
         let Build {
             hot,
             colors,
@@ -2919,6 +3232,26 @@ impl RenderCore {
         self.prepared = false;
     }
 
+    /// Caps the bytes the atlas of glyph and path masks may take (one a texel; [`ATLAS_BUDGET`] to begin with): its
+    /// texture is the biggest square of whole [`ATLAS_PAGE`] pages that fits, at most the backend's largest. It
+    /// grows to that as a page needs, and once there, a build that runs out of room lets go of the pages that
+    /// nothing it draws uses, least recently used first, and goes on: only the masks those held are rasterized again,
+    /// when something draws them later. An atlas bigger than the new cap starts again, empty, at it: until the
+    /// next [`RenderCore::prepare`] there's nothing to draw, and a patch prepares instead.
+    pub fn set_atlas_budget(&mut self, bytes: u64) {
+        let limit = atlas_side(bytes, self.atlas.max);
+        self.atlas.limit = limit;
+        if self.atlas.size > limit {
+            self.atlas.resize(limit);
+            self.prepared = false;
+        }
+    }
+
+    /// How full the atlas is, and what it has let go of.
+    pub fn atlas_stats(&self) -> AtlasStats {
+        self.atlas.stats()
+    }
+
     /// Bytes the last [`RenderCore::prepare`], [`RenderCore::patch`] or [`RenderCore::set_time`] wrote to buffers
     /// (not counting glyphs added to the atlas).
     pub fn uploaded(&self) -> u64 {
@@ -3401,7 +3734,7 @@ impl Build {
     /// paint.wgsl). One that covers nothing is an empty rectangle; one the atlas has no room for sets `full`.
     fn mask_clip(&mut self, c: &ClipPath, atlas: &mut Atlas) -> ClipRecord {
         let (ox, oy, sub) = snap_path(&c.transform);
-        let (rect, radii) = match atlas.clip(c, sub) {
+        let (rect, radii) = match self.room(atlas, |a| a.clip(c, sub)) {
             Ok(Some(s)) => ([ox + s.x, oy + s.y, s.w, s.h], [s.u() as f32, s.v() as f32, 0.0, -1.0]),
             Ok(None) => ([0.0; 4], [0.0; 4]),
             Err(()) => {
@@ -3421,6 +3754,42 @@ impl Build {
             alpha: self.clips[self.clip as usize].alpha,
             flags: 0,
         }
+    }
+
+    /// Makes room in the atlas when a full build finds none, keeping the masks of everything drawn so far (see
+    /// [`Atlas::evict`]). Returns whether to try again: once nothing can go, the rest of the build doesn't ask.
+    fn evict(&mut self, atlas: &mut Atlas) -> bool {
+        if !atlas.may_evict {
+            return false;
+        }
+        let colds = &self.colds;
+        let corner = |u: f32, v: f32| u as u32 | (v as u32) << 16;
+        let instances = self.hot.iter().filter_map(|h| match h.kind & KIND {
+            BARE_GLYPH => Some(h.more),
+            GLYPH => colds.get(h.more as usize).map(|c| corner(c.aux0[0], c.aux0[1])),
+            _ => None,
+        });
+        let clips = self
+            .clips
+            .iter()
+            .filter(|c| c.flags & FADES == 0 && c.radii[3] < 0.0)
+            .map(|c| corner(c.radii[0], c.radii[1]));
+        if !atlas.evict(instances.chain(clips)) {
+            atlas.may_evict = false;
+            return false;
+        }
+        // The last list's glyph runs may draw from what went.
+        self.prev.records.clear();
+        true
+    }
+
+    /// What `put` gives, making room in the atlas and asking again while it finds none.
+    fn room<T>(&mut self, atlas: &mut Atlas, mut put: impl FnMut(&mut Atlas) -> Result<T, ()>) -> Result<T, ()> {
+        let mut got = put(atlas);
+        while got.is_err() && self.evict(atlas) {
+            got = put(atlas);
+        }
+        got
     }
 
     /// The open transform.
@@ -3980,9 +4349,10 @@ impl Build {
                     let (sx, sy, sub) = snap_glyph(g.x, g.y);
                     let (ox, oy) = (sx + rx, sy + ry);
                     let known = atlas.known_glyph(face, g.glyph, sub).ok_or(());
-                    let slot = match known
-                        .or_else(|()| atlas.face_glyph(face, engine, *font, g.glyph, *size, [*skew, *blur], sub))
-                    {
+                    let style = [*skew, *blur];
+                    let slot = match known.or_else(|()| {
+                        self.room(atlas, |a| a.face_glyph(face, engine, *font, g.glyph, *size, style, sub))
+                    }) {
                         Ok(Some(s)) => s,
                         Ok(None) => continue,
                         Err(()) => {
@@ -4014,7 +4384,7 @@ impl Build {
                 brush,
             } => {
                 let (ox, oy, sub) = snap_path(transform);
-                let slot = match atlas.path(path, transform, style, sub) {
+                let slot = match self.room(atlas, |a| a.path(path, transform, style, sub)) {
                     Ok(Some(s)) => s,
                     Ok(None) => {
                         // Always one instance, so a path that comes into view is patched in place.
