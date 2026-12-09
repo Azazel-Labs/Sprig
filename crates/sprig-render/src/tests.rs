@@ -274,3 +274,54 @@ fn layers_at_one_depth_share_a_texture_without_overlapping() {
         }
     }
 }
+
+#[test]
+fn glyph_runs_moved_past_a_slide_draw_what_looking_them_up_draws() {
+    // A list sliding across chunks takes rows out of the display list and puts others in: a full build moves
+    // the runs that stayed from where they were before, wherever that is now, and draws what it would looking
+    // each glyph up.
+    let mut html = String::from(
+        r#"<html><head><style>body { margin: 0; font-size: 14px } .list { height: 200px; overflow-y: scroll }
+        .row { display: flex; justify-content: space-between; padding: 2px 8px; border-bottom: 1px solid #ccc }
+        </style></head><body><div class="list" id="l">"#,
+    );
+    for i in 0..400 {
+        html.push_str(&format!(
+            r#"<div class="row"><span>Row</span><span>{}</span></div>"#,
+            i * 37
+        ));
+    }
+    html.push_str("</div></body></html>");
+    let viewport = Viewport {
+        width: 240.0,
+        height: 200.0,
+        auto_height: false,
+    };
+    let mut doc = Document::from_html("slide.html", &html);
+    doc.update(viewport);
+    let list = doc.element_by_id("l").unwrap();
+    let mut core = RenderCore::new(4096);
+    let dl = doc.current().unwrap().display_list.clone();
+    core.prepare(&dl, doc.engine_mut());
+    let hot = |core: &RenderCore| bytemuck::cast_slice::<Hot, u8>(&core.cpu_hot).to_vec();
+    let mut full = 0;
+    for y in [37.0, 150.0, 300.0, 333.0, 700.0, 640.0, 200.0, 0.0, 2000.0, 1900.0] {
+        doc.scroll_to(list, (0.0, y));
+        if doc.update(viewport) != Damage::Full {
+            continue;
+        }
+        full += 1;
+        let dl = doc.current().unwrap().display_list.clone();
+        core.prepare(&dl, doc.engine_mut());
+        let moved = hot(&core);
+        // The same list again, with nothing before it to move from.
+        core.records.clear();
+        core.cpu_hot.clear();
+        core.prepare(&dl, doc.engine_mut());
+        assert!(
+            moved == hot(&core),
+            "at {y}: the moved runs aren't what looking them up draws"
+        );
+    }
+    assert!(full >= 5, "{full} full builds");
+}

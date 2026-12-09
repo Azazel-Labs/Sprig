@@ -551,6 +551,10 @@ struct CmdRecord {
 /// [`CmdRecord::whole`] for any command but a glyph run placed whole.
 const NOT_WHOLE: u32 = u32::MAX;
 
+/// How many records either side of where a glyph run's was a full build looks for it, when the commands before it
+/// changed in number: about as many as a scroll container's rows that slide in or out at once draw.
+const PREV_REACH: isize = 48;
+
 /// [`CmdRecord::key`] of a glyph run a patch gave other glyphs (text that changes, a counter or a clock): it's
 /// written whole the next time it's patched without hashing its glyphs to compare, as the text most likely
 /// changed again. No [`glyph_key`] is this.
@@ -1839,6 +1843,7 @@ impl RenderCore {
             patch: Some(Patch::default()),
             roomy: false,
             prev: Prev::default(),
+            prev_shift: 0,
             index: 0,
             run_key: 0,
             run_whole: NOT_WHOLE,
@@ -2406,8 +2411,10 @@ struct Build {
     patch: Option<Patch>,
     /// Whether the command being built has changed before (see `RenderCore::changing`).
     roomy: bool,
-    /// What was uploaded before, for glyph runs that only moved.
+    /// What was uploaded before, for glyph runs that only moved, and how far its records are from this list's:
+    /// commands taken out of a list or put into it (a scroll container's rows, sliding) move those after.
     prev: Prev,
+    prev_shift: isize,
     /// The command being built, and when it's a glyph run built afresh, its key and whether it was placed whole
     /// (see [`CmdRecord`]).
     index: usize,
@@ -2620,6 +2627,7 @@ impl Build {
             patch: None,
             roomy: false,
             prev,
+            prev_shift: 0,
             index: 0,
             run_key: 0,
             run_whole: NOT_WHOLE,
@@ -3025,13 +3033,28 @@ impl Build {
     /// transform either. Returns whether it did. The same glyphs snap to the same pixels, moved, so it's what
     /// looking up each glyph again would draw.
     fn moved_run(&mut self, origin: [f32; 2], color: u32) -> bool {
-        let Some(&rec) = self.prev.records.get(self.index) else {
-            return false;
-        };
-        // Where a glyph's record is doesn't depend on the transform it's drawn through.
-        if rec.whole == NOT_WHOLE || rec.key != self.run_key {
+        // Where a glyph's record is doesn't depend on the transform it's drawn through. Any record with the run's
+        // key will do: the one as far back as the last run found was, or else the nearest within a slide's reach,
+        // which then tells where the next are.
+        let (key, records) = (self.run_key, &self.prev.records);
+        if records.is_empty() {
             return false;
         }
+        let fits = |p: isize| {
+            usize::try_from(p)
+                .ok()
+                .and_then(|p| records.get(p))
+                .is_some_and(|r| r.whole != NOT_WHOLE && r.key == key)
+        };
+        let here = self.index as isize + self.prev_shift;
+        let Some(p) = std::iter::once(here)
+            .chain((1..=PREV_REACH).flat_map(|d| [here + d, here - d]))
+            .find(|&p| fits(p))
+        else {
+            return false;
+        };
+        self.prev_shift = p - self.index as isize;
+        let rec = self.prev.records[p as usize];
         let at = origin.map(round_px);
         let (dx, dy) = (at[0] - rec.at[0], at[1] - rec.at[1]);
         let start = self.hot.len();
