@@ -644,6 +644,149 @@ impl DisplayList {
         self.tracks.extend(from.tracks.iter().map(|t| t.scaled(s)));
         self.animated.clone_from(&from.animated);
     }
+
+    /// Makes this list, [`scaled`](Self::scaled) from `from` by `s` before `from` was spliced, `from` scaled
+    /// again, given the splice: what was cut goes, and only what was added or changed is copied.
+    pub fn splice_scaled(&mut self, from: &DisplayList, edit: &Splice, s: f32) {
+        edit.apply(&mut self.cmds, |i| from.cmds[i].scaled(s));
+        for i in edit.changed.iter().flat_map(|r| r.clone()) {
+            self.cmds[i] = from.cmds[i].scaled(s);
+        }
+        // New runs' glyphs are after the ones the runs that stayed keep.
+        self.glyphs.resize(from.glyphs.len(), GlyphPos::default());
+        for i in edit.added.iter().chain(&edit.changed).flat_map(|r| r.clone()) {
+            if let Cmd::Glyphs { glyphs, .. } = &from.cmds[i] {
+                for k in glyphs.range() {
+                    self.glyphs[k] = scaled_glyph(from.glyphs[k], s);
+                }
+            }
+        }
+        self.canvas = from.canvas;
+        self.size = (from.size.0 * s, from.size.1 * s);
+        self.time = from.time;
+        self.tracks.clear();
+        self.tracks.extend(from.tracks.iter().map(|t| t.scaled(s)));
+        self.animated.clone_from(&from.animated);
+    }
+}
+
+/// How a display list changed when a scroll container's children slid into and out of view ([`slide`]):
+/// commands taken out, others put in, and some changed in place, every other command the same. A renderer that
+/// kept what it drew of the list before can draw this one by dropping what was cut and drawing only what was
+/// added, rather than the whole list again. Every range cut or added only draws, or groups draws under
+/// transforms it opens and closes itself ([`Cmd::draw_in_groups`]): none opens or closes a clip, layer or mask,
+/// and none is a canvas.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Splice {
+    cut: Vec<Range<usize>>,
+    added: Vec<Range<usize>>,
+    changed: Vec<Range<usize>>,
+}
+
+impl Splice {
+    /// The commands taken out, as indices into the list before: in order, none empty, none touching the next.
+    pub fn cut(&self) -> &[Range<usize>] {
+        &self.cut
+    }
+
+    /// The commands put in, as indices into the list now: in order, none empty, none touching the next.
+    pub fn added(&self) -> &[Range<usize>] {
+        &self.added
+    }
+
+    /// The commands changed in place, as indices into the list now, merged and in order (as [`patch`] returns
+    /// them).
+    pub fn changed(&self) -> &[Range<usize>] {
+        &self.changed
+    }
+
+    /// Adds `more` (indices into the list now) to what changed in place, merging them.
+    pub fn change(&mut self, more: &[Range<usize>]) {
+        self.changed.extend_from_slice(more);
+        self.changed.sort_unstable_by_key(|r| r.start);
+        let mut n = 0;
+        for k in 0..self.changed.len() {
+            let r = self.changed[k].clone();
+            if n > 0 && r.start <= self.changed[n - 1].end {
+                self.changed[n - 1].end = self.changed[n - 1].end.max(r.end);
+            } else {
+                self.changed[n] = r;
+                n += 1;
+            }
+        }
+        self.changed.truncate(n);
+    }
+
+    /// How many commands the list had before, given how many it has now.
+    pub fn len_before(&self, now: usize) -> usize {
+        let count = |r: &[Range<usize>]| r.iter().map(|r| r.len()).sum::<usize>();
+        now + count(&self.cut) - count(&self.added)
+    }
+
+    /// Where command `i` of the list before is in the list now, or `None` when it was cut.
+    pub fn moved(&self, i: usize) -> Option<usize> {
+        let mut gone = 0;
+        for r in &self.cut {
+            if r.start > i {
+                break;
+            }
+            if r.contains(&i) {
+                return None;
+            }
+            gone += r.len();
+        }
+        // Its place among what stayed, then past what was added before it.
+        let mut at = i - gone;
+        for r in &self.added {
+            if r.start > at {
+                break;
+            }
+            at += r.len();
+        }
+        Some(at)
+    }
+
+    /// Where command `i` of the list now was in the list before, or `None` when it was added.
+    pub fn was(&self, i: usize) -> Option<usize> {
+        let mut at = i;
+        for r in &self.added {
+            if r.start > i {
+                break;
+            }
+            if r.contains(&i) {
+                return None;
+            }
+            at -= r.len();
+        }
+        // Past what was cut before it.
+        for r in &self.cut {
+            if r.start > at {
+                break;
+            }
+            at += r.len();
+        }
+        Some(at)
+    }
+
+    /// Splices `items`, parallel to the list before, to be parallel to the list now: what was cut goes, and
+    /// `new(i)` makes item `i` of what was added.
+    pub fn apply<T>(&self, items: &mut Vec<T>, mut new: impl FnMut(usize) -> T) {
+        let mut k = 0;
+        let mut c = 0;
+        items.retain(|_| {
+            while c < self.cut.len() && self.cut[c].end <= k {
+                c += 1;
+            }
+            let out = self.cut.get(c).is_some_and(|r| r.start <= k);
+            k += 1;
+            !out
+        });
+        // The added from the first: with those before it in, each goes where it is now.
+        items.reserve(self.added.iter().map(|r| r.len()).sum());
+        for r in &self.added {
+            items.splice(r.start..r.start, r.clone().map(&mut new));
+        }
+    }
 }
 
 impl DisplayList {
@@ -702,6 +845,37 @@ fn scaled_glyph(g: GlyphPos, s: f32) -> GlyphPos {
 }
 
 impl Cmd {
+    /// Whether it only draws: it opens or closes nothing (a clip, layer, mask or transform) and isn't a canvas.
+    pub fn draws_only(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Fill { .. }
+                | Cmd::Border { .. }
+                | Cmd::Shadow { .. }
+                | Cmd::InsetShadow { .. }
+                | Cmd::Glyphs { .. }
+                | Cmd::Path { .. }
+        )
+    }
+
+    /// Whether `cmds` only draw, or group draws under transforms: each [`Cmd::PushTransform`] closed by its
+    /// [`Cmd::PopTransform`] within them, and nothing else opened or closed.
+    pub fn draw_in_groups(cmds: &[Cmd]) -> bool {
+        let mut depth = 0usize;
+        for c in cmds {
+            match c {
+                Cmd::PushTransform(_) => depth += 1,
+                Cmd::PopTransform => match depth.checked_sub(1) {
+                    Some(d) => depth = d,
+                    None => return false,
+                },
+                c if c.draws_only() => {}
+                _ => return false,
+            }
+        }
+        depth == 0
+    }
+
     /// The same command moved by `by`, in its own coordinates (see [`DisplayList::flattened`]).
     fn moved(&self, by: [f32; 2]) -> Cmd {
         if by == [0.0; 2] {
@@ -1549,6 +1723,10 @@ pub struct PaintIndex {
     glyph_room: Vec<u32>,
     /// A splice's lists, kept for the next.
     splice: splice::Work,
+    /// What the last [`slide`] did to the list, for [`PaintIndex::take_splice`], and whether a renderer can
+    /// splice it in (see [`Splice`]).
+    edit: Splice,
+    edit_ok: bool,
     /// How many times the list was built whole, and spliced.
     builds: u64,
     splices: u64,
@@ -1737,6 +1915,30 @@ impl PaintIndex {
         if ranges.capacity() > self.work.spare.capacity() {
             ranges.clear();
             self.work.spare = ranges;
+        }
+    }
+
+    /// What the [`slide`] just made did to the list, with `changed` (what the [`scroll`] after it changed in
+    /// place), when a renderer can splice it in: `None` (taking `changed` back) when the slide cut or added a
+    /// command that doesn't only draw.
+    pub fn take_splice(&mut self, changed: Vec<Range<usize>>) -> Option<Splice> {
+        if !std::mem::take(&mut self.edit_ok) {
+            self.give_back(changed);
+            return None;
+        }
+        let mut edit = std::mem::take(&mut self.edit);
+        edit.changed = changed;
+        Some(edit)
+    }
+
+    /// Takes back a splice that [`PaintIndex::take_splice`] handed out, for the next slide to fill rather than
+    /// allocate its own.
+    pub fn give_back_splice(&mut self, mut edit: Splice) {
+        self.give_back(std::mem::take(&mut edit.changed));
+        if edit.cut.capacity() + edit.added.capacity() > self.edit.cut.capacity() + self.edit.added.capacity() {
+            edit.cut.clear();
+            edit.added.clear();
+            self.edit = edit;
         }
     }
 }

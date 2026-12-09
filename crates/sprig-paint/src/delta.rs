@@ -12,7 +12,7 @@ use sprig_style::transition::Track;
 use sprig_style::values::Color;
 use sprig_text::{GlyphFont, Glyphs};
 
-use crate::{Cmd, DisplayList, GlyphPos, scaled_glyph};
+use crate::{Cmd, DisplayList, GlyphPos, Splice, scaled_glyph};
 
 /// One frame's change to a display list, copied out with the fonts the text engine gained: what a renderer on
 /// another thread needs to bring its [`Mirror`] in step. Deltas must be applied in the order they were
@@ -28,7 +28,10 @@ pub struct FrameDelta {
     time: f64,
     /// The commands that changed, merged and in order: all of them when `full`.
     ranges: Vec<Range<usize>>,
-    /// Their new values, in order.
+    /// When `spliced`, what was cut and added before those changed (see [`Splice`]): its `changed` is unused.
+    spliced: bool,
+    edit: Splice,
+    /// The added commands' values, then the changed ones', in order.
     cmds: Vec<Cmd>,
     /// The list's glyph count, and the glyphs of the runs among `cmds`, in order.
     glyph_len: usize,
@@ -49,6 +52,8 @@ impl Default for FrameDelta {
             canvas: Color::WHITE,
             time: 0.0,
             ranges: Vec::new(),
+            spliced: false,
+            edit: Splice::default(),
             cmds: Vec::new(),
             glyph_len: 0,
             glyphs: Vec::new(),
@@ -78,6 +83,35 @@ impl FrameDelta {
         fonts: &[GlyphFont],
         fonts_sent: &mut usize,
     ) {
+        self.spliced = false;
+        self.edit.cut.clear();
+        self.edit.added.clear();
+        self.record_with(list, changed, scale, fonts, fonts_sent);
+    }
+
+    /// [`FrameDelta::record`] for a list spliced by `edit`: what it cut, what it added and what it changed.
+    pub fn record_splice(
+        &mut self,
+        list: &DisplayList,
+        edit: &Splice,
+        scale: f32,
+        fonts: &[GlyphFont],
+        fonts_sent: &mut usize,
+    ) {
+        self.spliced = true;
+        self.edit.cut.clone_from(&edit.cut);
+        self.edit.added.clone_from(&edit.added);
+        self.record_with(list, Some(&edit.changed), scale, fonts, fonts_sent);
+    }
+
+    fn record_with(
+        &mut self,
+        list: &DisplayList,
+        changed: Option<&[Range<usize>]>,
+        scale: f32,
+        fonts: &[GlyphFont],
+        fonts_sent: &mut usize,
+    ) {
         let one = scale == 1.0;
         self.full = changed.is_none();
         self.len = list.cmds.len();
@@ -90,7 +124,7 @@ impl FrameDelta {
         self.glyph_len = list.glyphs.len();
         if let Some(changed) = changed {
             self.ranges.extend_from_slice(changed);
-            for i in changed.iter().flat_map(|r| r.clone()) {
+            for i in self.edit.added.iter().chain(changed).flat_map(|r| r.clone()) {
                 let cmd = &list.cmds[i];
                 if let Cmd::Glyphs { glyphs, .. } = cmd {
                     let run = &list.glyphs[glyphs.range()];
@@ -124,6 +158,12 @@ impl FrameDelta {
     /// Whether it's the whole list: the renderer prepares it again rather than patching.
     pub fn is_full(&self) -> bool {
         self.full
+    }
+
+    /// What was cut and added, when the list was spliced: a renderer splices it in rather than patching
+    /// ([`FrameDelta::ranges`] are what changed after).
+    pub fn splice(&self) -> Option<&Splice> {
+        (self.spliced && !self.full).then_some(&self.edit)
     }
 
     /// The commands that changed, merged and in order, as a renderer's patch takes them: none when only the
@@ -164,19 +204,33 @@ impl Mirror {
             list.cmds.clone_from(&delta.cmds);
             list.glyphs.clone_from(&delta.glyphs);
         } else {
+            let mut cmds = delta.cmds.iter();
+            let edit = delta.spliced.then_some(&delta.edit);
+            let before = edit.map_or(delta.len, |e| e.len_before(delta.len));
             assert!(
-                list.cmds.len() == delta.len && list.glyphs.len() <= delta.glyph_len,
+                list.cmds.len() == before && list.glyphs.len() <= delta.glyph_len,
                 "a frame delta changes a list of {} commands and {} glyphs, not this one of {} and {}: apply every \
                  delta, in order, starting from a whole list",
-                delta.len,
+                before,
                 delta.glyph_len,
                 list.cmds.len(),
                 list.glyphs.len()
             );
-            // A patch only adds glyphs, after the ones runs it didn't change keep.
+            if let Some(edit) = edit {
+                edit.apply(&mut list.cmds, |_| {
+                    cmds.next().expect("a command for every one added").clone()
+                });
+            }
+            // A patch or a splice only adds glyphs, after the ones runs it didn't change keep.
             list.glyphs.resize(delta.glyph_len, GlyphPos::default());
             let mut glyphs = delta.glyphs.iter();
-            let mut cmds = delta.cmds.iter();
+            for i in edit.iter().flat_map(|e| &e.added).flat_map(|r| r.clone()) {
+                if let Cmd::Glyphs { glyphs: run, .. } = &list.cmds[i] {
+                    for k in run.range() {
+                        list.glyphs[k] = *glyphs.next().expect("the glyphs of every run");
+                    }
+                }
+            }
             for i in delta.ranges.iter().flat_map(|r| r.clone()) {
                 let cmd = cmds.next().expect("a command for every index of the ranges");
                 if let Cmd::Glyphs { glyphs: run, .. } = cmd {

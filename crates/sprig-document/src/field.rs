@@ -1228,6 +1228,12 @@ pub(crate) fn join(a: Damage, b: Damage) -> Damage {
     match (a, b) {
         (Damage::Full, _) | (_, Damage::Full) => Damage::Full,
         (Damage::None, d) | (d, Damage::None) => d,
+        // What changed after a splice is in the list as it is now; what changed before one isn't.
+        (Damage::Splice(mut s), Damage::Paint(b)) => {
+            s.change(&b);
+            Damage::Splice(s)
+        }
+        (Damage::Paint(_) | Damage::Splice(_), Damage::Splice(_)) => Damage::Full,
         (Damage::Paint(mut a), Damage::Paint(b)) => {
             a.extend(b);
             a.sort_by_key(|r| r.start);

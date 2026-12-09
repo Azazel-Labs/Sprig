@@ -12,8 +12,6 @@
 //! kept between frames ([`Page`]), the display list kept on the GPU ([`Screen`]), and the size drawn at
 //! ([`Canvas`]).
 
-use std::ops::Range;
-
 use sprig::gpu::{Renderer, wgpu};
 use sprig::{
     AnimationEvent, AnimationEventKind, Damage, DisplayList, Document, Event, Input, KeyOutcome, KeyboardMode,
@@ -296,26 +294,23 @@ impl Screen {
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, page: &mut Page, damage: Damage, scale: f32) {
         let doc = &mut page.doc;
         let Some(frame) = doc.current() else { return };
-        let mut back: Option<Vec<Range<usize>>> = None;
-        match (damage, &mut self.list) {
+        match (&damage, &mut self.list) {
             (Damage::None, Some((_, s))) if *s == scale => self.renderer.set_time(frame.display_list.time),
             (Damage::Paint(ranges), Some((list, s))) if *s == scale => {
-                list.patch_scaled(&frame.display_list, &ranges, scale);
-                self.renderer.patch(device, queue, list, &ranges, doc.engine_mut());
-                back = Some(ranges);
+                list.patch_scaled(&frame.display_list, ranges, scale);
+                self.renderer.patch(device, queue, list, ranges, doc.engine_mut());
             }
-            (damage, _) => {
+            (Damage::Splice(edit), Some((list, s))) if *s == scale => {
+                list.splice_scaled(&frame.display_list, edit, scale);
+                self.renderer.splice(device, queue, list, edit, doc.engine_mut());
+            }
+            _ => {
                 let list = frame.display_list.scaled(scale);
                 self.renderer.prepare(device, queue, &list, doc.engine_mut());
                 self.list = Some((list, scale));
-                if let Damage::Paint(ranges) = damage {
-                    back = Some(ranges);
-                }
             }
         }
-        if let Some(ranges) = back {
-            doc.give_back(ranges);
-        }
+        doc.give_back_damage(damage);
     }
 }
 
@@ -349,7 +344,7 @@ pub fn draw_on_cpu<'a>(page: &'a mut Page, canvas: &Canvas, damage: &Damage) -> 
         _ if canvas.scale != page.cpu_scale => None,
         Damage::None => Some(&[][..]),
         Damage::Paint(ranges) => Some(&ranges[..]),
-        Damage::Full => None,
+        Damage::Splice(_) | Damage::Full => None,
     };
     page.cpu_scale = canvas.scale;
     Some(page.cpu.render(&list, page.doc.engine_mut(), changed))

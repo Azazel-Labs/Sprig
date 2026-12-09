@@ -748,7 +748,12 @@ from a browser today:
   comes into the window or leaves it, so a virtual list never does: then the window slides along
   (`sprig_paint::slide`), the commands of the children that left are cut from the list and only those that came are
   drawn into it where they go, unless one that came holds a scroll container that clips, which builds the list
-  again. A change that moves a child in or out draws it too; a change to a child that stays out isn't drawn (GPU
+  again. The update says so (`Damage::Splice`: what was cut, what was added, what changed in place) and the
+  renderer splices the same: the instances of what was cut come out of the draw order, what came is built after
+  everything else and drawn beside its neighbors, and only what was appended is uploaded, so crossing a chunk costs
+  as much as the children that moved, not the list. What splices leave behind is compacted by a full build once
+  it outgrows what's drawn (or 4096 instances); a child that came holding anything but draws and its own
+  transforms (a clip, a layer, a canvas) is built whole. A change that moves a child in or out draws it too; a change to a child that stays out isn't drawn (GPU
   compute culling, M3's, is still to come).
   Content that shrinks scrolls back with it at the next layout. `overflow: auto` always scrolls, and a clip, layer
   or canvas inside a scroll container makes scrolling it upload everything again.

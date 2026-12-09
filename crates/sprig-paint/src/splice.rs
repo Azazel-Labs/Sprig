@@ -256,8 +256,10 @@ pub fn slide(
         draw,
         cuts,
         added,
+        places,
         ..
     } = &mut work;
+    index.edit_ok = false;
     drop.clear();
     draw.clear();
     cuts.clear();
@@ -333,6 +335,18 @@ pub fn slide(
     for &u in drop.iter() {
         (units[u as usize].drawn, units[u as usize].cmds) = (false, Span::default());
     }
+    // What a renderer splices in: the cuts, merged, then what's added (once drawn), if all of it only draws.
+    let mut edit = std::mem::take(&mut index.edit);
+    edit.cut.clear();
+    edit.added.clear();
+    edit.cut.extend(
+        cuts.iter()
+            .filter(|r| !r.is_empty())
+            .map(|r| r.start as usize..r.end as usize),
+    );
+    edit.cut.sort_unstable_by_key(|r| r.start);
+    merge_touching(&mut edit.cut);
+    let mut draws_only = edit.cut.iter().all(|r| Cmd::draw_in_groups(&list.cmds[r.clone()]));
     let windows = std::mem::take(&mut index.windows);
     let dead = cut(index, list, drop, cuts, &mut units, &windows);
     (index.units, index.windows) = (units, windows);
@@ -347,7 +361,19 @@ pub fn slide(
             index.move_window(w, window_rect(layout, media, i));
         }
     }
-    draw_units(&mut b, list, index, draw, added);
+    draw_units(&mut b, list, index, draw, added, places);
+    let mut before = 0;
+    for p in places.iter() {
+        let (start, end) = ((p.at + before) as usize, (p.at + p.cmds) as usize);
+        before = p.cmds;
+        if start < end {
+            draws_only &= Cmd::draw_in_groups(&list.cmds[start..end]);
+            edit.added.push(start..end);
+        }
+    }
+    merge_touching(&mut edit.added);
+    index.edit = edit;
+    index.edit_ok = draws_only;
     index.dead += dead;
     index.reaches_hold = false;
     index.splices += 1;
@@ -361,6 +387,21 @@ pub fn slide(
     index.splice = work;
     attach_tracks(list, index, tree, styles, layout, viewport, media, &mut Vec::new());
     true
+}
+
+/// Joins ranges, in order, that touch.
+fn merge_touching(ranges: &mut Vec<Range<usize>>) {
+    let mut n = 0;
+    for k in 0..ranges.len() {
+        let r = ranges[k].clone();
+        if n > 0 && ranges[n - 1].end == r.start {
+            ranges[n - 1].end = r.end;
+        } else {
+            ranges[n] = r;
+            n += 1;
+        }
+    }
+    ranges.truncate(n);
 }
 
 /// The boxes of the subtree at box `i` (a run from it) and its texts (a run too), or `None` when they aren't
@@ -954,13 +995,13 @@ fn draw_units(
     index: &mut PaintIndex,
     draw: &[u32],
     added: &mut Vec<(NodeId, u32)>,
+    places: &mut Vec<Place>,
 ) {
     let layout = b.layout;
     // Where each goes among the commands as they are: after the drawn child before it in its window, or else
     // at the start of its scroller's content. The texts of elements are still in order, those drawn now go in
     // after.
     let sorted = index.node_texts.len();
-    let mut places = std::mem::take(&mut index.splice.places);
     places.clear();
     for &k in draw.iter() {
         let unit = index.units[k as usize];
@@ -1073,7 +1114,6 @@ fn draw_units(
         list.cmds.splice(p.at as usize..p.at as usize, b.cmds.drain(start..));
         from = start;
     }
-    index.splice.places = places;
     added.clear();
     added.extend(index.node_texts.drain(sorted..));
     added.sort_unstable();
@@ -1102,6 +1142,7 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
         culled,
         cuts,
         added,
+        places,
         ..
     } = work;
     // The commands of the children taken out or out of view.
@@ -1161,7 +1202,7 @@ fn apply(work: &mut Work, b: &mut Builder<'_>, list: &mut DisplayList, index: &m
         let item = index.units[k as usize].item;
         mark_culled(layout, index, item, k);
     }
-    draw_units(b, list, index, draw, added);
+    draw_units(b, list, index, draw, added, places);
     index.dead += dead;
     index.splices += 1;
     index.reached = true;

@@ -335,7 +335,7 @@ fn recolors_upload_only_colors() {
         let ranges = match damage {
             Damage::Paint(ranges) => ranges,
             Damage::None => Vec::new(),
-            Damage::Full => panic!("{name}: expected a paint-only update"),
+            Damage::Full | Damage::Splice(_) => panic!("{name}: expected a paint-only update"),
         };
         let frame = doc.current().unwrap();
         list.patch_scaled(&frame.display_list, &ranges, 1.0);
@@ -408,7 +408,7 @@ fn transitions_match_the_cpu_reference() {
                 gpu.renderer
                     .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut());
             }
-            Damage::Full => {
+            Damage::Full | Damage::Splice(_) => {
                 list = doc.current().unwrap().display_list.scaled(scale);
                 gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
             }
@@ -470,7 +470,7 @@ fn keyframe_animations_match_the_cpu_reference() {
                 gpu.renderer
                     .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut());
             }
-            Damage::Full => {
+            Damage::Full | Damage::Splice(_) => {
                 list = doc.current().unwrap().display_list.scaled(scale);
                 gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
             }
@@ -544,7 +544,7 @@ fn transform_transitions_match_the_cpu_reference() {
                 gpu.renderer
                     .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut());
             }
-            Damage::Full => {
+            Damage::Full | Damage::Splice(_) => {
                 list = doc.current().unwrap().display_list.scaled(scale);
                 gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
             }
@@ -1015,6 +1015,78 @@ fn scrolled_frames_match_the_cpu_reference() {
         let cpu = doc.render(&frame, scale);
         check(&format!("scroll-{i}"), &cpu, &gpu_image, scale);
     }
+}
+
+/// A long list scrolled across chunks: rows slide into and out of the display list, and the renderer splices
+/// them into what it drew (appending what came, writing only that) rather than building it again, and draws
+/// what drawing the whole list would.
+#[test]
+fn spliced_frames_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut rows = String::new();
+    for i in 0..400 {
+        let class = ["", " g", " r"][i % 3];
+        rows.push_str(&format!(
+            r#"<div class="row{class}"><span>Row {i}</span><span class="badge">{}</span></div>"#,
+            i * 37 % 1000
+        ));
+    }
+    let html = format!(
+        r#"<html><head><style>
+        body {{ margin: 0; font-size: 13px; background: white }}
+        .list {{ margin: 10px; height: 200px; overflow-y: auto; padding: 6px; border: 2px solid #88a;
+                 border-radius: 10px; background: #f8f8ff }}
+        .row {{ display: flex; justify-content: space-between; padding: 3px; border-bottom: 1px solid #ccd }}
+        .g {{ background: linear-gradient(90deg, #fff, #ccf) }} .r {{ border-radius: 5px; background: #eef }}
+        .badge {{ background: #dde; border-radius: 6px; padding: 0 6px; color: #225 }}
+    </style></head><body><div class="list" id="list">{rows}</div><p>Below the list</p></body></html>"#
+    );
+    let mut doc = Document::from_html("splice.html", &html);
+    let viewport = Viewport {
+        width: 240.0,
+        height: 240.0,
+        auto_height: false,
+    };
+    let scale = 1.5;
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let mut list = doc.current().unwrap().display_list.scaled(scale);
+    gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    let scroller = doc.element_by_id("list").unwrap();
+    let mut spliced = 0;
+    for (i, y) in [37.0, 160.0, 300.0, 333.0, 700.0, 520.0, 3000.0, 2950.0, 0.0]
+        .into_iter()
+        .enumerate()
+    {
+        doc.scroll_to(scroller, (0.0, y));
+        let damage = doc.update(viewport);
+        let frame = doc.current().unwrap();
+        match &damage {
+            Damage::Splice(edit) => {
+                list.splice_scaled(&frame.display_list, edit, scale);
+                spliced += usize::from(
+                    gpu.renderer
+                        .splice(&gpu.device, &gpu.queue, &list, edit, doc.engine_mut()),
+                );
+            }
+            Damage::Paint(ranges) => {
+                list.patch_scaled(&frame.display_list, ranges, scale);
+                gpu.renderer
+                    .patch(&gpu.device, &gpu.queue, &list, ranges, doc.engine_mut());
+            }
+            Damage::Full => {
+                list = frame.display_list.scaled(scale);
+                gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+            }
+            Damage::None => {}
+        }
+        doc.give_back_damage(damage);
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, scale);
+        check(&format!("splice-{i}"), &cpu, &gpu_image, scale);
+    }
+    assert!(spliced >= 4, "{spliced} spliced");
 }
 
 /// Isolated layers in layers, and masks beside them: the layers at each depth share a texture, each in its own

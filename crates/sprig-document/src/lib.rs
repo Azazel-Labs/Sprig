@@ -44,7 +44,7 @@ pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Source
 pub use sprig_jobs::{Jobs, Pool, Serial};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
 pub use sprig_paint::cpu::Image;
-pub use sprig_paint::{Cmd, DisplayList, FrameDelta, Mirror, RRect};
+pub use sprig_paint::{Cmd, DisplayList, FrameDelta, Mirror, RRect, Splice};
 pub use sprig_style::{ComputedStyle, Styles, spec_json};
 pub use sprig_text::{FaceInfo, GlyphSource, Glyphs, TextEngine};
 pub use virtual_list::{Row, VirtualList, VirtualListError};
@@ -271,6 +271,10 @@ pub enum Damage {
     /// color may have changed too). A range can take in a few unchanged transform commands between two that
     /// changed (the end of one group and the start of the next), to join them.
     Paint(Vec<Range<usize>>),
+    /// Commands were taken out of the list and others put in (a scroll container's children sliding into and out
+    /// of view), and some changed in place: a renderer that kept the list before draws only what was added (see
+    /// [`Splice`]). Drawn as [`Damage::Full`] is, it's right too.
+    Splice(Splice),
     /// The whole list is new.
     Full,
 }
@@ -650,6 +654,22 @@ impl Document {
         }
     }
 
+    /// Takes back what a [`Damage::Splice`] handed out, as [`Document::give_back`] does ranges.
+    pub fn give_back_splice(&mut self, splice: Splice) {
+        if let Some((_, index)) = &mut self.current {
+            index.give_back_splice(splice);
+        }
+    }
+
+    /// Takes back whatever `damage` handed out ([`Document::give_back`], [`Document::give_back_splice`]).
+    pub fn give_back_damage(&mut self, damage: Damage) {
+        match damage {
+            Damage::Paint(ranges) => self.give_back(ranges),
+            Damage::Splice(splice) => self.give_back_splice(splice),
+            Damage::None | Damage::Full => {}
+        }
+    }
+
     /// What the document splits big batches of work across threads with (a thousand texts changing at once, a
     /// first layout): rayon's global pool by default (feature `threads`), or your engine's own job system, or
     /// [`Pool::serial`] to keep everything on the thread that updates the document. Small changes run on that
@@ -1010,8 +1030,7 @@ impl Document {
                     scrolled,
                 )
             {
-                paint_index.give_back(ranges);
-                return Damage::Full;
+                return paint_index.take_splice(ranges).map_or(Damage::Full, Damage::Splice);
             }
         }
         // Selected text is highlighted where it's laid out now: the texts whose highlights changed are drawn
@@ -1096,6 +1115,16 @@ impl Document {
         let changed = match damage {
             Damage::None => Some(&[][..]),
             Damage::Paint(ranges) => Some(&ranges[..]),
+            Damage::Splice(splice) => {
+                delta.record_splice(
+                    &frame.display_list,
+                    splice,
+                    scale,
+                    self.engine.glyph_fonts(),
+                    &mut self.fonts_sent,
+                );
+                return;
+            }
             Damage::Full => None,
         };
         delta.record(
@@ -2043,11 +2072,17 @@ mod tests {
 
     /// Applies a change, updates, and checks the live frame against one built from scratch.
     fn step(doc: &mut Document, change: impl FnOnce(&mut Document)) -> Damage {
+        let before = doc.current().map(|f| f.display_list.clone());
         change(doc);
         let damage = doc.update(viewport());
         let live = doc.current().unwrap().display_list.clone();
         let fresh = doc.frame(viewport()).display_list;
         assert_eq!(live, fresh, "after {damage:?}");
+        // A splice says everything that changed: the list before, spliced, is the list now.
+        if let (Damage::Splice(edit), Some(mut spliced)) = (&damage, before) {
+            spliced.splice_scaled(&live, edit, 1.0);
+            assert_eq!(spliced, live, "after {damage:?}");
+        }
         damage
     }
 
@@ -3675,10 +3710,8 @@ mod tests {
             cmds.iter().filter(|c| matches!(c, Cmd::Glyphs { .. })).count()
         };
         assert!(drawn(&doc) < 40, "{} rows drawn", drawn(&doc));
-        assert_eq!(
-            step(&mut doc, |d| assert!(d.scroll_by(list, (0.0, 400.0)))),
-            Damage::Full
-        );
+        let d = step(&mut doc, |d| assert!(d.scroll_by(list, (0.0, 400.0))));
+        assert!(matches!(d, Damage::Splice(_)), "{d:?}");
         assert_eq!(doc.scroll_offset(list), (0.0, 440.0));
         // It stops at either end, and sideways it doesn't scroll at all.
         assert!(doc.scroll_by(list, (0.0, 10_000.0)));
@@ -3772,7 +3805,7 @@ mod tests {
         assert!(!matches!(step(&mut doc, class(70, "near", true)), Damage::Full));
         assert!(matches!(
             step(&mut doc, |d| _ = d.scroll_to(list, (0.0, 1000.0))),
-            Damage::Full
+            Damage::Full | Damage::Splice(_)
         ));
         step(&mut doc, |d| _ = d.scroll_to(list, (0.0, 0.0)));
         step(&mut doc, class(70, "near", false));
@@ -4076,7 +4109,7 @@ mod tests {
         let before = builds(&doc);
         let mut slid = 0;
         for y in [37.0, 151.0, 160.0, 320.0, 1000.0, 990.0, 400.0, 0.0, 9000.0, 3000.0] {
-            if step(&mut doc, to(a, y)) == Damage::Full {
+            if matches!(step(&mut doc, to(a, y)), Damage::Splice(_)) {
                 slid += 1;
             }
         }
@@ -5091,7 +5124,7 @@ mod tests {
             let text = "y".repeat(300 + i % 2);
             match step(&mut doc, |d| _ = d.set_text(t, &text)) {
                 Damage::Paint(_) => patched += 1,
-                Damage::Full => built += 1,
+                Damage::Full | Damage::Splice(_) => built += 1,
                 Damage::None => panic!("{i}: unchanged"),
             }
             most = most.max(doc.current().unwrap().display_list.glyphs.len());
@@ -5104,7 +5137,7 @@ mod tests {
             let text = "y".repeat(400 + 200 * i);
             match step(&mut doc, |d| _ = d.set_text(t, &text)) {
                 Damage::Paint(_) => patched += 1,
-                Damage::Full => built += 1,
+                Damage::Full | Damage::Splice(_) => built += 1,
                 Damage::None => panic!("{i}: unchanged"),
             }
             most = most.max(doc.current().unwrap().display_list.glyphs.len());

@@ -238,7 +238,7 @@ in the display list:
 ```rust
 let card = doc.element_by_id("card").unwrap();
 doc.set_class(card, "selected", true);
-let damage = doc.update(viewport); // Damage::None, Damage::Paint(command ranges) or Damage::Full
+let damage = doc.update(viewport); // Damage::None, Damage::Paint(command ranges), Damage::Splice or Damage::Full
 let frame = doc.current().unwrap(); // the live frame
 
 if let Some(n) = doc.scroller_at(x, y, (0.0, wheel_dy)) { doc.scroll_by(n, (0.0, wheel_dy)); } // or scroll_to
@@ -348,6 +348,8 @@ let mut renderer = sprig::gpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8
 renderer.prepare(&device, &queue, &frame.display_list.scaled(2.0), doc.engine_mut()); // when the page changed
 list.patch_scaled(&frame.display_list, &ranges, 2.0); // after Damage::Paint: only those commands, scaled
 renderer.patch(&device, &queue, &list, &ranges, engine); // then only their instances
+list.splice_scaled(&frame.display_list, &edit, 2.0); // after Damage::Splice (a list scrolled into another chunk)
+renderer.splice(&device, &queue, &list, &edit, engine); // only the rows that came are drawn and uploaded
 renderer.set_view((width, height), (0.0, scroll_y)); // a resize or scroll: one small write
 renderer.render(&mut encoder, &target_view); // every frame you present; it records the uploads first
 ```

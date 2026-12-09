@@ -875,24 +875,26 @@ impl App {
         let damage = page.update();
         let scale = page.scale;
         let frame = page.doc.current().expect("a frame after an update");
-        match (damage, &mut self.list) {
+        match (&damage, &mut self.list) {
             // Running transitions move with the clock alone.
             (Damage::None, Some((_, s))) if *s == scale => g.renderer.set_time(frame.display_list.time),
             (Damage::Paint(ranges), Some((list, s))) if *s == scale => {
-                list.patch_scaled(&frame.display_list, &ranges, scale);
+                list.patch_scaled(&frame.display_list, ranges, scale);
                 g.renderer
-                    .patch(&g.device, &g.queue, list, &ranges, page.doc.engine_mut());
-                page.doc.give_back(ranges);
+                    .patch(&g.device, &g.queue, list, ranges, page.doc.engine_mut());
             }
-            (damage, _) => {
+            (Damage::Splice(edit), Some((list, s))) if *s == scale => {
+                list.splice_scaled(&frame.display_list, edit, scale);
+                g.renderer
+                    .splice(&g.device, &g.queue, list, edit, page.doc.engine_mut());
+            }
+            _ => {
                 let list = frame.display_list.scaled(scale);
                 g.renderer.prepare(&g.device, &g.queue, &list, page.doc.engine_mut());
                 self.list = Some((list, scale));
-                if let Damage::Paint(ranges) = damage {
-                    page.doc.give_back(ranges);
-                }
             }
         }
+        page.doc.give_back_damage(damage);
     }
 
     /// Draws a frame and asks for the next: the page is drawn every frame, as a game draws, paced by the
@@ -1114,15 +1116,11 @@ fn page_thread(mut page: Page, inbox: &Receiver<ToPage>, frames: &Sender<Frame>)
         let mut damage = page.update();
         let view = page.view();
         let fresh = std::mem::take(&mut page.reloaded);
-        if sent != Some(page.scale)
-            && let Damage::Paint(ranges) = std::mem::replace(&mut damage, Damage::Full)
-        {
-            page.doc.give_back(ranges);
+        if sent != Some(page.scale) {
+            page.doc.give_back_damage(std::mem::replace(&mut damage, Damage::Full));
         }
         page.doc.record_delta(&damage, page.scale, &mut delta);
-        if let Damage::Paint(ranges) = damage {
-            page.doc.give_back(ranges);
-        }
+        page.doc.give_back_damage(damage);
         if frames.send(Frame { delta, view, fresh }).is_err() {
             return;
         }
@@ -1146,12 +1144,14 @@ fn render_thread(mut gfx: Gfx, frames: &Receiver<Frame>, back: &Sender<ToPage>) 
             mirror.apply(&frame.delta);
             let (list, glyphs) = (&mirror.list, &mut mirror.glyphs);
             let delta = &frame.delta;
-            if delta.is_full()
-                || !gfx
-                    .renderer
-                    .patch(&gfx.device, &gfx.queue, list, delta.ranges(), glyphs)
-            {
+            // A splice or patch that can't be made builds whole itself.
+            if delta.is_full() {
                 gfx.renderer.prepare(&gfx.device, &gfx.queue, list, glyphs);
+            } else if let Some(edit) = delta.splice() {
+                gfx.renderer.splice(&gfx.device, &gfx.queue, list, edit, glyphs);
+            } else {
+                gfx.renderer
+                    .patch(&gfx.device, &gfx.queue, list, delta.ranges(), glyphs);
             }
             gfx.renderer.set_time(delta.time());
             let view = frame.view;

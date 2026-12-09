@@ -23,7 +23,7 @@
 use std::ops::Range;
 
 use sprig_paint::cpu::Image;
-use sprig_paint::{DisplayList, NodeId};
+use sprig_paint::{DisplayList, NodeId, Splice};
 use sprig_render::{Buffer, GLOBALS_SIZE, GLOBALS_STRIDE, INSTANCE_STRIDE, PassItem, RenderCore, SHADER};
 use sprig_text::GlyphSource;
 
@@ -514,6 +514,22 @@ impl Renderer {
         let patched = self.core.patch(list, ranges, engine);
         self.sync(device, queue, !patched);
         patched
+    }
+
+    /// Updates the display list [`Renderer::prepare`] last uploaded after `edit` took commands out of it and put
+    /// others in ([`Splice`]): only what was added is built and uploaded. One that
+    /// can't be spliced falls back to [`Renderer::prepare`]; returns whether it spliced.
+    pub fn splice(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &DisplayList,
+        edit: &Splice,
+        engine: &mut dyn GlyphSource,
+    ) -> bool {
+        let spliced = self.core.splice(list, edit, engine);
+        self.sync(device, queue, !spliced);
+        spliced
     }
 
     /// Brings the GPU objects up to the core: buffers and the atlas big enough, its writes staged, and (after a

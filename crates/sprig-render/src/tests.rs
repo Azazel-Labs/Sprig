@@ -137,6 +137,10 @@ fn replayed_writes_are_the_cores_records() {
                 list.patch_scaled(&doc.current().unwrap().display_list, &ranges, scale);
                 patched += usize::from(core.patch(&list, &ranges, doc.engine_mut()));
             }
+            Damage::Splice(edit) => {
+                list.splice_scaled(&doc.current().unwrap().display_list, &edit, scale);
+                core.splice(&list, &edit, doc.engine_mut());
+            }
             Damage::Full => {
                 list = doc.current().unwrap().display_list.scaled(scale);
                 core.prepare(&list, doc.engine_mut());
@@ -277,9 +281,9 @@ fn layers_at_one_depth_share_a_texture_without_overlapping() {
 
 #[test]
 fn glyph_runs_moved_past_a_slide_draw_what_looking_them_up_draws() {
-    // A list sliding across chunks takes rows out of the display list and puts others in: a full build moves
-    // the runs that stayed from where they were before, wherever that is now, and draws what it would looking
-    // each glyph up.
+    // A list sliding across chunks takes rows out of the display list and puts others in: a full build (as a
+    // splice falls back to) moves the runs that stayed from where they were before, wherever that is now, and
+    // draws what it would looking each glyph up.
     let mut html = String::from(
         r#"<html><head><style>body { margin: 0; font-size: 14px } .list { height: 200px; overflow-y: scroll }
         .row { display: flex; justify-content: space-between; padding: 2px 8px; border-bottom: 1px solid #ccc }
@@ -307,8 +311,10 @@ fn glyph_runs_moved_past_a_slide_draw_what_looking_them_up_draws() {
     let mut full = 0;
     for y in [37.0, 150.0, 300.0, 333.0, 700.0, 640.0, 200.0, 0.0, 2000.0, 1900.0] {
         doc.scroll_to(list, (0.0, y));
-        if doc.update(viewport) != Damage::Full {
-            continue;
+        match doc.update(viewport) {
+            Damage::Full => {}
+            Damage::Splice(edit) => doc.give_back_splice(edit),
+            _ => continue,
         }
         full += 1;
         let dl = doc.current().unwrap().display_list.clone();
@@ -377,4 +383,180 @@ fn layers_past_the_budget_fade_what_they_draw_and_patch_as_a_fresh_build_draws()
             "{name}: the composites are a fresh build's"
         );
     }
+}
+
+/// What a core draws, in order, pass by pass: each instance drawn with its color, and the rest of it (its cold
+/// record) in place of where that is, as words; each composite and canvas as what it composites or where.
+fn drawn(core: &RenderCore) -> Vec<Vec<u32>> {
+    // A transform as the shader takes it: a relative one is its parent's, moved.
+    let xform = |k: u32| {
+        let x = core.cpu_xforms[k as usize];
+        let (x, by) = match x.it[3] == 1.0 {
+            true => (core.cpu_xforms[x.it[2].to_bits() as usize], [x.t[0], x.t[1]]),
+            false => (x, [0.0; 2]),
+        };
+        let words: &[u32] = bytemuck::cast_slice(std::slice::from_ref(&x));
+        [words, &by.map(f32::to_bits)].concat()
+    };
+    let instance = |i: u32| {
+        let h = core.cpu_hot[i as usize];
+        let mut words = vec![h.kind, core.cpu_colors[i as usize]];
+        words.extend_from_slice(bytemuck::cast_slice(&[core.cpu_clips[h.clip as usize]]));
+        words.extend(xform(h.transform));
+        words.extend(h.rect.map(f32::to_bits));
+        if h.kind & KIND == BARE_GLYPH || h.more == 0 {
+            words.push(h.more);
+        } else {
+            // A gradient's stops as they are, not where.
+            let mut cold = core.cpu_colds[h.more as usize];
+            let stops = match h.kind & KIND {
+                LINEAR | RADIAL | CONIC => Some(std::mem::take(&mut cold.stops) as usize),
+                _ => None,
+            };
+            words.extend_from_slice(bytemuck::cast_slice(&[cold]));
+            if let Some(stops) = stops {
+                let records = &core.cpu_stops[stops..stops + cold.flags as usize];
+                words.extend(records.iter().flat_map(|s| [s.offset.to_bits(), s.color]));
+            }
+        }
+        words
+    };
+    let mut out = Vec::new();
+    for (p, pass) in core.passes.iter().enumerate() {
+        out.push(vec![u32::MAX, p as u32, pass.composited as u32]);
+        out.push(pass.bounds.map(|v| v as u32).to_vec());
+        for item in &pass.items {
+            match *item {
+                PassItem::Instances(ref r) => {
+                    out.extend(
+                        r.clone()
+                            .filter(|&i| hot_words(&core.cpu_hot[i as usize]).iter().any(|&w| w != 0))
+                            .map(instance),
+                    );
+                }
+                PassItem::Layer(c, i) => out.push([vec![u32::MAX - 1, c as u32], instance(i)].concat()),
+                PassItem::Masked(c, m, i) => {
+                    let m = m.map_or(u32::MAX, |m| m as u32);
+                    out.push([vec![u32::MAX - 2, c as u32, m], instance(i)].concat());
+                }
+                PassItem::Host(h) => out.push(vec![u32::MAX - 3, core.hosts[h].cmd as u32]),
+            }
+        }
+    }
+    out
+}
+
+/// A list of rows in a scroller, `rows` of them, each a border, two runs of text, and with `extra` inside.
+fn rows_page(rows: usize, extra: &str) -> String {
+    let mut html = String::from(
+        r#"<html><head><style>body { margin: 0; font-size: 14px } .list { height: 200px; overflow-y: scroll }
+        .row { display: flex; justify-content: space-between; padding: 2px 8px; border-bottom: 1px solid #ccc }
+        .g { background: linear-gradient(#fff, #ccd) } .r { border-radius: 4px; background: #eef }
+        </style></head><body><p>Above</p><div class="list" id="l">"#,
+    );
+    for i in 0..rows {
+        let class = ["", " g", " r"][i % 3];
+        html.push_str(&format!(
+            r#"<div class="row{class}"><span>Row</span>{extra}<span>{}</span></div>"#,
+            i * 37
+        ));
+    }
+    html.push_str("</div><p>Below</p></body></html>");
+    html
+}
+
+/// Scrolls the list of `html` to each of `ys`, splicing what each slide changed into a core, and checks it draws
+/// what a core that built the list afresh draws, and that its writes bring a backend's buffers in step. Returns
+/// how many it spliced and how many it built whole instead.
+fn splice_through(html: &str, ys: impl IntoIterator<Item = f32>) -> (usize, usize) {
+    let viewport = Viewport {
+        width: 240.0,
+        height: 300.0,
+        auto_height: false,
+    };
+    let mut doc = Document::from_html("splice.html", html);
+    doc.update(viewport);
+    let list = doc.element_by_id("l").unwrap();
+    let mut core = RenderCore::new(4096);
+    let mut replay = Replay::default();
+    let dl = doc.current().unwrap().display_list.clone();
+    core.prepare(&dl, doc.engine_mut());
+    replay.apply(&mut core, "first");
+    let (mut spliced, mut built) = (0, 0);
+    for y in ys {
+        doc.scroll_to(list, (0.0, y));
+        let damage = doc.update(viewport);
+        let dl = doc.current().unwrap().display_list.clone();
+        match &damage {
+            Damage::Splice(edit) => {
+                if core.splice(&dl, edit, doc.engine_mut()) {
+                    spliced += 1;
+                } else {
+                    built += 1;
+                }
+            }
+            Damage::Paint(ranges) => _ = core.patch(&dl, ranges, doc.engine_mut()),
+            Damage::Full => core.prepare(&dl, doc.engine_mut()),
+            Damage::None => {}
+        }
+        replay.apply(&mut core, &format!("at {y}"));
+        // A fresh core with the same atlas, so each glyph is where the spliced core has it.
+        let mut fresh = RenderCore::new(4096);
+        std::mem::swap(&mut fresh.atlas, &mut core.atlas);
+        fresh.prepare(&dl, doc.engine_mut());
+        std::mem::swap(&mut fresh.atlas, &mut core.atlas);
+        let (have, want) = (drawn(&core), drawn(&fresh));
+        if have != want {
+            let at = have
+                .iter()
+                .zip(&want)
+                .position(|(a, b)| a != b)
+                .unwrap_or(have.len().min(want.len()));
+            panic!(
+                "at {y}: the spliced core draws otherwise than a fresh one from {at} of {} / {}: {:?} / {:?}
+items {:?}
+fresh {:?}",
+                have.len(),
+                want.len(),
+                have.get(at),
+                want.get(at),
+                core.passes[0].items,
+                fresh.passes[0].items
+            );
+        }
+        let clips = |c: &RenderCore| bytemuck::cast_slice::<_, u8>(&c.cpu_clips).to_vec();
+        assert!(clips(&core) == clips(&fresh), "at {y}: other clips");
+        assert_eq!(core.records.len(), dl.cmds.len(), "at {y}");
+        doc.give_back_damage(damage);
+    }
+    (spliced, built)
+}
+
+#[test]
+fn a_spliced_core_draws_what_a_fresh_one_does() {
+    // Down by a chunk and a bit at a time, back up, and jumps: rows slide in at one end and out at the other, or
+    // the window moves past them all.
+    let ys = (0..40)
+        .map(|k| k as f32 * 37.0)
+        .chain((0..30).map(|k| 1400.0 - k as f32 * 53.0))
+        .chain([3000.0, 2950.0, 0.0, 10.0, 5000.0]);
+    let (spliced, built) = splice_through(&rows_page(400, ""), ys);
+    assert!(spliced >= 20, "{spliced} spliced, {built} built");
+}
+
+#[test]
+fn splices_past_their_room_build_whole_and_carry_on() {
+    // Down a long list a row's height and a half at a time: what splices leave behind piles up until a build
+    // compacts it, and splicing goes on after.
+    let ys = (0..600).map(|k| k as f32 * 31.0);
+    let (spliced, built) = splice_through(&rows_page(1200, ""), ys);
+    assert!(spliced >= 100 && built >= 1, "{spliced} spliced, {built} built");
+}
+
+#[test]
+fn rows_with_a_canvas_or_clip_build_whole() {
+    // A row that clips or holds a canvas doesn't only draw: the list it slides into is built afresh.
+    let ys = (0..12).map(|k| k as f32 * 61.0);
+    let (spliced, _) = splice_through(&rows_page(300, r#"<canvas width="8" height="8"></canvas>"#), ys);
+    assert_eq!(spliced, 0);
 }

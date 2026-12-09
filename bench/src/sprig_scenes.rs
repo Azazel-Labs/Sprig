@@ -55,6 +55,10 @@ pub(crate) fn upload(gpu: &mut Option<Gpu>, doc: &mut Document, damage: Damage) 
             renderer.patch(&g.device, &g.queue, &frame.display_list, &ranges, engine);
             doc.give_back(ranges);
         }
+        Damage::Splice(edit) => {
+            renderer.splice(&g.device, &g.queue, &frame.display_list, &edit, engine);
+            doc.give_back_splice(edit);
+        }
         Damage::Full => renderer.prepare(&g.device, &g.queue, &frame.display_list, engine),
     }
     let mut encoder = g.encoder.borrow_mut();

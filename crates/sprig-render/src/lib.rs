@@ -53,7 +53,7 @@ use sprig_paint::cpu::{
 };
 use sprig_paint::vector::{self, MaskKey};
 use sprig_paint::{
-    Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Rgba8, Spread, Stop, Tile, fit,
+    Brush, ClipPath, Cmd, Dash, DisplayList, GlyphPos, NodeId, Paint, RRect, Rgba8, Splice, Spread, Stop, Tile, fit,
 };
 use sprig_style::transition::{AnimatedValue, Easing, StepPosition, Track};
 use sprig_style::values::Color;
@@ -1344,7 +1344,35 @@ pub struct RenderCore {
     track_base: f64,
     /// The time last set, as the shader reads it: f32 bits, seconds from `track_base`.
     time: u32,
+    /// The instances splices left behind, drawn by nothing, since the last full build; and how many items the root
+    /// pass had after it: past a bound on either, a splice builds whole instead, which compacts them.
+    dead: usize,
+    items_built: usize,
+    /// A splice's working lists, kept for the next.
+    splice_work: SpliceWork,
 }
+
+/// [`RenderCore::splice`]'s working lists: the records of the commands it adds, the items each run of them
+/// draws (by run), what replaces an item it splits, each run's anchor (the record of the command beside it, and
+/// whether it's before), and the pass and open list it builds them in.
+#[derive(Default)]
+struct SpliceWork {
+    records: Vec<CmdRecord>,
+    items: Vec<(usize, PassItem)>,
+    seq: Vec<PassItem>,
+    anchors: Vec<(CmdRecord, bool)>,
+    /// The clip and transform open where each run added goes.
+    opened: Vec<(u32, u32)>,
+    passes: Vec<Pass>,
+    open: Vec<(usize, f32, Bounds, usize)>,
+}
+
+/// How many instances splices may leave behind however few are drawn: past both this and as many as are drawn,
+/// a splice builds whole instead.
+const SPLICE_ROOM: usize = 4096;
+
+/// How far a splice looks either side of a run it adds for a command that drew, to draw the run beside.
+const SPLICE_WALK: usize = 64;
 
 impl RenderCore {
     /// An empty core for a backend whose textures may be `max_texture` texels on a side.
@@ -1394,6 +1422,9 @@ impl RenderCore {
             track_time: 0.0,
             track_base: 0.0,
             time: 0,
+            dead: 0,
+            items_built: 0,
+            splice_work: SpliceWork::default(),
         }
     }
 
@@ -1751,6 +1782,8 @@ impl RenderCore {
         self.xf_info = xf_info;
         self.records = records;
         self.cpu_globals = globals;
+        self.dead = 0;
+        self.items_built = self.passes[0].items.len();
         self.find_motions(list);
     }
 
@@ -1829,6 +1862,346 @@ impl RenderCore {
             self.build(list, engine, false);
         }
         patched
+    }
+
+    /// Draws `list`, the display list last drawn with `edit` spliced in ([`Damage::Splice`](Splice)): what was
+    /// cut stops drawing, only what was added is built (its instances after the others, drawn in its place among
+    /// them), and what changed in place is patched. One it can't splice (what's added is in a layer, or splices
+    /// left more behind than is drawn) falls back to [`RenderCore::prepare`], which compacts what they left;
+    /// returns whether it spliced.
+    pub fn splice(&mut self, list: &DisplayList, edit: &Splice, engine: &mut dyn GlyphSource) -> bool {
+        let spliced = self
+            .try_splice(list, edit, engine)
+            .filter(|_| self.try_patch(list, edit.changed(), engine));
+        match spliced {
+            Some(bytes) => {
+                self.uploaded += bytes;
+                true
+            }
+            None => {
+                self.build(list, engine, true);
+                false
+            }
+        }
+    }
+
+    /// [`RenderCore::splice`] but for what changed in place: the bytes it wrote, or `None` when it can't. Until
+    /// its records are spliced last, the instances it appends draw nothing and the core is as it was, for a
+    /// build to move runs from.
+    fn try_splice(&mut self, list: &DisplayList, edit: &Splice, engine: &mut dyn GlyphSource) -> Option<u64> {
+        let (cut, added) = (edit.cut(), edit.added());
+        let count = |r: &[Range<usize>]| r.iter().map(|r| r.len()).sum::<usize>();
+        if !self.prepared
+            || list.size != self.page
+            || self.cpu_tracks != list.tracks
+            || list.cmds.len() + count(cut) != self.records.len() + count(added)
+            || cut.last().is_some_and(|r| r.end > self.records.len())
+            || added.last().is_some_and(|r| r.end > list.cmds.len())
+            || self.passes[0].items.len() > 2 * self.items_built + 64
+            || self.xf_info.iter().any(|x| x.moving)
+        {
+            return None;
+        }
+        let gone: usize = cut
+            .iter()
+            .flat_map(|r| &self.records[r.clone()])
+            .map(|r| r.count as usize)
+            .sum();
+        let dead = self.dead + gone;
+        if dead > (self.cpu_hot.len() - self.dead).max(SPLICE_ROOM) {
+            return None;
+        }
+        // Each run added draws in the root pass with what was open where it goes (what was open for the command
+        // after it, or after the one before it), and in order: right after the instances of the nearest command
+        // before it that drew, or else right before those of the nearest after it, with nothing between that
+        // draws apart from the root pass's instances (a layer, mask or canvas).
+        let mut work = std::mem::take(&mut self.splice_work);
+        work.anchors.clear();
+        work.opened.clear();
+        let kept = |i: usize| edit.was(i).map(|k| self.records[k]).filter(|rec| rec.pass == 0);
+        let walks = |cmd: &Cmd| {
+            cmd.draws_only()
+                || matches!(
+                    cmd,
+                    Cmd::PushTransform(_)
+                        | Cmd::PopTransform
+                        | Cmd::PushClip(_)
+                        | Cmd::PopClip
+                        | Cmd::PushOpacity { .. }
+                        | Cmd::PopOpacity
+                )
+        };
+        let drew = |i: usize| match kept(i) {
+            Some(rec) if walks(&list.cmds[i]) => Some((rec.count > 0).then_some(rec)),
+            _ => None,
+        };
+        for r in added {
+            if !Cmd::draw_in_groups(&list.cmds[r.clone()]) {
+                self.splice_work = work;
+                return None;
+            }
+            let open = match (r.end < list.cmds.len()).then(|| kept(r.end)).flatten() {
+                Some(rec) => Some((rec.clip, rec.xform)),
+                None => match r.start.checked_sub(1).map(|i| (kept(i), &list.cmds[i])) {
+                    None => Some((0, 0)),
+                    Some((Some(rec), Cmd::PushTransform(_))) => Some((rec.clip, rec.first)),
+                    Some((Some(rec), Cmd::PopTransform)) => Some((rec.clip, self.xf_info[rec.xform as usize].parent)),
+                    Some((Some(rec), cmd)) if cmd.draws_only() => Some((rec.clip, rec.xform)),
+                    _ => None,
+                },
+            };
+            let back = (r.start.saturating_sub(SPLICE_WALK)..r.start)
+                .rev()
+                .map(drew)
+                .take_while(Option::is_some)
+                .find_map(|d| d.flatten())
+                .map(|rec| (rec, true));
+            let anchor = back.or_else(|| {
+                (r.end..list.cmds.len().min(r.end + SPLICE_WALK))
+                    .map(drew)
+                    .take_while(Option::is_some)
+                    .find_map(|d| d.flatten())
+                    .map(|rec| (rec, false))
+            });
+            let (Some(open), Some(anchor)) = (open, anchor) else {
+                self.splice_work = work;
+                return None;
+            };
+            work.opened.push(open);
+            work.anchors.push(anchor);
+        }
+        // What's added, built after what's there.
+        self.atlas.stable_paths = true;
+        let (hot_from, colds_from, stops_from) = (self.cpu_hot.len(), self.cpu_colds.len(), self.cpu_stops.len());
+        let (clips_were, xforms_were) = (self.cpu_clips.len(), self.cpu_xforms.len());
+        let deep_were = self.xf_deep.len();
+        let mut passes = std::mem::take(&mut work.passes);
+        passes.truncate(1);
+        if passes.is_empty() {
+            passes.push(Pass {
+                bounds: self.passes[0].bounds,
+                items: Vec::new(),
+                composited: true,
+                target: 0,
+                offset: [0; 2],
+            });
+        }
+        passes[0].items.clear();
+        let mut open = std::mem::take(&mut work.open);
+        open.clear();
+        open.push((0, 1.0, [0.0; 4], 0));
+        let mut b = Build {
+            hot: std::mem::take(&mut self.cpu_hot),
+            colors: std::mem::take(&mut self.cpu_colors),
+            colds: std::mem::take(&mut self.cpu_colds),
+            colds_written: Vec::new(),
+            clips: std::mem::take(&mut self.cpu_clips),
+            stops: std::mem::take(&mut self.cpu_stops),
+            xforms: std::mem::take(&mut self.cpu_xforms),
+            xf_info: std::mem::take(&mut self.xf_info),
+            passes,
+            hosts: Vec::new(),
+            open,
+            masks: Vec::new(),
+            item_pool: Vec::new(),
+            clip: 0,
+            xform: 0,
+            full: false,
+            records: Vec::new(),
+            patch: None,
+            roomy: false,
+            prev: Prev::default(),
+            prev_shift: 0,
+            index: 0,
+            run_key: 0,
+            run_whole: NOT_WHOLE,
+            moving: false,
+            any_moving: false,
+            layer_budget: self.layer_budget,
+            layer_texels: 0,
+            faded: Vec::new(),
+        };
+        work.records.clear();
+        work.items.clear();
+        for (k, r) in added.iter().enumerate() {
+            (b.clip, b.xform) = work.opened[k];
+            for i in r.clone() {
+                let cmd = &list.cmds[i];
+                (b.index, b.run_whole) = (i, NOT_WHOLE);
+                let first = b.hot.len() as u32;
+                let (clip, xform) = (b.clip, b.xform);
+                b.cmd(cmd, &list.glyphs, &mut self.atlas, engine);
+                let track = track_of(list, i);
+                if track != 0 {
+                    tag(&mut b.hot[first as usize..], track);
+                }
+                let (key, at) = match cmd {
+                    Cmd::Glyphs { origin, .. } => (b.run_key, run_at(*origin)),
+                    _ => (0, [0.0; 2]),
+                };
+                let (first, count) = match cmd {
+                    Cmd::PushTransform(_) => (b.xform, 0),
+                    _ => (first, b.hot.len() as u32 - first),
+                };
+                work.records.push(CmdRecord {
+                    first,
+                    count,
+                    clip,
+                    pass: 0,
+                    xform,
+                    key,
+                    at,
+                    whole: b.run_whole,
+                });
+            }
+            work.items.extend(b.passes[0].items.drain(..).map(|item| (k, item)));
+        }
+        let failed = b.full || b.clips.len() != clips_were;
+        (self.cpu_hot, self.cpu_colors, self.cpu_colds) = (b.hot, b.colors, b.colds);
+        (self.cpu_clips, self.cpu_stops, self.cpu_xforms, self.xf_info) = (b.clips, b.stops, b.xforms, b.xf_info);
+        (work.passes, work.open) = (b.passes, b.open);
+        if failed {
+            self.cpu_hot.truncate(hot_from);
+            self.cpu_colors.truncate(hot_from);
+            self.cpu_colds.truncate(colds_from);
+            self.cpu_stops.truncate(stops_from);
+            self.cpu_xforms.truncate(xforms_were);
+            self.xf_info.truncate(xforms_were);
+            self.splice_work = work;
+            return None;
+        }
+        // The transforms added that a patch composes again (see `xf_deep`).
+        debug_assert_eq!(self.xf_deep.len(), deep_were);
+        self.xf_deep
+            .extend((xforms_were as u32..self.xf_info.len() as u32).filter(|&k| !self.xf_info[k as usize].relative));
+        // What was cut stops drawing: its instances come out of the items that drew them.
+        for i in cut.iter().flat_map(|r| r.clone()) {
+            let rec = self.records[i];
+            if rec.count > 0 {
+                carve(
+                    &mut self.passes[rec.pass as usize].items,
+                    rec.first..rec.first + rec.count,
+                );
+            }
+        }
+        // What was added draws beside its anchor.
+        for (k, &(rec, after)) in work.anchors.iter().enumerate() {
+            let at = if after { rec.first + rec.count - 1 } else { rec.first };
+            let items = &mut self.passes[0].items;
+            let Some(i) = items
+                .iter()
+                .position(|item| matches!(item, PassItem::Instances(r) if r.contains(&at)))
+            else {
+                self.splice_work = work;
+                return None;
+            };
+            let PassItem::Instances(r) = items[i].clone() else {
+                unreachable!("an instance range")
+            };
+            let split = if after { at + 1 } else { at };
+            work.seq.clear();
+            let put = |seq: &mut Vec<PassItem>, item: PassItem| match (seq.last_mut(), &item) {
+                (Some(PassItem::Instances(a)), PassItem::Instances(b)) if a.end == b.start && !b.is_empty() => {
+                    a.end = b.end
+                }
+                _ if matches!(&item, PassItem::Instances(b) if b.is_empty()) => {}
+                _ => seq.push(item),
+            };
+            put(&mut work.seq, PassItem::Instances(r.start..split));
+            for (_, item) in work.items.iter().filter(|(run, _)| *run == k) {
+                put(&mut work.seq, item.clone());
+            }
+            put(&mut work.seq, PassItem::Instances(split..r.end));
+            items.splice(i..i + 1, work.seq.drain(..));
+        }
+        // The records last: from here on, the core draws the list as it is now.
+        let mut new = work.records.iter().copied();
+        let before = self.records.len();
+        edit.apply(&mut self.records, |_| {
+            new.next().expect("a record for every command added")
+        });
+        if self.changing.len() == before {
+            edit.apply(&mut self.changing, |_| false);
+        } else {
+            self.changing.clear();
+        }
+        for h in &mut self.hosts {
+            h.cmd = edit.moved(h.cmd).expect("a canvas isn't cut");
+        }
+        self.dead = dead;
+        self.splice_work = work;
+        // What was appended is written, or the whole buffer when it grew (it starts empty).
+        let mut bytes = 0;
+        let colds_len = self.cpu_colds.len();
+        let tracks_moved = colds_len as u32 != self.track_at;
+        self.track_at = colds_len as u32;
+        let track_bytes = size_of_val(self.track_records.as_slice());
+        let lens = [
+            (
+                Buffer::Instances,
+                Src::Hot,
+                hot_from,
+                self.cpu_hot.len(),
+                size_of::<Hot>(),
+                0,
+            ),
+            (Buffer::Colors, Src::Colors, hot_from, self.cpu_colors.len(), 4, 0),
+            (
+                Buffer::Colds,
+                Src::Colds,
+                colds_from,
+                colds_len,
+                size_of::<Cold>(),
+                track_bytes,
+            ),
+            (
+                Buffer::Stops,
+                Src::Stops,
+                stops_from,
+                self.cpu_stops.len(),
+                size_of::<StopRecord>(),
+                0,
+            ),
+            (
+                Buffer::Xforms,
+                Src::Xforms,
+                xforms_were,
+                self.cpu_xforms.len(),
+                size_of::<XformRecord>(),
+                0,
+            ),
+        ];
+        for (buffer, src, from, len, size, more) in lens {
+            if from == len {
+                continue;
+            }
+            let was = self.capacity(buffer);
+            self.fit(buffer, len * size + more);
+            let from = if self.capacity(buffer) > was || matches!(src, Src::Stops) {
+                0
+            } else {
+                from
+            };
+            self.write(src, from..len);
+            bytes += ((len - from) * size) as u64;
+        }
+        // The transitions' records follow the cold records, and every pass says where.
+        if tracks_moved {
+            for i in 0..self.passes.len() {
+                let at = i * GLOBALS_STRIDE as usize;
+                let mut g: Globals = bytemuck::pod_read_unaligned(&self.cpu_globals[at..at + size_of::<Globals>()]);
+                g.tracks = self.track_at;
+                self.cpu_globals[at..at + size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(&g));
+            }
+            self.write(Src::Globals, 0..self.cpu_globals.len());
+            bytes += self.cpu_globals.len() as u64;
+            if !self.track_records.is_empty() {
+                self.write(Src::Tracks, 0..self.track_records.len());
+                self.write(Src::Time, 0..4);
+                bytes += track_bytes as u64;
+            }
+        }
+        Some(bytes)
     }
 
     fn try_patch(&mut self, list: &DisplayList, ranges: &[Range<usize>], engine: &mut dyn GlyphSource) -> bool {
@@ -2540,6 +2913,40 @@ const COLOR_GAP: u32 = 64;
 const HOT_GAP: u32 = 64;
 /// As [`COLOR_GAP`], for cold records: 2 KiB.
 const COLD_GAP: u32 = 32;
+
+/// Takes instances `cut` out of the ranges `items` draws.
+fn carve(items: &mut Vec<PassItem>, cut: Range<u32>) {
+    let mut k = 0;
+    while k < items.len() {
+        let PassItem::Instances(r) = items[k].clone() else {
+            k += 1;
+            continue;
+        };
+        if r.start >= cut.end || cut.start >= r.end {
+            k += 1;
+            continue;
+        }
+        let (left, right) = (r.start..cut.start.max(r.start), cut.end.min(r.end)..r.end);
+        match (left.is_empty(), right.is_empty()) {
+            (true, true) => {
+                items.remove(k);
+            }
+            (false, true) => {
+                items[k] = PassItem::Instances(left);
+                k += 1;
+            }
+            (true, false) => {
+                items[k] = PassItem::Instances(right);
+                k += 1;
+            }
+            (false, false) => {
+                items[k] = PassItem::Instances(left);
+                items.insert(k + 1, PassItem::Instances(right));
+                k += 2;
+            }
+        }
+    }
+}
 
 /// Sorts ranges and merges those that overlap or are at most `gap` apart, in place.
 fn merge_ranges(ranges: &mut Vec<Range<u32>>, gap: u32) {
