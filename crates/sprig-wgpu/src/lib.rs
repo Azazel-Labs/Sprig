@@ -211,10 +211,64 @@ impl GpuBuffer {
 
 /// Buffer writes staged in memory kept from frame to frame, copied over at the start of the next render. A
 /// write straight to the queue stages through a buffer of its own, new every time.
+///
+/// In a browser, the staging is two buffers the queue writes into, taking turns from one render to the next: a
+/// belt's chunks there come back only after a trip to the GPU process and back, and a chunk not back in time is
+/// a new mapped buffer, every frame the clock moves.
 struct Uploads {
     belt: wgpu::util::StagingBelt,
+    /// What one staging takes, gathered first: rows padded for an atlas write, every buffer write end to end.
+    scratch: Vec<u8>,
     copies: Vec<Copy>,
     texels: Vec<TexelCopy>,
+    #[cfg(target_arch = "wasm32")]
+    web: WebStaging,
+}
+
+/// The browser's staging (see [`Uploads`]): writes since the last render go into one buffer, which the next
+/// render's copies read, and later writes into the other, so none lands on what a recorded copy has yet to read.
+#[cfg(target_arch = "wasm32")]
+struct WebStaging {
+    device: wgpu::Device,
+    /// Known from the first upload on: [`Renderer::set_view`] and [`Renderer::set_time`] aren't handed it.
+    queue: Option<wgpu::Queue>,
+    buffers: [Option<(wgpu::Buffer, u64)>; 2],
+    which: usize,
+    used: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WebStaging {
+    /// Writes `data` (a multiple of 4 bytes long) at an offset aligned to `align`; returns the buffer and the
+    /// offset. A buffer that's outgrown is replaced: copies recorded from the old one keep it until they're done.
+    fn stage(&mut self, queue: &wgpu::Queue, data: &[u8], align: u64) -> (wgpu::Buffer, u64) {
+        let at = self.used.next_multiple_of(align.max(wgpu::COPY_BUFFER_ALIGNMENT));
+        let end = at + data.len() as u64;
+        let slot = &mut self.buffers[self.which];
+        if slot.as_ref().is_none_or(|(_, capacity)| *capacity < end) {
+            let capacity = end.next_power_of_two().max(Uploads::CHUNK);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sprig staging"),
+                size: capacity,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            *slot = Some((buffer, capacity));
+        }
+        let buffer = slot
+            .as_ref()
+            .map(|(b, _)| b.clone())
+            .expect("a staging buffer was just made");
+        queue.write_buffer(&buffer, at, data);
+        self.used = end;
+        (buffer, at)
+    }
+
+    /// The copies from this buffer are recorded: later writes go into the other.
+    fn recorded(&mut self) {
+        self.which ^= 1;
+        self.used = 0;
+    }
 }
 
 /// A staged atlas write: rows `row` bytes apart from `at` in a staging buffer to a `width` by `height` region
@@ -246,8 +300,17 @@ impl Uploads {
     fn new(device: &wgpu::Device) -> Uploads {
         Uploads {
             belt: wgpu::util::StagingBelt::new(device.clone(), Self::CHUNK),
+            scratch: Vec::new(),
             copies: Vec::new(),
             texels: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            web: WebStaging {
+                device: device.clone(),
+                queue: None,
+                buffers: [None, None],
+                which: 0,
+                used: 0,
+            },
         }
     }
 
@@ -264,20 +327,23 @@ impl Uploads {
         if total > Self::CHUNK && self.texels.is_empty() {
             return false;
         }
-        let Some(size) = wgpu::BufferSize::new(total) else {
+        if total == 0 {
             return true;
-        };
-        let align =
-            wgpu::BufferSize::new(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)).unwrap_or(wgpu::BufferSize::MIN);
-        let slice = self.belt.allocate(size, align);
-        let (from, start) = (slice.buffer().clone(), slice.offset());
-        let mut view = slice.get_mapped_range_mut().expect("staging is mapped");
+        }
+        self.scratch.clear();
+        self.scratch.resize(total as usize, 0);
         let mut at = 0;
         for w in core.atlas_writes() {
             let (width, row) = (w.width as usize, pad(w.width) as usize);
             for (y, src) in w.pixels.chunks_exact(width.max(1)).take(w.height as usize).enumerate() {
-                view.slice(at + y * row..at + y * row + width).copy_from_slice(src);
+                self.scratch[at + y * row..at + y * row + width].copy_from_slice(src);
             }
+            at += row * w.height as usize;
+        }
+        let (from, start) = self.stage(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+        let mut at = 0;
+        for w in core.atlas_writes() {
+            let row = pad(w.width) as usize;
             self.texels.push(TexelCopy {
                 from: from.clone(),
                 at: start + at as u64,
@@ -296,16 +362,16 @@ impl Uploads {
     /// Stages the core's buffer writes, all in one piece of staging memory: one staging buffer for a frame
     /// whose writes outgrow a chunk (a first frame's, say), not one for each.
     fn write_all(&mut self, core: &RenderCore) {
-        let total: u64 = core.writes().map(|w| w.data.len() as u64).sum();
-        let Some(size) = wgpu::BufferSize::new(total) else {
+        self.scratch.clear();
+        for w in core.writes() {
+            self.scratch.extend_from_slice(w.data);
+        }
+        if self.scratch.is_empty() {
             return;
-        };
-        let slice = self.belt.allocate(size, wgpu::BufferSize::MIN);
-        let (from, start) = (slice.buffer().clone(), slice.offset());
-        let mut view = slice.get_mapped_range_mut().expect("staging is mapped");
+        }
+        let (from, start) = self.stage(wgpu::MAP_ALIGNMENT);
         let mut at = 0;
         for w in core.writes() {
-            view.slice(at..at + w.data.len()).copy_from_slice(w.data);
             self.copies.push(Copy {
                 from: from.clone(),
                 at: start + at as u64,
@@ -315,6 +381,31 @@ impl Uploads {
             });
             at += w.data.len();
         }
+    }
+
+    /// Stages the scratch at an offset aligned to `align`: returns the buffer it's in and the offset.
+    fn stage(&mut self, align: u64) -> (wgpu::Buffer, u64) {
+        // Copies and queue writes go in multiples of 4 bytes.
+        let len = self
+            .scratch
+            .len()
+            .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as usize);
+        self.scratch.resize(len, 0);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(queue) = self.web.queue.clone() {
+            return self.web.stage(&queue, &self.scratch, align);
+        }
+        let size = wgpu::BufferSize::new(len as u64).expect("nothing empty is staged");
+        let slice = self
+            .belt
+            .allocate(size, wgpu::BufferSize::new(align).unwrap_or(wgpu::BufferSize::MIN));
+        let (from, start) = (slice.buffer().clone(), slice.offset());
+        slice
+            .get_mapped_range_mut()
+            .expect("staging is mapped")
+            .slice(..len)
+            .copy_from_slice(&self.scratch);
+        (from, start)
     }
 
     /// Records the copies staged into `encoder`; their memory comes back once it's submitted and the GPU is
@@ -350,6 +441,8 @@ impl Uploads {
             );
         }
         self.belt.finish_and_recall_on_submit(encoder);
+        #[cfg(target_arch = "wasm32")]
+        self.web.recorded();
     }
 }
 
@@ -646,6 +739,10 @@ impl Renderer {
     /// Brings the GPU objects up to the core: buffers and the atlas big enough, its writes staged, and (after a
     /// full build, `passes` true) a texture for each pass.
     fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, passes: bool) {
+        #[cfg(target_arch = "wasm32")]
+        if self.uploads.web.queue.is_none() {
+            self.uploads.web.queue = Some(queue.clone());
+        }
         let mut rebind = self.bind0.is_none();
         if self.atlas.size != self.core.atlas_size() {
             self.atlas = AtlasTexture::new(device, self.core.atlas_size());
