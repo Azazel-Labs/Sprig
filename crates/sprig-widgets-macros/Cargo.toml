@@ -1,0 +1,21 @@
+[package]
+name = "sprig-widgets-macros"
+description = "Part of Sprig, a fast UI system styled with HTML and CSS conventions: the ui! macro of sprig-widgets. Depend on sprig-ui with its `widgets` feature, which brings in all of Sprig."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords = ["ui", "gui", "widgets", "macro", "gamedev"]
+categories = ["gui", "game-development"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+
+[lints]
+workspace = true

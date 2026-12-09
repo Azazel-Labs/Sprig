@@ -85,8 +85,8 @@ pub struct Bindings {
     buf: String,
     /// The bindings being run by a flush: the runtime's queue, swapped out.
     running: Vec<u32>,
-    /// Text fields bound both ways: the field and what writes its value.
-    inputs: Vec<(NodeId, WriteText)>,
+    /// Text fields bound both ways: the field, its binding, and what writes its value.
+    inputs: Vec<(NodeId, u32, WriteText)>,
 }
 
 /// What writes a text field's edits to the value it's bound to.
@@ -424,11 +424,12 @@ impl Bindings {
     /// Binds a text field to `var` both ways: the field shows the value, and what's typed into it is written to
     /// the value when [`Bindings::take_events`] is given the edit.
     pub fn input(&mut self, doc: &mut Document, field: NodeId, var: &Var<String>) -> Binding {
+        let read = var.clone();
+        let binding = self.value(doc, field, move || read.get());
         let write = var.clone();
         self.inputs
-            .push((field, Box::new(move |text: &str| write.set(text.to_owned()))));
-        let read = var.clone();
-        self.value(doc, field, move || read.get())
+            .push((field, binding.0, Box::new(move |text: &str| write.set(text.to_owned()))));
+        binding
     }
 
     /// Runs `effect` now and again whenever a value it read changes: for anything the other bindings don't
@@ -444,6 +445,7 @@ impl Bindings {
             return;
         };
         let Some(entry) = slot.take() else { return };
+        self.inputs.retain(|(_, of, _)| *of != b);
         {
             let mut s = self.rt.state.borrow_mut();
             Runtime::forget(&mut s, b);
@@ -467,7 +469,7 @@ impl Bindings {
             if e.kind != EventKind::Edited {
                 continue;
             }
-            if let Some((_, write)) = self.inputs.iter_mut().find(|(f, _)| *f == e.node)
+            if let Some((_, _, write)) = self.inputs.iter_mut().find(|(f, _, _)| *f == e.node)
                 && let Some(text) = doc.value(e.node)
             {
                 write(text);

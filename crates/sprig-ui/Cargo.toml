@@ -35,6 +35,9 @@ bind = ["dep:sprig-bind"]
 # The markup and default theme of buttons, sliders, windows and the rest, for pages and builders of your own
 # (`sprig::components`). Immediate mode builds its widgets from them.
 components = ["dep:sprig-components"]
+# Retained widgets: a tree built once that follows values in Rust, with events that bubble, and the ui! macro
+# (`sprig::widgets`).
+widgets = ["dep:sprig-widgets", "components", "bind"]
 
 [dependencies]
 sprig-document.workspace = true
@@ -50,6 +53,7 @@ sprig-host = { workspace = true, optional = true }
 sprig-im = { workspace = true, optional = true }
 sprig-bind = { workspace = true, optional = true }
 sprig-components = { workspace = true, optional = true }
+sprig-widgets = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

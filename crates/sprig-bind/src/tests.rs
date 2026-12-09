@@ -226,6 +226,28 @@ fn text_fields_bind_both_ways() {
     assert_eq!(doc.value(field), Some("Bo"));
 }
 
+/// A removed two-way binding writes nothing more: what's typed stays in the field.
+#[test]
+fn removed_text_fields_write_nothing() {
+    let mut doc = Document::from_html("bind.html", "<input id=name>");
+    doc.set_event_log(true);
+    let field = doc.element_by_id("name").unwrap();
+    let mut binds = Bindings::new();
+    let name = binds.var("Ada".to_owned());
+    let b = binds.input(&mut doc, field, &name);
+    doc.update(viewport());
+    binds.remove(b);
+    assert!(binds.is_empty());
+
+    doc.focus(User::FIRST, Some(field), FocusFrom::Script);
+    doc.input(User::FIRST, Input::Text("!"));
+    let mut events = Vec::new();
+    doc.drain_events(&mut events);
+    binds.take_events(&doc, &events);
+    assert_eq!(name.peek(), "Ada");
+    assert_eq!(doc.value(field), Some("Ada!"));
+}
+
 #[test]
 fn dropped_values_free_their_slots() {
     let binds = Bindings::new();

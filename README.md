@@ -209,6 +209,7 @@ sprig-ui = "0.25"                                     # the document and the CPU
 # sprig-ui = { version = "0.25", features = ["im"] }     # and immediate mode
 # sprig-ui = { version = "0.25", features = ["bind"] }   # and data binding
 # sprig-ui = { version = "0.25", features = ["components"] } # and the default components and theme
+# sprig-ui = { version = "0.25", features = ["widgets"] }   # and retained widgets, with the ui! macro
 ```
 
 With no features it compiles no GPU or windowing code, for an engine that draws with a renderer of its own: it reads
@@ -370,6 +371,30 @@ binds.flush(&mut doc); // once a frame, before update: only the score's text cha
 `binds.attr` and `binds.value` bind attributes and fields, `binds.input` binds a text field both ways, and
 `binds.effect` runs any code of yours when what it read changes.
 
+Retained widgets (feature `widgets`) build the tree once and keep it in step with values: text, state and
+structure follow `Var`s through data binding, events bubble up the tree until a handler handles them, and the
+`ui!` macro writes it as markup-like Rust, with mistakes (an unknown widget, the wrong arguments, children for an
+`<input>`) caught at compile time:
+
+```rust
+use sprig::widgets::{Ui, ui};
+
+let mut ui = Ui::mount(&mut doc, app)?;
+let (volume, muted, players) = (ui.var(0.5), ui.var(false), ui.var(vec![]));
+ui! { &mut ui, &mut doc, app; [volume, muted, players]
+    window("Settings") {
+        slider("Volume", volume, 0.0..=1.0)
+        checkbox("Muted", muted)
+        if !muted.get() { p.hint { "Sound is on" } }
+        for p in players by p.id {           // keyed: reordered rows move, keeping their state
+            text("{} ({} pts)", p.get().name, p.get().score)
+        }
+        button("Reset") => volume.set(0.5)
+    }
+}
+ui.update(&mut doc); // once a frame, before update: handles input, then changes only what follows a write
+```
+
 On the GPU, with your own wgpu device and a non-sRGB target:
 
 ```rust
@@ -474,6 +499,8 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-im` | Immediate mode: the page built from Rust code every frame (`sprig::im`, feature `im`) |
 | `sprig-bind` | Data binding: text, classes and attributes that follow values in Rust (`sprig::bind`, feature `bind`) |
 | `sprig-components` | The markup and default theme of buttons, sliders, windows and the rest (`sprig::components`, feature `components`) |
+| `sprig-widgets` | Retained widgets that follow values in Rust, with bubbling events and the `ui!` macro (`sprig::widgets`, feature `widgets`) |
+| `sprig-widgets-macros` | The `ui!` macro, used through `sprig-widgets` |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 | `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |

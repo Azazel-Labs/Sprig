@@ -80,3 +80,8 @@ pub use sprig_bind as bind;
 /// builders of your own and markup written by hand.
 #[cfg(feature = "components")]
 pub use sprig_components as components;
+
+/// Retained widgets: a tree built once whose text, state and structure follow values in Rust, with events that
+/// bubble, and the `ui!` macro that writes it.
+#[cfg(feature = "widgets")]
+pub use sprig_widgets as widgets;

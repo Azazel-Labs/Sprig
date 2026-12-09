@@ -1,0 +1,19 @@
+[package]
+name = "sprig-widgets"
+description = "Part of Sprig, a fast UI system styled with HTML and CSS conventions: retained widgets, a tree built once whose text, state and structure follow values in Rust, with events that bubble, and the ui! macro. Depend on sprig-ui with its `widgets` feature, which brings in all of Sprig."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords = ["ui", "gui", "widgets", "retained-mode", "gamedev"]
+categories = ["gui", "game-development"]
+
+[dependencies]
+sprig-bind.workspace = true
+sprig-components.workspace = true
+sprig-document.workspace = true
+sprig-widgets-macros.workspace = true
+
+[lints]
+workspace = true
