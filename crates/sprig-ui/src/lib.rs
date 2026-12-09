@@ -81,6 +81,8 @@ pub use sprig_bind as bind;
 #[cfg(feature = "components")]
 pub use sprig_components as components;
 
+#[cfg(feature = "fx")]
+pub use sprig_fx as fx;
 /// The inspector: a page's outline, each element's box, attributes, computed style and problems, as data and as
 /// a panel built with the widgets.
 #[cfg(feature = "reflector")]

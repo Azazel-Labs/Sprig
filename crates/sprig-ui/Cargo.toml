@@ -22,7 +22,7 @@ default = ["threads", "system-clipboard"]
 # (`Document::set_jobs`).
 threads = ["sprig-jobs/rayon"]
 # The GPU renderer, on wgpu: `sprig::gpu`.
-wgpu = ["dep:sprig-wgpu"]
+wgpu = ["dep:sprig-wgpu", "sprig-fx?/wgpu"]
 # A window that shows a page and reloads it live: `sprig::window`. Draws with the GPU renderer.
 window = ["wgpu", "dep:sprig-host"]
 # The window copies and pastes through the system's clipboard, with arboard. Without it the window keeps a clipboard
@@ -41,6 +41,9 @@ widgets = ["dep:sprig-widgets", "components", "bind"]
 # The inspector: a page's outline, each element's box, attributes, computed style and problems, as data and as a
 # panel (`sprig::reflector`).
 reflector = ["dep:sprig-reflector", "widgets"]
+# Fast vector effects: lines, arcs, discs and rounded rectangles drawn as GPU instances, with glow and additive light,
+# and lightning built from them (`sprig::fx`).
+fx = ["dep:sprig-fx"]
 
 [dependencies]
 sprig-document.workspace = true
@@ -58,6 +61,7 @@ sprig-bind = { workspace = true, optional = true }
 sprig-components = { workspace = true, optional = true }
 sprig-widgets = { workspace = true, optional = true }
 sprig-reflector = { workspace = true, optional = true }
+sprig-fx = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

@@ -212,6 +212,7 @@ sprig-ui = "0.25"                                     # the document and the CPU
 # sprig-ui = { version = "0.25", features = ["components"] } # and the default components and theme
 # sprig-ui = { version = "0.25", features = ["widgets"] }   # and retained widgets, with the ui! macro
 # sprig-ui = { version = "0.25", features = ["reflector"] } # and the inspector
+# sprig-ui = { version = "0.25", features = ["fx"] }        # and vector effects: lines, arcs, glow, lightning
 ```
 
 With no features it compiles no GPU or windowing code, for an engine that draws with a renderer of its own: it reads
@@ -409,6 +410,23 @@ if reflector.picking() && clicked { reflector.pick(&page, x, y); } // Pick, then
 if let Some(rect) = reflector.highlight(&page) { /* outline it over the page */ }
 ```
 
+Effects (feature `fx`) are vector shapes drawn by the thousand: lines, polylines with round joins and widths
+that taper, discs, rings, arcs, pies and rounded rectangles, each one GPU instance whose shader works out its
+coverage, with dashes, gradients, glow, additive light and lines thinner than a pixel that fade instead of
+breaking up. Build them each frame from the time, as a game builds its particles, and draw them into a
+`canvas` of the page (or anywhere in your own pass). `lightning::crackle` puts lightning around an element:
+
+```rust
+let mut fx = sprig::fx::Fx::new();
+fx.polyline(&points, false, &Stroke::new(3.0, color).glow(8.0, 0.8).add());
+sprig::fx::lightning::crackle(&mut fx, &button_shape, time, seed, &Crackle::default());
+effects.prepare(&device, &queue, &fx, draw.target_size, Placement { offset: [-draw.origin.0, -draw.origin.1], scale: 1.0 });
+effects.draw_into(encoder, draw.target, Some(draw.scissor)); // in the canvas's capture_with / render_with callback
+```
+
+`sprig_fx::cpu::render` draws the same shapes on the CPU, the reference the GPU's are tested against; `cargo run
+-p sprig-fx --features wgpu --example lightning` writes a few frames of lightning around a button.
+
 On the GPU, with your own wgpu device and a non-sRGB target:
 
 ```rust
@@ -516,6 +534,7 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-widgets` | Retained widgets that follow values in Rust, with bubbling events and the `ui!` macro (`sprig::widgets`, feature `widgets`) |
 | `sprig-widgets-macros` | The `ui!` macro, used through `sprig-widgets` |
 | `sprig-reflector` | The inspector: a page's outline, element details and problems, as data and as a panel (`sprig::reflector`, feature `reflector`) |
+| `sprig-fx` | Vector effects: lines, arcs, discs and rectangles as GPU instances, with glow and light, and lightning (`sprig::fx`, feature `fx`) |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 | `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |

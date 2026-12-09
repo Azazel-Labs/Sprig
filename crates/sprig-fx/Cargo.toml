@@ -1,0 +1,37 @@
+[package]
+name = "sprig-fx"
+description = "Part of Sprig, a fast UI system styled with HTML and CSS conventions: fast vector effects, lines, polylines, discs, arcs, rings and rounded rectangles drawn as instances whose shader works out their coverage, with dashes, gradients, glow and additive light, and lightning built from them. Depend on sprig-ui with its `fx` feature, which brings in all of Sprig."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords = ["ui", "vector", "effects", "lines", "gamedev"]
+categories = ["gui", "game-development", "graphics", "rendering"]
+
+[features]
+# Draws on the GPU with wgpu: `sprig_fx::gpu`.
+wgpu = ["dep:wgpu"]
+
+[dependencies]
+sprig-layout.workspace = true
+sprig-paint.workspace = true
+sprig-style.workspace = true
+bytemuck.workspace = true
+wgpu = { workspace = true, optional = true }
+
+[dev-dependencies]
+sprig-document.workspace = true
+sprig-wgpu.workspace = true
+png.workspace = true
+
+[[example]]
+name = "lightning"
+required-features = ["wgpu"]
+
+[[test]]
+name = "parity"
+required-features = ["wgpu"]
+
+[lints]
+workspace = true

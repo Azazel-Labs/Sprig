@@ -1851,6 +1851,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprig-fx"
+version = "0.56.0"
+dependencies = [
+ "bytemuck",
+ "png",
+ "sprig-document",
+ "sprig-layout",
+ "sprig-paint",
+ "sprig-style",
+ "sprig-wgpu",
+ "wgpu",
+]
+
+[[package]]
 name = "sprig-hash"
 version = "0.56.0"
 
@@ -1948,6 +1962,7 @@ dependencies = [
  "sprig-components",
  "sprig-document",
  "sprig-dom",
+ "sprig-fx",
  "sprig-host",
  "sprig-im",
  "sprig-jobs",
