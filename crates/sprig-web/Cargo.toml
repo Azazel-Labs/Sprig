@@ -13,7 +13,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-sprig-ui = { workspace = true, features = ["wgpu", "fx"] }
+sprig-ui = { workspace = true, features = ["wgpu", "im", "widgets"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true

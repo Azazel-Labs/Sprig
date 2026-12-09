@@ -63,6 +63,15 @@ text box without it): HTML and CSS are highlighted, and completions and hovers c
 offer what Sprig supports: its elements and attributes, its properties in style sheets and `style` attributes,
 each property's keywords, and the page's own custom properties. Diagnostics show as squiggles too.
 
+Some samples come with Rust, shown in read-only tabs over the markup: the effects page shows the source of the
+effects it names (lightning, and two small ones written for it in [`examples/rust/`](examples/rust): `orbit` and
+`sparkle`), and two samples are Rust apps with no markup at all, each starting from an empty
+`Document::new()`: an immediate-mode party and settings panel ([`im_demo.rs`](examples/rust/im_demo.rs), with
+`sprig::im`) and a quest board built once with the `ui!` macro ([`widgets_demo.rs`](examples/rust/widgets_demo.rs),
+with `sprig::widgets`), which hands the page its own style sheet from Rust. The web playground runs the apps
+every frame, so you can click, type and drag their windows there; the local server draws them as a still. An
+address like `#effects.html/orbit.rs` opens a sample at one of its tabs.
+
 Tick **Compare with browser** to see the same markup as your browser draws it in a third pane, scrolled along
 with Sprig's. Font names Sprig draws with its built-in Inter (`sans-serif`, `system-ui`, `Segoe UI`, `Arial` and
 the like) stand for Inter there too, so the two differ by what each engine does, not by which fonts you have.
@@ -105,7 +114,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   draws, see below), `<style>`, `<link rel="stylesheet">` and `style` attributes.
 - **Selectors:** type, class, id, universal and attribute selectors, compounds, descendant and child combinators,
   and `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:disabled`, `:enabled`, `:placeholder-shown`, `:first-child`,
-  `:last-child`, `:only-child`, `:root`; and for one of up to eight users (players at one screen), `:hover-by(n)`,
+  `:last-child`, `:only-child`, `:nth-child(2n+1)`, `:nth-last-child()`, `:nth-of-type()`, `:nth-last-of-type()`,
+  `:first-of-type`, `:last-of-type`, `:only-of-type`, `:root`; and for one of up to eight users (players at one screen), `:hover-by(n)`,
   `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)`.
 - **Layout:** `display: block | flow-root | flex | grid | none`, sizes (with `fit-content` and `stretch`) and limits, `box-sizing`, margins, padding, gaps, every
   flex and alignment property (with `safe` and `unsafe`, and `flex-wrap: balance` with `flex-line-count`), grid templates with `repeat()`, `minmax()` and `fr`, named lines and areas (`grid-template-areas`, `grid-template`,
@@ -336,9 +346,12 @@ to keep in step, and the widgets are styled elements. A frame that builds the sa
 is `Damage::None`), a label that changes is a text edit, a slider moving or a window dragged is repainted without
 layout, and widgets that come and go are spliced in from templates.
 
+No markup is needed: `Context::new` makes the UI the whole page, in an empty document (`Context::mount` puts it
+in an element of a page of your own instead).
+
 ```rust
-let root = doc.element_by_id("ui").unwrap();
-let mut im = sprig::im::Context::mount(&mut doc, root)?;
+let mut doc = sprig::Document::new();
+let mut im = sprig::im::Context::new(&mut doc);
 // Each frame, after passing input to doc.input:
 im.frame(&mut doc, |ui| {
     ui.window("Settings", |ui| {
@@ -391,7 +404,9 @@ structure follow `Var`s through data binding, events bubble up the tree until a 
 ```rust
 use sprig::widgets::{Ui, ui};
 
-let mut ui = Ui::mount(&mut doc, app)?;
+let mut doc = sprig::Document::new();
+let mut ui = Ui::new(&mut doc); // the whole page; or Ui::mount on an element of your own
+let app = ui.root();
 let (volume, muted, players) = (ui.var(0.5), ui.var(false), ui.var(vec![]));
 ui! { &mut ui, &mut doc, app; [volume, muted, players]
     window("Settings") {
@@ -437,7 +452,9 @@ doc.register_effect("lightning", sprig::fx::lightning::Lightning::default()); //
 .card { transition: --lightning-reach 0.6s ease-out } /* or `all` */
 ```
 
-`examples/effects.html` (in the playground) shows several. An effect is a stateless function of the element's box,
+`examples/effects.html` (in the playground, with each effect's Rust in a tab) shows several, among them
+[`orbit.rs`](examples/rust/orbit.rs) and [`sparkle.rs`](examples/rust/sparkle.rs), each under a hundred lines.
+An effect is a stateless function of the element's box,
 the time, a seed of its own and its inputs, so every renderer draws the same frame. Or build shapes yourself each
 frame, as a game builds its particles, and draw them into a `canvas` of the page (or anywhere in your own pass):
 

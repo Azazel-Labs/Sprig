@@ -5,9 +5,9 @@
 //! use sprig_document::{Document, Viewport};
 //! use sprig_im::Context;
 //!
-//! let mut doc = Document::from_html("app.html", "<body><div id=ui></div></body>");
-//! let root = doc.element_by_id("ui").unwrap();
-//! let mut im = Context::mount(&mut doc, root).unwrap();
+//! // No markup needed: the UI is the whole page.
+//! let mut doc = Document::new();
+//! let mut im = Context::new(&mut doc);
 //! let (mut volume, mut vsync, mut clicks) = (0.5, true, 0);
 //! // Each frame: the host passes input to `doc.input`, then builds.
 //! im.frame(&mut doc, |ui| {
@@ -295,9 +295,28 @@ pub struct Context {
     pending_classes: String,
     pending_id: Option<u64>,
     pending_open: bool,
+    pending_at: Option<(f32, f32)>,
 }
 
 impl Context {
+    /// An immediate-mode UI that is the whole page: mounted on `doc`'s `<body>` (made if there isn't one), which
+    /// the theme then fills the view with, in its colors. Made for a [`Document::new`], with no markup at all:
+    ///
+    /// ```
+    /// use sprig_document::Document;
+    /// use sprig_im::Context;
+    ///
+    /// let mut doc = Document::new();
+    /// let mut im = Context::new(&mut doc);
+    /// im.frame(&mut doc, |ui| {
+    ///     ui.window("Hello", |ui| ui.text("Nothing to set up."));
+    /// });
+    /// ```
+    pub fn new(doc: &mut Document) -> Context {
+        let body = sprig_components::body(doc);
+        Context::mount(doc, body).expect("the body is an element, and the built-in components parse")
+    }
+
     /// Mounts an immediate-mode UI on element `root`: its children are the context's from now on (any it has
     /// are removed). Adds [`THEME`] to the page and turns its event log on ([`Document::set_event_log`]): the
     /// context drains it each frame.
@@ -359,6 +378,7 @@ impl Context {
             pending_classes: String::new(),
             pending_id: None,
             pending_open: false,
+            pending_at: None,
         })
     }
 
@@ -636,6 +656,7 @@ impl Context {
             self.slots[s as usize].classes = new;
         }
         self.pending_classes.clear();
+        self.pending_at = None;
         s
     }
 }
@@ -796,6 +817,13 @@ impl Ui<'_> {
             self.cx.pending_classes.push(' ');
         }
         self.cx.pending_classes.push_str(classes);
+        self
+    }
+
+    /// Where the next window starts out, from its container's top-left (the page's, for a [`Context::new`]):
+    /// used when it's first shown, and dragging moves it from there. Without it, windows start in a cascade.
+    pub fn at(&mut self, x: f32, y: f32) -> &mut Self {
+        self.cx.pending_at = Some((x, y));
         self
     }
 
@@ -1071,6 +1099,7 @@ impl Ui<'_> {
     /// A window with a title bar to drag it by, over the page; its widgets are built inside it.
     #[track_caller]
     pub fn window<R>(&mut self, title: &str, build: impl FnOnce(&mut Self) -> R) -> R {
+        let at = self.cx.pending_at;
         let s = self.widget(Kind::Window, Some(title));
         self.set_label(s, shown_part(title));
         let slot = &self.cx.slots[s as usize];
@@ -1080,7 +1109,7 @@ impl Ui<'_> {
             let k = *windows as f32;
             *windows += 1;
             Stored {
-                pos: (20.0 + 30.0 * k, 20.0 + 30.0 * k),
+                pos: at.unwrap_or((20.0 + 30.0 * k, 20.0 + 30.0 * k)),
                 ..Stored::default()
             }
         });

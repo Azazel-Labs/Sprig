@@ -3,12 +3,15 @@
 <head>
 <title>Effects</title>
 <style>
-  /* `effect: lightning` draws the effect the app registered as `lightning` (the playground registers it). Its
-     inputs are custom properties, --lightning-*: they cascade, and a class, :hover or an inline style changes
+  /* `effect: lightning` draws the effect the app registered as `lightning`; the playground registers three,
+     lightning, orbit and sparkle, and their Rust source is in the tabs above. An effect's inputs are custom
+     properties, --lightning-*, --orbit-*, --sparkle-*: they cascade, a class, :hover or an inline style changes
      them live, and they transition like any animatable property, typed by the effect's params. */
   body { margin: 0; padding: 32px; background: #0b0d1a; color: #dfe6ff; font: 15px sans-serif }
   h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600 }
-  p { margin: 0 0 28px; color: #8b93b8 }
+  p { margin: 0 0 12px; color: #8b93b8 }
+  h2 { margin: 20px 0 0; font-size: 15px; font-weight: 600; color: #b9c3ff }
+  h2 code { margin-left: 8px; font: 12px monospace; color: #6f789f }
   .row { display: flex; flex-wrap: wrap; gap: 56px; padding: 24px }
   .card { width: 150px; height: 84px; display: flex; align-items: center; justify-content: center;
           border-radius: 10px; background: #161a33; border: 1px solid #2a3060;
@@ -24,12 +27,22 @@
            transition: all 0.8s cubic-bezier(0.3, 1.6, 0.5, 1) }
   .surge:hover { --lightning-reach: 22px; --lightning-glow: 9px; --lightning-brightness: 1.6 }
   .faded { opacity: 0.45 }
+  .orbit { effect: orbit; --orbit-color: #8fd3ff }
+  .orbit.gold { --orbit-color: #ffcf5a; --orbit-comets: 3; --orbit-speed: -0.5; --orbit-gap: 8px }
+  .orbit.slow { --orbit-comets: 1; --orbit-speed: 0.15; --orbit-tail: 0.6; --orbit-track: 0;
+                transition: --orbit-gap 0.5s ease-out, --orbit-color 0.5s }
+  .orbit.slow:hover { --orbit-gap: 26px; --orbit-color: #ff8fd0 }
+  .sparkle { effect: sparkle }
+  .sparkle.ice { --sparkle-color: #a5f3ff; --sparkle-stars: 12; --sparkle-size: 6px; --sparkle-rate: 1.4 }
+  .sparkle.big { --sparkle-stars: 3; --sparkle-size: 16px; --sparkle-rate: 0.4; border-radius: 42px }
 </style>
 </head>
 <body>
   <h1>Registered effects</h1>
-  <p>Each card draws the same lightning effect; custom properties set its color, strikes and reach, and
-     transitions ease them.</p>
+  <p>Each card draws an effect written in Rust; custom properties set its color, count and reach, and
+     transitions ease them. Hover the ones that say so. The Rust that draws each is in the tabs over the
+     markup.</p>
+  <h2>Lightning <code>effect: lightning</code></h2>
   <div class="row">
     <div class="card storm">Storm</div>
     <div class="card ember">Ember</div>
@@ -38,6 +51,18 @@
     <div class="card quiet">Hover me</div>
     <div class="card surge">Surge</div>
     <div class="card storm faded">Faded</div>
+  </div>
+  <h2>Orbit <code>effect: orbit</code></h2>
+  <div class="row">
+    <div class="card orbit">Orbit</div>
+    <div class="card orbit gold">Reversed</div>
+    <div class="card orbit slow">Hover me</div>
+  </div>
+  <h2>Sparkle <code>effect: sparkle</code></h2>
+  <div class="row">
+    <div class="card sparkle">Sparkle</div>
+    <div class="card sparkle ice">Frost</div>
+    <div class="card sparkle big">Wish</div>
   </div>
 </body>
 </html>

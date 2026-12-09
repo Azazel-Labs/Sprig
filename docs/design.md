@@ -134,8 +134,11 @@ properties too (inherited), and an attribute is a declaration below every author
 
 Type, `.class`, `#id`, `*`, `[attr]` and `[attr=value]`, compound selectors (`button.primary`), descendant (`a b`) and
 child (`a > b`) combinators, selector lists, and the pseudo-classes `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, their per-user forms `:hover-by(n)`, `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)`, `:disabled`,
-`:first-child`, `:last-child`. No sibling combinators or `:nth-*` in v0: they make one change dirty arbitrarily many
-nodes.
+`:first-child`, `:last-child`, `:only-child`, `:nth-child(an+b)`, `:nth-last-child()`, `:nth-of-type()`,
+`:nth-last-of-type()`, `:first-of-type`, `:last-of-type` and `:only-of-type` (`odd`, `even`, `3`, `2n+1`, `-n+3`; the
+`of S` form is left out). No sibling combinators: they make one change dirty arbitrarily many nodes across the tree.
+The structural pseudo-classes cost less: a child coming, going or moving restyles its parent's subtree, and only
+while some rule uses one.
 
 ### Properties
 

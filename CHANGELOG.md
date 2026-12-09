@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.65.0 — UIs without markup, `:nth-child`, and the Rust behind the playground
+
+- Immediate mode and retained widgets need no markup: `Document::new()` is an empty page, and
+  `sprig::im::Context::new(&mut doc)` and `sprig::widgets::Ui::new(&mut doc)` make the UI the whole page, on its
+  `<body>` (made if a page has none), which the theme fills the view with in its colors. `ui.at(x, y)` places an
+  immediate-mode window where it starts out, instead of in the cascade. `Document::body()` finds the body.
+- `:nth-child(an+b)`, `:nth-last-child()`, `:nth-of-type()`, `:nth-last-of-type()`, `:first-of-type`,
+  `:last-of-type` and `:only-of-type`, with `odd`, `even`, `3`, `2n+1` and `-n+3` (not the `of S` form). A child
+  coming, going or moving restyles its parent's subtree, as `:first-child` did, and only while some rule uses one.
+- An effect or engine-drawn element on a page taller than the GPU target no longer sets a scissor past the
+  target's edge (a wgpu validation error).
+
+- The playground shows the Rust behind a sample in read-only tabs over the markup, highlighted: the effects page
+  shows the source of each effect it names, and the menu groups the samples into pages built from Rust, effects
+  and plain pages. An address like `#effects.html/orbit.rs` opens a sample at a tab.
+- Two samples are Rust apps with no markup that run in the web playground every frame: an immediate-mode
+  party, settings and performance panel (`examples/rust/im_demo.rs`, with `sprig::im`), and a quest board built
+  once with the `ui!` macro that follows its values and brings its own style sheet from Rust
+  (`examples/rust/widgets_demo.rs`, with `sprig::widgets`). Click, type and drag their windows. The local server
+  draws them as a still.
+- Two more effects, each under a hundred lines of `Fx` calls: `orbit`, comets circling an element with fading
+  tails, and `sparkle`, stars twinkling in and out (`examples/rust/`). The effects page shows each under its own
+  heading, with hovers that ease their custom properties.
+
 ## 0.64.0 — Background images
 
 - `background-image: url(tile.png)` (and `background`) draws an image as a background layer, among gradients in

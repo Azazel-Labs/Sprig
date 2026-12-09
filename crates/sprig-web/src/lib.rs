@@ -41,17 +41,22 @@ pub struct Page {
     pub animations: Vec<AnimationEvent>,
     /// What input did, drained each update: each input answers for itself ([`Page::input`]).
     events: Vec<Event>,
+    /// The Rust that builds the page's UI, for a sample that has it: run each frame, before the update.
+    app: Option<Box<dyn samples::App>>,
 }
 
 impl Page {
-    /// Parses `html`, with the style sheets and animations it links to from the playground's samples.
+    /// Parses `html`, with the style sheets and animations it links to from the playground's samples, and
+    /// mounts the app that builds its UI if the sample has one.
     pub fn new(name: &str, html: &str) -> Page {
-        let mut doc = Document::from_html(name, html);
+        let mut doc = samples::document(name, html);
         doc.set_effects(samples::effects());
         doc.load_links_with(|href| samples::file(href).map(|css| (href.to_string(), css.to_string())));
         doc.load_animations_with(|src| samples::file(src).map(str::to_string));
         doc.set_event_log(true);
+        let app = samples::app(name, &mut doc);
         Page {
+            app,
             doc,
             cpu: sprig::paint::cpu::Renderer::new(),
             cpu_scale: 0.0,
@@ -65,6 +70,10 @@ impl Page {
     /// pane `height` tall (the page as tall as it is), and returns what changed in its display list.
     pub fn update(&mut self, width: f32, height: f32, time: f64) -> Damage {
         self.doc.set_time(time);
+        // The app sees what input did since the last frame (it drains the events) and builds before the update.
+        if let Some(app) = &mut self.app {
+            app.frame(&mut self.doc, time);
+        }
         let damage = self.doc.update(Viewport {
             width,
             height,

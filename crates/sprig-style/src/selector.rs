@@ -1,6 +1,7 @@
 //! Selectors: compounds of type, class, id, attribute and pseudo-class tests joined by descendant and child
-//! combinators. Sibling combinators and `:nth-*` are left out on purpose: they make one change restyle arbitrarily
-//! many nodes.
+//! combinators. Sibling combinators are left out on purpose: they make one change restyle arbitrarily many nodes
+//! across the tree. The structural pseudo-classes (`:first-child`, `:nth-child(2n+1)`, `:last-of-type` and the
+//! rest) are in: adding or removing a child restyles its parent's subtree, and only when a rule uses one.
 
 use sprig_dom::{Atom, Atoms, ElementState, NodeId, NodeKind, Span, Tree, USERS};
 
@@ -46,6 +47,16 @@ pub enum Pseudo {
     FirstChild,
     LastChild,
     OnlyChild,
+    /// `:nth-child(an+b)` and its kin: the element is at a position `a*n + b` for some `n` of 0 or more, counting
+    /// its element siblings from 1, from the last when `last`, and only those of its own type when `of_type`.
+    /// `:first-of-type` and `:last-of-type` are `0n+1` of their type.
+    Nth {
+        a: i32,
+        b: i32,
+        last: bool,
+        of_type: bool,
+    },
+    OnlyOfType,
     Root,
 }
 
@@ -61,7 +72,35 @@ const PSEUDOS: &[(&str, Pseudo)] = &[
     ("first-child", Pseudo::FirstChild),
     ("last-child", Pseudo::LastChild),
     ("only-child", Pseudo::OnlyChild),
+    (
+        "first-of-type",
+        Pseudo::Nth {
+            a: 0,
+            b: 1,
+            last: false,
+            of_type: true,
+        },
+    ),
+    (
+        "last-of-type",
+        Pseudo::Nth {
+            a: 0,
+            b: 1,
+            last: true,
+            of_type: true,
+        },
+    ),
+    ("only-of-type", Pseudo::OnlyOfType),
     ("root", Pseudo::Root),
+];
+
+/// The structural pseudo-classes that take an `an+b`, with whether they count from the last and only the
+/// element's own type.
+const PSEUDOS_NTH: &[(&str, bool, bool)] = &[
+    ("nth-child", false, false),
+    ("nth-last-child", true, false),
+    ("nth-of-type", false, true),
+    ("nth-last-of-type", true, true),
 ];
 
 /// The pseudo-classes that take a user, `:hover-by(n)` for user `n` from 1: what the plain one is for one user.
@@ -76,6 +115,10 @@ const PSEUDOS_BY: &[(&str, ElementState)] = &[
 /// The pseudo-classes Sprig supports, for the spec: the ones that take a user end in `()`.
 pub fn pseudo_classes() -> impl Iterator<Item = &'static str> {
     PSEUDOS.iter().map(|(n, _)| *n).chain([
+        "nth-child()",
+        "nth-last-child()",
+        "nth-of-type()",
+        "nth-last-of-type()",
         "hover-by()",
         "active-by()",
         "focus-by()",
@@ -100,6 +143,81 @@ impl Pseudo {
                 | Pseudo::PlaceholderShown
         )
     }
+
+    /// Whether it tests where the element is among its siblings, which adding or removing a sibling changes.
+    pub fn is_structural(self) -> bool {
+        matches!(
+            self,
+            Pseudo::FirstChild | Pseudo::LastChild | Pseudo::OnlyChild | Pseudo::Nth { .. } | Pseudo::OnlyOfType
+        )
+    }
+}
+
+/// Reads an `an+b` from what's between a structural pseudo-class's parentheses: `odd`, `even`, `3`, `2n+1`,
+/// `-n + 3`, `n`. `None` when it isn't one.
+fn an_plus_b(toks: &[Token<'_>]) -> Option<(i32, i32)> {
+    // Written out compactly, whitespace dropped: the tokens split `2n+1` as `2n` and `+1`, and `2n-1` as `2n`
+    // with the unit `n-1`.
+    let mut text = String::new();
+    for t in toks {
+        match t.tok {
+            // A leading sign belongs to what follows it: `+ 3` and `- n` aren't positions.
+            Tok::Whitespace if text.ends_with(['+', '-']) && !text.to_ascii_lowercase().contains('n') => return None,
+            Tok::Whitespace => {}
+            Tok::Ident(s) => text.push_str(s),
+            Tok::Delim(c @ ('+' | '-')) => text.push(c),
+            Tok::Number(v) | Tok::Dimension(v, _) if v.fract() != 0.0 => return None,
+            Tok::Number(v) => {
+                let signed = text.ends_with(['+', '-']);
+                if v >= 0.0 && !text.is_empty() && !signed {
+                    text.push('+');
+                }
+                text.push_str(&(v as i32).to_string());
+            }
+            Tok::Dimension(v, unit) => {
+                text.push_str(&(v as i32).to_string());
+                text.push_str(unit);
+            }
+            _ => return None,
+        }
+    }
+    let text = text.to_ascii_lowercase();
+    let int = |s: &str| -> Option<i32> {
+        let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse().ok()
+    };
+    match text.as_str() {
+        "odd" => Some((2, 1)),
+        "even" => Some((2, 0)),
+        _ => match text.split_once('n') {
+            Some((a, b)) => {
+                let a = match a {
+                    "" | "+" => 1,
+                    "-" => -1,
+                    a => int(a)?,
+                };
+                let b = match b {
+                    "" => 0,
+                    b if b.starts_with(['+', '-']) => int(b)?,
+                    _ => return None,
+                };
+                Some((a, b))
+            }
+            None => Some((0, int(&text)?)),
+        },
+    }
+}
+
+/// Whether position `p` (from 1) is `a*n + b` for some whole `n` of 0 or more.
+fn nth_matches(a: i32, b: i32, p: i32) -> bool {
+    if a == 0 {
+        return p == b;
+    }
+    let d = p - b;
+    d % a == 0 && d / a >= 0
 }
 
 /// A run of simple selectors without combinators: `button.primary:hover`.
@@ -268,12 +386,41 @@ fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, Selector
                             cur_empty = false;
                             continue;
                         }
-                        let help = if n.starts_with("nth") {
-                            "`:nth-*` isn't supported; add a class to the elements instead"
-                        } else {
-                            "functional pseudo-classes aren't supported"
-                        };
-                        return Err(err(*span, format!("`:{n}()` isn't supported"), Some(help)));
+                        if let Some(&(_, last, of_type)) = PSEUDOS_NTH.iter().find(|(p, _, _)| *p == n) {
+                            let close = toks[i..]
+                                .iter()
+                                .position(|t| t.tok == Tok::RParen)
+                                .map(|p| i + p)
+                                .ok_or_else(|| err(*span, format!("`:{n}(` is never closed"), None))?;
+                            let args = &toks[i + 2..close];
+                            if args
+                                .iter()
+                                .any(|t| matches!(t.tok, Tok::Ident(w) if w.eq_ignore_ascii_case("of")))
+                            {
+                                return Err(err(
+                                    *span,
+                                    format!("`:{n}(... of S)` isn't supported"),
+                                    Some("count all the siblings, or add a class to the elements instead"),
+                                ));
+                            }
+                            let Some((a, b)) = an_plus_b(args) else {
+                                return Err(err(
+                                    *span,
+                                    format!("`:{n}()` takes a position: `odd`, `even`, `3`, `2n+1` or `-n+3`"),
+                                    None,
+                                ));
+                            };
+                            cur.pseudos.push(Pseudo::Nth { a, b, last, of_type });
+                            classes += 1;
+                            i = close + 1;
+                            cur_empty = false;
+                            continue;
+                        }
+                        return Err(err(
+                            *span,
+                            format!("`:{n}()` isn't supported"),
+                            Some("functional pseudo-classes aren't supported"),
+                        ));
                     }
                     _ => return Err(err(t.span, "`:` must be followed by a pseudo-class", None)),
                 };
@@ -431,6 +578,26 @@ fn parent_element(tree: &Tree, node: NodeId) -> Option<NodeId> {
     tree.element(p).map(|_| p)
 }
 
+/// Where element `node` is among its element siblings, from 1: from the last when `last`, and among those with
+/// its tag only when `of_type`. Walks the siblings on that side.
+fn position(tree: &Tree, node: NodeId, last: bool, of_type: bool) -> i32 {
+    let tag = tree.element(node).map(|e| e.tag);
+    let mut p = 1;
+    let mut cur = node;
+    loop {
+        let n = tree.node(cur);
+        let Some(s) = (if last { n.next_sibling() } else { n.prev_sibling() }) else {
+            return p;
+        };
+        if let Some(e) = tree.element(s)
+            && (!of_type || Some(e.tag) == tag)
+        {
+            p += 1;
+        }
+        cur = s;
+    }
+}
+
 fn element_siblings(tree: &Tree, node: NodeId, forward: bool) -> bool {
     let mut cur = node;
     loop {
@@ -486,6 +653,8 @@ fn compound_matches(c: &Compound, tree: &Tree, node: NodeId, ma: &MatchAtoms) ->
             Pseudo::FirstChild => !element_siblings(tree, node, false),
             Pseudo::LastChild => !element_siblings(tree, node, true),
             Pseudo::OnlyChild => !element_siblings(tree, node, false) && !element_siblings(tree, node, true),
+            &Pseudo::Nth { a, b, last, of_type } => nth_matches(a, b, position(tree, node, last, of_type)),
+            Pseudo::OnlyOfType => position(tree, node, false, true) == 1 && position(tree, node, true, true) == 1,
             Pseudo::Root => n
                 .parent()
                 .is_some_and(|p| matches!(tree.node(p).kind, NodeKind::Document)),
@@ -527,11 +696,14 @@ mod tests {
                 .contains("pseudo-elements")
         );
         assert!(
-            sel("li:nth-child(2)", &mut a)
+            sel("li:nth-child(2 of .x)", &mut a)
                 .unwrap_err()
                 .message
-                .contains("nth-child")
+                .contains("of S")
         );
+        assert!(sel("li:nth-child(2n+)", &mut a).is_err());
+        assert!(sel("li:nth-child(1.5)", &mut a).is_err());
+        assert!(sel("li:nth-child()", &mut a).is_err());
         assert_eq!(
             sel(":hovr", &mut a).unwrap_err().help.as_deref(),
             Some("did you mean `:hover`?")
@@ -584,5 +756,73 @@ mod tests {
         assert_eq!(check("[data-k~=y]", &mut atoms), [false, true]);
         assert_eq!(check("li:disabled", &mut atoms), [false, true]);
         assert_eq!(check(":root li:first-child", &mut atoms), [true, false]);
+    }
+
+    #[test]
+    fn reads_positions() {
+        let ab = |s: &str| an_plus_b(&tokenize(s));
+        for (src, want) in [
+            ("odd", (2, 1)),
+            ("EVEN", (2, 0)),
+            ("3", (0, 3)),
+            ("+3", (0, 3)),
+            ("-2", (0, -2)),
+            ("n", (1, 0)),
+            ("-n+3", (-1, 3)),
+            ("2n+1", (2, 1)),
+            ("2n + 1", (2, 1)),
+            ("2n-1", (2, -1)),
+            ("2n - 1", (2, -1)),
+            ("+n", (1, 0)),
+            ("-3n", (-3, 0)),
+            ("10n+0", (10, 0)),
+        ] {
+            assert_eq!(ab(src), Some(want), "{src}");
+        }
+        for bad in [
+            "", "2n+", "n2", "1.5", "2m+1", "odd 1", "2n+1n", "+ 3", "- n + 3", "3 2",
+        ] {
+            assert_eq!(ab(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn counts_siblings() {
+        let mut atoms = Atoms::default();
+        let html = "<ul><li>1</li><p>a</p><li>2</li>text<li>3</li><p>b</p><li>4</li><li>5</li></ul>";
+        let m = parse(SourceId(0), html, &mut atoms);
+        let ma = MatchAtoms::new(&mut atoms);
+        let t = &m.tree;
+        let kids: Vec<_> = t
+            .descendants(t.root())
+            .filter(|&n| t.element(n).is_some_and(|e| matches!(atoms.name(e.tag), "li" | "p")))
+            .collect();
+        assert_eq!(kids.len(), 7);
+        let check = |s: &str, atoms: &mut Atoms| -> String {
+            let sel = &sel(s, atoms).unwrap()[0];
+            kids.iter()
+                .map(|&n| if matches(sel, t, n, &ma) { '1' } else { '.' })
+                .collect()
+        };
+        // In order: li p li li p li li; text between doesn't count.
+        assert_eq!(check(":nth-child(odd)", &mut atoms), "1.1.1.1");
+        assert_eq!(check(":nth-child(even)", &mut atoms), ".1.1.1.");
+        assert_eq!(check(":nth-child(3)", &mut atoms), "..1....");
+        assert_eq!(check(":nth-child(-n+3)", &mut atoms), "111....");
+        assert_eq!(check(":nth-child(3n+1)", &mut atoms), "1..1..1");
+        assert_eq!(check(":nth-child(n+5)", &mut atoms), "....111");
+        assert_eq!(check(":nth-child(0)", &mut atoms), ".......");
+        assert_eq!(check(":nth-last-child(2)", &mut atoms), ".....1.");
+        assert_eq!(check("li:nth-of-type(2)", &mut atoms), "..1....");
+        assert_eq!(check("li:nth-of-type(odd)", &mut atoms), "1..1..1");
+        assert_eq!(check(":nth-last-of-type(1)", &mut atoms), "....1.1");
+        assert_eq!(check(":first-of-type", &mut atoms), "11.....");
+        assert_eq!(check(":last-of-type", &mut atoms), "....1.1");
+        assert_eq!(check(":only-of-type", &mut atoms), ".......");
+        // Each is a class's worth of specificity.
+        assert_eq!(
+            sel("li:nth-child(2n)", &mut atoms).unwrap()[0].specificity,
+            (1 << 10) | 1
+        );
     }
 }

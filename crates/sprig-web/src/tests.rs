@@ -310,3 +310,104 @@ fn long_presses_on_a_phone_leave_every_sample_working() {
         }
     }
 }
+
+/// The text in `node` and everything under it.
+fn text_in(doc: &Document, node: sprig::NodeId) -> String {
+    let tree = doc.tree();
+    std::iter::once(node)
+        .chain(tree.descendants(node))
+        .filter_map(|n| tree.get(n)?.text())
+        .collect()
+}
+
+/// Clicks the button labeled `label` with the mouse, as the browser would hand it over, and brings the page up
+/// to date at `time`.
+fn click_button(page: &mut Page, label: &str, time: f64) {
+    let body = page.doc.tree().root();
+    let button = page
+        .doc
+        .tree()
+        .descendants(body)
+        .find(|&n| page.doc.selector(n).contains("sp-button") && text_in(&page.doc, n) == label)
+        .unwrap_or_else(|| panic!("no button {label:?}"));
+    // Where it's drawn: its box, moved by its window's translate.
+    let r = page.doc.element_rect(button).unwrap();
+    let mut at = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let mut n = Some(button);
+    while let Some(node) = n {
+        if let Some((dx, dy)) = page.doc.translate(node) {
+            at = (at.0 + dx, at.1 + dy);
+        }
+        n = page.doc.tree().node(node).parent();
+    }
+    let mouse = |t: f64| pointer("mouse", false, 1, at, 0.0, (0.0, 0.0), 0.0, (1.0, 1.0), t);
+    page.input(1, Input::PointerMove(mouse(time)));
+    let button = sprig::Button::Primary;
+    page.input(
+        1,
+        Input::PointerDown {
+            pointer: mouse(time),
+            button,
+        },
+    );
+    let json = page.input(
+        1,
+        Input::PointerUp {
+            pointer: mouse(time),
+            button,
+        },
+    );
+    assert!(json.contains("\"outcome\":\"activated\""), "{label}: {json}");
+    page.update(800.0, 600.0, time);
+}
+
+/// The page's live frame is the one a fresh one would have, and what it says.
+fn settled(page: &mut Page) -> String {
+    let fresh = page
+        .doc
+        .frame(Viewport {
+            width: 800.0,
+            height: 600.0,
+            auto_height: true,
+        })
+        .display_list;
+    assert_eq!(page.doc.current().unwrap().display_list, fresh);
+    text_in(&page.doc, page.doc.tree().root())
+}
+
+/// The immediate-mode sample's Rust runs every frame and answers clicks on the widgets it built.
+#[test]
+fn the_immediate_mode_sample_runs_and_answers_clicks() {
+    let html = samples::SAMPLES.iter().find(|(n, _)| *n == "im.rs").unwrap().1;
+    let mut page = Page::new("im.rs", html);
+    page.update(800.0, 600.0, 0.0);
+    page.update(800.0, 600.0, 0.05);
+    let text = settled(&mut page);
+    assert!(text.contains("Potions: 3") && text.contains("Ayla · Knight"), "{text}");
+    click_button(&mut page, "Buy potion", 0.1);
+    // The click is seen by the next frame's build, which changes the label.
+    page.update(800.0, 600.0, 0.15);
+    let text = settled(&mut page);
+    assert!(
+        text.contains("Potions: 4") && text.contains("A potion is bought."),
+        "{text}"
+    );
+}
+
+/// The retained-widgets sample's quest board follows its values as its buttons change them.
+#[test]
+fn the_widgets_sample_follows_its_values() {
+    let html = samples::SAMPLES.iter().find(|(n, _)| *n == "widgets.rs").unwrap().1;
+    let mut page = Page::new("widgets.rs", html);
+    page.update(800.0, 600.0, 0.0);
+    let text = settled(&mut page);
+    assert!(text.contains("40 gold") && text.contains("0 of 3 done"), "{text}");
+    click_button(&mut page, "Complete", 0.1);
+    page.update(800.0, 600.0, 0.15);
+    let text = settled(&mut page);
+    assert!(text.contains("55 gold") && text.contains("1 of 3 done"), "{text}");
+    click_button(&mut page, "Clear finished", 0.2);
+    page.update(800.0, 600.0, 0.25);
+    let text = settled(&mut page);
+    assert!(text.contains("0 of 2 done") && !text.contains("cellar"), "{text}");
+}

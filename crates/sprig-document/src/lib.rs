@@ -315,7 +315,19 @@ pub struct Frame {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+impl Default for Document {
+    fn default() -> Document {
+        Document::new()
+    }
+}
+
 impl Document {
+    /// An empty page: an `<html>` with an empty `<body>` ([`Document::body`]), for an app that builds all its UI
+    /// from code, such as an immediate-mode one, with no markup to start from.
+    pub fn new() -> Document {
+        Document::from_html("untitled", "<html><body></body></html>")
+    }
+
     /// Parses a page. `name` is what diagnostics call it.
     pub fn from_html(name: &str, html: &str) -> Document {
         let mut sources = Sources::default();
@@ -1396,6 +1408,14 @@ impl Document {
     /// glyphs with the engine) without copying it.
     pub fn current_with_engine(&mut self) -> Option<(&Frame, &mut TextEngine)> {
         Some((&self.current.as_ref()?.0, &mut self.engine))
+    }
+
+    /// The page's `<body>`, if it has one: a [`Document::new`] one does.
+    pub fn body(&self) -> Option<NodeId> {
+        let body = self.atoms.get("body")?;
+        self.tree
+            .descendants(self.tree.root())
+            .find(|&n| self.tree.element(n).is_some_and(|e| e.tag == body))
     }
 
     /// The first element with `id`.
@@ -4814,6 +4834,45 @@ mod tests {
         step(&mut doc, to(a, 5100.0));
         assert_eq!(builds(&doc).0, before.0 + 1);
         step(&mut doc, to(a, 0.0));
+    }
+
+    /// Rows striped by `:nth-child` and friends restripe as rows come and go and move: every row after the
+    /// change can be at a new position, and each frame draws as a fresh one does.
+    #[test]
+    fn nth_child_stripes_follow_inserts_removals_and_moves() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 12px }
+            li { height: 10px; background: #ffffff }
+            li:nth-child(odd) { background: #dddddd }
+            li:nth-child(3n) span { color: #ff0000 }
+            li:nth-last-child(-n+2) { height: 14px }
+            li:first-of-type, li:last-of-type { border-left: 2px solid #0000ff }
+            p:only-of-type { color: #00aa00 }
+        </style></head><body><ul id="l"><li id="r1"><span>1</span></li><li id="r2"><span>2</span></li>
+            <li id="r3"><span>3</span></li><li id="r4"><span>4</span></li></ul></body></html>"#;
+        let mut doc = Document::from_html("nth.html", html);
+        doc.update(viewport());
+        assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+        let l = doc.element_by_id("l").unwrap();
+        let id = |d: &Document, s: &str| d.element_by_id(s).unwrap();
+        // At the front, in the middle, at the end.
+        step(&mut doc, |d| {
+            _ = d.insert_html(l, Some(id(d, "r1")), r#"<li id="r0"><span>0</span></li>"#)
+        });
+        step(&mut doc, |d| {
+            _ = d.insert_html(l, Some(id(d, "r3")), r#"<li id="m"><span>m</span></li>"#)
+        });
+        step(&mut doc, |d| {
+            _ = d.insert_html(l, None, r#"<li id="r5"><span>5</span></li>"#)
+        });
+        // Something that isn't an li, which counts for `nth-child` but not `of-type`.
+        step(&mut doc, |d| _ = d.insert_html(l, Some(id(d, "r2")), "<p>note</p>"));
+        step(&mut doc, |d| _ = d.move_node(id(d, "r5"), l, Some(id(d, "r0"))));
+        step(&mut doc, |d| _ = d.remove(id(d, "r0")));
+        step(&mut doc, |d| _ = d.remove(id(d, "m")));
+        step(&mut doc, |d| _ = d.remove(id(d, "r5")));
+        // Text between the rows counts for nothing.
+        step(&mut doc, |d| _ = d.insert_html(l, Some(id(d, "r1")), "loose"));
     }
 
     /// A scroll container that overflows draws its scrollbars over its content, and draws them as a fresh frame

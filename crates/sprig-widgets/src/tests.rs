@@ -446,3 +446,33 @@ fn macro_elements_and_handlers() {
     let plain = doc.element_by_id("plain").unwrap();
     assert_eq!(doc.selector(plain), "button#plain.plain");
 }
+
+/// With no markup at all, the UI is the whole page: its body, filling the view in the theme's colors, styled
+/// further by a sheet the app hands the page from Rust.
+#[test]
+fn a_ui_needs_no_markup() {
+    let mut doc = Document::new();
+    let mut ui = Ui::new(&mut doc);
+    assert_eq!(Some(ui.root()), doc.body());
+    doc.set_stylesheet("app.css", ".big { font-size: 30px }");
+    let count = ui.var(0u32);
+    let win = ui.window(&mut doc, ui.root(), "Counter");
+    let c = count.clone();
+    ui.text(&mut doc, win, move || format!("{} clicks", c.get()));
+    ui.update(&mut doc);
+    doc.update(viewport());
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let rect = doc.element_rect(ui.root()).unwrap();
+    assert_eq!((rect.w, rect.h), (800.0, 600.0));
+    count.set(3);
+    ui.update(&mut doc);
+    doc.update(viewport());
+    let live = doc.current().unwrap().display_list.clone();
+    assert_eq!(live, doc.frame(viewport()).display_list);
+    let text: String = doc
+        .tree()
+        .descendants(win)
+        .filter_map(|n| doc.tree().get(n)?.text())
+        .collect();
+    assert!(text.contains("3 clicks"), "{text}");
+}

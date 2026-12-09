@@ -1095,12 +1095,14 @@ impl Renderer {
                             let (Some(fx_bind), Some(place)) = (&self.fx_bind, self.core.effect_place(i, *e)) else {
                                 continue;
                             };
+                            let Some([x, y, w, h]) = keep_to(place.scissor, t, root_size) else {
+                                continue;
+                            };
                             open(&mut rp, encoder);
                             let rp = rp.as_mut().expect("open");
                             rp.set_pipeline(&self.fx_pipeline);
                             rp.set_bind_group(0, fx_bind, &[place.globals as u32]);
                             rp.set_vertex_buffer(0, effects.slice(..));
-                            let [x, y, w, h] = place.scissor;
                             rp.set_scissor_rect(x, y, w, h);
                             rp.draw(0..6, place.instances);
                             // Back to the paint pipeline, with the pass's bindings and rectangle.
@@ -1118,6 +1120,9 @@ impl Renderer {
                             let Some(place) = self.core.host_place(i, *h) else {
                                 continue;
                             };
+                            let Some(scissor) = keep_to(place.scissor, t, root_size) else {
+                                continue;
+                            };
                             // The host's passes go between Sprig's.
                             drop(rp.take());
                             host(
@@ -1128,7 +1133,7 @@ impl Renderer {
                                     origin: place.origin,
                                     rect: place.rect,
                                     radii: place.radii,
-                                    scissor: place.scissor,
+                                    scissor,
                                 },
                                 encoder,
                             );
@@ -1284,4 +1289,15 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
             Poll::Pending => std::thread::park(),
         }
     }
+}
+
+/// `scissor` kept inside the root target when it's for the root (`target` 0): the root's frame is the list's
+/// bounds when no view was set, and they can run past a target smaller than the page. `None` when nothing is left.
+fn keep_to(scissor: [u32; 4], target: usize, root: wgpu::Extent3d) -> Option<[u32; 4]> {
+    let [x, y, mut w, mut h] = scissor;
+    if target == 0 {
+        w = w.min(root.width.saturating_sub(x));
+        h = h.min(root.height.saturating_sub(y));
+    }
+    (w > 0 && h > 0).then_some([x, y, w, h])
 }

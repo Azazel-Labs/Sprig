@@ -10,9 +10,10 @@
 //! use sprig_document::Document;
 //! use sprig_widgets::Ui;
 //!
-//! let mut doc = Document::from_html("app.html", "<body><div id=app></div></body>");
-//! let app = doc.element_by_id("app").unwrap();
-//! let mut ui = Ui::mount(&mut doc, app).unwrap();
+//! // No markup needed: the UI is the whole page.
+//! let mut doc = Document::new();
+//! let mut ui = Ui::new(&mut doc);
+//! let app = ui.root();
 //!
 //! let volume = ui.var(0.5f32);
 //! let muted = ui.var(false);
@@ -317,6 +318,14 @@ impl std::fmt::Debug for Ui {
 const ROOT_SCOPE: u32 = 0;
 
 impl Ui {
+    /// A tree of widgets that is the whole page: mounted on `doc`'s `<body>` (made if there isn't one), which the
+    /// theme then fills the view with, in its colors. Made for a [`Document::new`], with no markup at all; build
+    /// into [`Ui::root`]. Styles of the app's own go in with [`Document::set_stylesheet`].
+    pub fn new(doc: &mut Document) -> Ui {
+        let body = sprig_components::body(doc);
+        Ui::mount(doc, body).expect("the body is an element, and the built-in components parse")
+    }
+
     /// Mounts a tree of widgets on element `root`, adding [`sprig_components::THEME`] to the page and turning its
     /// event log on ([`Document::set_event_log`]): [`Ui::update`] drains it.
     pub fn mount(doc: &mut Document, root: NodeId) -> Result<Ui, EditError> {

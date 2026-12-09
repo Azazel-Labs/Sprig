@@ -18,6 +18,13 @@
   line-height: 1.35;
 }
 
+/* The whole page, as `Context::new` makes it: filling the view, in the theme's colors. */
+body.sp-root {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--sp-bg);
+}
+
 .sp-text { margin: 0; padding: 2px 0; }
 
 .sp-button {

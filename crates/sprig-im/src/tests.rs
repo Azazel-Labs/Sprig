@@ -548,3 +548,46 @@ fn the_theme_checks_clean() {
     let found = doc.diagnostics();
     assert!(found.is_empty(), "{}", doc.render_diagnostics(&found));
 }
+
+/// With no markup at all, the UI is the whole page: its body, filling the view in the theme's colors, with
+/// windows where `at` starts them. A page with no body gets one.
+#[test]
+fn a_context_needs_no_markup() {
+    let mut doc = Document::new();
+    let mut cx = Context::new(&mut doc);
+    let body = doc.body().unwrap();
+    let mut clicks = 0;
+    let mut frame = |doc: &mut Document, cx: &mut Context| {
+        cx.frame(doc, |ui| {
+            ui.at(40.0, 30.0).window("Placed", |ui| {
+                if ui.button("Go").clicked() {
+                    clicks += 1;
+                }
+            });
+            ui.window("Cascaded", |ui| ui.text("here"));
+        });
+        doc.update(viewport());
+    };
+    frame(&mut doc, &mut cx);
+    let windows: Vec<_> = doc
+        .tree()
+        .children(body)
+        .filter(|&n| doc.tree().element(n).is_some())
+        .collect();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(doc.translate(windows[0]), Some((40.0, 30.0)));
+    // The second window still starts in the cascade, as the second one there.
+    assert_eq!(doc.translate(windows[1]), Some((50.0, 50.0)));
+    let rect = doc.element_rect(body).unwrap();
+    assert_eq!((rect.x, rect.y, rect.w, rect.h), (0.0, 0.0, 800.0, 600.0));
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let live = doc.current().unwrap().display_list.clone();
+    assert_eq!(live, doc.frame(viewport()).display_list);
+
+    let mut bare = Document::from_html("bare.html", "");
+    assert_eq!(bare.body(), None);
+    let mut cx = Context::new(&mut bare);
+    assert!(bare.body().is_some());
+    cx.frame(&mut bare, |ui| ui.text("hello"));
+    bare.update(viewport());
+}

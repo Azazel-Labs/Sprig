@@ -13,9 +13,9 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use sprig::{Document, Viewport};
+use sprig::Viewport;
 
-use crate::samples::{FILES, effects, file, json_string, samples_json};
+use crate::samples::{self, FILES, effects, file, json_string, samples_json};
 
 const PAGE: &str = include_str!("playground.html");
 /// The built-in font, for the browser's view of the markup, and its license.
@@ -525,12 +525,17 @@ impl Rendered {
 fn render(html: &str, params: &Params, gpu: Option<&mut Gpu>) -> Result<Rendered, String> {
     let gpu = gpu.filter(|_| !params.cpu);
     let start = Instant::now();
-    let mut doc = Document::from_html(&params.name, html);
+    let mut doc = samples::document(&params.name, html);
     doc.set_system_fonts(params.system_fonts);
     doc.set_effects(effects());
     doc.load_links_with(|href| file(href).map(|css| (href.to_string(), css.to_string())));
     doc.load_animations_with(|src| file(src).map(str::to_string));
     doc.set_time(params.time);
+    // A page built from Rust is built for one frame here: the server keeps no state between requests, so it's
+    // a still. The web build runs the app every frame, and it answers input there.
+    if let Some(mut app) = samples::app(&params.name, &mut doc) {
+        app.frame(&mut doc, params.time);
+    }
     let mut frame = doc.frame(Viewport {
         width: params.width,
         height: params.height,

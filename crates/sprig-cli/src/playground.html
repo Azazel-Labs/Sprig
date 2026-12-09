@@ -9,11 +9,15 @@
   color-scheme: light dark;
   --bg: #f4f5f8; --panel: #ffffff; --line: #dfe2ea; --text: #1d2230; --muted: #6a7184;
   --accent: #3b6cf6; --error: #d43c3c; --warning: #b7791f; --code-bg: #fbfbfd;
+  --tok-key: #a626a4; --tok-str: #50a14f; --tok-num: #b76b01; --tok-type: #c18401; --tok-mac: #0184bc;
+  --tok-com: #8a8f9c;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #12141a; --panel: #1a1d25; --line: #2b303c; --text: #e6e9f0; --muted: #8e95a8;
     --accent: #7aa2ff; --error: #ff7b7b; --warning: #f0b55a; --code-bg: #15171d;
+    --tok-key: #c792ea; --tok-str: #a5d6a7; --tok-num: #f7b267; --tok-type: #ffcb6b; --tok-mac: #82aaff;
+    --tok-com: #6b7489;
   }
 }
 * { box-sizing: border-box }
@@ -61,6 +65,34 @@ main.swapped .pane + .pane { border-left: 0; border-right: 1px solid var(--line)
 .caption span { font-weight: 400; text-transform: none; letter-spacing: 0 }
 main:not(.compare) .caption { display: none }
 #monaco { flex: 1; min-height: 0 }
+/* Tabs over the editor: the markup, then the Rust behind the sample (its app, or the effects it names). */
+#tabs {
+  flex: none; display: flex; align-items: flex-end; gap: 2px; padding: 4px 8px 0; overflow-x: auto;
+  scrollbar-width: none; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+#tabs::-webkit-scrollbar { display: none }
+#tabs button {
+  border: 0; border-radius: 6px 6px 0 0; padding: 5px 10px; background: transparent; color: var(--muted);
+  font: 12px ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace; white-space: nowrap;
+}
+#tabs button:hover { color: var(--text) }
+#tabs button[aria-selected="true"] { background: var(--code-bg); color: var(--text); box-shadow: inset 0 2px var(--accent) }
+#tabs button { flex: none }
+#tabs .note {
+  flex: 1 1 0; min-width: 0; padding: 0 4px 6px 12px; text-align: right; color: var(--muted); font-size: 11.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#markup { flex: 1; min-height: 0; display: flex; flex-direction: column }
+#source {
+  flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 12px 14px; background: var(--code-bg); tab-size: 4;
+  font: 12.5px/1.5 ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace; white-space: pre;
+}
+#source .k { color: var(--tok-key) }
+#source .s { color: var(--tok-str) }
+#source .n { color: var(--tok-num) }
+#source .t { color: var(--tok-type) }
+#source .m { color: var(--tok-mac) }
+#source .c { color: var(--tok-com); font-style: italic }
 textarea {
   flex: 1; width: 100%; resize: none; border: 0; outline: none; padding: 12px 14px; margin: 0;
   background: var(--code-bg); color: var(--text); tab-size: 2; white-space: pre; overflow: auto;
@@ -119,9 +151,13 @@ textarea {
 <main id="main">
   <section class="pane" id="edit">
     <div class="caption">Markup</div>
-    <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Page markup"></textarea>
-    <div id="monaco" hidden></div>
-    <ul id="problems" aria-label="Problems"></ul>
+    <nav id="tabs" role="tablist" aria-label="Files" hidden></nav>
+    <div id="markup">
+      <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Page markup"></textarea>
+      <div id="monaco" hidden></div>
+      <ul id="problems" aria-label="Problems"></ul>
+    </div>
+    <pre id="source" hidden aria-label="Rust source, read only"></pre>
   </section>
   <section class="pane">
     <div class="caption">Sprig</div>
@@ -163,20 +199,106 @@ if (BACKEND === "wasm") {
   osk.checked = !!store.get("osk");
 }
 
-for (const [name, html] of SAMPLES) {
+// The menu, under the samples' headings: pages built from Rust, effects, and plain pages.
+const sources = new Map(SAMPLES.map(([name, , , files]) => [name, files || []]));
+const groups = new Map();
+for (const [name, html, group] of SAMPLES) {
   const title = (html.match(/<title>([^<]*)<\/title>/) || [])[1] || name;
-  sample.add(new Option(`${title} (${name})`, name));
+  if (!groups.has(group)) {
+    const g = document.createElement("optgroup");
+    g.label = group || "Pages";
+    groups.set(group, g);
+    sample.append(g);
+  }
+  groups.get(group).append(new Option(`${title} (${name})`, name));
 }
 
-function load(name) {
+// Shows sample `name`, at its tab for `file` if it has one: the address's `#name/file` links to it.
+function load(name, file) {
   if (!original.has(name)) name = SAMPLES[0][0];
   sample.value = name;
   store.set("sample", name);
   editor.set(store.get("edit:" + name) ?? original.get(name));
+  showTabs(name, file);
   schedule(0);
 }
 
+// The tabs for sample `name`: its markup, which you edit, and the Rust behind it, which you read. A sample built
+// all from Rust has no markup, so no markup tab.
+const tabs = $("tabs"), markupPane = $("markup"), source = $("source");
+function showTabs(name, open) {
+  const files = sources.get(name) || [];
+  const rustOnly = original.get(name) === "" && files.length > 0;
+  tabs.replaceChildren();
+  tabs.hidden = files.length === 0;
+  const buttons = [...(rustOnly ? [] : [["page.html", null]]), ...files].map(([file, text]) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "tab");
+    b.textContent = file === "page.html" ? name : file;
+    b.title = text === null ? "The page's markup and styles: edit them and Sprig draws them as you type"
+      : "Rust source, read only";
+    b.dataset.file = text === null ? "" : file;
+    b.addEventListener("click", () => showTab(b, text));
+    tabs.append(b);
+    return b;
+  });
+  if (files.length) {
+    const note = document.createElement("span");
+    note.className = "note";
+    const app = !files.some(([file]) => file === "register.rs");
+    note.textContent = app
+      ? (BACKEND === "wasm" ? "Rust builds this UI, no HTML needed: click, type, drag the windows"
+        : "Rust builds this UI, no HTML needed; drawn once here, live in the web playground")
+      : "Effects written in Rust, named by the page's CSS";
+    tabs.append(note);
+  }
+  let at = files.findIndex(([file]) => file === open);
+  if (rustOnly && at < 0) at = 0;
+  showTab(buttons[rustOnly ? at : at + 1], at < 0 ? null : files[at][1]);
+}
+function showTab(button, text) {
+  const file = button.dataset.file;
+  history.replaceState(null, "", "#" + sample.value + (file ? "/" + file : ""));
+  for (const b of tabs.querySelectorAll("button")) b.setAttribute("aria-selected", b === button ? "true" : "false");
+  markupPane.hidden = text !== null;
+  source.hidden = text === null;
+  if (text !== null) {
+    source.replaceChildren(...highlightRust(text));
+    source.scrollTop = 0;
+  }
+}
+
+// Colors Rust well enough to read: comments, strings, numbers, keywords, types and macros.
+const RUST = new RegExp([
+  /(\/\/[^\n]*)/.source,
+  /(r#"[\s\S]*?"#|"(?:\\.|[^"\\])*"|b?'(?:\\.|[^'\\])')/.source,
+  /\b(\d[\d_]*(?:\.\d+)?(?:e-?\d+)?(?:[iuf](?:8|16|32|64|size))?)\b/.source,
+  /\b(as|break|const|continue|crate|dyn|else|enum|false|fn|for|if|impl|in|let|loop|match|mod|move|mut|pub|ref|return|self|Self|static|struct|super|trait|true|type|unsafe|use|where|while)\b/.source,
+  /\b([A-Z][A-Za-z0-9_]*)\b/.source,
+  /\b([a-z_][a-z0-9_]*!)/.source,
+].join("|"), "g");
+function highlightRust(text) {
+  const out = [];
+  let at = 0;
+  for (const m of text.matchAll(RUST)) {
+    if (m.index > at) out.push(document.createTextNode(text.slice(at, m.index)));
+    const kind = ["c", "s", "n", "k", "t", "m"][m.slice(1).findIndex((g) => g !== undefined)];
+    const span = document.createElement("span");
+    span.className = kind;
+    span.textContent = m[0];
+    out.push(span);
+    at = m.index + m[0].length;
+  }
+  out.push(document.createTextNode(text.slice(at)));
+  return out;
+}
+
 sample.addEventListener("change", () => load(sample.value));
+addEventListener("hashchange", () => {
+  const [name, file] = decodeURIComponent(location.hash.slice(1)).split("/");
+  if (original.has(name)) load(name, file);
+});
 $("reset").addEventListener("click", () => {
   store.remove("edit:" + sample.value);
   editor.set(original.get(sample.value));
@@ -1031,7 +1153,10 @@ function selectInText(d) {
 $("browser-note").hidden = system.checked;
 loadMonaco();
 if (store.get("compare")) setCompare(true);
-load(store.get("sample") || SAMPLES[0][0]);
+{
+  const [name, file] = decodeURIComponent(location.hash.slice(1)).split("/");
+  load(original.has(name) ? name : store.get("sample") || SAMPLES[0][0], file);
+}
 </script>
 </body>
 </html>

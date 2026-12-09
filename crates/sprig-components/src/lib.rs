@@ -36,6 +36,19 @@ pub const THEME_NAME: &str = "sprig-components";
 /// The class of the element components are put in: it holds the theme's colors and font.
 pub const ROOT_CLASS: &str = "sp-root";
 
+/// The page's `<body>`, made if there isn't one: where a UI that is the whole page goes. With [`ROOT_CLASS`] on
+/// it, [`THEME`] fills the view with it, in the theme's colors.
+pub fn body(doc: &mut Document) -> NodeId {
+    if let Some(b) = doc.body() {
+        return b;
+    }
+    let root = doc.tree().root();
+    let html = doc.tree().children(root).find(|&n| doc.tree().element(n).is_some());
+    doc.insert_html(html.unwrap_or(root), None, "<body></body>")
+        .expect("a body goes in any page");
+    doc.body().expect("a body was just made")
+}
+
 /// A component: its markup, one element and what's in it, and where its parts are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Component {
