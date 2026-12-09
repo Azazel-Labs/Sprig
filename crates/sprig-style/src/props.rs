@@ -2404,8 +2404,10 @@ fn item_align(i: &mut Input<'_, '_>) -> Result<Option<Aligned<ItemAlign>>, Optio
     };
     match i.ident().map(lowercase).as_deref() {
         Some("normal") if safety == AlignSafety::Default => Ok(None),
-        Some("start" | "self-start" | "left") => positional(ItemAlign::Start),
-        Some("end" | "self-end" | "right") => positional(ItemAlign::End),
+        Some("start" | "left") => positional(ItemAlign::Start),
+        Some("end" | "right") => positional(ItemAlign::End),
+        Some("self-start") => positional(ItemAlign::SelfStart),
+        Some("self-end") => positional(ItemAlign::SelfEnd),
         Some("flex-start") => positional(ItemAlign::FlexStart),
         Some("flex-end") => positional(ItemAlign::FlexEnd),
         Some("center") => positional(ItemAlign::Center),
@@ -2913,7 +2915,11 @@ mod tests {
         );
         assert_eq!(
             parse_str("justify-self", "SAFE self-end").unwrap(),
-            [Decl::JustifySelf(a(ItemAlign::End, AlignSafety::Safe))]
+            [Decl::JustifySelf(a(ItemAlign::SelfEnd, AlignSafety::Safe))]
+        );
+        assert_eq!(
+            parse_str("align-self", "self-start").unwrap(),
+            [Decl::AlignSelf(a(ItemAlign::SelfStart, AlignSafety::Default))]
         );
         assert_eq!(
             parse_str("place-content", "center safe end").unwrap(),

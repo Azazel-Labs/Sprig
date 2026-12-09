@@ -103,6 +103,11 @@ pub enum ContentAlign {
 pub enum ItemAlign {
     Start,
     End,
+    /// The start side in the item's own `direction`, which differs from `Start` in the inline axis when the
+    /// item's direction differs from its container's.
+    SelfStart,
+    /// The end side in the item's own `direction`.
+    SelfEnd,
     FlexStart,
     FlexEnd,
     Center,

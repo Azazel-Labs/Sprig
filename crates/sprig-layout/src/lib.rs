@@ -440,9 +440,10 @@ fn flex_place(style: &ComputedStyle) -> Option<Place> {
     };
     let align = match style.align_items.map(|a| a.keyword) {
         None | Some(ItemAlign::Stretch) => None,
-        Some(ItemAlign::Start | ItemAlign::FlexStart) => Some(0.0),
+        // The block axis has no direction of its own, so the self- keywords match the plain ones there.
+        Some(ItemAlign::Start | ItemAlign::SelfStart | ItemAlign::FlexStart) => Some(0.0),
         Some(ItemAlign::Center) => Some(0.5),
-        Some(ItemAlign::End | ItemAlign::FlexEnd) => Some(1.0),
+        Some(ItemAlign::End | ItemAlign::SelfEnd | ItemAlign::FlexEnd) => Some(1.0),
         Some(ItemAlign::Baseline) => return None,
     };
     Some(Place { justify, align })
@@ -3687,6 +3688,8 @@ fn item_align(a: Aligned<ItemAlign>) -> sprig_flow::AlignItems {
     let keyword = match a.keyword {
         ItemAlign::Start => A::START,
         ItemAlign::End => A::END,
+        ItemAlign::SelfStart => A::SELF_START,
+        ItemAlign::SelfEnd => A::SELF_END,
         ItemAlign::FlexStart => A::FLEX_START,
         ItemAlign::FlexEnd => A::FLEX_END,
         ItemAlign::Center => A::CENTER,
