@@ -62,7 +62,7 @@ struct Node {
 fn fixed_size(style: &Style) -> bool {
     let auto = sprig_flow::LengthPercentageAuto::auto();
     let set = |size: sprig_flow::Dimension, a, b| size != sprig_flow::Dimension::auto() || (a != auto && b != auto);
-    style.position == sprig_flow::Position::Absolute
+    style.position.is_out_of_flow()
         && style.display != sprig_flow::Display::None
         && set(style.size.width, style.inset.left, style.inset.right)
         && set(style.size.height, style.inset.top, style.inset.bottom)
@@ -720,6 +720,32 @@ impl Boxes {
         self.nodes[index(n)].parent
     }
 
+    /// The out-of-flow boxes `n` is the containing block of, in document order, as its last layout found them.
+    pub(crate) fn hoisted_of(&self, n: NodeId) -> &[NodeId] {
+        &self.nodes[index(n)].hoisted
+    }
+
+    /// Whether `n` is out of flow: `position: absolute` or `fixed`.
+    pub(crate) fn out_of_flow(&self, n: NodeId) -> bool {
+        self.style_at(n).position.is_out_of_flow()
+    }
+
+    /// The box `n` is read out under: its containing block if it's out of flow, its parent otherwise.
+    pub(crate) fn holder(&self, n: NodeId) -> Option<NodeId> {
+        let parent = self.parent(n)?;
+        if !self.out_of_flow(n) {
+            return Some(parent);
+        }
+        let mut up = Some(parent);
+        while let Some(p) = up {
+            if self.hoisted_of(p).contains(&n) {
+                return Some(p);
+            }
+            up = self.parent(p);
+        }
+        None
+    }
+
     pub(crate) fn detailed(&self, n: NodeId) -> &DetailedLayoutInfo {
         let node = &self.nodes[index(n)];
         match node.uniform {
@@ -921,7 +947,7 @@ impl Boxes {
             }
             let leaf = self.nodes[index(k)].len == 0;
             let unlimited = sprig_flow::LengthPercentageAuto::auto();
-            let placed = ks.position != sprig_flow::Position::Absolute
+            let placed = !ks.position.is_out_of_flow()
                 && ks.min_size.width == unlimited
                 && ks.max_size.width == unlimited
                 && [ks.inset.left, ks.inset.right, ks.inset.top, ks.inset.bottom] == [unlimited; 4]

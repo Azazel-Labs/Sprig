@@ -4022,6 +4022,50 @@ mod tests {
         assert_eq!(rect(&doc, beside).x, 120.0);
     }
 
+    /// Boxes placed against an ancestor that isn't their parent, fixed boxes and boxes lifted by `z-index` lay out
+    /// and paint again as a fresh frame does: their text changed (laid out again in place), a scroll container
+    /// between them scrolled, their `z-index`, position and the transform holding them switched.
+    #[test]
+    fn positioned_boxes_update_as_fresh_frames() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 14px }
+            #cb { position: relative; margin: 10px; height: 200px }
+            #list { height: 60px; overflow: auto }
+            .row { height: 30px; background: #ddd }
+            #abs { position: absolute; right: 4px; top: 4px; background: red }
+            #pin { position: fixed; left: 2px; bottom: 2px; background: blue }
+            #up { position: relative; background: green }
+            .z { z-index: 3 } .under { z-index: -2 } .turned { transform: rotate(10deg) }
+            .static { position: static }
+        </style></head><body><div id="cb"><div id="list">
+            <div class="row"><span id="abs">placed</span></div><div class="row" id="up">up</div>
+            <div class="row"><span id="pin">pinned</span></div><div class="row"></div>
+        </div></div></body></html>"#;
+        let mut doc = Document::from_html("positioned.html", html);
+        doc.update(viewport());
+        assert!(doc.current().unwrap().diagnostics.is_empty());
+        let id = |d: &Document, s| d.element_by_id(s).unwrap();
+        let (cb, list, abs, pin, up) = (
+            id(&doc, "cb"),
+            id(&doc, "list"),
+            id(&doc, "abs"),
+            id(&doc, "pin"),
+            id(&doc, "up"),
+        );
+        let text = doc.tree().children(abs).next().unwrap();
+        step(&mut doc, |d| _ = d.set_text(text, "placed with more words"));
+        let text = doc.tree().children(pin).next().unwrap();
+        step(&mut doc, |d| _ = d.set_text(text, "pinned down"));
+        step(&mut doc, |d| _ = d.scroll_to(list, (0.0, 30.0)));
+        step(&mut doc, |d| assert!(d.set_class(up, "z", true)));
+        step(&mut doc, |d| assert!(d.set_class(up, "under", true)));
+        step(&mut doc, |d| assert!(d.set_class(list, "turned", true)));
+        step(&mut doc, |d| assert!(d.set_class(list, "turned", false)));
+        step(&mut doc, |d| assert!(d.set_class(cb, "static", true)));
+        step(&mut doc, |d| assert!(d.set_class(abs, "static", true)));
+        step(&mut doc, |d| assert!(d.set_class(cb, "static", false)));
+    }
+
     /// A float inside an inline element is laid out with its text, and says so; one in a block doesn't.
     #[test]
     fn float_in_inline_warns() {

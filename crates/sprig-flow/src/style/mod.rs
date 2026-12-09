@@ -479,6 +479,11 @@ impl Contain {
     /// effects don't affect layout.
     /// <https://drafts.csswg.org/css-contain-2/#containment-paint>
     pub const PAINT: Contain = Contain(1 << 1);
+    /// Not containment, but one of its effects without the rest: the box is the containing block for every
+    /// out-of-flow descendant, `absolute` and `fixed`, as a transform or a filter makes it
+    /// (<https://drafts.csswg.org/css-transforms-1/#containing-block-for-all-descendants>). Layout and paint
+    /// containment do this too.
+    pub const POSITIONED: Contain = Contain(1 << 2);
     /// The containment implied by `contain: content` (`layout paint`, ignoring style containment)
     pub const CONTENT: Contain = Contain(Contain::LAYOUT.0 | Contain::PAINT.0);
 
@@ -823,6 +828,17 @@ impl<S: CheapCloneStr> CoreStyle for Style<S> {
     #[inline(always)]
     fn inset(&self) -> Rect<LengthPercentageAuto> {
         self.inset
+    }
+    #[inline(always)]
+    fn is_containing_block(&self) -> ContainingBlockClaims {
+        // Layout and paint containment, a transform or a filter contain fixed boxes as well as absolute ones.
+        let all = self
+            .contain
+            .intersects(Contain::LAYOUT.union(Contain::PAINT).union(Contain::POSITIONED));
+        ContainingBlockClaims {
+            absolute: all || self.position.is_positioned(),
+            fixed: all,
+        }
     }
     #[inline(always)]
     fn size(&self) -> Size<Dimension> {

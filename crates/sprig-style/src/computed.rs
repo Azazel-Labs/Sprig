@@ -21,8 +21,27 @@ pub enum Display {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Position {
+    /// In flow, where it falls; its insets do nothing.
+    Static,
+    /// In flow, moved by its insets; the containing block of absolutely positioned descendants.
     Relative,
+    /// Out of flow, placed against its nearest positioned ancestor (or one with a transform, filter or
+    /// containment), or the viewport.
     Absolute,
+    /// Out of flow, placed against the viewport, unless an ancestor's transform, filter or containment holds it.
+    Fixed,
+}
+
+impl Position {
+    /// Whether the box is taken out of flow: `absolute` or `fixed`.
+    pub fn out_of_flow(self) -> bool {
+        matches!(self, Position::Absolute | Position::Fixed)
+    }
+
+    /// Whether the box is positioned: anything but `static`.
+    pub fn positioned(self) -> bool {
+        self != Position::Static
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -573,6 +592,8 @@ pub struct ComputedStyle {
     // Box.
     pub display: Display,
     pub position: Position,
+    /// `z-index`, `None` being `auto`.
+    pub z_index: Option<i32>,
     pub inset: Sides<LengthAuto>,
     pub width: Size,
     pub height: Size,
@@ -717,7 +738,8 @@ impl ComputedStyle {
         let zero = Length::ZERO;
         ComputedStyle {
             display: Display::Inline,
-            position: Position::Relative,
+            position: Position::Static,
+            z_index: None,
             inset: [LengthAuto::Auto; 4],
             width: Size::Auto,
             height: Size::Auto,
@@ -848,7 +870,7 @@ impl ComputedStyle {
     /// declarations are applied. An absolutely positioned box's text isn't decorated by its ancestors' lines, as
     /// in CSS: they reach only in-flow descendants.
     pub fn finish_decorations(&mut self) {
-        if self.position == Position::Absolute {
+        if self.position.out_of_flow() {
             self.decorations = Decorations::default();
         }
         let lines = self.text_decoration_line;
@@ -924,12 +946,30 @@ impl ComputedStyle {
     }
 }
 
+/// Whether a box with this style is a stacking context for paint alone, its z-index aside: what it draws is
+/// drawn through something it pushes first (a layer, a clip path, a mask, an effect), so a descendant's
+/// `z-index` can't lift it out. Layout keeps descendants under such a box (see `sprig-layout`'s paint order).
+/// A box that animates is counted, as it may fade or move while its style stays as it is.
+pub fn stacks(s: &ComputedStyle) -> bool {
+    s.opacity < 1.0
+        || s.isolation == Isolation::Isolate
+        || !s.transform.is_empty()
+        || s.effect.is_some()
+        || s.clip_path != ClipPathValue::None
+        || !matches!(s.mask, MaskValue::None)
+        || s.animations.is_some()
+}
+
 /// Whether a style change can move or resize anything, as opposed to only changing pixels: a box's geometry,
 /// how its children flow, or how its text shapes. A change that doesn't can skip layout.
 pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     let borders = |s: &ComputedStyle| s.border_style.map(|b| b != BorderStyle::None);
     a.display != b.display
         || a.position != b.position
+        || a.z_index != b.z_index
+        || stacks(a) != stacks(b)
+        || (a.transform.is_empty() != b.transform.is_empty())
+        || (a.effect.is_some() != b.effect.is_some())
         || a.inset != b.inset
         || a.width != b.width
         || a.height != b.height

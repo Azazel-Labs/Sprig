@@ -24,6 +24,7 @@ use sprig_style::Styles;
 use sprig_style::computed::{
     AlignSafety, Aligned, BoxSizing, Clear, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, Float,
     FontStyle, GridAutoFlow, ItemAlign, Overflow, Position, TextAlign, TextDirection, TextTransform, WhiteSpace,
+    stacks,
 };
 use sprig_style::values::{
     Breadth, Calc, GridAreas, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
@@ -361,7 +362,9 @@ impl LayoutResult {
         &self.items[self.top.start as usize..self.top.end as usize]
     }
 
-    /// A box's children in paint order: in-flow content first, then floats, then absolutely positioned boxes.
+    /// A box's children in paint order, and the boxes it holds that aren't its children (an out-of-flow box it's
+    /// the containing block of, a box with a `z-index` in the stacking context it makes): those with a negative
+    /// `z-index`, in-flow content, floats, positioned boxes, then those with a `z-index` of 0 or more.
     #[inline]
     pub fn children(&self, b: &BoxLayout) -> &[Item] {
         &self.items[b.children.start as usize..b.children.end as usize]
@@ -728,6 +731,7 @@ pub struct Layouter {
     /// Item stacks for reading a pass out: in-flow and positioned children of the boxes being read.
     flow: Vec<Item>,
     positioned: Vec<Item>,
+    lifted: Vec<Lift>,
     /// How many passes it has made.
     pass: u64,
     /// The texts an update lays out again in place: leaf, index in the texts, and its new layout.
@@ -1069,20 +1073,21 @@ impl Layouter {
         let mut tops = std::mem::take(&mut self.reread_tops);
         tops.clear();
         let mut ok = true;
+        // Up the tree the items make (see [`Walk::collect`]): an out-of-flow box is under its containing block.
         for &n in &roots {
-            let mut up = b.boxes.parent(n);
+            let mut up = b.boxes.holder(n);
             let mut under = false;
             while let Some(p) = up {
                 if roots.binary_search_by_key(&u64::from(p), |&n| u64::from(n)).is_ok() {
                     under = true;
                     break;
                 }
-                up = b.boxes.parent(p);
+                up = b.boxes.holder(p);
             }
             if under {
                 continue;
             }
-            let origin = b.boxes.parent(n).and_then(|p| match b.boxes.kind(p) {
+            let origin = b.boxes.holder(n).and_then(|p| match b.boxes.kind(p) {
                 Kind::Document => Some((0.0, 0.0)),
                 Kind::Element(dom) | Kind::TextBox(dom, _) => last.box_of(dom).map(|r| (r.rect.x, r.rect.y)),
                 Kind::Text(_) => None,
@@ -1092,20 +1097,23 @@ impl Layouter {
                     // How deep it is, and whether a box it's in clips it, as [`Walk::collect`] finds them.
                     let mut held = std::mem::take(&mut self.held);
                     held.clear();
-                    let mut up = b.boxes.parent(n);
+                    let mut fixed = b.boxes.style(n).position == sprig_flow::Position::Fixed;
+                    let mut up = b.boxes.holder(n);
                     while let Some(p) = up {
                         if let Kind::Element(dom) | Kind::TextBox(dom, _) = b.boxes.kind(p) {
                             held.push(dom);
                         }
-                        up = b.boxes.parent(p);
+                        fixed |= b.boxes.style(p).position == sprig_flow::Position::Fixed;
+                        up = b.boxes.holder(p);
                     }
                     let depth = held.len() as u32;
                     // Outermost first, at depth 0.
-                    let clipped = held
-                        .iter()
-                        .rev()
-                        .enumerate()
-                        .any(|(d, &dom)| clips_page(styles, dom, d as u32));
+                    let clipped = fixed
+                        || held
+                            .iter()
+                            .rev()
+                            .enumerate()
+                            .any(|(d, &dom)| clips_page(styles, dom, d as u32));
                     self.held = held;
                     tops.push(Top {
                         node: n,
@@ -1127,6 +1135,7 @@ impl Layouter {
             out: last,
             flow: &mut self.flow,
             positioned: &mut self.positioned,
+            lifted: &mut self.lifted,
             bottom: 0.0,
             was: 0.0,
             depth: 0,
@@ -1190,7 +1199,7 @@ impl Layouter {
         let mut out = self.spare.take().unwrap_or_default();
         self.pass += 1;
         out.pass = self.pass;
-        let stacks = (&mut self.flow, &mut self.positioned);
+        let stacks = (&mut self.flow, &mut self.positioned, &mut self.lifted);
         self.built
             .as_mut()
             .expect("built")
@@ -2069,7 +2078,7 @@ impl Built {
         engine: &mut TextEngine,
         viewport: Viewport,
         mut out: LayoutResult,
-        (flow, positioned): (&mut Vec<Item>, &mut Vec<Item>),
+        (flow, positioned, lifted): (&mut Vec<Item>, &mut Vec<Item>, &mut Vec<Lift>),
         last: &mut [TextLayout],
     ) -> LayoutResult {
         self.lay_out_boxes(engine);
@@ -2085,6 +2094,7 @@ impl Built {
         out.by_node.resize(tree.capacity(), None);
         flow.clear();
         positioned.clear();
+        lifted.clear();
         for leaf in &mut self.leaves {
             leaf.walked = Walked::None;
         }
@@ -2096,6 +2106,7 @@ impl Built {
             out: &mut out,
             flow,
             positioned,
+            lifted,
             bottom: 0.0,
             was: 0.0,
             depth: 0,
@@ -2103,7 +2114,7 @@ impl Built {
             texts: 0,
             last,
         };
-        let top = walk.collect(self.doc, (0.0, 0.0));
+        let top = walk.collect(self.doc, (0.0, 0.0), true);
         let bottom = walk.bottom;
         let texts = walk.texts;
         out.texts.truncate(texts);
@@ -2322,8 +2333,7 @@ fn shared_column(boxes: &Boxes, grid: sprig_flow::NodeId) -> Option<f32> {
             (Auto | Line(_) | Span(1), Auto) | (Auto | Line(_), Span(1)) | (Auto, Line(_))
         )
     };
-    let in_flow =
-        |s: &sprig_flow::Style| s.position != sprig_flow::Position::Absolute && s.display != sprig_flow::Display::None;
+    let in_flow = |s: &sprig_flow::Style| !s.position.is_out_of_flow() && s.display != sprig_flow::Display::None;
     if !boxes
         .kids_of(grid)
         .iter()
@@ -2583,6 +2593,8 @@ struct Walk<'a> {
     /// In-flow and positioned children of the boxes being read, innermost last.
     flow: &'a mut Vec<Item>,
     positioned: &'a mut Vec<Item>,
+    /// Boxes with a `z-index`, on their way up to the stacking context they're drawn in.
+    lifted: &'a mut Vec<Lift>,
     /// The lowest margin edge seen, for automatic page heights.
     bottom: f32,
     /// The lowest margin edge of what [`Walk::reread`] checked, as it was.
@@ -2597,6 +2609,21 @@ struct Walk<'a> {
     /// The texts of the layout the last pass made, for a whole readout to take those that stay the same from
     /// (see [`Walk::text`]); empty otherwise.
     last: &'a mut [TextLayout],
+}
+
+/// A box with a `z-index` on its way up to the stacking context it's drawn in (see [`Walk::collect`]).
+#[derive(Clone, Copy, Debug)]
+struct Lift {
+    z: i32,
+    item: Item,
+}
+
+/// Whether a box with style `s` keeps the boxes with a `z-index` inside it, rather than letting them up to be
+/// drawn with its siblings: it's a stacking context (it has a `z-index` itself, `z`, or is drawn through a layer, a
+/// transform, a clip path, a mask or an effect, or is fixed), or it clips them. A clip stopping them is Sprig's
+/// own: in CSS a box above a scroll container's later siblings is still clipped by it, so it's kept inside.
+fn keeps_lifted(s: &ComputedStyle, z: bool) -> bool {
+    z || s.position == Position::Fixed || s.contain.paint || s.contain.layout || s.clips() || stacks(s)
 }
 
 /// An outermost box [`Layouter::reread`] reads again: where the box holding it is, how deep it is, and whether a
@@ -2633,10 +2660,23 @@ impl Walk<'_> {
     }
 
     /// Records `node`'s descendants, and its children in paint order as a run of items, which it returns.
-    fn collect(&mut self, node: sprig_flow::NodeId, origin: (f32, f32)) -> Range<u32> {
-        let (flow, positioned) = (self.flow.len(), self.positioned.len());
+    ///
+    /// The items are a tree for paint and hit testing, not the document's: an out-of-flow box is read under its
+    /// containing block (sprig-flow places it against that box's border box), so it's clipped and scrolled by
+    /// what holds it and not by the boxes between. A box with a `z-index` goes further up, to the nearest box
+    /// that [`keeps_lifted`] it (`keeps`, for `node`), where the boxes lifted to it are drawn by `z-index`,
+    /// those below 0 under its in-flow content and the rest over its positioned boxes.
+    fn collect(&mut self, node: sprig_flow::NodeId, origin: (f32, f32), keeps: bool) -> Range<u32> {
+        let (flow, positioned, lifted) = (self.flow.len(), self.positioned.len(), self.lifted.len());
         let boxes = self.boxes;
-        for &child in boxes.kids_of(node) {
+        // A flex or grid item's `z-index` counts when it isn't positioned, too.
+        let items_stack = matches!(
+            boxes.style(node).display,
+            sprig_flow::Display::Flex | sprig_flow::Display::Grid
+        );
+        let kids = boxes.kids_of(node);
+        let in_flow = kids.iter().filter(|&&k| !boxes.out_of_flow(k));
+        for &child in in_flow.chain(boxes.hoisted_of(node)) {
             let l = boxes.layout(child);
             let rect = Rect::new(
                 origin.0 + l.location.x,
@@ -2644,7 +2684,11 @@ impl Walk<'_> {
                 l.size.width,
                 l.size.height,
             );
-            self.reach(rect.bottom() + l.margin.bottom.max(0.0));
+            let fixed = boxes.style(child).position == sprig_flow::Position::Fixed;
+            // A fixed box is the viewport's, and doesn't make the page longer.
+            if !fixed {
+                self.reach(rect.bottom() + l.margin.bottom.max(0.0));
+            }
             let kind = boxes.kind(child);
             match kind {
                 Kind::Document => {}
@@ -2666,7 +2710,13 @@ impl Walk<'_> {
                     if let Some(slot) = self.out.by_node.get_mut(dom.index()) {
                         *slot = Some(index as u32);
                     }
+                    let style = self.styles.get(dom);
+                    let positioned = style.is_some_and(|s| s.position.positioned());
+                    let z = style
+                        .and_then(|s| s.z_index)
+                        .filter(|_| positioned || (items_stack && !boxes.out_of_flow(child)));
                     let back = self.enter(dom);
+                    self.clipped |= fixed;
                     let items = if let Kind::TextBox(_, leaf) = kind {
                         // The text fills the content box's width, as an anonymous block child would, and is as
                         // tall as its lines.
@@ -2679,20 +2729,40 @@ impl Walk<'_> {
                         self.out.items.push(Item::Text(text));
                         at..at + 1
                     } else {
-                        self.collect(child, (rect.x, rect.y))
+                        // The root element is the page's stacking context.
+                        let root = matches!(boxes.kind(node), Kind::Document);
+                        let keeps = root || style.is_some_and(|s| keeps_lifted(s, z.is_some()));
+                        self.collect(child, (rect.x, rect.y), keeps)
                     };
                     (self.depth, self.clipped) = back;
                     self.out.boxes[index].children = items;
-                    if self.styles.get(dom).is_some_and(|s| s.position == Position::Absolute) {
-                        self.positioned.push(Item::Box(index));
-                    } else {
-                        self.flow.push(Item::Box(index));
+                    let item = Item::Box(index);
+                    match z {
+                        Some(z) => self.lifted.push(Lift { z, item }),
+                        None if positioned => self.positioned.push(item),
+                        None => self.flow.push(item),
                     }
                 }
             }
         }
         // Children are done (theirs went out first): this node's go out together.
         let start = self.out.items.len() as u32;
+        // Those lifted to it, by `z-index` and then in the order they were read (sorted stably: a box is read
+        // before what's in it, but lifted after, so its index orders them).
+        let raised = if keeps && self.lifted.len() > lifted {
+            let order = |l: &Lift| match l.item {
+                Item::Box(b) => b,
+                Item::Text(_) => usize::MAX,
+            };
+            self.lifted[lifted..].sort_by_key(|l| (l.z, order(l)));
+            let below = self.lifted[lifted..].partition_point(|l| l.z < 0);
+            let out = &mut *self.out;
+            out.items
+                .extend(self.lifted[lifted..lifted + below].iter().map(|l| l.item));
+            lifted + below
+        } else {
+            self.lifted.len()
+        };
         if boxes.has_floats() {
             // Floats paint over the in-flow blocks beside them (CSS 2.2 appendix E), so they go after them.
             let out = &mut *self.out;
@@ -2712,6 +2782,10 @@ impl Walk<'_> {
             self.out.items.extend(self.flow.drain(flow..));
         }
         self.out.items.extend(self.positioned.drain(positioned..));
+        if keeps {
+            self.out.items.extend(self.lifted[raised..].iter().map(|l| l.item));
+            self.lifted.truncate(lifted);
+        }
         start..self.out.items.len() as u32
     }
 
@@ -2737,7 +2811,8 @@ impl Walk<'_> {
         );
         // Margins are as they were (see [`Layouter::reread`]).
         let margin = l.margin.bottom.max(0.0);
-        if !check {
+        let fixed = boxes.style(node).position == sprig_flow::Position::Fixed;
+        if !check && !fixed {
             self.reach(rect.bottom() + margin);
         }
         match boxes.kind(node) {
@@ -2762,7 +2837,7 @@ impl Walk<'_> {
                 let border = [l.border.top, l.border.right, l.border.bottom, l.border.left];
                 let padding = [l.padding.top, l.padding.right, l.padding.bottom, l.padding.left];
                 let b = &mut self.out.boxes[index];
-                if check && !self.clipped {
+                if check && !self.clipped && !fixed {
                     self.was = self.was.max(b.rect.bottom() + margin);
                 }
                 if !check && (b.rect != rect || b.border != border || b.padding != padding) {
@@ -2770,6 +2845,7 @@ impl Walk<'_> {
                     moved.push(dom);
                 }
                 let back = self.enter(dom);
+                self.clipped |= fixed;
                 let ok = if let Kind::TextBox(_, leaf) = boxes.kind(node) {
                     let at = self.out.boxes[index].children.start as usize;
                     let Some(&Item::Text(t)) = self.out.items.get(at) else {
@@ -2788,9 +2864,9 @@ impl Walk<'_> {
                         Some(p) => w.flex_text(leaf, content, p, Some(t)),
                     })
                 } else {
-                    boxes
-                        .kids_of(node)
-                        .iter()
+                    // As [`Walk::collect`] reads them: the in-flow children, then the boxes it holds.
+                    let kids = boxes.kids_of(node).iter().filter(|&&k| !boxes.out_of_flow(k));
+                    kids.chain(boxes.hoisted_of(node))
                         .all(|&k| self.reread(k, (rect.x, rect.y), check, moved, texts))
                 };
                 (self.depth, self.clipped) = back;
@@ -2977,7 +3053,7 @@ pub fn same_nodes(a: &InlineText, b: &InlineText) -> bool {
 /// Whether an element with style `s` is inline content: `display: inline`, not floated and not absolutely
 /// positioned (floating or positioning makes a box block-level whatever its display).
 fn joins_runs(s: &ComputedStyle) -> bool {
-    s.display == Display::Inline && s.float == Float::None && s.position != Position::Absolute
+    s.display == Display::Inline && s.float == Float::None && !s.position.out_of_flow()
 }
 
 impl Builder<'_> {
@@ -3818,8 +3894,10 @@ fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative
         },
         scrollbar_width: 0.0,
         position: match s.position {
+            Position::Static => sprig_flow::Position::Static,
             Position::Relative => sprig_flow::Position::Relative,
             Position::Absolute => sprig_flow::Position::Absolute,
+            Position::Fixed => sprig_flow::Position::Fixed,
         },
         inset: sides(s.inset, |v| l.lpa(v)),
         size,
@@ -3898,11 +3976,15 @@ fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative
             if s.contain.paint {
                 c |= sprig_flow::Contain::PAINT;
             }
+            // A transform or an effect holds out-of-flow descendants, as in CSS a transform or a filter does.
+            if !s.transform.is_empty() || s.effect.is_some() {
+                c |= sprig_flow::Contain::POSITIONED;
+            }
             c
         },
         // An absolutely positioned box isn't floated (CSS 2.2 9.7).
         float: match (s.float, s.position) {
-            (_, Position::Absolute) | (Float::None, _) => sprig_flow::Float::None,
+            (_, Position::Absolute | Position::Fixed) | (Float::None, _) => sprig_flow::Float::None,
             (Float::Left, _) => sprig_flow::Float::Left,
             (Float::Right, _) => sprig_flow::Float::Right,
         },
@@ -4011,6 +4093,91 @@ mod tests {
         let e = p.by_id("e").rect;
         assert_eq!(e.h, 0.0);
         assert_eq!(p.by_id("b").rect, Rect::new(3.0, e.y + 2.0, 5.0, 6.0));
+    }
+
+    impl Page {
+        /// The ids of the boxes among `items`, in paint order.
+        fn ids(&self, items: &[Item]) -> Vec<&str> {
+            items
+                .iter()
+                .filter_map(|&i| match i {
+                    Item::Box(b) => self.tree.element(self.result.boxes[b].node)?.id,
+                    Item::Text(_) => None,
+                })
+                .map(|a| self.atoms.name(a))
+                .collect()
+        }
+    }
+
+    /// An absolute box is placed against its nearest positioned ancestor, not its parent, and read out under it,
+    /// so a static box between them that clips doesn't clip it.
+    #[test]
+    fn absolute_boxes_are_placed_against_the_nearest_positioned_ancestor() {
+        let p = page(
+            r#"<div id="cb"><div id="mid"><div id="abs"></div></div></div>"#,
+            "body { margin: 0 } #cb { position: relative; margin: 20px; height: 100px }
+             #mid { margin-left: 30px; height: 50px; overflow: hidden }
+             #abs { position: absolute; left: 5px; top: 6px; width: 10px; height: 10px }",
+            fixed(400.0, 300.0),
+        );
+        assert_eq!(p.by_id("abs").rect, Rect::new(25.0, 26.0, 10.0, 10.0));
+        assert_eq!(p.ids(p.result.children(p.by_id("cb"))), ["mid", "abs"]);
+        assert!(p.ids(p.result.children(p.by_id("mid"))).is_empty());
+    }
+
+    /// `static` is the initial position: its insets do nothing.
+    #[test]
+    fn static_boxes_ignore_insets() {
+        let p = page(
+            r#"<div id="s"></div><div id="r"></div>"#,
+            "body { margin: 0 } div { height: 10px; left: 7px; top: 3px } #r { position: relative }",
+            fixed(400.0, 300.0),
+        );
+        assert_eq!(p.by_id("s").rect, Rect::new(0.0, 0.0, 400.0, 10.0));
+        assert_eq!(p.by_id("r").rect, Rect::new(7.0, 13.0, 400.0, 10.0));
+    }
+
+    /// A fixed box is placed against the viewport and read out at the top, out of every box it's in, unless a
+    /// transform holds it.
+    #[test]
+    fn fixed_boxes_are_placed_against_the_viewport() {
+        let p = page(
+            r#"<div id="list"><div id="pin"></div></div><div id="moved"><div id="held"></div></div>"#,
+            "body { margin: 0 } #list { position: relative; margin: 40px; height: 50px; overflow: auto }
+             #pin { position: fixed; right: 10px; bottom: 20px; width: 30px; height: 40px }
+             #moved { margin-left: 50px; height: 20px; transform: rotate(0deg) }
+             #held { position: fixed; left: 1px; top: 2px; width: 5px; height: 5px }",
+            fixed(400.0, 300.0),
+        );
+        assert_eq!(p.by_id("pin").rect, Rect::new(360.0, 240.0, 30.0, 40.0));
+        assert!(p.ids(p.result.children(p.by_id("list"))).is_empty());
+        assert_eq!(p.ids(p.result.root()), ["pin"]);
+        assert_eq!(p.by_id("held").rect, Rect::new(51.0, 132.0, 5.0, 5.0));
+        assert_eq!(p.ids(p.result.children(p.by_id("moved"))), ["held"]);
+    }
+
+    /// Paint order in a stacking context: negative `z-index` under the in-flow boxes, positioned boxes over them,
+    /// and positive `z-index` over those, lifted out of a box that isn't a stacking context. A flex item's
+    /// `z-index` counts unpositioned.
+    #[test]
+    fn z_index_orders_and_lifts_boxes() {
+        let p = page(
+            r#"<div id="sc"><div id="a"><div id="up"></div></div><div id="b"></div><div id="down"></div>
+            <div id="rel"></div><div id="kept"><div id="in"></div></div></div>
+            <div id="row"><div id="f1"></div><div id="f2"></div></div>"#,
+            "#sc { position: relative; z-index: 0 }
+             #up { position: relative; z-index: 2 } #down { position: relative; z-index: -1 }
+             #rel { position: relative } #kept { opacity: 0.5 } #in { position: relative; z-index: 5 }
+             #row { display: flex } #f1 { z-index: 1 }",
+            fixed(400.0, 300.0),
+        );
+        assert_eq!(
+            p.ids(p.result.children(p.by_id("sc"))),
+            ["down", "a", "b", "kept", "rel", "up"]
+        );
+        assert!(p.ids(p.result.children(p.by_id("a"))).is_empty());
+        assert_eq!(p.ids(p.result.children(p.by_id("kept"))), ["in"]);
+        assert_eq!(p.ids(p.result.children(p.by_id("row"))), ["f2"]);
     }
 
     #[test]
@@ -4423,12 +4590,22 @@ mod tests {
                 ),
                 false,
             ),
-            // Every box holds what's positioned inside it, so nothing goes up through the items.
+            // Each card holds what's positioned inside it, so nothing goes up through the items.
             (
                 "positioned inside",
                 format!(r#"<div class="grid">{cards}</div>"#),
-                grid("repeat(3, 1fr)", ".label { position: absolute; left: 4px }"),
+                grid(
+                    "repeat(3, 1fr)",
+                    ".card { position: relative } .label { position: absolute; left: 4px }",
+                ),
                 true,
+            ),
+            // The cards are static, so the labels go up through them to the page.
+            (
+                "positioned through",
+                format!(r#"<div class="grid">{cards}</div>"#),
+                grid("repeat(3, 1fr)", ".label { position: absolute; left: 4px }"),
+                false,
             ),
             (
                 "centered",

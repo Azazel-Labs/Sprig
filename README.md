@@ -129,7 +129,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   flex and alignment property (with `safe` and `unsafe`, and `flex-wrap: balance` with `flex-line-count`), grid templates with `repeat()`, `minmax()` and `fr`, named lines and areas (`grid-template-areas`, `grid-template`,
   `grid-area`), implicit track sizes, line placement and spans, `direction: ltr | rtl` (and the `dir` attribute: rows,
   grid columns and start/end alignment mirror; glyphs within a line are still set left to right),
-  `position: relative | absolute`, `overflow`, `float: left | right` and `clear` (blocks and formatting contexts
+  `position: static | relative | absolute | fixed` (an absolute box against its nearest positioned ancestor, a fixed
+  one against the viewport, unless a transform holds it) with `z-index` and stacking contexts, `overflow`, `float: left | right` and `clear` (blocks and formatting contexts
   go around floats; text doesn't wrap around them yet), `contain: layout | paint | content`. A change inside an absolutely positioned box with a set width and
   height lays out that box alone, however much else the page holds. A scroll container (`overflow: scroll` or `auto`) scrolls by
   rewriting one GPU transform, however much it holds, and hit testing follows it; only the children near its view

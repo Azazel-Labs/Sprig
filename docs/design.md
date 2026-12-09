@@ -145,14 +145,14 @@ while some rule uses one.
 
 | Group | Properties |
 |---|---|
-| Box | `display` (`block`, `flow-root`, `flex`, `grid`, `none`), `position` (`relative`, `absolute`), `inset`, `top`/`right`/`bottom`/`left`, `width` and `height` (lengths, `auto`, `min-content`, `max-content`, `fit-content`, `stretch`), `min-*`, `max-*`, `aspect-ratio`, `box-sizing`, `overflow` (`visible`, `hidden`, `scroll`), `scrollbar-width` (`auto`, `thin`, `none`), `scrollbar-color`, `float` (`left`, `right`), `clear` (`left`, `right`, `both`), `contain` (`layout`, `paint`, `content`; `style` is accepted and has nothing to scope) |
+| Box | `display` (`block`, `flow-root`, `flex`, `grid`, `none`), `position` (`static`, `relative`, `absolute`, `fixed`), `z-index`, `inset`, `top`/`right`/`bottom`/`left`, `width` and `height` (lengths, `auto`, `min-content`, `max-content`, `fit-content`, `stretch`), `min-*`, `max-*`, `aspect-ratio`, `box-sizing`, `overflow` (`visible`, `hidden`, `scroll`), `scrollbar-width` (`auto`, `thin`, `none`), `scrollbar-color`, `float` (`left`, `right`), `clear` (`left`, `right`, `both`), `contain` (`layout`, `paint`, `content`; `style` is accepted and has nothing to scope) |
 | Spacing | `margin`, `padding`, and their sides; `gap`, `row-gap`, `column-gap` |
 | Flex | `flex`, `flex-direction`, `flex-wrap` (with `balance`, which shares items out so the longest line is as short as it can be), `flex-line-count`, `flex-flow`, `flex-grow`, `flex-shrink`, `flex-basis` (with `content`), `justify-content`, `align-items`, `align-self` (`self-start` and `self-end` follow the item's own `direction`), `align-content`, each with `safe` or `unsafe` before a positional keyword |
 | Grid | `grid-template-columns`, `grid-template-rows` (with `[line names]`), `grid-template-areas`, `grid-template`, `grid-auto-columns`, `grid-auto-rows`, `grid-area`, `grid-column`, `grid-row` (by number, name or span), `grid-auto-flow` |
 | Paint | `background` / `background-image` (any number of layers) / `background-color`, `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values), `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `conic-gradient()` (`from`, `at`, stops at angles or percentages), `repeating-conic-gradient()`, `url()` images (loaded as an `img`'s `src` is; `image-rendering` applies), `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `dotted`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `isolation` (`auto`, `isolate`; see Opacity), `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
 | Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align` (with `-webkit-left`, `-webkit-right`, `-webkit-center`), `direction` (`ltr`, `rtl`, and the `dir` attribute; boxes and start/end alignment mirror, but there is no bidi reordering within a line), `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style`: `solid`, `double`, `dotted`, `dashed`, `wavy`), `text-shadow` |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` (`-property`, `-duration`, `-delay`, `-timing-function`, `-behavior`) on `color`, `background-color`, `border-color`, `opacity` and `transform`; later on the other properties that don't change layout: `box-shadow`, gradient stops, `border-radius` (see Animation) |
-| Misc | `cursor`, `pointer-events`, `touch-action` (`auto`, `none`, `pan-x`, `pan-y`, `pinch-zoom`, `manipulation`), `user-select` (`auto`, `none`, `text`), `z-index`, `visibility` |
+| Misc | `cursor`, `pointer-events`, `touch-action` (`auto`, `none`, `pan-x`, `pan-y`, `pinch-zoom`, `manipulation`), `user-select` (`auto`, `none`, `text`), `visibility` |
 
 Values: every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `cap`, `ic`, `lh`, `rlh`, `vw`, `vh`, `vmin`,
 `vmax` and their `s`/`l`/`d`/container forms, the absolute units), `fr` (grid), `auto`, numbers; `calc()`, `min()`,
@@ -623,7 +623,7 @@ each.
 
 | | Work |
 |---|---|
-| **G1** | Positioning as CSS does it: an absolute box against its nearest positioned ancestor, `position: fixed` against the viewport, `z-index` with stacking contexts. |
+| **G1** | Done in 0.69.0. Positioning as CSS does it: an absolute box against its nearest positioned ancestor, `position: fixed` against the viewport, `z-index` with stacking contexts. |
 | **G2** | The C API catches up: build and remove trees, read events, add fonts, IME composition, engine textures as images (with M5 and L2). |
 | **G3** | A paint shader any engine can use: the WGSL as Slang/HLSL from the C API, kept equal to it by a test, a binding-agnostic core, and the contract fixes the Lumina port found ([engines.md](engines.md)). |
 | **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). |
@@ -639,6 +639,13 @@ Scripting stays open until a language is picked (see Scripting).
 M0 works end to end: `sprig render examples/dashboard.html` draws the page through every stage. Where it differs
 from a browser today:
 
+- **Paint order is CSS's, read out with layout.** Paint and hit testing walk one tree of boxes, built as layout
+  is read out: an out-of-flow box sits under its containing block (so a box between them doesn't clip or scroll
+  it), and a box with a `z-index` goes up to its stacking context, drawn there by `z-index` around the in-flow
+  boxes. Where it differs from a browser: a positioned box without a `z-index` is drawn over its in-flow siblings
+  but not lifted further, so it can't reach over the later siblings of a static box it's in; a box with a
+  `z-index` stops at a box that clips it, rather than drawing over that box's later siblings, clipped; and an
+  offset set from code (`set_offset`) moves a box without making it a stacking context.
 - **Paint is incremental while the page keeps its shape.** Changes restyle only the subtrees they can reach, and
   layout updates its kept tree in place (a new `display`, or text appearing where there was only whitespace,
   builds the tree again). Paint then compares the new layout with the old: when the same boxes and texts are

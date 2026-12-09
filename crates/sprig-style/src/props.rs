@@ -63,7 +63,8 @@ const LINE: &str = "auto | <integer> <custom-ident>? | <custom-ident> | span [<i
 pub const PROPERTIES: &[PropSpec] = &[
     // Box.
     p("display", "box", "none | block | flow-root | flex | grid | inline"),
-    p("position", "box", "static | relative | absolute"),
+    p("position", "box", "static | relative | absolute | fixed"),
+    p("z-index", "box", "auto | <integer>"),
     p("inset", "box", "<length-auto>{1,4}"),
     p("top", "box", LEN_AUTO),
     p("right", "box", LEN_AUTO),
@@ -378,7 +379,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("animation-fill-mode", "motion", "[none | forwards | backwards | both]#"),
     p("animation-play-state", "motion", "[running | paused]#"),
     // Planned.
-    later("z-index", "box", "auto | <integer>", "M3"),
     later(
         "vertical-align",
         "text",
@@ -452,6 +452,8 @@ pub enum LineHeightValue {
 pub enum Decl {
     Display(Display),
     Position(Position),
+    /// `z-index`: `None` is `auto`.
+    ZIndex(Option<i32>),
     Inset(usize, LengthAuto),
     Width(Size),
     Height(Size),
@@ -685,10 +687,19 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             push(out, Decl::Display(d));
         }
         "position" => {
-            let v = kw!("static" => Position::Relative, "relative" => Position::Relative, "absolute" => Position::Absolute,
-                "fixed" => return Err(Some(DeclError::UnsupportedValue { reason: "use position: absolute on a child of the root" })),
+            let v = kw!("static" => Position::Static, "relative" => Position::Relative, "absolute" => Position::Absolute,
+                "fixed" => Position::Fixed,
                 "sticky" => return Err(Some(DeclError::UnsupportedValue { reason: "sticky positioning isn't supported" })));
             push(out, Decl::Position(v));
+        }
+        "z-index" => {
+            let z = if i.eat_ident("auto") {
+                None
+            } else {
+                let n = i.number().filter(|v| v.fract() == 0.0).ok_or(None)?;
+                Some(n.clamp(i32::MIN as f32, i32::MAX as f32) as i32)
+            };
+            push(out, Decl::ZIndex(z));
         }
         "inset" => four(i, Input::length_auto)?
             .into_iter()
@@ -2620,6 +2631,7 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
     match d {
         Decl::Display(v) => s.display = *v,
         Decl::Position(v) => s.position = *v,
+        Decl::ZIndex(v) => s.z_index = *v,
         Decl::Inset(i, v) => s.inset[*i] = *v,
         Decl::Width(v) => s.width = *v,
         Decl::Height(v) => s.height = *v,
@@ -3768,7 +3780,17 @@ mod tests {
             parse_str("contain", "none paint"),
             Err(DeclError::Invalid { .. })
         ));
-        assert_eq!(parse_str("z-index", "1"), Err(DeclError::Planned { milestone: "M3" }));
+        assert_eq!(parse_str("z-index", "-3").unwrap(), [Decl::ZIndex(Some(-3))]);
+        assert_eq!(parse_str("z-index", "auto").unwrap(), [Decl::ZIndex(None)]);
+        assert!(parse_str("z-index", "1.5").is_err());
+        assert_eq!(
+            parse_str("position", "fixed").unwrap(),
+            [Decl::Position(Position::Fixed)]
+        );
+        assert_eq!(
+            parse_str("position", "static").unwrap(),
+            [Decl::Position(Position::Static)]
+        );
         assert!(matches!(
             parse_str("display", "inline-block"),
             Err(DeclError::UnsupportedValue { .. })
