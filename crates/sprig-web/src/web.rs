@@ -8,6 +8,9 @@ use web_sys::HtmlCanvasElement;
 
 use crate::{CPU_MAX_SIDE, Canvas, Page, Screen, draw_on_cpu, drawn_json, modifiers, pointer};
 
+/// The frames in a row the canvas may have nothing to draw into before drawing fails: a second's worth.
+const MISSED_FRAMES: u32 = 60;
+
 /// Sprig on the playground's canvas.
 #[wasm_bindgen]
 pub struct Playground {
@@ -19,11 +22,27 @@ pub struct Playground {
     on_screen_keyboard: bool,
 }
 
+/// The message of the panic that stopped this module, if one did.
+static PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// What panicked, where, if anything did: a panic stops the module, after which every call into a
+/// [`Playground`] fails with wasm-bindgen's own message, so the page asks here what went wrong.
+#[wasm_bindgen]
+pub fn last_panic() -> Option<String> {
+    PANIC.lock().ok()?.clone()
+}
+
 /// Makes a [`Playground`] that draws into `canvas` with WebGPU, or on the CPU where the browser has no WebGPU
 /// (see [`Playground::renderer`]).
 #[wasm_bindgen]
 pub async fn playground(canvas: HtmlCanvasElement) -> Playground {
-    std::panic::set_hook(Box::new(|info| web_sys::console::error_1(&info.to_string().into())));
+    std::panic::set_hook(Box::new(|info| {
+        let message = info.to_string();
+        web_sys::console::error_1(&message.as_str().into());
+        if let Ok(mut last) = PANIC.lock() {
+            last.get_or_insert(message);
+        }
+    }));
     Playground {
         gpu: Gpu::open(canvas).await,
         page: None,
@@ -251,6 +270,9 @@ struct Gpu {
     screen: Screen,
     /// The largest canvas side the device draws.
     max_side: u32,
+    /// The frames in a row the canvas had nothing to draw into: a few are skipped (a phone's browser busy with a
+    /// gesture of its own, the canvas resized under it), a run of them is an error.
+    missed: u32,
 }
 
 impl Gpu {
@@ -326,6 +348,7 @@ impl Gpu {
             view_format,
             screen,
             max_side,
+            missed: 0,
         })
     }
 
@@ -346,10 +369,17 @@ impl Gpu {
                 self.surface.configure(&self.device, &self.config);
                 match self.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-                    _ => return Err("the canvas has nothing to draw into".into()),
+                    _ => {
+                        self.missed += 1;
+                        if self.missed < MISSED_FRAMES {
+                            return Ok(());
+                        }
+                        return Err("the canvas has nothing to draw into".into());
+                    }
                 }
             }
         };
+        self.missed = 0;
         let target = texture.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.view_format),
             ..Default::default()

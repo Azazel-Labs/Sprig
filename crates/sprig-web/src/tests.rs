@@ -240,3 +240,73 @@ fn stress_page_fades_without_layers() {
         screen.renderer.core().targets()
     );
 }
+
+/// A phone's long press, as its browser sends it, anywhere on each sample: a finger-sized touch that comes down,
+/// wobbles a pixel or two (with coalesced moves whose times step back), is held across frames, and is taken
+/// away (the browser's menu) or let go; then the page goes on animating.
+#[test]
+fn long_presses_on_a_phone_leave_every_sample_working() {
+    for (name, html) in samples() {
+        for (fx, fy) in [(0.1, 0.1), (0.5, 0.2), (0.3, 0.5), (0.7, 0.7), (0.5, 0.9)] {
+            for cancel in [true, false] {
+                let run = std::panic::catch_unwind(|| {
+                    let mut page = Page::new(name, html);
+                    page.update(412.0, 700.0, 0.0);
+                    let size = page.doc.current().unwrap().layout.size;
+                    let (x, y) = (size.0 * fx, (size.1.min(700.0)) * fy);
+                    let user = 1;
+                    let at = |dx: f32, dy: f32, t: f64| {
+                        pointer(
+                            "touch",
+                            false,
+                            7,
+                            (x + dx, y + dy),
+                            0.6,
+                            (0.0, 0.0),
+                            0.0,
+                            (38.0, 41.0),
+                            t,
+                        )
+                    };
+                    let base = 1234.5;
+                    page.input(
+                        user,
+                        Input::PointerDown {
+                            pointer: at(0.0, 0.0, base),
+                            button: sprig::Button::Primary,
+                        },
+                    );
+                    let mut time = 0.0;
+                    for k in 0..40 {
+                        time += 1.0 / 60.0;
+                        page.update(412.0, 700.0, time);
+                        if k % 3 == 0 {
+                            let w = (k as f32 * 0.7).sin();
+                            for (j, back) in [0.0, -0.004, 0.002].iter().enumerate() {
+                                let t = base + time + back;
+                                page.input(user, Input::PointerMove(at(w * 1.5 + j as f32 * 0.3, -w, t)));
+                            }
+                        }
+                    }
+                    let end = at(0.4, -0.2, base + time);
+                    if cancel {
+                        page.input(user, Input::PointerCancel(end));
+                    } else {
+                        page.input(
+                            user,
+                            Input::PointerUp {
+                                pointer: end,
+                                button: sprig::Button::Primary,
+                            },
+                        );
+                    }
+                    for _ in 0..30 {
+                        time += 1.0 / 60.0;
+                        page.update(412.0, 700.0, time);
+                    }
+                });
+                assert!(run.is_ok(), "{name} at ({fx}, {fy}), cancel {cancel}");
+            }
+        }
+    }
+}

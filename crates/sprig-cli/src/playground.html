@@ -92,6 +92,8 @@ textarea {
 }
 /* Checks behind the drawing show where a page leaves its canvas see-through. */
 #view img, #view canvas { display: block; background: repeating-conic-gradient(var(--line) 0 25%, transparent 0 50%) 0 0 / 16px 16px }
+/* A long press on the drawing is the page's, as a game's or an app's is: no selection, no callout, no menu. */
+#view canvas { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none }
 #view .empty { padding: 24px; color: var(--muted) }
 #browser { display: block; width: 100%; border: 0; background: #fff }
 @media (max-width: 760px) {
@@ -337,14 +339,18 @@ async function drawOnServer() {
 // what changed (a frame of an animation moves the clock), and drawn with WebGPU where the browser has it, on the
 // CPU where not. Loading the module is the only wait.
 let sprig = null, loading = null, loaded = "";
+// The module Sprig came from, asked what panicked when a call into it fails; a panic stops it for good, so the
+// page loads it afresh (each time a new copy, at most every few seconds) and carries on, saying what panicked.
+let sprigModule = null, generation = 0, restarted = -Infinity, panicNote = "";
 const gpuCanvas = document.createElement("canvas"), cpuCanvas = document.createElement("canvas");
 for (const c of [gpuCanvas, cpuCanvas]) c.setAttribute("aria-label", "The page as Sprig draws it");
 function drawInPage() {
   if (!sprig) {
     status.classList.add("busy");
-    loading ??= import("./sprig_web.js")
+    loading ??= import("./sprig_web.js" + (generation ? "?restart=" + generation : ""))
       .then(async (m) => {
         await m.default();
+        sprigModule = m;
         sprig = await m.playground(gpuCanvas);
         sprig.set_on_screen_keyboard(osk.checked);
         startInput();
@@ -376,7 +382,7 @@ function drawInPage() {
     r = JSON.parse(sprig.draw(req.width, req.height, req.scale, req.time));
   } catch (e) {
     status.classList.remove("busy");
-    fail(String(e && e.message || e));
+    if (!restart()) fail(String(e && e.message || e));
     return;
   }
   status.classList.remove("busy", "failed");
@@ -551,7 +557,11 @@ function onCompose(e) {
   answer(sprig.compose(USER, e.data ?? v, bytes(v.slice(0, s)), bytes(v.slice(0, end))));
 }
 
+let inputStarted = false;
 function startInput() {
+  // Sprig loaded afresh after a panic keeps the listeners it had: they call whichever Sprig there is now.
+  if (inputStarted) return;
+  inputStarted = true;
   for (const c of [gpuCanvas, cpuCanvas]) {
     c.tabIndex = 0;
     c.style.touchAction = "none";
@@ -561,6 +571,7 @@ function startInput() {
     }
     // Sprig moves the keyboard between the canvas and the text box itself.
     c.addEventListener("mousedown", (e) => e.preventDefault());
+    c.addEventListener("contextmenu", (e) => e.preventDefault());
     c.addEventListener("wheel", onWheel, { passive: false });
     c.addEventListener("keydown", onKey);
     c.addEventListener("keyup", onKey);
@@ -647,6 +658,27 @@ function pollPads() {
   else polling = false;
 }
 
+// After a call into Sprig failed: if it panicked, says what panicked, where, and loads Sprig afresh, unless it did
+// that only a moment ago (a page that panics every frame stops instead). Whether it did.
+function restart() {
+  let panic = null;
+  try { panic = sprigModule?.last_panic?.(); } catch {}
+  if (!panic) return false;
+  panicNote = "Sprig panicked: " + panic;
+  console.error(panicNote);
+  if (performance.now() - restarted < 5000) {
+    fail(panic);
+    return true;
+  }
+  restarted = performance.now();
+  generation++;
+  sprig = null;
+  sprigModule = null;
+  loading = null;
+  loaded = "";
+  return true;
+}
+
 function fail(message) {
   // A renderer that fails fails every frame; stop rather than retry each one, until the markup changes.
   stopped = true;
@@ -719,6 +751,7 @@ function show(r, label, took) {
     (hitches ? `\nLast hitch: ${lastHitch.toFixed(2)} ms` : "") +
     (inputStatus ? `\nInput: ${inputStatus}` : "") + (animationStatus ? `\nAnimation: ${animationStatus}` : "");
   const items = [];
+  if (panicNote) items.push(item("error", "panic", panicNote, null, ""));
   for (const note of r.notes) items.push(item("note", "playground", note, null, ""));
   for (const d of r.diagnostics) {
     const ours = d.file === sample.value;
