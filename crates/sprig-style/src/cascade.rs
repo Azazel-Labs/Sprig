@@ -842,7 +842,10 @@ impl<'a> Cascader<'a> {
         } else if let Some(inline) = inline {
             let mut h = FastHasher::default();
             s.matched.hash(&mut h);
-            inline.hash(&mut h);
+            // Most elements have no `style` attribute: they hash as they did before there was one to hash.
+            if !inline.is_empty() {
+                inline.hash(&mut h);
+            }
             parent.0.hash(&mut h);
             let root = (styles.root.font_size.to_bits(), styles.root.line_height.to_bits());
             root.hash(&mut h);
