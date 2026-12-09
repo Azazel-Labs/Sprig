@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.48.1 — Smaller scroll chunks
+
+- Scroll containers cull in 32 pixel chunks instead of 128, so a list scrolled steadily moves a row or two into
+  the drawn window each frame instead of several rows every few frames. The slowest frames of a long scrolled
+  list are about a third shorter.
+- A scroll container's window reaches 32 pixels past its scrollport instead of 128. A child is drawn only when
+  something it draws reaches that window, as before.
+
 ## 0.48.0 — Splices on the GPU
 
 - Faster: when a scroll container's window slides into another chunk, the GPU renderer now splices instead of building every instance again. `Document::update` returns the new `Damage::Splice`, which lists the commands cut, the commands added and the commands changed in place. The renderer takes the cut rows out of the draw order, builds only the rows that came, appends them, and uploads only what it appended. A chunk crossing now costs as much as the rows that moved, not the whole list. Rows wrapped in their own transforms splice too.
