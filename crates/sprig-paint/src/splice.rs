@@ -98,6 +98,20 @@ pub(crate) struct Work {
     cuts: Vec<Range<u32>>,
     /// The texts of elements drawn by the splice, to merge in among the others.
     added: Vec<(NodeId, u32)>,
+    /// The units drawn now, each with where its commands go ([`draw_units`]).
+    places: Vec<Place>,
+}
+
+/// A unit drawn into the list: where its commands go among those already there, its space, and the ends of
+/// what it drew (commands, boxes and texts) once drawn.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Place {
+    at: u32,
+    unit: u32,
+    space: u32,
+    cmds: u32,
+    boxes: u32,
+    texts: u32,
 }
 
 /// Brings `list` and `index`, built (and maybe patched) from `old`, to the shape of `layout`, a layout of the
@@ -503,6 +517,7 @@ fn diff(
         culled,
         cuts,
         added: _,
+        places: _,
     } = work;
     for v in [&mut *drop, &mut *draw, &mut *culled, &mut *map, &mut *from] {
         v.clear();
@@ -909,7 +924,8 @@ fn cut(
     dead
 }
 
-/// Draws the units `draw` into the list, each where it goes among its window's others, as a fresh build would.
+/// Draws the units `draw` into the list, each where it goes among its window's others, as a fresh build would:
+/// all are drawn in one go, in the order they go in, and then the commands already there move once.
 fn draw_units(
     b: &mut Builder<'_>,
     list: &mut DisplayList,
@@ -918,9 +934,12 @@ fn draw_units(
     added: &mut Vec<(NodeId, u32)>,
 ) {
     let layout = b.layout;
-    // The children drawn now that weren't, each where it goes among the window's others; the texts of
-    // elements are still in order, those drawn now go in after.
+    // Where each goes among the commands as they are: after the drawn child before it in its window, or else
+    // at the start of its scroller's content. The texts of elements are still in order, those drawn now go in
+    // after.
     let sorted = index.node_texts.len();
+    let mut places = std::mem::take(&mut index.splice.places);
+    places.clear();
     for &k in draw.iter() {
         let unit = index.units[k as usize];
         let window = index.windows[unit.window as usize];
@@ -934,16 +953,45 @@ fn draw_units(
             .map_or(bc.scroll + 1, |u| u.cmds.end);
         let space = if bc.group != NO_CMD { s as u32 } else { bc.space };
         mark_culled(layout, index, unit.item, NO_CMD);
-        let (db, dt) = (index.drawn_boxes.len(), index.drawn_texts.len());
-        b.cmds.clear();
-        (b.origin, b.space, b.unit) = (PaintIndex::origin(layout, space), space, k);
-        b.glyphs = std::mem::take(&mut list.glyphs);
-        b.index = Some(std::mem::take(index));
-        b.item(unit.item);
-        *index = b.index.take().expect("the index lent to the builder");
-        list.glyphs = std::mem::take(&mut b.glyphs);
-        let n = b.cmds.len() as u32;
-        let (mut units, windows) = (std::mem::take(&mut index.units), std::mem::take(&mut index.windows));
+        places.push(Place {
+            at,
+            unit: k,
+            space,
+            ..Place::default()
+        });
+    }
+    places.sort_unstable();
+    // Drawn one after another, as they go in: each one's commands are where they go less where the first
+    // goes, less those that go before it.
+    let (db, dt) = (index.drawn_boxes.len(), index.drawn_texts.len());
+    b.cmds.clear();
+    b.glyphs = std::mem::take(&mut list.glyphs);
+    b.index = Some(std::mem::take(index));
+    for p in places.iter_mut() {
+        (b.origin, b.space, b.unit) = (PaintIndex::origin(layout, p.space), p.space, p.unit);
+        let item = b.index.as_ref().expect("the index lent to the builder").units[p.unit as usize].item;
+        b.item(item);
+        let lent = b.index.as_ref().expect("the index lent to the builder");
+        (p.cmds, p.boxes, p.texts) = (
+            b.cmds.len() as u32,
+            lent.drawn_boxes.len() as u32,
+            lent.drawn_texts.len() as u32,
+        );
+    }
+    *index = b.index.take().expect("the index lent to the builder");
+    list.glyphs = std::mem::take(&mut b.glyphs);
+    // Those already there move past what went in before them; a range that ends where commands go in
+    // doesn't take them.
+    let (mut units, windows) = (std::mem::take(&mut index.units), std::mem::take(&mut index.windows));
+    {
+        let places = &places[..];
+        let before = |v: u32, end: bool| {
+            places
+                .iter()
+                .take_while(|p| if end { p.at < v } else { p.at <= v })
+                .last()
+                .map_or(0, |p| p.cmds)
+        };
         shift(
             index,
             db,
@@ -951,12 +999,16 @@ fn draw_units(
             &mut units,
             &windows,
             &mut list.animated,
-            |v| if v >= at { v + n } else { v },
-            |v| if v > at { v + n } else { v },
+            |v| v + before(v, false),
+            |v| v + before(v, true),
         );
-        (index.units, index.windows) = (units, windows);
-        // What it drew, where it went.
-        for &i in &index.drawn_boxes[db..] {
+    }
+    (index.units, index.windows) = (units, windows);
+    // What each drew, where it went.
+    let (mut c, mut bi, mut ti) = (0u32, db, dt);
+    for p in places.iter() {
+        let at = p.at;
+        for &i in &index.drawn_boxes[bi..p.boxes as usize] {
             let bc = &mut index.boxes[i as usize];
             for c in [
                 &mut bc.transform,
@@ -977,14 +1029,29 @@ fn draw_units(
                 }
             }
         }
-        for &t in &index.drawn_texts[dt..] {
+        for &t in &index.drawn_texts[ti..p.texts as usize] {
             let r = &mut index.texts[t as usize];
             *r = r.start + at as usize..r.end + at as usize;
         }
-        let u = &mut index.units[k as usize];
-        (u.drawn, u.cmds) = (true, Span { start: at, end: at + n });
-        list.cmds.splice(at as usize..at as usize, b.cmds.drain(..));
+        let u = &mut index.units[p.unit as usize];
+        (u.drawn, u.cmds) = (
+            true,
+            Span {
+                start: at + c,
+                end: at + p.cmds,
+            },
+        );
+        (c, bi, ti) = (p.cmds, p.boxes as usize, p.texts as usize);
     }
+    // Into the list from the last, so the places before stay put.
+    let mut from = b.cmds.len();
+    for (i, p) in places.iter().enumerate().rev() {
+        let start = if i == 0 { 0 } else { places[i - 1].cmds as usize };
+        debug_assert_eq!(from, p.cmds as usize);
+        list.cmds.splice(p.at as usize..p.at as usize, b.cmds.drain(start..));
+        from = start;
+    }
+    index.splice.places = places;
     added.clear();
     added.extend(index.node_texts.drain(sorted..));
     added.sort_unstable();
