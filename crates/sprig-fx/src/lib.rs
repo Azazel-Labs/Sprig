@@ -287,14 +287,18 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::rgba(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), m(a.a, b.a))
 }
 
-/// `c` as straight-alpha RGBA8, red in the low byte, each channel rounded to the nearest 255th.
+/// `c` as straight-alpha RGBA8, red in the low byte, each channel rounded to the nearest 255th (adding a half
+/// and truncating, as `round` does for what isn't negative, without a call into libm).
 fn pack(c: Color) -> u32 {
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
     byte(c.r) | (byte(c.g) << 8) | (byte(c.b) << 16) | (byte(c.a) << 24)
 }
 
+/// How far apart two points are. Not `hypot`, which guards against overflow (no worry at page coordinates) at
+/// many times the cost.
 fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
-    (b[0] - a[0]).hypot(b[1] - a[1])
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    (dx * dx + dy * dy).sqrt()
 }
 
 /// A frame's shapes, in the order they're drawn. Keep one and [`Fx::clear`] it each frame: its buffers are
@@ -338,7 +342,7 @@ impl Fx {
         }
         let k = alpha.max(0.0);
         let fade = |c: u32| {
-            let a = ((c >> 24) as f32 * k).round() as u32;
+            let a = ((c >> 24) as f32 * k + 0.5) as u32;
             (c & 0x00ff_ffff) | (a << 24)
         };
         for i in self.instances.iter_mut().skip(from) {
@@ -400,7 +404,14 @@ impl Fx {
         } else if n >= 2 {
             let closed = closed && n > 2;
             let segments = if closed { n } else { n - 1 };
-            let total: f32 = (0..segments).map(|i| dist(pts[i], pts[(i + 1) % n])).sum();
+            // A gradient runs along the whole length; a stroke of one color is packed once.
+            let gradient = stroke.end_color.is_some();
+            let total: f32 = if gradient {
+                (0..segments).map(|i| dist(pts[i], pts[(i + 1) % n])).sum()
+            } else {
+                0.0
+            };
+            let color = pack(stroke.color);
             let [on, off] = stroke.dash_lengths();
             let phase = stroke.dash.map_or(0.0, |d| d.phase);
             let cap = stroke.cap.bits();
@@ -426,13 +437,13 @@ impl Fx {
                     f |= cap << CAP_END;
                 }
                 let t = |s: f32| if total > 0.0 { s / total } else { 0.0 };
+                let (c0, c1) = if gradient {
+                    (pack(stroke.color_at(t(along))), pack(stroke.color_at(t(along + len))))
+                } else {
+                    (color, color)
+                };
                 self.instances.push(Instance {
-                    u: [
-                        f,
-                        pack(stroke.color_at(t(along))),
-                        pack(stroke.color_at(t(along + len))),
-                        0,
-                    ],
+                    u: [f, c0, c1, 0],
                     ab: [a[0], a[1], b[0], b[1]],
                     pn: [prev[0], prev[1], next[0], next[1]],
                     rg: [
