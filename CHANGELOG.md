@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.65.5 — Nodes built without markup; a lighter playground frame
+
+- `Document::create_element(parent, before, tag, attrs)` and `Document::create_text(parent, before, text)` build
+  the page without markup: nothing is parsed, and what's made draws as the same markup would, ids and classes
+  read, an `input` a field. The widgets' text and block anchors and the components' `body` are made with them.
+- Marking a node to restyle when it's already marked is a lookup, not a search through the marked ones, which made
+  a frame that changed many widgets quadratic in them.
+- The playground did page work on every frame that only needed doing when something changed: it rebuilt the
+  problems list and the editor's marks, rewrote the status line, and asked the page for its diagnostics as text.
+  Now the page sends its diagnostics only when they differ from the last ones sent (`null` otherwise), the list
+  and marks are rebuilt only then, the canvas is resized only when its size changes, and the status line updates
+  four times a second. The status line also shows the frame rate the browser is drawing at.
+- `Document` is checked to be `Send` as Sprig compiles, so a page can always move to a thread of its own.
+- The design notes open the roadmap with "one core, equal front ends": typed node building, typed transforms
+  and classes, see-through pages by default, events every front end reads, and the rest, ahead of new
+  milestones, with the rules handles keep to across threads.
+
 ## 0.65.4 — Style sheets written in Rust; widgets are calls
 
 - `sprig::css!` (with the `components` feature, which `im` and `widgets` bring) is a style sheet written as CSS
