@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.59.0 — Effect inputs transition
+
+- An effect's inputs transition like any animatable property: `transition: --lightning-reach 0.6s ease-out`
+  (`transition-property` takes custom property names, case kept, and `all` covers them) eases a number or length
+  from where it was to the value its custom property has now, and mixes a color premultiplied. The effect's
+  params type them, so no `@property` is needed. Going back partway takes as long as it took to get there, as CSS
+  has it, and delays, steps and overshooting curves work as for other properties.
+- A running transition of an input is a `sprig_fx::effect::Ramp` on the element's `Call` (`Call::ramped`,
+  `Call::with_inputs_at`): the effect is drawn each frame with that moment's values, so frames in between change
+  nothing but the time, on the CPU and the GPU alike. Its reach covers both ends. `Media::ramps` keeps those
+  running.
+- The GPU renderer patches an effect whose inputs changed (set live, or a transition starting or ending) in place,
+  where it used to build the page again.
+- `examples/effects.html` fades a card's lightning in on hover and swells another's with an overshooting curve.
+  The bench has an `effects` scene (Sprig only, run by key): 48 cards with lightning, rows warming up in turn.
+
 ## 0.58.0 — Registered effects
 
 - Effects are registered, not built in: `Document::register_effect(name, effect)` (or `set_effects` with a whole
