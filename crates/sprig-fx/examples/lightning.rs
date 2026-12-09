@@ -10,7 +10,7 @@ use sprig_fx::Fx;
 use sprig_fx::cpu::Placement;
 use sprig_fx::gpu::FxRenderer;
 use sprig_fx::lightning::{Crackle, crackle};
-use sprig_paint::RRect;
+use sprig_layout::RRect;
 use sprig_wgpu::{Renderer, headless_device, wgpu};
 
 const PAGE: &str = r#"<html><head><style>

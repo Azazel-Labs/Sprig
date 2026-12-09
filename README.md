@@ -212,7 +212,6 @@ sprig-ui = "0.25"                                     # the document and the CPU
 # sprig-ui = { version = "0.25", features = ["components"] } # and the default components and theme
 # sprig-ui = { version = "0.25", features = ["widgets"] }   # and retained widgets, with the ui! macro
 # sprig-ui = { version = "0.25", features = ["reflector"] } # and the inspector
-# sprig-ui = { version = "0.25", features = ["fx"] }        # and vector effects: lines, arcs, glow, lightning
 ```
 
 With no features it compiles no GPU or windowing code, for an engine that draws with a renderer of its own: it reads
@@ -410,11 +409,25 @@ if reflector.picking() && clicked { reflector.pick(&page, x, y); } // Pick, then
 if let Some(rect) = reflector.highlight(&page) { /* outline it over the page */ }
 ```
 
-Effects (feature `fx`) are vector shapes drawn by the thousand: lines, polylines with round joins and widths
+Effects (`sprig::fx`) are vector shapes drawn by the thousand: lines, polylines with round joins and widths
 that taper, discs, rings, arcs, pies and rounded rectangles, each one GPU instance whose shader works out its
 coverage, with dashes, gradients, glow, additive light and lines thinner than a pixel that fade instead of
-breaking up. Build them each frame from the time, as a game builds its particles, and draw them into a
-`canvas` of the page (or anywhere in your own pass). `lightning::crackle` puts lightning around an element:
+breaking up. An app registers an effect under a name, and a page names it in CSS: `effect: <name>` draws it
+around the element every frame, at the document's time, on the CPU and the GPU alike. Its inputs are custom
+properties, `--<name>-<input>`, so they cascade, and a class, `:hover` or an inline style changes them live:
+
+```rust
+doc.register_effect("lightning", sprig::fx::lightning::Lightning::default()); // or your own `impl Effect`
+```
+
+```css
+.card { effect: lightning; --lightning-color: #7fb4ff; --lightning-reach: 14px }
+.card:hover { --lightning-strikes: 4 }
+```
+
+`examples/effects.html` (in the playground) shows several. An effect is a stateless function of the element's box,
+the time, a seed of its own and its inputs, so every renderer draws the same frame. Or build shapes yourself each
+frame, as a game builds its particles, and draw them into a `canvas` of the page (or anywhere in your own pass):
 
 ```rust
 let mut fx = sprig::fx::Fx::new();
@@ -534,7 +547,7 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-widgets` | Retained widgets that follow values in Rust, with bubbling events and the `ui!` macro (`sprig::widgets`, feature `widgets`) |
 | `sprig-widgets-macros` | The `ui!` macro, used through `sprig-widgets` |
 | `sprig-reflector` | The inspector: a page's outline, element details and problems, as data and as a panel (`sprig::reflector`, feature `reflector`) |
-| `sprig-fx` | Vector effects: lines, arcs, discs and rectangles as GPU instances, with glow and light, and lightning (`sprig::fx`, feature `fx`) |
+| `sprig-fx` | Vector effects: lines, arcs, discs and rectangles as GPU instances, with glow and light, lightning, and the effects pages name in CSS (`sprig::fx`) |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 | `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |

@@ -18,6 +18,7 @@ pub const SAMPLES: &[(&str, &str)] = &[
     ("text.html", include_str!("../../../examples/text.html")),
     ("loader.html", include_str!("../../../examples/loader.html")),
     ("input.html", include_str!("../../../examples/input.html")),
+    ("effects.html", include_str!("../../../examples/effects.html")),
 ];
 
 /// The files pages can link to by name: style sheets and animations.
@@ -65,6 +66,13 @@ pub fn inline_links(html: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The effects the playground's pages can name in CSS: `effect: lightning`.
+pub fn effects() -> sprig::fx::effect::Effects {
+    let mut effects = sprig::fx::effect::Effects::new();
+    effects.register("lightning", sprig::fx::lightning::Lightning::default());
+    effects
 }
 
 /// A file built into the playground that pages can link to.

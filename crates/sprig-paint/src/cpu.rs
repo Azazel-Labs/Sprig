@@ -60,7 +60,10 @@ pub fn render_with(
     host: &mut dyn FnMut(&HostSlot) -> Option<Image>,
 ) -> Image {
     let (w, h) = list_size(list);
-    let mut r = Raster::default();
+    let mut r = Raster {
+        time: list.time,
+        ..Raster::default()
+    };
     r.start(w, h, list.canvas, Region::all(w, h));
     // A command a transition changes is drawn as it is at the list's time.
     let mut tied = list.animated.iter().peekable();
@@ -143,6 +146,7 @@ impl Renderer {
             && self.canvas == Some(list.canvas)
             && self.bounds.len() == list.cmds.len();
         let r = &mut self.raster;
+        r.time = list.time;
         if r.glyphs.len() > KEPT_MASKS {
             r.glyphs.clear();
         }
@@ -176,10 +180,15 @@ impl Renderer {
                 for range in ranges {
                     self.changed[range.clone()].fill(true);
                 }
-                // What a transition ties is drawn as at the list's time.
+                // What a transition ties is drawn as at the list's time, and effects are drawn at it.
                 if list.time != self.time {
                     for &(c, _) in &list.animated {
                         self.changed[c as usize] = true;
+                    }
+                    for (i, cmd) in list.cmds.iter().enumerate() {
+                        if matches!(cmd, Cmd::Effect { .. }) {
+                            self.changed[i] = true;
+                        }
                     }
                 }
                 // Where what changed was and is now: what changed is drawn where nothing shows, to see where it
@@ -487,6 +496,10 @@ struct Raster {
     alpha: f32,
     /// What it was outside each `PushOpacity` and mask source open, innermost last.
     alphas: Vec<f32>,
+    /// The list's time, which effects are drawn at.
+    time: f64,
+    /// What an effect's frame is built in, kept for the next.
+    fx: sprig_fx::Fx,
 }
 
 /// An integer pixel region: x0..x1, y0..y1.
@@ -774,6 +787,7 @@ impl Raster {
             }
             // `render_with` draws canvases.
             Cmd::Host { .. } => {}
+            Cmd::Effect { shape, scale, call, .. } => self.effect(shape, *scale, call),
         }
     }
 
@@ -827,6 +841,38 @@ impl Raster {
                 }
             }
         }
+    }
+
+    /// An effect's frame at the list's time, inside its bounds and the clips' (cut square, as the GPU renderer
+    /// cuts it with a scissor), each of its shapes blended in turn.
+    fn effect(&mut self, shape: &RRect, scale: f32, call: &sprig_fx::effect::Call) {
+        let shape = host_shape(&self.xf(), shape);
+        let s = if scale > 0.0 { scale } else { 1.0 };
+        let r = shape.rect;
+        let page = RRect::new(
+            crate::Rect::new(r.x / s, r.y / s, r.w / s, r.h / s),
+            shape.radii.map(|v| v / s),
+        );
+        let Some(reg) = self.device_region(call.bounds(&page).map(|v| v * s)) else {
+            return;
+        };
+        let mut fx = std::mem::take(&mut self.fx);
+        fx.clear();
+        call.paint(&mut fx, page, self.time);
+        let at = sprig_fx::cpu::Placement {
+            offset: [0.0, 0.0],
+            scale: s,
+        };
+        let region = [reg.x0, reg.y0, reg.x1, reg.y1].map(|v| v as u32);
+        let (w, alpha) = (self.w, self.alpha);
+        let px = &mut self.layers.last_mut().expect("layer").px;
+        sprig_fx::cpu::each_pixel(&fx, at, region, |x, y, c| {
+            let d = &mut px[y as usize * w + x as usize];
+            blend(d, c, alpha);
+            // A target holds no more than 1: light added past it is lost, as on the GPU.
+            *d = d.map(|v| v.min(1.0));
+        });
+        self.fx = fx;
     }
 
     fn pop_layer(&mut self) {

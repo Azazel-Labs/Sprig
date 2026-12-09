@@ -36,6 +36,7 @@ use sprig_document::{
     Button, Damage, DisplayList, Document, FieldKind, FrameDelta, Gesture, Input as PageInput, KeyEvent, KeyOutcome,
     KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, Severity, User, Viewport,
 };
+use sprig_fx::effect::Effects;
 use sprig_wgpu::{Renderer, block_on, wgpu};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -166,6 +167,9 @@ pub struct Options {
     /// `system-clipboard` feature (on by default), or one the window keeps for itself where there's no system
     /// clipboard or without the feature.
     pub clipboard: Option<SharedClipboard>,
+    /// The effects pages can name in CSS (`effect: <name>`), given to the page each time it's read (see
+    /// [`Document::set_effects`]). None by default.
+    pub effects: Effects,
 }
 
 impl Default for Options {
@@ -176,6 +180,7 @@ impl Default for Options {
             on_screen_keyboard: false,
             threads: true,
             clipboard: None,
+            effects: Effects::new(),
         }
     }
 }
@@ -183,6 +188,7 @@ impl Default for Options {
 /// Sets a newly read document up as the options say.
 fn configure(doc: &mut Document, options: &Options) {
     doc.set_system_fonts(options.system_fonts);
+    doc.set_effects(options.effects.clone());
     if options.on_screen_keyboard {
         doc.set_keyboard_mode(User::FIRST, KeyboardMode::OnScreen);
     }

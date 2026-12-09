@@ -5,8 +5,8 @@ use sprig_fx::cpu::{self, Placement};
 use sprig_fx::gpu::FxRenderer;
 use sprig_fx::lightning::{Bolt, Crackle, bolt, crackle};
 use sprig_fx::{Cap, Fill, Fx, Stroke};
+use sprig_layout::RRect;
 use sprig_layout::Rect;
-use sprig_paint::RRect;
 use sprig_style::values::Color;
 use sprig_wgpu::{headless_device, wgpu};
 

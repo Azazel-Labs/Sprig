@@ -6,7 +6,7 @@ use sprig_document::{Damage, Document, User, Viewport};
 /// A backend's buffers, in memory.
 #[derive(Default)]
 struct Replay {
-    buffers: [Vec<u8>; 7],
+    buffers: [Vec<u8>; 9],
 }
 
 impl Replay {
@@ -53,6 +53,8 @@ impl Replay {
         same(Buffer::Stops, 0, bytemuck::cast_slice(&core.cpu_stops));
         same(Buffer::Xforms, 0, bytemuck::cast_slice(&core.cpu_xforms));
         same(Buffer::Globals, 0, &core.cpu_globals);
+        same(Buffer::Effects, 0, bytemuck::cast_slice(core.fx.instances()));
+        same(Buffer::EffectGlobals, 0, &core.effect_globals);
         if let Some((first, rest)) = core.track_records.split_first() {
             // The first record holds the time it was last drawn at.
             let mut first = *first;
@@ -440,6 +442,7 @@ fn drawn(core: &RenderCore) -> Vec<Vec<u32>> {
                     out.push([vec![u32::MAX - 2, c as u32, m], instance(i)].concat());
                 }
                 PassItem::Host(h) => out.push(vec![u32::MAX - 3, core.hosts[h].cmd as u32]),
+                PassItem::Effect(h) => out.push(vec![u32::MAX - 4, core.hosts[h].cmd as u32]),
             }
         }
     }
@@ -559,4 +562,81 @@ fn rows_with_a_canvas_or_clip_build_whole() {
     let ys = (0..12).map(|k| k as f32 * 61.0);
     let (spliced, _) = splice_through(&rows_page(300, r#"<canvas width="8" height="8"></canvas>"#), ys);
     assert_eq!(spliced, 0);
+}
+
+/// An effect's shapes are made again each frame, wherever its box is now: a core that patched, moved and
+/// ticked makes those a fresh core makes for the same list, and its writes keep a backend's buffers in step.
+#[test]
+fn effects_patched_and_ticked_are_what_a_fresh_core_makes() {
+    let html = r#"<html><head><style>body { margin: 0 }
+        .zap { width: 50px; height: 20px; margin: 16px; effect: lightning; --lightning-reach: 6px }
+        .zap.hot { --lightning-color: #fc6 }
+        #t { transition: transform 1s linear }
+        #t.on { transform: translate(30px, 10px) }
+        #f { opacity: 0.4 }</style></head>
+        <body><div class="zap" id="z"></div><div class="zap" id="t"></div>
+        <div id="f"><div class="zap"></div></div></body></html>"#;
+    let viewport = Viewport {
+        width: 200.0,
+        height: 200.0,
+        auto_height: false,
+    };
+    let scale = 2.0;
+    let mut doc = Document::from_html("effects.html", html);
+    doc.register_effect("lightning", sprig_fx::lightning::Lightning::default());
+    assert_eq!(doc.update(viewport), Damage::Full);
+    let mut list = doc.current().unwrap().display_list.scaled(scale);
+    let mut core = RenderCore::new(8192);
+    let mut replay = Replay::default();
+    core.prepare(&list, doc.engine_mut());
+    replay.apply(&mut core, "first");
+    assert!(!core.fx.is_empty(), "the effects drew");
+    let (z, t) = (doc.element_by_id("z").unwrap(), doc.element_by_id("t").unwrap());
+    type Step = (&'static str, Box<dyn Fn(&mut Document)>);
+    let steps: Vec<Step> = vec![
+        ("tick", Box::new(|d| d.set_time(0.1))),
+        ("hot", Box::new(move |d| _ = d.set_class(z, "hot", true))),
+        ("move", Box::new(move |d| _ = d.set_class(t, "on", true))),
+        ("moving", Box::new(|d| d.set_time(0.4))),
+        ("moved", Box::new(|d| d.set_time(1.5))),
+        ("cold", Box::new(move |d| _ = d.set_class(z, "hot", false))),
+        ("later", Box::new(|d| d.set_time(2.0))),
+    ];
+    let mut ticks = 0;
+    for (name, change) in steps {
+        change(&mut doc);
+        match doc.update(viewport) {
+            Damage::None => {
+                core.set_time(doc.current().unwrap().display_list.time);
+                ticks += 1;
+            }
+            Damage::Paint(ranges) => {
+                list.patch_scaled(&doc.current().unwrap().display_list, &ranges, scale);
+                core.patch(&list, &ranges, doc.engine_mut());
+            }
+            Damage::Splice(edit) => {
+                list.splice_scaled(&doc.current().unwrap().display_list, &edit, scale);
+                core.splice(&list, &edit, doc.engine_mut());
+            }
+            Damage::Full => {
+                list = doc.current().unwrap().display_list.scaled(scale);
+                core.prepare(&list, doc.engine_mut());
+            }
+        }
+        replay.apply(&mut core, name);
+        let mut fresh = RenderCore::new(8192);
+        let mut now = doc.current().unwrap().display_list.scaled(scale);
+        now.time = doc.current().unwrap().display_list.time;
+        fresh.prepare(&now, doc.engine_mut());
+        let bytes = |c: &RenderCore| bytemuck::cast_slice::<_, u8>(c.fx.instances()).to_vec();
+        assert!(bytes(&core) == bytes(&fresh), "{name}: other shapes");
+        let slots = |c: &RenderCore| {
+            c.hosts
+                .iter()
+                .map(|h| (h.bounds, h.effect.as_ref().map(|e| e.instances.clone())))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(slots(&core), slots(&fresh), "{name}");
+    }
+    assert!(ticks >= 2, "{ticks} frames from the clock alone");
 }

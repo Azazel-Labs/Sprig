@@ -220,6 +220,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     ),
     p("opacity", "paint", "<number> | <percentage>"),
     p("isolation", "paint", "auto | isolate"),
+    p("effect", "paint", "none | <custom-ident>#"),
     p(
         "transform",
         "paint",
@@ -494,6 +495,7 @@ pub enum Decl {
     TextShadow(Arc<[Shadow]>),
     Opacity(f32),
     Isolation(Isolation),
+    Effect(Option<Arc<[Arc<str>]>>),
     TransitionProperty(Arc<[TransitionProperty]>),
     TransitionDuration(Arc<[f32]>),
     TransitionDelay(Arc<[f32]>),
@@ -1173,6 +1175,17 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             out,
             Decl::Isolation(kw!("auto" => Isolation::Auto, "isolate" => Isolation::Isolate)),
         ),
+        "effect" => {
+            let v = if i.eat_ident("none") {
+                None
+            } else {
+                Some(comma_list(i, |i| match i.next()? {
+                    Tok::Ident(s) if !is_wide_keyword(s) && !s.eq_ignore_ascii_case("none") => Some(Arc::from(s)),
+                    _ => None,
+                })?)
+            };
+            push(out, Decl::Effect(v));
+        }
         "color" => push(out, Decl::Color(i.color().ok_or(None)?)),
         "transition-property" => {
             let v = if i.eat_ident("none") {
@@ -1768,6 +1781,14 @@ fn easing(i: &mut Input<'_, '_>) -> Result<Easing, Option<DeclError>> {
         }
         _ => Err(None),
     }
+}
+
+/// Whether `s` is a CSS-wide keyword, which isn't a name.
+fn is_wide_keyword(s: &str) -> bool {
+    matches!(
+        lowercase(s).as_ref(),
+        "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+    )
 }
 
 /// An `animation-name` entry: `None` for `none`. The CSS-wide keywords aren't names.
@@ -2602,6 +2623,7 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         }
         Decl::Opacity(v) => s.opacity = *v,
         Decl::Isolation(v) => s.isolation = *v,
+        Decl::Effect(v) => s.effect = v.clone(),
         Decl::TransitionProperty(v) => transitions(s).property = v.clone(),
         Decl::TransitionDuration(v) => transitions(s).duration = v.clone(),
         Decl::TransitionDelay(v) => transitions(s).delay = v.clone(),

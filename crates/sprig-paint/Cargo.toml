@@ -13,6 +13,7 @@ sprig-dom.workspace = true
 sprig-style.workspace = true
 sprig-text.workspace = true
 sprig-layout.workspace = true
+sprig-fx.workspace = true
 
 [lints]
 workspace = true

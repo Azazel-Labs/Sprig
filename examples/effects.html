@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Effects</title>
+<style>
+  /* `effect: lightning` draws the effect the app registered as `lightning` (the playground registers it). Its
+     inputs are custom properties, --lightning-*: they cascade, and a class, :hover or an inline style changes
+     them live. */
+  body { margin: 0; padding: 32px; background: #0b0d1a; color: #dfe6ff; font: 15px sans-serif }
+  h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600 }
+  p { margin: 0 0 28px; color: #8b93b8 }
+  .row { display: flex; flex-wrap: wrap; gap: 56px; padding: 24px }
+  .card { width: 150px; height: 84px; display: flex; align-items: center; justify-content: center;
+          border-radius: 10px; background: #161a33; border: 1px solid #2a3060;
+          effect: lightning; --lightning-reach: 14px }
+  .storm { --lightning-color: #7fb4ff }
+  .ember { --lightning-color: #ffb347; --lightning-core: #fff3d6; --lightning-strikes: 3; --lightning-rate: 6 }
+  .venom { --lightning-color: #7dff9c; --lightning-arcs: 7; --lightning-width: 1.6px; --lightning-glow: 7px }
+  .pill { border-radius: 42px; --lightning-color: #e28bff; --lightning-reach: 10px }
+  .quiet { --lightning-brightness: 0; transition: background-color 0.2s }
+  .quiet:hover { --lightning-brightness: 1; --lightning-color: #9ff; background: #1d2346 }
+  .faded { opacity: 0.45 }
+</style>
+</head>
+<body>
+  <h1>Registered effects</h1>
+  <p>Each card draws the same lightning effect; custom properties set its color, strikes and reach.</p>
+  <div class="row">
+    <div class="card storm">Storm</div>
+    <div class="card ember">Ember</div>
+    <div class="card venom">Venom</div>
+    <div class="card pill">Pill</div>
+    <div class="card quiet">Hover me</div>
+    <div class="card storm faded">Faded</div>
+  </div>
+</body>
+</html>

@@ -15,7 +15,6 @@ wgpu = ["dep:wgpu"]
 
 [dependencies]
 sprig-layout.workspace = true
-sprig-paint.workspace = true
 sprig-style.workspace = true
 bytemuck.workspace = true
 wgpu = { workspace = true, optional = true }

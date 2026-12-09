@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use sprig::{Document, Viewport};
 
-use crate::samples::{FILES, file, json_string, samples_json};
+use crate::samples::{FILES, effects, file, json_string, samples_json};
 
 const PAGE: &str = include_str!("playground.html");
 /// The built-in font, for the browser's view of the markup, and its license.
@@ -527,6 +527,7 @@ fn render(html: &str, params: &Params, gpu: Option<&mut Gpu>) -> Result<Rendered
     let start = Instant::now();
     let mut doc = Document::from_html(&params.name, html);
     doc.set_system_fonts(params.system_fonts);
+    doc.set_effects(effects());
     doc.load_links_with(|href| file(href).map(|css| (href.to_string(), css.to_string())));
     doc.load_animations_with(|src| file(src).map(str::to_string));
     doc.set_time(params.time);

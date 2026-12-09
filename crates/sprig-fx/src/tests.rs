@@ -1,5 +1,5 @@
+use sprig_layout::RRect;
 use sprig_layout::Rect;
-use sprig_paint::RRect;
 use sprig_style::values::Color;
 
 use super::cpu::{Placement, draw, render};

@@ -601,6 +601,8 @@ pub struct ComputedStyle {
     pub outline_offset: Length,
     pub opacity: f32,
     pub isolation: Isolation,
+    /// `effect`: the registered effects drawn over the element, in order; `None` for none.
+    pub effect: Option<Arc<[Arc<str>]>>,
     /// Empty for `none`.
     pub transform: Arc<[TransformFn]>,
     pub transform_origin: (Length, Length),
@@ -731,6 +733,7 @@ impl ComputedStyle {
             outline_offset: zero,
             opacity: 1.0,
             isolation: Isolation::Auto,
+            effect: None,
             transform: Arc::from([]),
             transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),
             clip_path: ClipPathValue::None,

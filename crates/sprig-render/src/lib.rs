@@ -46,6 +46,7 @@
 use sprig_hash::{FastHasher, FastMap};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 use sprig_paint::cpu::{
     GlyphMask, MaskScratch, Xf, blur_mask, clip_key, clip_mask_with, glyph_mask, host_shape, path_mask_with, round_px,
@@ -736,12 +737,16 @@ pub enum PassItem {
     Masked(usize, Option<usize>, u32),
     /// Where the host draws: an index into the hosts.
     Host(usize),
+    /// An effect's shapes, drawn with the [`sprig_fx::SHADER`] pipeline: an index for
+    /// [`RenderCore::effect_place`].
+    Effect(usize),
 }
 
-/// A `canvas` element's slot, where the host draws.
+/// A `canvas` element's slot, where the host draws, or an effect's.
 #[derive(Clone, Debug)]
 struct HostSlot {
     node: NodeId,
+    /// Its border box in page pixels (an effect draws around it, as far as its reach).
     shape: RRect,
     /// The whole page pixels it may draw: x0, y0, x1, y1.
     bounds: [i32; 4],
@@ -751,6 +756,28 @@ struct HostSlot {
     cmd: usize,
     /// Whether it draws into a texture of its own, composited with its rounded shape and clips.
     masked: bool,
+    /// The effect it draws, for an effect's slot.
+    effect: Option<EffectPart>,
+}
+
+/// What an effect's slot draws: the effect, its pixels per unit, and its shapes' instances in
+/// [`Buffer::Effects`], made again each frame.
+#[derive(Clone, Debug)]
+struct EffectPart {
+    call: Arc<sprig_fx::effect::Call>,
+    scale: f32,
+    instances: Range<u32>,
+}
+
+/// Where an effect draws, for [`PassItem::Effect`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectPlace {
+    /// Its instances in [`Buffer::Effects`]: draw six vertices for each.
+    pub instances: Range<u32>,
+    /// Where its uniforms are in [`Buffer::EffectGlobals`], in bytes: bind them at this dynamic offset.
+    pub globals: u64,
+    /// The target pixels it may change: x, y, width, height. Set it as the scissor.
+    pub scissor: [u32; 4],
 }
 
 /// A mask waiting to be copied into the atlas texture: its top-left texel and size, and where its pixels start.
@@ -1181,11 +1208,16 @@ pub enum Buffer {
     Xforms,
     /// Each pass's uniforms, [`GLOBALS_STRIDE`] bytes apart: a uniform buffer.
     Globals,
+    /// The effects' shapes ([`sprig_fx::Instance`]s), a vertex buffer for the [`sprig_fx::SHADER`] pipeline.
+    Effects,
+    /// The uniforms of each effect's draw, [`GLOBALS_STRIDE`] bytes apart (see [`EffectPlace::globals`]): a
+    /// uniform buffer for the [`sprig_fx::SHADER`] pipeline.
+    EffectGlobals,
 }
 
 impl Buffer {
     /// Every buffer, in order.
-    pub const ALL: [Buffer; 7] = [
+    pub const ALL: [Buffer; 9] = [
         Buffer::Instances,
         Buffer::Colors,
         Buffer::Colds,
@@ -1193,10 +1225,22 @@ impl Buffer {
         Buffer::Stops,
         Buffer::Xforms,
         Buffer::Globals,
+        Buffer::Effects,
+        Buffer::EffectGlobals,
     ];
 
     /// The bytes it starts with room for.
-    const START: [u64; 7] = [64 * 1024, 4 * 1024, 16 * 1024, 4 * 1024, 1024, 1024, 4 * GLOBALS_STRIDE];
+    const START: [u64; 9] = [
+        64 * 1024,
+        4 * 1024,
+        16 * 1024,
+        4 * 1024,
+        1024,
+        1024,
+        4 * GLOBALS_STRIDE,
+        1024,
+        GLOBALS_STRIDE,
+    ];
 }
 
 /// What a write copies: one of the core's own records, by element (bytes for the uniforms).
@@ -1213,6 +1257,10 @@ enum Src {
     Tracks,
     /// The time transitions are drawn at, in the first transition record.
     Time,
+    /// The effects' shapes.
+    Effects,
+    /// The effects' uniforms, in bytes.
+    EffectGlobals,
 }
 
 /// A write waiting for a backend: a range of a record.
@@ -1269,7 +1317,7 @@ pub struct HostPlace {
 /// a backend does with it).
 pub struct RenderCore {
     /// The bytes each buffer must have room for.
-    capacity: [u64; 7],
+    capacity: [u64; 9],
     /// The writes waiting for a backend.
     writes: Vec<Write>,
     /// Whether a display list was prepared.
@@ -1285,6 +1333,11 @@ pub struct RenderCore {
     /// [`RenderCore::set_layer_budget`]).
     layer_budget: u64,
     hosts: Vec<HostSlot>,
+    /// The effects' shapes, every effect slot's in turn, and the time they were made for.
+    fx: sprig_fx::Fx,
+    effects_time: f64,
+    /// Each slot's effect uniforms, [`GLOBALS_STRIDE`] bytes apart.
+    effect_globals: Vec<u8>,
     canvas: Color,
     /// The page size of the display list uploaded last.
     page: (f32, f32),
@@ -1388,6 +1441,9 @@ impl RenderCore {
             order: Vec::new(),
             layer_budget: LAYER_BUDGET,
             hosts: Vec::new(),
+            fx: sprig_fx::Fx::new(),
+            effects_time: f64::NAN,
+            effect_globals: Vec::new(),
             canvas: Color::WHITE,
             page: (0.0, 0.0),
             cpu_hot: Vec::new(),
@@ -1494,6 +1550,12 @@ impl RenderCore {
                     self.track_at as usize * size_of::<Cold>() + 8,
                     bytemuck::bytes_of(&self.time),
                 ),
+                Src::Effects => (
+                    Buffer::Effects,
+                    r.start * size_of::<sprig_fx::Instance>(),
+                    bytemuck::cast_slice(&self.fx.instances()[r]),
+                ),
+                Src::EffectGlobals => (Buffer::EffectGlobals, r.start, &self.effect_globals[r]),
             };
             BufferWrite {
                 buffer,
@@ -1592,12 +1654,14 @@ impl RenderCore {
     /// [`Glyphs`](sprig_text::Glyphs) of the renderer's own when it draws on another thread.
     pub fn prepare(&mut self, list: &DisplayList, engine: &mut dyn GlyphSource) {
         self.build(list, engine, true);
+        self.make_effects(list.time, true);
     }
 
     /// [`RenderCore::prepare`] as if no view was set, keeping the view for later: to draw the whole page once.
     pub fn prepare_page(&mut self, list: &DisplayList, engine: &mut dyn GlyphSource) {
         let saved = self.view.take();
         self.build(list, engine, true);
+        self.make_effects(list.time, true);
         self.view = saved;
     }
 
@@ -1700,7 +1764,7 @@ impl RenderCore {
                 let (instance, content, mask) = match *item {
                     PassItem::Layer(c, i) => (i, c, None),
                     PassItem::Masked(c, m, i) => (i, c, m),
-                    PassItem::Host(_) | PassItem::Instances(_) => continue,
+                    PassItem::Host(_) | PassItem::Effect(_) | PassItem::Instances(_) => continue,
                 };
                 // A canvas's composite keeps its corners' radii there: its texture is its own, at no offset.
                 if hot[instance as usize].kind & KIND == HOST {
@@ -1861,6 +1925,7 @@ impl RenderCore {
         if !patched {
             self.build(list, engine, false);
         }
+        self.make_effects(list.time, true);
         patched
     }
 
@@ -1873,7 +1938,7 @@ impl RenderCore {
         let spliced = self
             .try_splice(list, edit, engine)
             .filter(|_| self.try_patch(list, edit.changed(), engine));
-        match spliced {
+        let spliced = match spliced {
             Some(bytes) => {
                 self.uploaded += bytes;
                 true
@@ -1882,7 +1947,9 @@ impl RenderCore {
                 self.build(list, engine, true);
                 false
             }
-        }
+        };
+        self.make_effects(list.time, true);
+        spliced
     }
 
     /// [`RenderCore::splice`] but for what changed in place: the bytes it wrote, or `None` when it can't. Until
@@ -1900,6 +1967,10 @@ impl RenderCore {
             || self.passes[0].items.len() > 2 * self.items_built + 64
             || self.xf_info.iter().any(|x| x.moving)
         {
+            return None;
+        }
+        // A canvas or effect cut leaves a slot behind: a build drops it.
+        if self.hosts.iter().any(|h| cut.iter().any(|r| r.contains(&h.cmd))) {
             return None;
         }
         let gone: usize = cut
@@ -2126,7 +2197,7 @@ impl RenderCore {
             self.changing.clear();
         }
         for h in &mut self.hosts {
-            h.cmd = edit.moved(h.cmd).expect("a canvas isn't cut");
+            h.cmd = edit.moved(h.cmd).expect("a slot isn't cut");
         }
         self.dead = dead;
         self.splice_work = work;
@@ -2301,6 +2372,7 @@ impl RenderCore {
                                 | Cmd::PushMask { .. }
                                 | Cmd::PushTransform(_)
                                 | Cmd::Host { .. }
+                                | Cmd::Effect { .. }
                         )
                     });
                     if opens {
@@ -2426,6 +2498,37 @@ impl RenderCore {
                         Some(b) if !h.masked && shape.is_rect() && h.node == *node => {
                             h.shape = *shape;
                             h.bounds = b;
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Cmd::Effect {
+                    node,
+                    shape,
+                    scale,
+                    call,
+                } => {
+                    // An effect that only moved draws where it is now: its shapes are made again each frame. One
+                    // drawn another way, or coming into or out of view, is in another pass's items.
+                    let shape = host_shape(&xf_at(&b.xf_info, rec.xform as usize), shape);
+                    let page = self.passes[rec.pass as usize].bounds;
+                    let bounds = host_bounds(
+                        &shape.outset(call.reach * scale),
+                        b.clips[rec.clip as usize].bounds,
+                        page,
+                    );
+                    let Some(h) = self.hosts.iter_mut().find(|h| h.cmd == i) else {
+                        ok = false;
+                        break;
+                    };
+                    match (&mut h.effect, bounds) {
+                        (Some(e), Some(bounds)) if h.node == *node && e.scale == *scale && *e.call == **call => {
+                            e.call = call.clone();
+                            (h.shape, h.bounds) = (shape, bounds);
                         }
                         _ => {
                             ok = false;
@@ -2571,10 +2674,15 @@ impl RenderCore {
             // A canvas drawn straight into its pass moves with the transforms around it, as one that moved itself
             // does.
             for h in &mut self.hosts {
-                let (Some(rec), Some(Cmd::Host { shape, .. })) = (self.records.get(h.cmd), list.cmds.get(h.cmd)) else {
-                    ok = false;
-                    break;
+                let (shape, reach) = match (self.records.get(h.cmd), list.cmds.get(h.cmd)) {
+                    (Some(_), Some(Cmd::Host { shape, .. })) => (shape, 0.0),
+                    (Some(_), Some(Cmd::Effect { shape, scale, call, .. })) => (shape, call.reach * scale),
+                    _ => {
+                        ok = false;
+                        break;
+                    }
                 };
+                let rec = self.records[h.cmd];
                 if (rec.xform as usize) < xforms_from {
                     continue;
                 }
@@ -2583,8 +2691,8 @@ impl RenderCore {
                     continue;
                 }
                 let page = self.passes[rec.pass as usize].bounds;
-                match host_bounds(&shape, self.cpu_clips[rec.clip as usize].bounds, page) {
-                    Some(bounds) if !h.masked && shape.is_rect() => {
+                match host_bounds(&shape.outset(reach), self.cpu_clips[rec.clip as usize].bounds, page) {
+                    Some(bounds) if !h.masked && (h.effect.is_some() || shape.is_rect()) => {
                         h.shape = shape;
                         h.bounds = bounds;
                     }
@@ -2693,6 +2801,92 @@ impl RenderCore {
     pub fn set_time(&mut self, seconds: f64) {
         self.uploaded = 0;
         self.advance(seconds);
+        self.make_effects(seconds, false);
+    }
+
+    /// Makes the effects' shapes for `seconds` and queues their write, unless they're made for it already and
+    /// not `forced` (by a new build or patch, which may have moved them).
+    fn make_effects(&mut self, seconds: f64, forced: bool) {
+        if !forced && seconds == self.effects_time {
+            return;
+        }
+        self.effects_time = seconds;
+        let had = self.fx.len();
+        self.fx.clear();
+        for h in &mut self.hosts {
+            let Some(e) = &mut h.effect else {
+                continue;
+            };
+            let from = self.fx.len();
+            // Its border box in its own units, as the CPU renderer gives it.
+            let s = if e.scale > 0.0 { e.scale } else { 1.0 };
+            let mut r = h.shape.rect;
+            (r.x, r.y, r.w, r.h) = (r.x / s, r.y / s, r.w / s, r.h / s);
+            let shape = RRect::new(r, h.shape.radii.map(|v| v / s));
+            e.call.paint(&mut self.fx, shape, seconds);
+            let alpha = self
+                .records
+                .get(h.cmd)
+                .map_or(1.0, |rec| static_fade(&self.cpu_clips, rec.clip));
+            self.fx.fade(from, alpha);
+            e.instances = from as u32..self.fx.len() as u32;
+        }
+        if forced {
+            self.write_effect_globals();
+        }
+        if self.fx.is_empty() && had == 0 {
+            return;
+        }
+        // Room for twice as many, as an effect's frames draw more shapes or fewer.
+        let bytes = size_of_val(self.fx.instances());
+        self.fit(Buffer::Effects, 2 * bytes);
+        self.write(Src::Effects, 0..self.fx.len());
+        self.uploaded += bytes as u64;
+    }
+
+    /// Writes the uniforms of each effect's draw: its pass's target size and origin, and its scale.
+    fn write_effect_globals(&mut self) {
+        if !self.hosts.iter().any(|h| h.effect.is_some()) {
+            return;
+        }
+        let stride = GLOBALS_STRIDE as usize;
+        let len = self.hosts.len() * stride;
+        self.effect_globals.clear();
+        self.effect_globals.resize(len, 0);
+        for (k, h) in self.hosts.iter().enumerate() {
+            let Some(e) = &h.effect else {
+                continue;
+            };
+            let (origin, size) = self.pass_frame(h.pass);
+            let s = if e.scale > 0.0 { e.scale } else { 1.0 };
+            let g = [size.0 as f32, size.1 as f32, -origin.0, -origin.1, s, 0.0, 0.0, 0.0];
+            self.effect_globals[k * stride..k * stride + 32].copy_from_slice(bytemuck::bytes_of(&g));
+        }
+        self.fit(Buffer::EffectGlobals, len);
+        self.write(Src::EffectGlobals, 0..len);
+        self.uploaded += len as u64;
+    }
+
+    /// Where effect `slot` draws ([`PassItem::Effect`]) in pass `pass`: `None` when none of it shows.
+    pub fn effect_place(&self, pass: usize, slot: usize) -> Option<EffectPlace> {
+        let h = &self.hosts[slot];
+        let e = h.effect.as_ref()?;
+        if e.instances.is_empty() {
+            return None;
+        }
+        let (origin, size) = self.pass_frame(pass);
+        let to = |x: i32, o: f32, max: u32| ((x as f32 - o).max(0.0) as u32).min(max);
+        let [x0, y0, x1, y1] = h.bounds;
+        let (sx0, sy0) = (to(x0, origin.0, size.0), to(y0, origin.1, size.1));
+        let (sx1, sy1) = (to(x1, origin.0, size.0), to(y1, origin.1, size.1));
+        if sx1 <= sx0 || sy1 <= sy0 {
+            return None;
+        }
+        Some(EffectPlace {
+            instances: e.instances.clone(),
+            globals: slot as u64 * GLOBALS_STRIDE,
+            scissor: [sx0, sy0, sx1 - sx0, sy1 - sy0],
+        })
     }
 
     /// [`RenderCore::set_time`], adding what it writes to [`RenderCore::uploaded`].
@@ -2742,6 +2936,7 @@ impl RenderCore {
                 pad: [0; 3],
             };
             self.write_root_globals(&g);
+            self.write_effect_globals();
         }
     }
 
@@ -3993,6 +4188,12 @@ impl Build {
                 }
             }
             Cmd::Host { node, shape } => self.host(*node, shape),
+            Cmd::Effect {
+                node,
+                shape,
+                scale,
+                call,
+            } => self.effect(*node, shape, *scale, call),
         }
     }
 
@@ -4027,6 +4228,7 @@ impl Build {
                 pass: parent,
                 cmd,
                 masked,
+                effect: None,
             });
             self.passes[parent].items.push(PassItem::Host(index));
             return;
@@ -4048,6 +4250,7 @@ impl Build {
             pass,
             cmd,
             masked,
+            effect: None,
         });
         let instance = self.hot.len() as u32;
         let r = shape.rect;
@@ -4062,6 +4265,42 @@ impl Build {
             [r.x, r.y, r.right(), r.bottom()],
         );
         self.composite(PassItem::Layer(pass, instance), instance);
+    }
+
+    /// An effect: drawn straight into the pass it's in, around its border box, clipped to the clip's bounds
+    /// (not its rounded corners), and faded by the opacities around it as they are when its shapes are made.
+    fn effect(&mut self, node: NodeId, shape: &RRect, scale: f32, call: &Arc<sprig_fx::effect::Call>) {
+        if self.patch.is_some() {
+            return;
+        }
+        self.pin_motions();
+        let shape = host_shape(&self.xf(), shape);
+        let parent = self.open.last().expect("the root pass is open").0;
+        let bounds = host_bounds(
+            &shape.outset(call.reach * scale),
+            self.clip_bounds(),
+            self.passes[parent].bounds,
+        );
+        let Some(bounds) = bounds else {
+            self.bounds_through_transforms();
+            return;
+        };
+        let index = self.hosts.len();
+        self.grow_drawn(bounds.map(|v| v as f32));
+        self.hosts.push(HostSlot {
+            node,
+            shape,
+            bounds,
+            pass: parent,
+            cmd: self.records.len(),
+            masked: false,
+            effect: Some(EffectPart {
+                call: call.clone(),
+                scale,
+                instances: 0..0,
+            }),
+        });
+        self.passes[parent].items.push(PassItem::Effect(index));
     }
 
     /// The current clip's bounds in whole pixels inside the current pass, or `None` when they're empty.
@@ -4254,7 +4493,7 @@ fn place_passes(
                         depths[m] = d;
                     }
                 }
-                PassItem::Host(_) | PassItem::Instances(_) => {}
+                PassItem::Host(_) | PassItem::Effect(_) | PassItem::Instances(_) => {}
             }
         }
     }
@@ -4321,6 +4560,21 @@ fn host_bounds(shape: &RRect, clip: Bounds, page: [i32; 4]) -> Option<[i32; 4]> 
         page,
     );
     (b[2] > b[0] && b[3] > b[1]).then_some(b)
+}
+
+/// The alpha the fades around clip record `clip` multiply by, as their opacities are (not as their transitions
+/// run).
+fn static_fade(clips: &[ClipRecord], clip: u32) -> f32 {
+    let mut a = 1.0;
+    let mut k = clips.get(clip as usize).map_or(0, |c| c.alpha);
+    while k != 0 && a > 0.0 {
+        let Some(r) = clips.get(k as usize) else {
+            break;
+        };
+        a *= r.rect[0].clamp(0.0, 1.0);
+        k = clips.get(r.parent as usize).map_or(0, |c| c.alpha);
+    }
+    a
 }
 
 /// How many pixels whole bounds cover.

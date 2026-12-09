@@ -1357,3 +1357,72 @@ fn a_renderer_thread_matches_the_cpu_reference() {
         });
     });
 }
+
+/// A registered effect the GPU draws matches the CPU's, frame after frame from the clock alone, through a
+/// parameter changed live, a box that moved, an opacity around it and rounded corners.
+#[test]
+fn effects_match_the_cpu_reference() {
+    let Some(mut gpu) = gpu() else { return };
+    let html = r#"<html><head><style>body { margin: 0; background: #102 }
+        .zap { width: 60px; height: 30px; margin: 18px; background: #224; effect: lightning;
+               --lightning-color: #8cf; --lightning-reach: 8px }
+        .zap.hot { --lightning-color: #fc6; --lightning-strikes: 3 }
+        #r { border-radius: 12px }
+        #o { opacity: 0.5 }
+        #m.moved { margin-left: 40px }</style></head>
+        <body><div class="zap" id="z"></div><div class="zap" id="r"></div>
+        <div id="o"><div class="zap"></div></div><div class="zap" id="m"></div></body></html>"#;
+    let mut doc = Document::from_html("effects.html", html);
+    doc.register_effect("lightning", sprig_fx::lightning::Lightning::default());
+    let viewport = Viewport {
+        width: 160.0,
+        height: 300.0,
+        auto_height: false,
+    };
+    assert_eq!(doc.update(viewport), Damage::Full);
+    assert!(doc.is_animating(), "an effect draws a new frame each time");
+    let scale = 1.5;
+    let mut list = doc.current().unwrap().display_list.scaled(scale);
+    gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+    let (z, m) = (doc.element_by_id("z").unwrap(), doc.element_by_id("m").unwrap());
+    type Step = (f64, Option<Box<dyn Fn(&mut Document)>>);
+    let steps: Vec<Step> = vec![
+        (0.0, None),
+        (0.1, None),
+        (0.25, Some(Box::new(move |d| _ = d.set_class(z, "hot", true)))),
+        (0.4, None),
+        (0.5, Some(Box::new(move |d| _ = d.set_class(m, "moved", true)))),
+        (0.7, None),
+    ];
+    let (mut clock_only, mut last): (usize, Option<Vec<u8>>) = (0, None);
+    for (time, change) in steps {
+        doc.set_time(time);
+        if let Some(change) = change {
+            change(&mut doc);
+        }
+        match doc.update(viewport) {
+            Damage::None => {
+                gpu.renderer.set_time(doc.current().unwrap().display_list.time);
+                clock_only += 1;
+            }
+            Damage::Paint(ranges) => {
+                let frame = doc.current().unwrap();
+                list.patch_scaled(&frame.display_list, &ranges, scale);
+                gpu.renderer
+                    .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut());
+            }
+            Damage::Full | Damage::Splice(_) => {
+                list = doc.current().unwrap().display_list.scaled(scale);
+                gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+            }
+        }
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let gpu_image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, scale);
+        check(&format!("effects-{time}"), &cpu, &gpu_image, scale);
+        assert!(last.as_ref() != Some(&gpu_image.pixels), "{time}: a new frame");
+        last = Some(gpu_image.pixels);
+    }
+    assert!(clock_only >= 3, "{clock_only} frames drawn from the clock alone");
+}

@@ -202,6 +202,7 @@ fn run(args: Args) -> Result<ExitCode, String> {
             options.system_fonts = args.system_fonts;
             options.on_screen_keyboard = args.on_screen_keyboard;
             options.threads = !args.one_thread;
+            options.effects = samples::effects();
             sprig::window::run(&page, options)?;
             Ok(ExitCode::SUCCESS)
         }
@@ -212,6 +213,7 @@ fn run(args: Args) -> Result<ExitCode, String> {
                 .ok_or_else(|| format!("{} needs a page\n\n{USAGE}", args.command))?;
             let mut doc = Document::open(&page).map_err(|e| format!("can't read {}: {e}", page.display()))?;
             doc.set_system_fonts(args.system_fonts);
+            doc.set_effects(samples::effects());
             // Loaded at 0 s, when its animations start, and drawn `--time` seconds on.
             if args.time > 0.0 {
                 doc.update(args.viewport);

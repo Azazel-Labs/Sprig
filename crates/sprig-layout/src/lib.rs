@@ -76,6 +76,59 @@ impl Rect {
     }
 }
 
+/// A rectangle with circular corner radii, `[top-left, top-right, bottom-right, bottom-left]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RRect {
+    pub rect: Rect,
+    pub radii: [f32; 4],
+}
+
+impl RRect {
+    #[inline]
+    pub fn new(rect: Rect, radii: [f32; 4]) -> RRect {
+        RRect { rect, radii }
+    }
+
+    #[inline]
+    pub fn is_rect(&self) -> bool {
+        self.radii.iter().all(|&r| r <= 0.0)
+    }
+
+    /// Shrinks by `[top, right, bottom, left]`, shrinking each radius by its larger neighboring side.
+    pub fn inset(&self, s: [f32; 4]) -> RRect {
+        let r = self.radii;
+        RRect {
+            rect: self.rect.inset(s),
+            radii: [
+                (r[0] - s[3].max(s[0])).max(0.0),
+                (r[1] - s[1].max(s[0])).max(0.0),
+                (r[2] - s[1].max(s[2])).max(0.0),
+                (r[3] - s[3].max(s[2])).max(0.0),
+            ],
+        }
+    }
+
+    /// Grows by `d` on every side (shrinks for negative `d`), keeping square corners square.
+    pub fn outset(&self, d: f32) -> RRect {
+        let rect = Rect::new(
+            self.rect.x - d,
+            self.rect.y - d,
+            (self.rect.w + 2.0 * d).max(0.0),
+            (self.rect.h + 2.0 * d).max(0.0),
+        );
+        let radii = self.radii.map(|r| if r > 0.0 { (r + d).max(0.0) } else { 0.0 });
+        RRect { rect, radii }
+    }
+
+    #[inline]
+    pub fn translate(&self, dx: f32, dy: f32) -> RRect {
+        RRect {
+            rect: Rect::new(self.rect.x + dx, self.rect.y + dy, self.rect.w, self.rect.h),
+            radii: self.radii,
+        }
+    }
+}
+
 /// Something to paint, in order: an element's box or a text leaf.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {

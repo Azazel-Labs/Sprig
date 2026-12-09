@@ -81,7 +81,9 @@ pub use sprig_bind as bind;
 #[cfg(feature = "components")]
 pub use sprig_components as components;
 
-#[cfg(feature = "fx")]
+/// Effects: fast vector shapes (lines, arcs, discs, rounded rectangles) with glow and additive light, lightning
+/// built from them, and the [`Effect`](sprig_fx::effect::Effect)s an app registers for pages to name in CSS
+/// (`effect: <name>`, see [`Document::register_effect`]).
 pub use sprig_fx as fx;
 /// The inspector: a page's outline, each element's box, attributes, computed style and problems, as data and as
 /// a panel built with the widgets.

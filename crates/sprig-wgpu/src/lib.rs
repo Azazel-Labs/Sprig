@@ -72,6 +72,69 @@ struct PoolTexture {
 /// Layer textures are made in steps of this many pixels a side, so a layer whose size changes a little each frame
 /// (an animated mask's) draws into the same texture.
 const POOL_STEP: u32 = 64;
+
+/// The bytes of an effect draw's uniforms ([`sprig_fx::SHADER`]'s `Globals`).
+const FX_GLOBALS_SIZE: u64 = 32;
+
+/// The pipeline that draws effects' shapes into Sprig's targets, and its uniforms' layout (one binding, at a
+/// dynamic offset for each draw).
+fn fx_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("sprig fx"),
+        source: wgpu::ShaderSource::Wgsl(sprig_fx::SHADER.into()),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sprig fx"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: wgpu::BufferSize::new(FX_GLOBALS_SIZE),
+            },
+            count: None,
+        }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("sprig fx"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let attributes = wgpu::vertex_attr_array![
+        0 => Uint32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
+    ];
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("sprig fx"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: sprig_fx::INSTANCE_STRIDE,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &attributes,
+            })],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    (pipeline, layout)
+}
 /// The passes a layer texture is kept through unused, so a layer that shows every other frame or so keeps one.
 const POOL_IDLE: u32 = 120;
 /// How many times a pass's room (in steps) a pooled texture may have and still be given it, so a small layer
@@ -251,7 +314,7 @@ impl Uploads {
 
     /// Records the copies staged into `encoder`; their memory comes back once it's submitted and the GPU is
     /// done with it.
-    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, buffers: &[GpuBuffer; 7]) {
+    fn record(&mut self, encoder: &mut wgpu::CommandEncoder, buffers: &[GpuBuffer; 9]) {
         if self.copies.is_empty() && self.texels.is_empty() {
             return;
         }
@@ -295,7 +358,13 @@ pub struct Renderer {
     layout0: wgpu::BindGroupLayout,
     layout1: wgpu::BindGroupLayout,
     /// The core's buffers, by [`Buffer`].
-    buffers: [GpuBuffer; 7],
+    buffers: [GpuBuffer; 9],
+    /// The device, kept to grow the effects' buffer when only the time changes.
+    device: wgpu::Device,
+    /// What draws the effects' shapes ([`PassItem::Effect`]), and its uniforms' bind group.
+    fx_pipeline: wgpu::RenderPipeline,
+    fx_layout: wgpu::BindGroupLayout,
+    fx_bind: Option<wgpu::BindGroup>,
     uploads: Uploads,
     bind0: Option<wgpu::BindGroup>,
     /// Bound at group 1 when nothing samples a layer.
@@ -452,7 +521,14 @@ impl Renderer {
             buffer(Buffer::Stops, "sprig stops", wgpu::BufferUsages::STORAGE),
             buffer(Buffer::Xforms, "sprig transforms", wgpu::BufferUsages::STORAGE),
             buffer(Buffer::Globals, "sprig globals", wgpu::BufferUsages::UNIFORM),
+            buffer(Buffer::Effects, "sprig effects", wgpu::BufferUsages::VERTEX),
+            buffer(
+                Buffer::EffectGlobals,
+                "sprig effect globals",
+                wgpu::BufferUsages::UNIFORM,
+            ),
         ];
+        let (fx_pipeline, fx_layout) = fx_pipeline(device, format);
         Renderer {
             atlas: AtlasTexture::new(device, core.atlas_size()),
             core,
@@ -461,6 +537,10 @@ impl Renderer {
             layout0,
             layout1,
             buffers,
+            device: device.clone(),
+            fx_pipeline,
+            fx_layout,
+            fx_bind: None,
             uploads: Uploads::new(device),
             bind0: None,
             no_layer,
@@ -565,7 +645,8 @@ impl Renderer {
         }
         for (b, gpu) in Buffer::ALL.into_iter().zip(&mut self.buffers) {
             // The instances' and colors' buffers are bound per draw, not in the bind group.
-            rebind |= gpu.fit(device, self.core.capacity(b)) && !matches!(b, Buffer::Instances | Buffer::Colors);
+            rebind |= gpu.fit(device, self.core.capacity(b))
+                && !matches!(b, Buffer::Instances | Buffer::Colors | Buffer::Effects);
         }
         if rebind {
             self.bind(device);
@@ -631,6 +712,9 @@ impl Renderer {
     /// display list didn't change (prepare and patch take the time from the list).
     pub fn set_time(&mut self, seconds: f64) {
         self.core.set_time(seconds);
+        // An effect's frame may draw more shapes than the last: a vertex buffer, in no bind group.
+        let effects = &mut self.buffers[Buffer::Effects as usize];
+        effects.fit(&self.device, self.core.capacity(Buffer::Effects));
         self.flush();
     }
 
@@ -682,6 +766,18 @@ impl Renderer {
                     resource: buffer(Buffer::Colds),
                 },
             ],
+        }));
+        self.fx_bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sprig fx"),
+            layout: &self.fx_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.buffers[Buffer::EffectGlobals as usize].buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(FX_GLOBALS_SIZE),
+                }),
+            }],
         }));
     }
 
@@ -806,6 +902,8 @@ impl Renderer {
         }
         let instances = &self.buffers[Buffer::Instances as usize].buffer;
         let colors = &self.buffers[Buffer::Colors as usize].buffer;
+        let effects = &self.buffers[Buffer::Effects as usize].buffer;
+        let root_size = target.texture().size();
         let canvas = self.core.canvas();
         let canvas = wgpu::Color {
             r: f64::from(canvas.r * canvas.a),
@@ -919,6 +1017,28 @@ impl Renderer {
                             rp.set_bind_group(1, bind, &[]);
                             rp.draw(0..4, *instance..*instance + 1);
                             rp.set_bind_group(1, &self.no_layer, &[]);
+                        }
+                        PassItem::Effect(e) => {
+                            let (Some(fx_bind), Some(place)) = (&self.fx_bind, self.core.effect_place(i, *e)) else {
+                                continue;
+                            };
+                            open(&mut rp, encoder);
+                            let rp = rp.as_mut().expect("open");
+                            rp.set_pipeline(&self.fx_pipeline);
+                            rp.set_bind_group(0, fx_bind, &[place.globals as u32]);
+                            rp.set_vertex_buffer(0, effects.slice(..));
+                            let [x, y, w, h] = place.scissor;
+                            rp.set_scissor_rect(x, y, w, h);
+                            rp.draw(0..6, place.instances);
+                            // Back to the paint pipeline, with the pass's bindings and rectangle.
+                            rp.set_pipeline(&self.pipeline);
+                            rp.set_bind_group(1, &self.no_layer, &[]);
+                            rp.set_vertex_buffer(0, instances.slice(..));
+                            rp.set_vertex_buffer(1, colors.slice(..));
+                            if scissor.is_none() {
+                                rp.set_scissor_rect(0, 0, root_size.width, root_size.height);
+                            }
+                            enter(rp);
                         }
                         PassItem::Host(h) => {
                             let Some(host) = host.as_mut() else { continue };

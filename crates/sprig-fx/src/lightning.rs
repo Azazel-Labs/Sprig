@@ -4,10 +4,13 @@
 //! Nothing is kept between frames. A bolt's shape is a function of its seed; the crackle's bolts are picked by
 //! the time, each living for a short slot of it and flickering out, re-rolled in the next. Draw a frame for a
 //! time and you get the same lightning whenever you draw it.
+//!
+//! [`Lightning`] is the crackle as an [`Effect`] a page names in CSS, once the app registers it.
 
-use sprig_paint::RRect;
+use sprig_layout::RRect;
 use sprig_style::values::Color;
 
+use crate::effect::{Effect, Frame, Inputs, Param};
 use crate::{Fill, Fx, Stroke};
 
 /// How a bolt looks.
@@ -47,7 +50,7 @@ impl Default for Bolt {
 }
 
 /// A number from `seed` and `n`, spread over all of `u32`: the same two give the same number.
-fn hash(seed: u32, n: u32) -> u32 {
+pub(crate) fn hash(seed: u32, n: u32) -> u32 {
     // lowbias32, by Chris Wellons.
     let mut x = seed ^ n.wrapping_mul(0x9e37_79b9);
     x ^= x >> 16;
@@ -398,4 +401,73 @@ fn spark(fx: &mut Fx, at: [f32; 2], style: &Bolt, life: f32) {
             .feather(1.0)
             .add(),
     );
+}
+
+/// The [`crackle`] as an [`Effect`]: register it, and style an element `effect: lightning`.
+///
+/// ```
+/// use sprig_fx::effect::Effects;
+/// use sprig_fx::lightning::Lightning;
+///
+/// let mut effects = Effects::new();
+/// effects.register("lightning", Lightning::default());
+/// ```
+///
+/// Its inputs, read from custom properties named for what it's registered as (`--lightning-color` and so on),
+/// default to [`Lightning::style`]'s: `color` and `core` (the bolts' glow and hot center), `arcs` and `strikes`
+/// (how many at once), `rate` (re-rolls a second), `reach` (a length), `span`, `aura`, `width` and `glow`
+/// (lengths), and `brightness` (0 to 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lightning {
+    /// What the inputs are where a page doesn't set them.
+    pub style: Crackle,
+}
+
+impl Effect for Lightning {
+    fn params(&self) -> Vec<Param> {
+        let s = &self.style;
+        vec![
+            Param::color("color", s.bolt.color),
+            Param::color("core", s.bolt.core),
+            Param::number("arcs", s.arcs as f32),
+            Param::number("strikes", s.strikes as f32),
+            Param::number("rate", s.rate),
+            Param::length("reach", s.reach),
+            Param::number("span", s.span),
+            Param::number("aura", s.aura),
+            Param::length("width", s.bolt.width),
+            Param::length("glow", s.bolt.glow),
+            Param::number("brightness", s.bolt.brightness),
+        ]
+    }
+
+    fn reach(&self, inputs: &Inputs<'_>) -> f32 {
+        // A strike runs out up to 2.5 reaches, and its jags and forks a little past that; then the halo's glow.
+        let strike = 2.5 * inputs.number("reach").max(0.0);
+        strike * 1.5 + 2.5 * inputs.number("glow").max(0.0) + inputs.number("width").max(0.0)
+    }
+
+    fn paint(&self, fx: &mut Fx, frame: &Frame<'_>) {
+        let i = &frame.inputs;
+        let count = |v: f32| v.clamp(0.0, 64.0) as u32;
+        let style = Crackle {
+            arcs: count(i.number("arcs")),
+            strikes: count(i.number("strikes")),
+            rate: i.number("rate").max(0.0),
+            reach: i.number("reach").max(0.0),
+            span: i.number("span").clamp(0.0, 1.0),
+            aura: i.number("aura").max(0.0),
+            bolt: Bolt {
+                width: i.number("width").max(0.0),
+                color: i.color("color"),
+                core: i.color("core"),
+                glow: i.number("glow").max(0.0),
+                brightness: i.number("brightness").clamp(0.0, 1.0),
+                ..self.style.bolt
+            },
+        };
+        if style.bolt.brightness > 0.0 {
+            crackle(fx, &frame.shape, frame.time, frame.seed, &style);
+        }
+    }
 }

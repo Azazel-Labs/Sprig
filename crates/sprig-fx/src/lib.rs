@@ -24,10 +24,10 @@
 //! assert_eq!(image.width, 100);
 //! ```
 
-use sprig_paint::Rgba8;
 use sprig_style::values::Color;
 
 pub mod cpu;
+pub mod effect;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 pub mod lightning;
@@ -287,8 +287,10 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::rgba(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), m(a.a, b.a))
 }
 
+/// `c` as straight-alpha RGBA8, red in the low byte, each channel rounded to the nearest 255th.
 fn pack(c: Color) -> u32 {
-    Rgba8::pack(c).0
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    byte(c.r) | (byte(c.g) << 8) | (byte(c.b) << 16) | (byte(c.a) << 24)
 }
 
 fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -327,6 +329,22 @@ impl Fx {
     /// The shapes as the shader takes them, one instance each (a polyline has one per segment).
     pub fn instances(&self) -> &[Instance] {
         &self.instances
+    }
+
+    /// Multiplies the alpha of the shapes from shape `from` on by `alpha` (an opacity around them).
+    pub fn fade(&mut self, from: usize, alpha: f32) {
+        if alpha >= 1.0 {
+            return;
+        }
+        let k = alpha.max(0.0);
+        let fade = |c: u32| {
+            let a = ((c >> 24) as f32 * k).round() as u32;
+            (c & 0x00ff_ffff) | (a << 24)
+        };
+        for i in self.instances.iter_mut().skip(from) {
+            i.u[1] = fade(i.u[1]);
+            i.u[2] = fade(i.u[2]);
+        }
     }
 
     /// A line from `a` to `b`.

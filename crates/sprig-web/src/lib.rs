@@ -47,6 +47,7 @@ impl Page {
     /// Parses `html`, with the style sheets and animations it links to from the playground's samples.
     pub fn new(name: &str, html: &str) -> Page {
         let mut doc = Document::from_html(name, html);
+        doc.set_effects(samples::effects());
         doc.load_links_with(|href| samples::file(href).map(|css| (href.to_string(), css.to_string())));
         doc.load_animations_with(|src| samples::file(src).map(str::to_string));
         doc.set_event_log(true);

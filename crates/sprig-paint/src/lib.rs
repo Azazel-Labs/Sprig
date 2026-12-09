@@ -25,6 +25,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, Tree};
+pub use sprig_layout::RRect;
 use sprig_layout::{BoxLayout, Held, InlineSpan, Item, LayoutResult, Rect, TextLayout};
 use sprig_style::Styles;
 use sprig_style::computed::{
@@ -36,59 +37,6 @@ use sprig_style::values::{
     BG_ORIGIN, BgRepeat, BgSize, Color, Gradient, GradientKind, Length, LengthCtx, RadialSize, TransformFn,
 };
 use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextAlign, TextEngine};
-
-/// A rectangle with circular corner radii, `[top-left, top-right, bottom-right, bottom-left]`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct RRect {
-    pub rect: Rect,
-    pub radii: [f32; 4],
-}
-
-impl RRect {
-    #[inline]
-    pub fn new(rect: Rect, radii: [f32; 4]) -> RRect {
-        RRect { rect, radii }
-    }
-
-    #[inline]
-    pub fn is_rect(&self) -> bool {
-        self.radii.iter().all(|&r| r <= 0.0)
-    }
-
-    /// Shrinks by `[top, right, bottom, left]`, shrinking each radius by its larger neighboring side.
-    pub fn inset(&self, s: [f32; 4]) -> RRect {
-        let r = self.radii;
-        RRect {
-            rect: self.rect.inset(s),
-            radii: [
-                (r[0] - s[3].max(s[0])).max(0.0),
-                (r[1] - s[1].max(s[0])).max(0.0),
-                (r[2] - s[1].max(s[2])).max(0.0),
-                (r[3] - s[3].max(s[2])).max(0.0),
-            ],
-        }
-    }
-
-    /// Grows by `d` on every side (shrinks for negative `d`), keeping square corners square.
-    pub fn outset(&self, d: f32) -> RRect {
-        let rect = Rect::new(
-            self.rect.x - d,
-            self.rect.y - d,
-            (self.rect.w + 2.0 * d).max(0.0),
-            (self.rect.h + 2.0 * d).max(0.0),
-        );
-        let radii = map4(self.radii, |r| if r > 0.0 { (r + d).max(0.0) } else { 0.0 });
-        RRect { rect, radii }
-    }
-
-    #[inline]
-    pub fn translate(&self, dx: f32, dy: f32) -> RRect {
-        RRect {
-            rect: Rect::new(self.rect.x + dx, self.rect.y + dy, self.rect.w, self.rect.h),
-            radii: self.radii,
-        }
-    }
-}
 
 /// A gradient color stop: offset along the gradient (0 to 1) and color.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -542,6 +490,15 @@ pub enum Cmd {
         node: NodeId,
         shape: RRect,
     },
+    /// A registered effect drawn over an element (`effect: name`), at the list's time: around `shape`, its
+    /// border box, and no further out than its reach. `scale` is the list's pixels per page pixel, which the
+    /// effect's own lengths are in (see [`DisplayList::scaled`]).
+    Effect {
+        node: NodeId,
+        shape: RRect,
+        scale: f32,
+        call: Arc<sprig_fx::effect::Call>,
+    },
 }
 
 /// A page's drawing commands, in order. Two lists are equal when they draw the same: their glyph runs' glyphs
@@ -914,7 +871,7 @@ impl Cmd {
             Cmd::PushClip(q) => *q = rr(*q),
             Cmd::PushClipPath(c) => c.transform = xf(&c.transform),
             Cmd::Path { transform, .. } => *transform = xf(transform),
-            Cmd::Host { shape, .. } => *shape = rr(*shape),
+            Cmd::Host { shape, .. } | Cmd::Effect { shape, .. } => *shape = rr(*shape),
             Cmd::PopClip
             | Cmd::PushLayer { .. }
             | Cmd::PopLayer
@@ -1070,6 +1027,17 @@ impl Cmd {
                 node: *node,
                 shape: rr(*shape),
             },
+            Cmd::Effect {
+                node,
+                shape,
+                scale,
+                call,
+            } => Cmd::Effect {
+                node: *node,
+                shape: rr(*shape),
+                scale: scale * s,
+                call: call.clone(),
+            },
             other => other.clone(),
         }
     }
@@ -1103,6 +1071,8 @@ pub struct Media {
     /// The selected text, drawn under its glyphs, in order of text. Kept up to date with the layout by whoever
     /// keeps the selection.
     pub highlights: Vec<Highlight>,
+    /// The effects elements can name with `effect`, registered by the host.
+    pub effects: sprig_fx::effect::Effects,
 }
 
 /// Text selected on the page: bytes of one of the layout's texts, drawn under in a color. Only the glyphs of
@@ -3511,7 +3481,7 @@ fn pins_transform(cmds: &[Cmd], at: usize) -> bool {
                     return false;
                 }
             }
-            Cmd::PushMask { .. } | Cmd::PushClipPath(_) | Cmd::Host { .. } => return true,
+            Cmd::PushMask { .. } | Cmd::PushClipPath(_) | Cmd::Host { .. } | Cmd::Effect { .. } => return true,
             _ => {}
         }
     }
@@ -3933,6 +3903,7 @@ impl<'a> Builder<'a> {
     /// `by_kind` is [`Builder::draws_by_kind`]'s answer for it.
     fn draws_nothing(&self, node: NodeId, style: &ComputedStyle, by_kind: bool) -> bool {
         if span_decorated(style)
+            || style.effect.is_some()
             || !matches!(style.clip_path, ClipPathValue::None)
             || !matches!(style.mask, MaskValue::None)
         {
@@ -4013,7 +3984,11 @@ impl<'a> Builder<'a> {
                 if !clips && self.draws_by_kind(b.node) {
                     return None;
                 }
-                grow(b.rect, self.ink_outset(style), &mut out);
+                grow(
+                    b.rect,
+                    self.ink_outset(style).max(self.effect_reach(b.node, style)),
+                    &mut out,
+                );
                 if !clips {
                     for &child in self.layout.children(b) {
                         let r = self.reach(child)?;
@@ -4210,12 +4185,57 @@ impl<'a> Builder<'a> {
         tag.is_some() && (tag == self.svg_tag || tag == self.canvas_tag)
     }
 
-    /// A box's outline, if it's visible and has one.
+    /// A box's outline, if it's visible and has one, and then its effects.
     fn box_outline(&mut self, b: &BoxLayout, style: &ComputedStyle) {
         if style.visibility == Visibility::Visible && style.outline_style != BorderStyle::None {
             let ctx = self.ctx(style);
             self.outline(style, &ctx, RRect::new(b.rect, radii(style, b.rect, &ctx)));
         }
+        if style.effect.is_some() && style.visibility == Visibility::Visible && !self.media.effects.is_empty() {
+            let ctx = self.ctx(style);
+            let shape = RRect::new(b.rect, radii(style, b.rect, &ctx));
+            let names = style.effect.iter().flat_map(|n| n.iter());
+            for name in names {
+                if let Some(call) = self.effect_call(b.node, style, &ctx, name) {
+                    self.cmds.push(Cmd::Effect {
+                        node: b.node,
+                        shape,
+                        scale: 1.0,
+                        call: Arc::new(call),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Effect `name` as `node` draws it, if it's registered: each input from its custom property, or its default
+    /// where that's unset or isn't one.
+    fn effect_call(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        ctx: &LengthCtx,
+        name: &str,
+    ) -> Option<sprig_fx::effect::Call> {
+        let e = self.media.effects.get(name)?;
+        let seed = sprig_fx::effect::seed(node.index() as u32);
+        Some(e.call(seed, |i, property| {
+            e.params()[i].parse(style.custom_property(property)?, ctx, style.color)
+        }))
+    }
+
+    /// How far past its border box element `style` draws effects.
+    fn effect_reach(&self, node: NodeId, style: &ComputedStyle) -> f32 {
+        let Some(names) = &style.effect else { return 0.0 };
+        if self.media.effects.is_empty() {
+            return 0.0;
+        }
+        let ctx = self.ctx(style);
+        names
+            .iter()
+            .filter_map(|n| self.effect_call(node, style, &ctx, n))
+            .map(|c| c.reach)
+            .fold(0.0, f32::max)
     }
 
     /// The outline around `shape` (a border box, or an inline element's line fragment): a ring outside it, its

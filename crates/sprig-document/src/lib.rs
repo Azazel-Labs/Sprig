@@ -504,6 +504,58 @@ impl Document {
             .any(|p| p.looping || time < p.animation.duration())
             || !self.media.tracks.is_empty()
             || self.input.moving()
+            || self.draws_effects()
+    }
+
+    /// Whether the page draws a registered effect, whose frames change with the time.
+    fn draws_effects(&self) -> bool {
+        !self.media.effects.is_empty()
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|(frame, _)| frame.display_list.cmds.iter().any(|c| matches!(c, Cmd::Effect { .. })))
+    }
+
+    /// Registers `effect` as `name`, for `effect: <name>` in a page's styles, replacing one registered as that
+    /// before. Its parameters are custom properties, `--<name>-<param>`: set in style sheets, inherited, and set
+    /// live like any style (an inline style, a class). The next update draws the page anew.
+    ///
+    /// ```
+    /// # use sprig_document::Document;
+    /// let mut doc = Document::from_html(
+    ///     "page",
+    ///     r#"<div style="width: 80px; height: 40px; effect: lightning; --lightning-color: gold"></div>"#,
+    /// );
+    /// doc.register_effect("lightning", sprig_fx::lightning::Lightning::default());
+    /// assert!(doc.effects().get("lightning").is_some());
+    /// ```
+    pub fn register_effect(&mut self, name: &str, effect: impl sprig_fx::effect::Effect) {
+        self.media.effects.register(name, effect);
+        self.current = None;
+    }
+
+    /// Takes away the effect registered as `name`; returns whether there was one. The next update draws the page
+    /// anew, without it.
+    pub fn unregister_effect(&mut self, name: &str) -> bool {
+        let had = self.media.effects.unregister(name);
+        if had {
+            self.current = None;
+        }
+        had
+    }
+
+    /// Registers every effect in `effects` in place of those registered before: a host's set, given to each
+    /// document it opens. The next update draws the page anew.
+    pub fn set_effects(&mut self, effects: sprig_fx::effect::Effects) {
+        if !sprig_fx::effect::Effects::same(&self.media.effects, &effects) {
+            self.media.effects = effects;
+            self.current = None;
+        }
+    }
+
+    /// The effects registered (see [`Document::register_effect`]).
+    pub fn effects(&self) -> &sprig_fx::effect::Effects {
+        &self.media.effects
     }
 
     /// The running transitions, in order of element and property.
@@ -2018,6 +2070,64 @@ mod tests {
             height: 600.0,
             auto_height: true,
         }
+    }
+
+    /// A registered effect draws from the custom properties its element has now, set live as any style is; the
+    /// CPU renderer that redraws only what changed draws each frame as a fresh render does; and one taken away
+    /// draws nothing.
+    #[test]
+    fn registered_effects_draw_from_custom_properties_set_live() {
+        let html = r#"<html><head><style>body { margin: 0; background: black }
+            #z { width: 40px; height: 20px; margin: 12px; effect: lightning }</style></head>
+            <body><div id="z"></div></body></html>"#;
+        let vp = Viewport {
+            width: 100.0,
+            height: 60.0,
+            auto_height: false,
+        };
+        let mut doc = Document::from_html("fx.html", html);
+        let draw = |doc: &mut Document| {
+            doc.update(vp);
+            let frame = doc.current().unwrap().clone();
+            doc.render(&frame, 1.0).pixels
+        };
+        let plain = draw(&mut doc);
+        assert!(!doc.is_animating(), "no effect registered: nothing drawn");
+        doc.register_effect("lightning", sprig_fx::lightning::Lightning::default());
+        let lit = draw(&mut doc);
+        assert!(lit != plain, "the effect drew");
+        assert!(doc.is_animating());
+        let z = doc.element_by_id("z").unwrap();
+        doc.set_attr(z, "style", Some("--lightning-brightness: 0"));
+        assert!(draw(&mut doc) == plain, "a brightness of 0 draws nothing");
+        doc.set_attr(z, "style", Some("--lightning-color: #f80; --lightning-strikes: 2"));
+        let orange = draw(&mut doc);
+        assert!(orange != plain && orange != lit, "drawn in its new inputs");
+        let mut cpu = sprig_paint::cpu::Renderer::new();
+        let mut last: Option<Vec<u8>> = None;
+        for t in [0.0, 0.1, 0.25, 0.4] {
+            doc.set_time(t);
+            let damage = doc.update(vp);
+            let frame = doc.current().unwrap().clone();
+            let changed = match &damage {
+                Damage::None => Some(&[][..]),
+                Damage::Paint(ranges) => Some(ranges.as_slice()),
+                _ => None,
+            };
+            let incremental = cpu
+                .render(&frame.display_list, doc.engine_mut(), changed)
+                .pixels
+                .clone();
+            assert!(
+                incremental == doc.render(&frame, 1.0).pixels,
+                "at {t}: as a fresh render"
+            );
+            assert!(last.as_ref() != Some(&incremental), "at {t}: a new frame");
+            last = Some(incremental);
+        }
+        assert!(doc.unregister_effect("lightning"));
+        assert!(draw(&mut doc) == plain, "taken away: nothing drawn");
+        assert!(!doc.is_animating());
     }
 
     #[test]
