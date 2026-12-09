@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.54.0 — Retained widgets
+
+- New: `sprig-widgets`, the `widgets` feature of `sprig` (`sprig::widgets`): a tree of widgets built once, whose
+  text, state and structure follow `Var`s. `Ui::mount` puts it on an element; its methods build buttons,
+  checkboxes, radio buttons, sliders, progress bars, text fields, windows that drag by their title, collapsing
+  sections, tree nodes, plots, rows, groups, grids and plain elements, all of them `sprig-components`, so they
+  look like immediate mode's. `Ui::update`, once a frame before the page's update, handles the input and changes
+  only what follows a value written since: a frame where nothing was written runs nothing.
+- `Ui::show_if` builds part of the tree while a condition holds, and `Ui::each` builds a row per item of a list,
+  keyed, so a reordered list moves its rows and keeps their elements and state. What a part built (elements,
+  bindings, handlers and parts of its own) goes with it.
+- Events bubble: `Ui::on` puts a handler on an element, and an event goes from the element it happened to up the
+  tree until a handler returns `Reply::Handled`. A button's click and a slider's drag are handlers like any other.
+- The `ui!` macro writes the tree as markup-like Rust: widgets, plain elements with classes, static and bound
+  attributes and classes that come and go (`div.card(id = "hp", class:low = hp.get() < 20)`), text, `if`, keyed
+  `for` and handlers after `=>`, cloning the values each closure reads into it. An unknown widget or element
+  (with the nearest name), the wrong number of arguments, children for what holds none and `on...` attributes
+  are compile errors where they're written.
+- Fixed: a two-way text field binding (`Bindings::input`) given to `Bindings::remove` kept writing what was typed
+  to its value.
+
 ## 0.53.0 — Components
 
 - New: `sprig-components`, the `components` feature of `sprig` (`sprig::components`): Sprig's components (a
