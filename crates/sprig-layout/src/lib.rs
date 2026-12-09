@@ -23,7 +23,7 @@ use sprig_jobs::{Jobs, Pool};
 use sprig_style::Styles;
 use sprig_style::computed::{
     BoxSizing, Clear, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow,
-    ItemAlign, Overflow, Position, TextAlign, TextTransform, WhiteSpace,
+    ItemAlign, Overflow, Position, TextAlign, TextDirection, TextTransform, WhiteSpace,
 };
 use sprig_style::values::{
     Breadth, Calc, GridAreas, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
@@ -366,6 +366,7 @@ fn flex_place(style: &ComputedStyle) -> Option<Place> {
     if style.display != Display::Flex
         || style.flex_direction != FlexDirection::Row
         || style.flex_wrap != FlexWrap::NoWrap
+        || style.direction != TextDirection::Ltr
     {
         return None;
     }
@@ -3089,10 +3090,15 @@ impl Builder<'_> {
         Some(LeafContent {
             content,
             wrap: matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreWrap),
-            align: match style.text_align {
-                TextAlign::Start | TextAlign::Left => sprig_text::TextAlign::Start,
-                TextAlign::End | TextAlign::Right => sprig_text::TextAlign::End,
-                TextAlign::Center => sprig_text::TextAlign::Center,
+            // Lines are set left to right: a right-to-left line starts at the right.
+            align: match (style.text_align, style.direction) {
+                (TextAlign::Left | TextAlign::LegacyLeft, _)
+                | (TextAlign::Start, TextDirection::Ltr)
+                | (TextAlign::End, TextDirection::Rtl) => sprig_text::TextAlign::Start,
+                (TextAlign::Right | TextAlign::LegacyRight, _)
+                | (TextAlign::End, TextDirection::Ltr)
+                | (TextAlign::Start, TextDirection::Rtl) => sprig_text::TextAlign::End,
+                (TextAlign::Center | TextAlign::LegacyCenter, _) => sprig_text::TextAlign::Center,
             },
             line_height: style.line_height_px(font_line_height),
         })
@@ -3651,6 +3657,16 @@ fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &mut Relative
             Display::FlowRoot => sprig_flow::Display::FlowRoot,
             Display::Flex => sprig_flow::Display::Flex,
             Display::Grid => sprig_flow::Display::Grid,
+        },
+        text_align: match s.text_align {
+            TextAlign::LegacyLeft => sprig_flow::TextAlign::LegacyLeft,
+            TextAlign::LegacyRight => sprig_flow::TextAlign::LegacyRight,
+            TextAlign::LegacyCenter => sprig_flow::TextAlign::LegacyCenter,
+            _ => sprig_flow::TextAlign::Auto,
+        },
+        direction: match s.direction {
+            TextDirection::Ltr => sprig_flow::Direction::Ltr,
+            TextDirection::Rtl => sprig_flow::Direction::Rtl,
         },
         box_sizing: match s.box_sizing {
             BoxSizing::ContentBox => sprig_flow::BoxSizing::ContentBox,

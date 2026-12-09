@@ -903,8 +903,9 @@ impl Boxes {
     /// and nothing depends on its width otherwise: percentages, auto margins across, boxes out of flow, or
     /// layout of another kind. Infinity when it isn't.
     fn stretches_from(&self, n: NodeId, width: f32) -> f32 {
-        // Floats are placed by the width there is, and push what follows them about.
-        if self.floaters > 0 {
+        // Floats are placed by the width there is, and push what follows them about. Right to left, boxes are
+        // placed from the right edge, which moves with the width.
+        if self.floaters > 0 || self.style_at(n).direction == sprig_flow::Direction::Rtl {
             return f32::INFINITY;
         }
         let Some((left, across)) = fixed_edges(self.style_at(n)) else {

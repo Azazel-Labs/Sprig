@@ -3674,6 +3674,58 @@ mod tests {
         assert!(!doc.set_translate(a, None));
     }
 
+    /// `dir="rtl"` lays a flex row out from the right, puts a line's start at the right, and mirrors back as
+    /// `dir` goes; every step draws as a fresh frame does.
+    #[test]
+    fn right_to_left_mirrors_rows_and_lines() {
+        let html = r#"<html><head><style>
+            body { margin: 0; font-size: 10px; line-height: 10px }
+            #row { display: flex; width: 200px; height: 20px; gap: 10px }
+            #row > div { width: 40px; background: red }
+            #t { width: 200px }
+            #f { display: flex; width: 200px }
+        </style></head><body><div id="row"><div id="a"></div><div id="b"></div></div><p id="t">Hi</p>
+        <div id="f">Hi</div></body></html>"#;
+        let mut doc = Document::from_html("rtl.html", html);
+        assert_eq!(doc.update(viewport()), Damage::Full);
+        let x = |doc: &Document, id: &str| {
+            let node = doc.element_by_id(id).unwrap();
+            doc.current()
+                .unwrap()
+                .layout
+                .boxes
+                .iter()
+                .find(|b| b.node == node)
+                .unwrap()
+                .rect
+                .x
+        };
+        let align = |doc: &Document| doc.current().unwrap().layout.texts[0].align;
+        let f = doc.element_by_id("f").unwrap();
+        // A flex row's lone text goes where its one item would: at the row's start.
+        let flex_text_x = |doc: &Document| {
+            let texts = &doc.current().unwrap().layout.texts;
+            texts.iter().find(|t| t.owner == f).unwrap().rect.x
+        };
+        assert_eq!((x(&doc, "a"), x(&doc, "b")), (0.0, 50.0));
+        assert_eq!(align(&doc), sprig_text::TextAlign::Start);
+        assert_eq!(flex_text_x(&doc), 0.0);
+        step(&mut doc, |d| assert!(d.set_attr(f, "dir", Some("rtl"))));
+        assert!(flex_text_x(&doc) > 150.0, "{}", flex_text_x(&doc));
+        step(&mut doc, |d| assert!(d.set_attr(f, "dir", None)));
+        assert_eq!(flex_text_x(&doc), 0.0);
+        let row = doc.element_by_id("row").unwrap();
+        step(&mut doc, |d| assert!(d.set_attr(row, "dir", Some("rtl"))));
+        assert_eq!((x(&doc, "a"), x(&doc, "b")), (160.0, 110.0));
+        let t = doc.element_by_id("t").unwrap();
+        step(&mut doc, |d| assert!(d.set_attr(t, "dir", Some("rtl"))));
+        assert_eq!(align(&doc), sprig_text::TextAlign::End);
+        step(&mut doc, |d| assert!(d.set_attr(row, "dir", None)));
+        assert_eq!((x(&doc, "a"), x(&doc, "b")), (0.0, 50.0));
+        step(&mut doc, |d| assert!(d.set_attr(t, "dir", Some("ltr"))));
+        assert_eq!(align(&doc), sprig_text::TextAlign::Start);
+    }
+
     /// Items placed in named grid areas move when they change area and when the grid's template does, and draw as
     /// a fresh frame does.
     #[test]

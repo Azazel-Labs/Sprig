@@ -155,6 +155,19 @@ pub enum TextAlign {
     Left,
     Right,
     Center,
+    /// `-webkit-left`, `-webkit-right` and `-webkit-center`: aligned so, and blocks narrower than their container
+    /// with auto margins across are pushed the same way.
+    LegacyLeft,
+    LegacyRight,
+    LegacyCenter,
+}
+
+/// `direction`: which way inline content runs, and so where a line's start is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextDirection {
+    #[default]
+    Ltr,
+    Rtl,
 }
 
 /// The lines `text-decoration-line` draws through text.
@@ -591,6 +604,7 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    pub direction: TextDirection,
     pub white_space: WhiteSpace,
     pub text_transform: TextTransform,
     /// Shadows under the text, the first on top, their lengths in pixels (inherited as computed).
@@ -713,6 +727,7 @@ impl ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
+            direction: TextDirection::Ltr,
             white_space: WhiteSpace::Normal,
             text_transform: TextTransform::None,
             text_shadow: Arc::from([]),
@@ -743,6 +758,7 @@ impl ComputedStyle {
             font_style: parent.font_style,
             line_height: parent.line_height,
             text_align: parent.text_align,
+            direction: parent.direction,
             white_space: parent.white_space,
             text_transform: parent.text_transform,
             text_shadow: parent.text_shadow.clone(),
@@ -891,6 +907,7 @@ pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         || a.font_style != b.font_style
         || a.line_height != b.line_height
         || a.text_align != b.text_align
+        || a.direction != b.direction
         || a.white_space != b.white_space
         || a.text_transform != b.text_transform
         || a.letter_spacing != b.letter_spacing

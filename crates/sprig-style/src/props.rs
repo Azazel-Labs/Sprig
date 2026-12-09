@@ -260,7 +260,12 @@ pub const PROPERTIES: &[PropSpec] = &[
         "[<font-style> || <font-weight> || normal]? <font-size>[/<line-height>]? <font-family>",
     ),
     inh("line-height", "text", "normal | <number> | <length> | <percentage>"),
-    inh("text-align", "text", "start | end | left | right | center"),
+    inh(
+        "text-align",
+        "text",
+        "start | end | left | right | center | -webkit-left | -webkit-right | -webkit-center",
+    ),
+    inh("direction", "text", "ltr | rtl"),
     inh("white-space", "text", "normal | nowrap | pre | pre-wrap"),
     inh("text-shadow", "text", "none | [<color>? <x> <y> <blur>?]#"),
     p("text-overflow", "text", "clip | ellipsis"),
@@ -508,6 +513,7 @@ pub enum Decl {
     FontStyle(FontStyle),
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
+    Direction(TextDirection),
     WhiteSpace(WhiteSpace),
     TextOverflow(TextOverflow),
     TextTransform(TextTransform),
@@ -1521,8 +1527,15 @@ fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>) -> Result<
             Decl::TextAlign(
                 kw!("start" => TextAlign::Start, "end" => TextAlign::End, "left" => TextAlign::Left,
             "right" => TextAlign::Right, "center" => TextAlign::Center,
+            "-webkit-left" => TextAlign::LegacyLeft, "-moz-left" => TextAlign::LegacyLeft,
+            "-webkit-right" => TextAlign::LegacyRight, "-moz-right" => TextAlign::LegacyRight,
+            "-webkit-center" => TextAlign::LegacyCenter, "-moz-center" => TextAlign::LegacyCenter,
             "justify" => return Err(Some(DeclError::Planned { milestone: "M1" }))),
             ),
+        ),
+        "direction" => push(
+            out,
+            Decl::Direction(kw!("ltr" => TextDirection::Ltr, "rtl" => TextDirection::Rtl)),
         ),
         "letter-spacing" => {
             let v = if i.eat_ident("normal") {
@@ -2630,6 +2643,7 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
             }
         }
         Decl::TextAlign(v) => s.text_align = *v,
+        Decl::Direction(v) => s.direction = *v,
         Decl::WhiteSpace(v) => s.white_space = *v,
         Decl::TextOverflow(v) => s.text_overflow = *v,
         Decl::TextTransform(v) => s.text_transform = *v,
@@ -2754,6 +2768,7 @@ mod tests {
                     "center",
                     "1s",
                     "ease",
+                    "ltr",
                 ],
             };
             assert!(

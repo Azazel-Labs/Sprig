@@ -26,6 +26,8 @@ use sprig_dom::markup::{ATTRIBUTES, ELEMENTS};
 /// The defaults every page starts from, before its own sheets.
 pub const USER_AGENT_CSS: &str = r#"
 head, title, meta, link, style, script, [hidden] { display: none }
+[dir="rtl"] { direction: rtl }
+[dir="ltr"] { direction: ltr }
 html, body, div, section, header, footer, nav, main, aside, article, form,
 ul, ol, li, p, h1, h2, h3, h4, h5, h6, hr { display: block }
 body { margin: 8px }
