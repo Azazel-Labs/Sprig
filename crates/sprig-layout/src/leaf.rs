@@ -1,0 +1,307 @@
+//! Leaves: boxes of text or replaced content, measured for the box layout.
+
+use super::*;
+
+/// What a sprig-flow node stands for.
+#[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    Document,
+    Element(NodeId),
+    /// An anonymous text leaf.
+    Text(usize),
+    /// A block element whose content is one text leaf, laid out as that leaf (sprig-flow measures it directly,
+    /// inside the element's padding and border) instead of as a block holding it. Also a flex row whose only
+    /// item would be that text (a button's label, say): see [`Place`].
+    TextBox(NodeId, usize),
+}
+
+/// Where the text of a flex row with no other items goes in its content box, which is where flex layout would
+/// put it as the row's one item: shrunk to fit, but not below its min-content width, then aligned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Place {
+    /// How much of the free width goes before the text (`justify-content`).
+    pub(crate) justify: f32,
+    /// How much of the free height goes above it (`align-items`), or `None` to stretch it.
+    pub(crate) align: Option<f32>,
+}
+
+/// How a flex container places a lone text item, when it's a row that a [`Place`] describes.
+pub(crate) fn flex_place(style: &ComputedStyle) -> Option<Place> {
+    if style.display != Display::Flex
+        || style.flex_direction != FlexDirection::Row
+        || style.flex_wrap != FlexWrap::NoWrap
+    {
+        return None;
+    }
+    // A safe alignment falls back to the start when the text overflows: left to flex layout.
+    let safe = |a: Option<AlignSafety>| a == Some(AlignSafety::Safe);
+    if safe(style.justify_content.map(|a| a.safety)) || safe(style.align_items.map(|a| a.safety)) {
+        return None;
+    }
+    let justify = match style.justify_content.map(|a| a.keyword) {
+        None | Some(ContentAlign::Start | ContentAlign::FlexStart | ContentAlign::Stretch) => 0.0,
+        Some(ContentAlign::Center) => 0.5,
+        Some(ContentAlign::End | ContentAlign::FlexEnd) => 1.0,
+        Some(ContentAlign::SpaceBetween | ContentAlign::SpaceAround | ContentAlign::SpaceEvenly) => return None,
+    };
+    // A right-to-left row starts at its right edge.
+    let justify = match style.direction {
+        TextDirection::Ltr => justify,
+        TextDirection::Rtl => 1.0 - justify,
+    };
+    let align = match style.align_items.map(|a| a.keyword) {
+        None | Some(ItemAlign::Stretch) => None,
+        // The block axis has no direction of its own, so the self- keywords match the plain ones there.
+        Some(ItemAlign::Start | ItemAlign::SelfStart | ItemAlign::FlexStart) => Some(0.0),
+        Some(ItemAlign::Center) => Some(0.5),
+        Some(ItemAlign::End | ItemAlign::SelfEnd | ItemAlign::FlexEnd) => Some(1.0),
+        Some(ItemAlign::Baseline) => return None,
+    };
+    Some(Place { justify, align })
+}
+
+/// A text leaf, kept between passes.
+pub(crate) struct Leaf {
+    pub(crate) owner: NodeId,
+    /// Its sprig-flow node: its own, or its owner's when the owner is a [`Kind::TextBox`].
+    pub(crate) node: sprig_flow::NodeId,
+    /// The first and last of the inline-level children of `owner` it was made from (see [`Builder::run_nodes`]).
+    pub(crate) run: (NodeId, NodeId),
+    pub(crate) content: Arc<InlineText>,
+    /// Whether the lane left it without its content, which is in its layout (see [`Lane`]).
+    pub(crate) stale: bool,
+    pub(crate) wrap: bool,
+    pub(crate) align: sprig_text::TextAlign,
+    pub(crate) line_height: f32,
+    pub(crate) min_content: Option<f32>,
+    /// Its paragraph laid out unwrapped, with its key in the engine's cache (`None` when made afresh), once
+    /// asked (see [`TextEngine::unwrapped`]): what it measures and lays out as wherever it fits unbroken, without
+    /// asking the engine again. `Some(None)` when the engine has none to give.
+    pub(crate) unwrapped: Option<Option<(Option<u64>, Arc<Paragraph>)>>,
+    /// Whether its content changed since the tree was built: text that changes lays out afresh, out of the
+    /// engine's cache (see [`TextEngine::unwrapped_fresh`]).
+    pub(crate) fresh: bool,
+    /// Whether it asked the engine's cache since it took its content, so has something there to forget.
+    pub(crate) cached: bool,
+    /// Its last two unwrapped paragraphs, newest first, to lay the next out in once nothing else holds them.
+    pub(crate) retired: [Option<Arc<Paragraph>>; 2],
+    /// Recent measurements: wrap width (as bits, `None` for unwrapped) to size.
+    pub(crate) cache: [Option<(Option<u32>, f32, f32)>; 4],
+    /// The cache slot the next measurement goes in.
+    pub(crate) cache_next: u8,
+    /// Set when the leaf is a flex row's lone item, laid out as the row.
+    pub(crate) place: Option<Place>,
+    /// Where the last pass put its text.
+    pub(crate) walked: Walked,
+    /// Where in its layout's texts its text was last read out (even placed by its own widths), or [`NO_TEXT`].
+    pub(crate) read: u32,
+    /// Whether its nodes were removed (see [`Built::splice`]): nothing reaches it.
+    pub(crate) dead: bool,
+}
+
+/// Where a pass put a leaf's text: at `index` in its texts, laid out in `rect`. `None` for text placed by its
+/// own widths, such as a flex row's.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum Walked {
+    #[default]
+    None,
+    Text {
+        index: u32,
+        rect: Rect,
+    },
+}
+
+/// [`Leaf::read`] for a leaf whose text wasn't read out.
+pub(crate) const NO_TEXT: u32 = u32::MAX;
+
+/// How many replaced leaf contents a layout keeps to fill again.
+pub(crate) const SPARE_TEXTS: usize = 4096;
+
+/// A text leaf's settings, before it has a sprig-flow node.
+pub(crate) struct LeafContent {
+    pub(crate) content: Arc<InlineText>,
+    pub(crate) wrap: bool,
+    pub(crate) align: sprig_text::TextAlign,
+    pub(crate) line_height: f32,
+}
+
+impl Leaf {
+    pub(crate) fn params(&self, width: Option<f32>, align: sprig_text::TextAlign) -> ParagraphParams {
+        ParagraphParams {
+            width,
+            wrap: self.wrap && width.is_some(),
+            align,
+            line_height: Some(self.line_height),
+        }
+    }
+
+    /// Its paragraph laid out in `rect`, and the alignment still to apply to its lines (see
+    /// [`TextLayout::shift`]).
+    pub(crate) fn paragraph(&mut self, engine: &mut TextEngine, rect: Rect) -> (Arc<Paragraph>, sprig_text::TextAlign) {
+        let width = rect.w + 1e-3;
+        if let Some(p) = self.fitting(engine, Some(width)) {
+            return (p.clone(), self.align);
+        }
+        let params = self.params(Some(width), self.align);
+        self.cached = true;
+        engine.layout_unaligned(&self.content.text, &self.content.runs, &params)
+    }
+
+    /// Its unwrapped paragraph, if that's how it's laid out at `limit` (or unwrapped): when it doesn't wrap, or
+    /// fits unbroken, as [`TextEngine`] has it.
+    pub(crate) fn fitting(&mut self, engine: &mut TextEngine, limit: Option<f32>) -> Option<&Arc<Paragraph>> {
+        if self.unwrapped.is_none() {
+            let (text, runs, line_height) = (&self.content.text, &self.content.runs, Some(self.line_height));
+            self.unwrapped = Some(if self.fresh {
+                let free = |p: &Option<Arc<Paragraph>>| {
+                    p.as_ref()
+                        .is_some_and(|p| Arc::strong_count(p) == 1 && Arc::weak_count(p) == 0)
+                };
+                let reuse = self.retired.iter_mut().find(|p| free(p)).and_then(Option::take);
+                engine
+                    .unwrapped_fresh(text, runs, line_height, reuse)
+                    .map(|p| (None, p))
+            } else {
+                self.cached = true;
+                engine.unwrapped(text, runs, line_height).map(|(key, p)| (Some(key), p))
+            });
+        }
+        let p = &self.unwrapped.as_ref()?.as_ref()?.1;
+        let fits = !self.wrap || limit.is_none_or(|l| sprig_text::fits_unbroken(l, p.content_width));
+        fits.then_some(p)
+    }
+
+    /// Lets the engine forget its paragraph: it's laid out no more (unless another leaf has it). A flex row's
+    /// text was measured from the cache as the row was laid out (see [`Walk::flex_text`]).
+    pub(crate) fn forget(&self, engine: &mut TextEngine) {
+        match &self.unwrapped {
+            Some(Some((Some(key), p))) => engine.forget_unwrapped(*key, p),
+            _ if self.fresh && !self.cached && self.place.is_none() => {}
+            _ => engine.forget(&self.content.text, &self.content.runs, Some(self.line_height)),
+        }
+    }
+
+    /// Takes new content, dropping what was measured of the old.
+    /// Takes new content, keeping the old in `spare` to fill again.
+    pub(crate) fn set(&mut self, c: LeafContent, spare: &mut VecDeque<Arc<InlineText>>) {
+        let old = std::mem::replace(&mut self.content, c.content);
+        if spare.len() < SPARE_TEXTS {
+            spare.push_back(old);
+        }
+        self.wrap = c.wrap;
+        self.align = c.align;
+        self.line_height = c.line_height;
+        self.min_content = None;
+        if let Some(Some((_, p))) = self.unwrapped.take() {
+            self.retired.rotate_right(1);
+            self.retired[0] = Some(p);
+        }
+        self.fresh = true;
+        self.cached = false;
+        self.cache = [None; 4];
+        self.cache_next = 0;
+    }
+
+    /// Its size given `known` and `avail`. Only the width when `width_only` (a width sprig-flow asks for alone): at a
+    /// min-content width, its widest word, without wrapping it there for a height nobody reads.
+    pub(crate) fn measure(
+        &mut self,
+        engine: &mut TextEngine,
+        known: sprig_flow::Size<Option<f32>>,
+        avail: sprig_flow::Size<AvailableSpace>,
+        width_only: bool,
+    ) -> sprig_flow::Size<f32> {
+        if let (Some(width), Some(height)) = (known.width, known.height) {
+            return sprig_flow::Size { width, height };
+        }
+        // A flex row's lone item is as wide as flex layout makes it, which is the row's width when it shrinks to fit
+        // (as CSS fit-content is), not its widest line's.
+        if self.wrap
+            && self.place.is_some()
+            && let (Some(w), _) | (None, AvailableSpace::Definite(w)) = (known.width, avail.width)
+        {
+            let width = self.flex_width(engine, w);
+            let height = self.measured(engine, Some(width)).1;
+            return sprig_flow::Size {
+                width: known.width.unwrap_or(width),
+                height: known.height.unwrap_or(height),
+            };
+        }
+        let limit = if !self.wrap {
+            None
+        } else {
+            match (known.width, avail.width) {
+                (Some(w), _) | (None, AvailableSpace::Definite(w)) => Some(w),
+                (None, AvailableSpace::MinContent) => {
+                    let w = self.min_content(engine);
+                    if width_only {
+                        return sprig_flow::Size {
+                            width: w,
+                            height: known.height.unwrap_or(0.0),
+                        };
+                    }
+                    Some(w)
+                }
+                (None, AvailableSpace::MaxContent) => None,
+            }
+        };
+        let (w, h) = self.measured(engine, limit);
+        sprig_flow::Size {
+            width: known.width.unwrap_or(w),
+            height: known.height.unwrap_or(h),
+        }
+    }
+
+    /// How wide the text is as the lone item of a flex row `width` wide: its max-content width, shrunk to the
+    /// row but not past its min-content width.
+    pub(crate) fn flex_width(&mut self, engine: &mut TextEngine, width: f32) -> f32 {
+        let max = self.measured(engine, None).0;
+        width.max(self.min_content(engine)).min(max)
+    }
+
+    /// The size of the text wrapped at `limit` (or not wrapped), remembering the last few.
+    pub(crate) fn measured(&mut self, engine: &mut TextEngine, limit: Option<f32>) -> (f32, f32) {
+        if let Some(p) = self.fitting(engine, limit) {
+            return (limit.map_or(p.content_width, |l| p.content_width.min(l)), p.height);
+        }
+        let key = limit.map(f32::to_bits);
+        match self.cache.iter().flatten().find(|c| c.0 == key) {
+            Some(&(_, w, h)) => (w, h),
+            None => {
+                self.cached = true;
+                let (content_width, height) = engine.measure(
+                    &self.content.text,
+                    &self.content.runs,
+                    &self.params(limit, sprig_text::TextAlign::Start),
+                );
+                let w = limit.map_or(content_width, |l| content_width.min(l));
+                self.cache[usize::from(self.cache_next)] = Some((key, w, height));
+                self.cache_next = (self.cache_next + 1) % 4;
+                (w, height)
+            }
+        }
+    }
+
+    pub(crate) fn min_content(&mut self, engine: &mut TextEngine) -> f32 {
+        if let Some(w) = self.min_content {
+            return w;
+        }
+        // Its widest word, as its unwrapped paragraph has it: one word is as wide as the whole text.
+        if self.fitting(engine, None).is_some()
+            && let Some(Some((_, p))) = &self.unwrapped
+        {
+            let text = &self.content.text;
+            let w = if text.contains(sprig_text::WORD_BREAKS) {
+                sprig_text::widest_word(text, p)
+            } else {
+                p.content_width
+            };
+            self.min_content = Some(w);
+            return w;
+        }
+        self.cached = true;
+        let w = engine.min_content_width(&self.content.text, &self.content.runs, Some(self.line_height));
+        self.min_content = Some(w);
+        w
+    }
+}
