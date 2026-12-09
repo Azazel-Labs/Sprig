@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.44.4 — Drawn in one go
+
+- Faster: the children a slide or splice draws in are now drawn in one go, in the order they go in, and the commands already in the list move once, rather than once per child drawn. The paint index is lent to the builder once rather than per child.
+
 ## 0.44.3 — Spans walked
 
 - Fixed: sliding a window, or splicing rows into a list, walked every child of every scroll container once for each child drawn in, as well as the children above it to find where it goes. On the 10,000-row list that made 0.44.2's chunk crossings slower than the rebuilds they replaced. Now only the children of each window's span are walked, since none outside it can be drawn.
