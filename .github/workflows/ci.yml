@@ -40,6 +40,8 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      - name: Keep Rust files under 1500 lines
+        run: python3 scripts/long-files.py
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo doc --workspace --no-deps --locked
         env:

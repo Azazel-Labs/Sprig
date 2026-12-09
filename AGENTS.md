@@ -44,6 +44,9 @@ has the plan, the subset and the milestones; read it before changing what Sprig 
 - **Incremental paths match a fresh frame.** `sprig-document`'s tests apply changes to a live document and compare
   `Document::update`'s frame with `Document::frame`'s after each one; the GPU parity test does the same for
   patched instances. A new mutation, cache or in-place update gets the same kind of test.
+- **No Rust file over 1500 lines.** Split a long file into modules by what its parts do, and move a big test
+  block to its own `tests.rs`. `scripts/long-files.py` checks this in CI; the files that were longer when the limit
+  came in are listed in `scripts/long-files.txt` and may only shrink.
 - `bench/` is a workspace of its own: Dear ImGui and egui are its dependencies only, never the crates'. Its
   `--smoke` run prints allocations and bytes, which don't depend on the machine, so it's fine to run locally.
 - Timing and profiling run on CI runners, never on a developer machine.
