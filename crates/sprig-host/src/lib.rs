@@ -19,8 +19,8 @@
 //! (off for a password) with its candidates by the caret. Tab and Shift+Tab move the focus, the arrow keys move
 //! it by direction once something's focused, and a click focuses what it lands on. Enter, Space let go or a
 //! click activates the focused button or link; the window prints which. What the page doesn't take scrolls the
-//! page: the wheel past a scroll container's end, the arrow and page keys, a fling. Copy, cut and paste use a
-//! clipboard of the window's own. With [`Options::on_screen_keyboard`], Enter or a click on a field opens
+//! page: the wheel past a scroll container's end, the arrow and page keys, a fling. Copy, cut and paste use the
+//! system's clipboard, so text moves between the page and other programs. With [`Options::on_screen_keyboard`], Enter or a click on a field opens
 //! Sprig's on-screen keyboard instead. Escape leaves a field, or else closes the window.
 
 use std::path::{Path, PathBuf};
@@ -41,22 +41,48 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey, SmolStr};
 use winit::window::{CursorIcon, ImePurpose, Window, WindowId};
 
-/// The window's own clipboard, which copying and pasting on the page go through (the system's needs a library of
-/// its own). It outlives a reload.
+/// The clipboard copying and pasting on the page go through: the system's, opened when first used, or where
+/// there's none to open (no display server, say), one of the window's own. It outlives a reload.
 #[derive(Clone, Default)]
-struct WindowClipboard(Arc<Mutex<String>>);
+struct WindowClipboard(Arc<Mutex<Board>>);
+
+#[derive(Default)]
+struct Board {
+    /// The system's, once opened; `None` before, and for good if it couldn't be.
+    system: Option<arboard::Clipboard>,
+    tried: bool,
+    /// What was copied last, for when there's no system clipboard.
+    own: String,
+}
+
+impl Board {
+    fn system(&mut self) -> Option<&mut arboard::Clipboard> {
+        if !self.tried {
+            self.tried = true;
+            self.system = arboard::Clipboard::new().ok();
+        }
+        self.system.as_mut()
+    }
+}
 
 impl Clipboard for WindowClipboard {
     fn get_text(&mut self) -> Option<String> {
-        let text = self.0.lock().ok()?;
-        (!text.is_empty()).then(|| text.clone())
+        let mut board = self.0.lock().ok()?;
+        if let Some(system) = board.system() {
+            return system.get_text().ok().filter(|t| !t.is_empty());
+        }
+        (!board.own.is_empty()).then(|| board.own.clone())
     }
 
     fn set_text(&mut self, text: &str) {
-        if let Ok(mut t) = self.0.lock() {
-            t.clear();
-            t.push_str(text);
+        let Ok(mut board) = self.0.lock() else { return };
+        if let Some(system) = board.system()
+            && system.set_text(text).is_ok()
+        {
+            return;
         }
+        board.own.clear();
+        board.own.push_str(text);
     }
 }
 

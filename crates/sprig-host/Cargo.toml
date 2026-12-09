@@ -8,6 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+arboard.workspace = true
 sprig-document.workspace = true
 sprig-wgpu.workspace = true
 winit.workspace = true
