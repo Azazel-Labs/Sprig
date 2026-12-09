@@ -1627,18 +1627,27 @@ impl Atlas {
         Ok(slot)
     }
 
-    /// The slot of a path's mask, rasterizing and uploading it the first time. `Err` when the atlas is full.
+    /// The slot of the path's mask whose key ([`vector::mask_key`]'s) is `key`, if it's one of the last few
+    /// looked up: small enough to inline where paths are drawn, and an animation draws the same few in turn.
+    #[inline]
+    fn known_path(&self, key: &MaskKey) -> Option<Option<AtlasSlot>> {
+        self.recent_paths
+            .iter()
+            .flatten()
+            .find(|(k, _)| k == key)
+            .map(|&(_, slot)| slot)
+    }
+
+    /// The slot of a path's mask, its key `key` ([`vector::mask_key`]'s), rasterizing and uploading it the first
+    /// time; ask [`Atlas::known_path`] first. `Err` when the atlas is full.
     fn path(
         &mut self,
+        key: MaskKey,
         path: &vector::Path,
         t: &vector::Transform,
         style: &vector::PathStyle,
         sub: [u8; 2],
     ) -> Result<Option<AtlasSlot>, ()> {
-        let key = vector::mask_key(path, t, sub, style);
-        if let Some(&(_, slot)) = self.recent_paths.iter().flatten().find(|(k, _)| *k == key) {
-            return Ok(slot);
-        }
         let slot = match self.paths.get(&key) {
             Some(&slot) => slot,
             None => {
@@ -4647,7 +4656,9 @@ impl Build {
                 brush,
             } => {
                 let (ox, oy, sub) = snap_path(transform);
-                let slot = match self.room(atlas, |a| a.path(path, transform, style, sub)) {
+                let key = vector::mask_key(path, transform, sub, style);
+                let known = atlas.known_path(&key).ok_or(());
+                let slot = match known.or_else(|()| self.room(atlas, |a| a.path(key, path, transform, style, sub))) {
                     Ok(Some(s)) => s,
                     Ok(None) => {
                         // Always one instance, so a path that comes into view is patched in place.
