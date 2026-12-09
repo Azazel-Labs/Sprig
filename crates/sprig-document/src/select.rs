@@ -15,6 +15,7 @@ use sprig_style::computed::{ComputedStyle, UserSelect, Visibility};
 use sprig_style::values::Color;
 
 use crate::field::{word_end, word_start};
+use crate::find::{FindOptions, occurrences, pick};
 use crate::focus::User;
 use crate::{Document, NodeId};
 
@@ -422,6 +423,33 @@ impl Document {
             self.selections.set(user, None);
         }
         !empty
+    }
+
+    /// Selects the next match of `needle` in the text on the page `user` can select, after their selection (before
+    /// it, going backwards), going round past the end: see [`Document::find`]. Returns the element it flows in.
+    pub(crate) fn find_on_page(&mut self, user: User, needle: &str, options: FindOptions) -> Option<NodeId> {
+        let (frame, _) = self.current.as_ref()?;
+        let layout = &frame.layout;
+        let from = self.selections.users[user.index()]
+            .and_then(|s| span(layout, &s))
+            .map(|(a, b)| if options.backwards { a } else { b });
+        let found = layout
+            .texts
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| selectable(&frame.styles, t))
+            .flat_map(|(i, t)| {
+                occurrences(&t.content.text, needle, options.match_case)
+                    .map(move |m| ((i, m.start as u32), (i, m.end as u32)))
+            });
+        let ((i, start), (_, end)) = pick(found, from, options.backwards)?;
+        let s = Selection {
+            anchor: point(layout, i, start),
+            focus: point(layout, i, end),
+        };
+        let owner = layout.texts[i].owner;
+        self.selections.set(user, Some(s));
+        Some(owner)
     }
 
     /// Takes away `user`'s selection on the page. Returns whether they had one.

@@ -540,7 +540,7 @@ impl Document {
 
     /// Replaces bytes `at` of the value of the field `user` is editing with `text`; see
     /// [`Document::insert_text`].
-    fn replace(&mut self, user: User, at: Range<usize>, text: &str) -> bool {
+    pub(crate) fn replace(&mut self, user: User, at: Range<usize>, text: &str) -> bool {
         let Some(e) = self.fields.edits[user.index()] else {
             return false;
         };
@@ -991,7 +991,7 @@ impl Document {
                 out
             }
             Action::Space => typed(self, " "),
-            Action::Backspace => self.delete(user, true, field),
+            Action::Backspace => self.delete_at_caret(user, true, field),
             Action::Shift | Action::Symbols => {
                 let Some(k) = self.fields.keyboards[u].as_mut() else {
                     return KeyOutcome::Ignored;
@@ -1013,7 +1013,7 @@ impl Document {
     }
 
     /// Deletes `user`'s selection, or else the character before their caret (`back`) or after it.
-    fn delete(&mut self, user: User, back: bool, field: NodeId) -> KeyOutcome {
+    fn delete_at_caret(&mut self, user: User, back: bool, field: NodeId) -> KeyOutcome {
         let Some(e) = self.selection(user) else {
             return KeyOutcome::Ignored;
         };
@@ -1171,7 +1171,7 @@ impl Document {
             Key::Home if on_field => to(0),
             Key::End if on_field => to(len),
             Key::SelectAll => (0, len),
-            Key::Backspace | Key::Delete => return Some(self.delete(user, key == Key::Backspace, field)),
+            Key::Backspace | Key::Delete => return Some(self.delete_at_caret(user, key == Key::Backspace, field)),
             Key::BackspaceWord | Key::DeleteWord => {
                 let at = if !r.is_empty() {
                     r

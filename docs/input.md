@@ -123,12 +123,22 @@ doc.set_clipboard(Some(Box::new(SystemClipboard(arboard::Clipboard::new()?))));
 
 A paste then comes back as `Edited` (or `Caret` when the clipboard had nothing). An app's Edit menu or context
 menu calls `doc.copy(user)`, `doc.cut(user)`, `doc.select_all(user)` and `doc.paste(user, text)`, which do what the
-keys do (`cut` copies text selected on the page, which can't be cut).
+keys do (`cut` copies text selected on the page, which can't be cut), and `doc.delete(user)` deletes what's
+selected in a field. `sprig view` plugs in the system's clipboard this way, so text moves between the page and
+other programs.
 
 Without one plugged in, the outcomes tell you instead: `Copied` and `Cut` mean `doc.copied()` holds the text for
 your clipboard (never a password's), from a field or the page, and `Paste` means the user asked to paste: send
 your clipboard's text with `doc.paste(user, text)` (or as `Input::Text`). That suits a browser, whose clipboard
 comes in its own `copy` and `paste` events.
+
+**Find and replace.** `doc.find(user, "needle", FindOptions::default())` selects the next match after the user's
+selection, going round past the end: in the field they're editing, or else in the text on the page they can
+select, scrolling its scroll containers to show it. It returns the field or the element the match is in (for a
+host that scrolls the page itself), or `None` when nothing matches. `FindOptions { backwards, match_case }` find
+the one before, and match case. In a field, `doc.replace_next(user, needle, with, options)` replaces the selected
+match and selects the next, and `doc.replace_all` replaces every one and says how many. A password is never
+searched.
 
 ## Gamepads
 

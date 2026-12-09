@@ -35,6 +35,7 @@ use std::sync::Arc;
 pub use edit::{EditError, Template};
 pub use events::{AnimationEvent, AnimationEventKind, Event, EventKind};
 pub use field::{KeyboardMode, Selection};
+pub use find::FindOptions;
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use input::{
     Button, Clipboard, FieldKind, Gesture, Input, KeyEvent, Modifiers, PadAxis, PadButton, Pointer, PointerKind,
@@ -54,6 +55,7 @@ mod edit;
 mod events;
 mod extent;
 mod field;
+mod find;
 mod focus;
 mod input;
 mod select;
