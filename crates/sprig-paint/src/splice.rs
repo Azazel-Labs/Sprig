@@ -842,10 +842,10 @@ fn shift(
     }
 }
 
-/// Takes the commands of the units `drop` (in order), at `cuts`, out of the list, and puts where their boxes and
-/// texts were in the index back to its defaults, as a fresh build leaves what it doesn't draw; every command place
-/// after them, in the index and in `units`' drawn ones (in `windows`), moves back. Returns how many glyphs went
-/// with them.
+/// Takes the commands of the units `drop` (in order), at `cuts` (which it leaves spent), out of the list, and puts
+/// where their boxes and texts were in the index back to its defaults, as a fresh build leaves what it doesn't draw;
+/// every command place after them, in the index and in `units`' drawn ones (in `windows`), moves back. Returns how
+/// many glyphs went with them.
 fn cut(
     index: &mut PaintIndex,
     list: &mut DisplayList,
@@ -911,13 +911,23 @@ fn cut(
         !out
     });
     list.animated.retain(|&(c, _)| !cuts.iter().any(|r| r.contains(&c)));
+    // Each cut's end becomes how many commands went up to it, so a place finds what went before it by a
+    // search, not by counting them all: a cut is its start, and its length the difference from the one before.
+    let mut gone_by = 0;
+    for r in cuts.iter_mut() {
+        gone_by += r.end - r.start;
+        r.end = gone_by;
+    }
     let cuts = &cuts[..];
     let f = |v: u32| {
-        v - cuts
-            .iter()
-            .take_while(|r| r.start < v)
-            .map(|r| r.end.min(v) - r.start)
-            .sum::<u32>()
+        let i = cuts.partition_point(|r| r.start < v);
+        if i == 0 {
+            return v;
+        }
+        let before = if i > 1 { cuts[i - 2].end } else { 0 };
+        let r = &cuts[i - 1];
+        let end = r.start + (r.end - before);
+        v - before - (end.min(v) - r.start)
     };
     let (nb, nt) = (index.drawn_boxes.len(), index.drawn_texts.len());
     shift(index, nb, nt, units, windows, &mut list.animated, f, f);
