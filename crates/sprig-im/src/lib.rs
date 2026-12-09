@@ -41,9 +41,10 @@
 //!
 //! # Styles
 //!
-//! Every widget is a plain element with an `im-` class (`im-button`, `im-window`, `im-slider`...), styled by the
-//! default theme ([`THEME`]), which the page restyles with CSS: one more class or an id outranks it
-//! (`#ui .im-button`), and the colors are custom properties on the container (`--im-accent` and the rest).
+//! Every widget is one of [`sprig_components`]' components, a plain element with an `sp-` class (`sp-button`,
+//! `sp-window`, `sp-slider`...), styled by their default theme ([`THEME`]), which the page restyles with CSS: one
+//! more class or an id outranks it (`#ui .sp-button`), and the colors are custom properties on the container
+//! (`--sp-accent` and the rest). The same markup written by hand or by another builder looks the same.
 //! [`Ui::class`] puts classes of the page's own on the next widget.
 
 use std::fmt::{Display, Write as _};
@@ -52,6 +53,7 @@ use std::ops::RangeInclusive;
 use std::panic::Location;
 use std::sync::Arc;
 
+use sprig_components::{Component, Parts};
 use sprig_document::{AnimationEvent, Document, EditError, ElementState, Event, EventKind, NodeId, Template};
 use sprig_hash::{FastHasher, FastMap, Packed};
 
@@ -59,8 +61,9 @@ use sprig_hash::{FastHasher, FastMap, Packed};
 mod tests;
 
 /// The default theme: dark, with rounded corners and quick hover transitions. [`Context::mount`] adds it to the
-/// page as the style sheet named `sprig-im`; replace it with [`Document::set_stylesheet`] under that name.
-pub const THEME: &str = include_str!("theme.css");
+/// page as the style sheet named [`sprig_components::THEME_NAME`]; replace it with [`Document::set_stylesheet`]
+/// under that name.
+pub use sprig_components::THEME;
 
 /// The kinds of widget, each with its template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,159 +91,29 @@ enum Kind {
 
 const KINDS: usize = 18;
 
-/// Where a widget's parts are in its template, as child indices from its element.
-#[derive(Clone, Copy, Default)]
-struct Paths {
-    /// The text node its label is drawn with.
-    label: Option<&'static [u8]>,
-    /// The element its children go in (a container's), or its text field.
-    body: Option<&'static [u8]>,
-    /// The text node its value is drawn with.
-    value: Option<&'static [u8]>,
-    /// What draws its amount: a slider's or progress bar's fill, a plot's line.
-    fill: Option<&'static [u8]>,
-    /// What moves with a slider's value.
-    rail: Option<&'static [u8]>,
-    /// The part a press on is the widget's to act on: a slider's track, a window's title bar, a collapsing
-    /// section's header.
-    handle: Option<&'static [u8]>,
-}
-
-/// Each kind's markup and where its parts are.
-fn template_of(kind: Kind) -> (&'static str, Paths) {
-    const SELF: &[u8] = &[];
-    let none = Paths::default();
-    match kind {
-        Kind::Root => ("", none),
-        Kind::Text => (
-            r#"<p class="im-text">_</p>"#,
-            Paths {
-                label: Some(&[0]),
-                ..none
-            },
-        ),
-        Kind::Button => (
-            r#"<button class="im-button">_</button>"#,
-            Paths {
-                label: Some(&[0]),
-                ..none
-            },
-        ),
-        Kind::Check => (
-            r#"<button class="im-check"><span class="im-box"></span><span class="im-label">_</span></button>"#,
-            Paths {
-                label: Some(&[1, 0]),
-                ..none
-            },
-        ),
-        Kind::Radio => (
-            r#"<button class="im-radio"><span class="im-box"></span><span class="im-label">_</span></button>"#,
-            Paths {
-                label: Some(&[1, 0]),
-                ..none
-            },
-        ),
-        Kind::Slider => (
-            concat!(
-                r#"<div class="im-slider"><div class="im-track"><div class="im-fill"></div>"#,
-                r#"<div class="im-rail"><div class="im-knob"></div></div><span class="im-value">_</span></div>"#,
-                r#"<span class="im-label">_</span></div>"#
-            ),
-            Paths {
-                label: Some(&[1, 0]),
-                value: Some(&[0, 2, 0]),
-                fill: Some(&[0, 0]),
-                rail: Some(&[0, 1]),
-                handle: Some(&[0]),
-                ..none
-            },
-        ),
-        Kind::Progress => (
-            r#"<div class="im-progress"><div class="im-track"><div class="im-fill"></div><span class="im-value">_</span></div></div>"#,
-            Paths {
-                value: Some(&[0, 1, 0]),
-                fill: Some(&[0, 0]),
-                ..none
-            },
-        ),
-        Kind::Input => (
-            r#"<div class="im-field"><input class="im-input"><span class="im-label">_</span></div>"#,
-            Paths {
-                label: Some(&[1, 0]),
-                body: Some(&[0]),
-                ..none
-            },
-        ),
-        Kind::Separator => (r#"<div class="im-sep"></div>"#, none),
-        Kind::Space => (r#"<div class="im-space"></div>"#, none),
-        Kind::Row => (
-            r#"<div class="im-row"></div>"#,
-            Paths {
-                body: Some(SELF),
-                ..none
-            },
-        ),
-        Kind::Grid => (
-            r#"<div class="im-grid"></div>"#,
-            Paths {
-                body: Some(SELF),
-                ..none
-            },
-        ),
-        Kind::Group => (
-            r#"<div class="im-group"></div>"#,
-            Paths {
-                body: Some(SELF),
-                ..none
-            },
-        ),
-        Kind::Window => (
-            r#"<section class="im-window"><header class="im-title">_</header><div class="im-body"></div></section>"#,
-            Paths {
-                label: Some(&[0, 0]),
-                body: Some(&[1]),
-                handle: Some(&[0]),
-                ..none
-            },
-        ),
-        Kind::Collapse | Kind::Tree => (
-            if kind == Kind::Tree {
-                concat!(
-                    r#"<div class="im-collapse im-tree"><button class="im-head"><span class="im-arrow"></span>"#,
-                    r#"<span class="im-label">_</span></button><div class="im-content"></div></div>"#
-                )
-            } else {
-                concat!(
-                    r#"<div class="im-collapse"><button class="im-head"><span class="im-arrow"></span>"#,
-                    r#"<span class="im-label">_</span></button><div class="im-content"></div></div>"#
-                )
-            },
-            Paths {
-                label: Some(&[0, 1, 0]),
-                body: Some(&[1]),
-                handle: Some(&[0]),
-                ..none
-            },
-        ),
-        Kind::Plot => (
-            concat!(
-                r#"<div class="im-plot"><svg class="im-chart" viewBox="0 0 100 32" preserveAspectRatio="none">"#,
-                r#"<polyline points=""></polyline></svg><span class="im-label">_</span></div>"#
-            ),
-            Paths {
-                label: Some(&[1, 0]),
-                fill: Some(&[0, 0]),
-                ..none
-            },
-        ),
-        Kind::Html => (
-            r#"<div class="im-html"></div>"#,
-            Paths {
-                body: Some(SELF),
-                ..none
-            },
-        ),
-    }
+/// Each kind's component: its markup and where its parts are.
+fn component_of(kind: Kind) -> Option<&'static Component> {
+    use sprig_components as c;
+    Some(match kind {
+        Kind::Root => return None,
+        Kind::Text => &c::TEXT,
+        Kind::Button => &c::BUTTON,
+        Kind::Check => &c::CHECKBOX,
+        Kind::Radio => &c::RADIO,
+        Kind::Slider => &c::SLIDER,
+        Kind::Progress => &c::PROGRESS,
+        Kind::Input => &c::FIELD,
+        Kind::Separator => &c::SEPARATOR,
+        Kind::Space => &c::SPACE,
+        Kind::Row => &c::ROW,
+        Kind::Grid => &c::GRID,
+        Kind::Group => &c::GROUP,
+        Kind::Window => &c::WINDOW,
+        Kind::Collapse => &c::COLLAPSE,
+        Kind::Tree => &c::TREE,
+        Kind::Plot => &c::PLOT,
+        Kind::Html => &c::HTML,
+    })
 }
 
 const ALL: [Kind; KINDS] = [
@@ -399,7 +272,7 @@ const ROOT_SEED: u64 = 0x5e1d_0f1a_17e5_3a11;
 
 /// An immediate-mode UI mounted on an element of a page: [`Context::frame`] builds it.
 pub struct Context {
-    templates: Vec<Option<(Template, Paths)>>,
+    templates: Vec<Option<(Template, Parts)>>,
     slots: Vec<Slot>,
     free: Vec<u32>,
     by_id: FastMap<u64, u32>,
@@ -436,15 +309,14 @@ impl Context {
         for k in kids {
             doc.remove(k)?;
         }
-        doc.set_class(root, "im-root", true);
-        doc.set_stylesheet("sprig-im", THEME);
+        doc.set_class(root, sprig_components::ROOT_CLASS, true);
+        doc.set_stylesheet(sprig_components::THEME_NAME, THEME);
         doc.set_event_log(true);
         let mut templates = Vec::with_capacity(KINDS);
         for kind in ALL {
-            let (html, paths) = template_of(kind);
-            templates.push(match kind {
-                Kind::Root => None,
-                _ => Some((doc.template(html)?, paths)),
+            templates.push(match component_of(kind) {
+                Some(c) => Some((doc.template(c.markup)?, c.parts)),
+                None => None,
             });
         }
         let root_slot = Slot {
@@ -918,7 +790,7 @@ impl Ui<'_> {
         self.doc
     }
 
-    /// Puts classes of the page's own (separated by spaces) on the next widget, as well as its `im-` one.
+    /// Puts classes of the page's own (separated by spaces) on the next widget, as well as its `sp-` one.
     pub fn class(&mut self, classes: &str) -> &mut Self {
         if !self.cx.pending_classes.is_empty() {
             self.cx.pending_classes.push(' ');

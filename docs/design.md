@@ -527,7 +527,7 @@ best), Luau (fast, sandboxed, built for game UI) and WASM modules.
 
 `sprig-im` (the `im` feature of `sprig`) builds UI the way Dear ImGui does: `ui.button("Save")` every frame, with
 `clicked()` on the response, and no tree for the program to keep. The widgets live in a document anyway. Each is
-a plain element with an `im-` class, copied in from a parsed template (`Document::template` and
+one of `sprig-components`' components, a plain element with an `sp-` class, copied in from a parsed template (`Document::template` and
 `insert_template`) the first frame it's built, and kept while the code keeps building it. Widgets are matched
 by an id made from their container, their kind and their label (or their count among their kind, or an id the
 code gives); a widget built ahead of where it was is moved, one built for the first time is inserted, and one

@@ -29,9 +29,12 @@ window = ["wgpu", "dep:sprig-host"]
 # of its own, unless you give it yours (`sprig::window::Options::clipboard`). Does nothing without `window`.
 system-clipboard = ["sprig-host?/system-clipboard"]
 # Immediate mode: the UI built from Rust code every frame, as with Dear ImGui (`sprig::im`).
-im = ["dep:sprig-im"]
+im = ["dep:sprig-im", "components"]
 # Data binding: a page's text, classes and attributes kept in step with values in Rust (`sprig::bind`).
 bind = ["dep:sprig-bind"]
+# The markup and default theme of buttons, sliders, windows and the rest, for pages and builders of your own
+# (`sprig::components`). Immediate mode builds its widgets from them.
+components = ["dep:sprig-components"]
 
 [dependencies]
 sprig-document.workspace = true
@@ -46,6 +49,7 @@ sprig-wgpu = { workspace = true, optional = true }
 sprig-host = { workspace = true, optional = true }
 sprig-im = { workspace = true, optional = true }
 sprig-bind = { workspace = true, optional = true }
+sprig-components = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

@@ -17,7 +17,7 @@ fn mounted() -> (Document, Context) {
     let root = doc.element_by_id("ui").unwrap();
     let cx = Context::mount(&mut doc, root).unwrap();
     // Transitions run on in a page changed live and not in a fresh one: these tests compare the two.
-    doc.set_stylesheet("still", ".im-root .im-box, .im-root .im-button { transition: none }");
+    doc.set_stylesheet("still", ".sp-root .sp-box, .sp-root .sp-button { transition: none }");
     (doc, cx)
 }
 
@@ -135,7 +135,7 @@ fn space_and_groups_follow_the_code() {
     let space = doc
         .tree()
         .descendants(doc.tree().root())
-        .find(|&n| doc.selector(n).contains("im-space"))
+        .find(|&n| doc.selector(n).contains("sp-space"))
         .unwrap();
     let before = doc.element_rect(space).unwrap();
     s.gap = 30.0;
@@ -214,14 +214,14 @@ fn page_classes_follow_the_code_and_share_one_copy() {
     assert!(
         rows.iter()
             .enumerate()
-            .all(|(k, (t, c))| *t == format!("row {k}") && c == "im-text a b")
+            .all(|(k, (t, c))| *t == format!("row {k}") && c == "sp-text a b")
     );
     assert_eq!(cx.class_sets.by_text.len(), 1, "nine widgets, one copy");
     assert_eq!(cx.class_sets.entries[0].1, 9);
 
     let rows = draw(&mut doc, &mut cx, 9, 4, "b c");
-    assert!(rows[..4].iter().all(|(_, c)| c == "im-text b c"));
-    assert!(rows[4..].iter().all(|(_, c)| c == "im-text"));
+    assert!(rows[..4].iter().all(|(_, c)| c == "sp-text b c"));
+    assert!(rows[4..].iter().all(|(_, c)| c == "sp-text"));
     assert_eq!(cx.class_sets.by_text.len(), 1, "the old one let go of");
 
     // Removed widgets let go of theirs, and an entry let go of is used again.
@@ -231,7 +231,7 @@ fn page_classes_follow_the_code_and_share_one_copy() {
         Some(2)
     );
     let rows = draw(&mut doc, &mut cx, 3, 3, "d");
-    assert!(rows.iter().all(|(_, c)| c == "im-text d"));
+    assert!(rows.iter().all(|(_, c)| c == "sp-text d"));
     assert_eq!(cx.class_sets.by_text.len(), 1);
     assert_eq!(
         cx.class_sets.entries.len(),
@@ -239,7 +239,7 @@ fn page_classes_follow_the_code_and_share_one_copy() {
         "no more than two were ever held at once"
     );
     let rows = draw(&mut doc, &mut cx, 3, 0, "");
-    assert!(rows.iter().all(|(_, c)| c == "im-text"));
+    assert!(rows.iter().all(|(_, c)| c == "sp-text"));
     assert!(cx.class_sets.by_text.is_empty());
 
     // A container grown past its room in place and shrunk again keeps its widgets in order.

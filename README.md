@@ -208,6 +208,7 @@ sprig-ui = "0.25"                                     # the document and the CPU
 # sprig-ui = { version = "0.25", features = ["window"] } # and a live-reloading window
 # sprig-ui = { version = "0.25", features = ["im"] }     # and immediate mode
 # sprig-ui = { version = "0.25", features = ["bind"] }   # and data binding
+# sprig-ui = { version = "0.25", features = ["components"] } # and the default components and theme
 ```
 
 With no features it compiles no GPU or windowing code, for an engine that draws with a renderer of its own: it reads
@@ -343,9 +344,11 @@ let damage = doc.update(viewport);
 
 Widgets are matched to last frame's by id, from their label (`"Save##2"` shows "Save"), or by count for text and
 the others without one; `ui.scope(key, ..)` keys a list's rows by item. Two widgets with one id are reported, with
-the line that built the second (`im.problems()`). Every widget has an `im-` class and the default theme is plain
-CSS: restyle it from the page (`#ui .im-button { .. }`, `--im-accent`), or put classes of your own on the next
-widget with `ui.class("danger")`.
+the line that built the second (`im.problems()`). Every widget is one of Sprig's components (`sprig::components`,
+feature `components`), a plain element with an `sp-` class, and their default theme is plain CSS: restyle it from
+the page (`#ui .sp-button { .. }`, `--sp-accent`), or put classes of your own on the next widget with
+`ui.class("danger")`. Markup written by hand with the same classes (`<button class="sp-button">`) looks the same,
+and `components::Kit` puts copies of any component into a page and finds its parts.
 
 Data binding (feature `bind`) keeps any page's text, classes and attributes in step with values in Rust, markup
 written by hand included. A binding runs again only when a value it read changes, and a frame where nothing was
@@ -470,6 +473,7 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-document` | `Document` and `Frame`: the whole pipeline |
 | `sprig-im` | Immediate mode: the page built from Rust code every frame (`sprig::im`, feature `im`) |
 | `sprig-bind` | Data binding: text, classes and attributes that follow values in Rust (`sprig::bind`, feature `bind`) |
+| `sprig-components` | The markup and default theme of buttons, sliders, windows and the rest (`sprig::components`, feature `components`) |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
 | `sprig-cli` | The `sprig` command |
 | `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |

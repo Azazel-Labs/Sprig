@@ -10,6 +10,7 @@ keywords = ["ui", "gui", "imgui", "immediate-mode", "gamedev"]
 categories = ["gui", "game-development"]
 
 [dependencies]
+sprig-components.workspace = true
 sprig-document.workspace = true
 sprig-hash.workspace = true
 

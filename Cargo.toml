@@ -15,6 +15,7 @@ members = [
     "crates/sprig-document",
     "crates/sprig-im",
     "crates/sprig-bind",
+    "crates/sprig-components",
     "crates/sprig-ui",
     "crates/sprig-cli",
     "crates/sprig-web",
@@ -43,6 +44,7 @@ sprig-paint = { path = "crates/sprig-paint", version = "0.52.0" }
 sprig-document = { path = "crates/sprig-document", version = "0.52.0" }
 sprig-im = { path = "crates/sprig-im", version = "0.52.0" }
 sprig-bind = { path = "crates/sprig-bind", version = "0.52.0" }
+sprig-components = { path = "crates/sprig-components", version = "0.52.0" }
 # Without its default features, so the web build leaves threads out.
 sprig-ui = { path = "crates/sprig-ui", version = "0.52.0", default-features = false }
 sprig-render = { path = "crates/sprig-render", version = "0.52.0" }

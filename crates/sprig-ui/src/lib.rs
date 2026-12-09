@@ -75,3 +75,8 @@ pub use sprig_im as im;
 /// Data binding: values in Rust that a page's text, classes and attributes follow, changed only when they do.
 #[cfg(feature = "bind")]
 pub use sprig_bind as bind;
+
+/// Components: the markup and default theme of buttons, sliders, windows and the rest, shared by immediate mode,
+/// builders of your own and markup written by hand.
+#[cfg(feature = "components")]
+pub use sprig_components as components;

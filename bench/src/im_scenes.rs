@@ -20,8 +20,8 @@ fn page(style: &str) -> String {
         r#"<html><head><style>
         body {{ margin: 0; background: #12141a }}
         #ui {{ padding: 8px }}
-        .light .im-root {{ --im-bg: #f4f5f7; --im-panel: #ffffff; --im-raised: #ffffff; --im-hover: #dde3ff;
-                           --im-line: #dde0e8; --im-text: #1c2030; --im-muted: #667085; --im-accent: #5b5bd6 }}
+        .light .sp-root {{ --sp-bg: #f4f5f7; --sp-panel: #ffffff; --sp-raised: #ffffff; --sp-hover: #dde3ff;
+                           --sp-line: #dde0e8; --sp-text: #1c2030; --sp-muted: #667085; --sp-accent: #5b5bd6 }}
         .light body {{ background: #f4f5f7 }}
         {style}
         </style></head><body><div id="ui"></div></body></html>"#
@@ -29,14 +29,14 @@ fn page(style: &str) -> String {
 }
 
 const DASHBOARD: &str = r#"
-    .card { background: var(--im-panel); border: 1px solid var(--im-line); border-radius: 6px; padding: 8px }
-    .label { color: var(--im-muted); font-size: 11px }
+    .card { background: var(--sp-panel); border: 1px solid var(--sp-line); border-radius: 6px; padding: 8px }
+    .label { color: var(--sp-muted); font-size: 11px }
     .value { font-size: 18px; font-weight: 700 }
 "#;
 
 const LIST: &str = r#"
     #ui { height: 600px; overflow-y: scroll; padding: 0 }
-    .row { justify-content: space-between; padding: 2px 8px; border-bottom: 1px solid var(--im-line) }
+    .row { justify-content: space-between; padding: 2px 8px; border-bottom: 1px solid var(--sp-line) }
 "#;
 
 /// A page mounted with its widgets' context.

@@ -1,0 +1,16 @@
+[package]
+name = "sprig-components"
+description = "Part of Sprig, a fast UI system styled with HTML and CSS conventions: the markup and default theme of its buttons, sliders, windows and other components, shared by every way of building a page. Depend on sprig-ui, which brings in all of Sprig."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords = ["ui", "gui", "components", "widgets", "gamedev"]
+categories = ["gui", "game-development"]
+
+[dependencies]
+sprig-document.workspace = true
+
+[lints]
+workspace = true
