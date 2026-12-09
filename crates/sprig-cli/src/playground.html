@@ -587,8 +587,11 @@ function answer(json, user = USER) {
 function setTyping(t) {
   typing = t;
   if (!t) {
-    ime.hidden = true;
+    // The canvas takes the keyboard before the text box hides: a focused element hidden drops the focus, which
+    // would read as the keyboard gone elsewhere and let go of the press that moved it (a click on a button
+    // while typing in a field).
     if (document.activeElement === ime) drawn()?.focus({ preventScroll: true });
+    ime.hidden = true;
     return;
   }
   ime.hidden = false;
@@ -733,10 +736,20 @@ function startInput() {
     e.preventDefault();
     answer(sprig.text(USER, e.clipboardData.getData("text/plain")));
   });
-  // The keyboard gone to something else: presses let go, a composition is taken back.
-  for (const el of [gpuCanvas, cpuCanvas, ime]) {
+  // The keyboard gone to something else: presses let go, a composition is taken back. Not when it only moved
+  // between the canvas and the text box, which Sprig does itself: a blur with nowhere to go is looked at again
+  // once the focus has settled.
+  const ours = [gpuCanvas, cpuCanvas, ime];
+  for (const el of ours) {
     el.addEventListener("blur", (e) => {
-      if (sprig && ![gpuCanvas, cpuCanvas, ime].includes(e.relatedTarget)) answer(sprig.blur(USER));
+      if (!sprig || ours.includes(e.relatedTarget)) return;
+      if (e.relatedTarget) {
+        answer(sprig.blur(USER));
+        return;
+      }
+      setTimeout(() => {
+        if (sprig && (!document.hasFocus() || !ours.includes(document.activeElement))) answer(sprig.blur(USER));
+      });
     });
   }
   addEventListener("gamepadconnected", () => {

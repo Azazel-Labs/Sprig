@@ -361,6 +361,80 @@ fn click_button(page: &mut Page, label: &str, time: f64) {
     page.update(800.0, 600.0, time);
 }
 
+/// Clicks the middle of `node` with the mouse, as the browser hands it over, and returns what the release did.
+fn click_node(page: &mut Page, node: sprig::NodeId, time: f64) -> String {
+    let r = page.doc.element_rect(node).unwrap();
+    let mut at = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let mut n = Some(node);
+    while let Some(k) = n {
+        if let Some((dx, dy)) = page.doc.translate(k) {
+            at = (at.0 + dx, at.1 + dy);
+        }
+        n = page.doc.tree().node(k).parent();
+    }
+    let mouse = |t: f64| pointer("mouse", false, 1, at, 0.0, (0.0, 0.0), 0.0, (1.0, 1.0), t);
+    // Frames run between the browser's events, as they do there.
+    page.input(1, Input::PointerMove(mouse(time)));
+    page.update(800.0, 600.0, time + 0.01);
+    let button = sprig::Button::Primary;
+    page.input(
+        1,
+        Input::PointerDown {
+            pointer: mouse(time + 0.01),
+            button,
+        },
+    );
+    page.update(800.0, 600.0, time + 0.02);
+    page.update(800.0, 600.0, time + 0.03);
+    page.input(
+        1,
+        Input::PointerUp {
+            pointer: mouse(time + 0.03),
+            button,
+        },
+    )
+}
+
+/// Typing in a field, then clicking a button: the click isn't lost to the field letting go of the focus.
+#[test]
+fn a_click_on_a_button_while_typing_in_a_field_goes_through() {
+    for name in ["im.rs", "widgets.rs"] {
+        let html = samples::SAMPLES.iter().find(|(n, _)| *n == name).unwrap().1;
+        let mut page = Page::new(name, html);
+        page.update(800.0, 600.0, 0.0);
+        page.update(800.0, 600.0, 0.05);
+        let field = page
+            .doc
+            .tree()
+            .descendants(page.doc.tree().root())
+            .find(|&n| page.doc.is_text_field(n))
+            .unwrap();
+        let json = click_node(&mut page, field, 0.1);
+        assert!(json.contains("\"typing\":{"), "{name}: {json}");
+        page.update(800.0, 600.0, 0.12);
+        page.input(1, Input::Text("!"));
+        page.update(800.0, 600.0, 0.14);
+        let label = if name == "im.rs" { "Buy potion" } else { "Post quest" };
+        let button = page
+            .doc
+            .tree()
+            .descendants(page.doc.tree().root())
+            .find(|&n| page.doc.selector(n).contains("sp-button") && text_in(&page.doc, n) == label)
+            .unwrap();
+        let json = click_node(&mut page, button, 0.2);
+        assert!(json.contains("\"outcome\":\"activated\""), "{name}: {json}");
+        page.update(800.0, 600.0, 0.22);
+        page.update(800.0, 600.0, 0.24);
+        let text = settled(&mut page);
+        let done = if name == "im.rs" {
+            "Potions: 4"
+        } else {
+            "Escort the caravan!"
+        };
+        assert!(text.contains(done), "{name}: {text}");
+    }
+}
+
 /// The page's live frame is the one a fresh one would have, and what it says.
 fn settled(page: &mut Page) -> String {
     let fresh = page
