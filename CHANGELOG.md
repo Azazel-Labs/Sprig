@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.66.1 — Sliders move without style text; fields in moved windows
+
+- A text field in a window placed with a translate (every immediate-mode window), or scaled or turned, works where
+  it's seen. Before, the on-screen keyboard opened next to where the field would be without the transform, a click
+  put the caret by the wrong character, and a host's input method box was off by the same amount. A click is now
+  taken back through the transforms, as hit testing takes it. `Document::drawn_rect(node)` is an element's box
+  moved by the transforms it's drawn through, its own and its ancestors'. `element_rect` still leaves transforms
+  out.
+- On WebGPU in a browser, the GPU renderer stages its uploads in two buffers the queue writes into, taking turns.
+  Before, it used a staging belt, whose mapped chunks come back only after a round trip to the browser's GPU
+  process. Every frame the clock moves writes something, and when no chunk was back yet, that meant a new mapped
+  buffer. Native builds keep the belt.
+
+- `Document::set_offset(node, Some(Translate::percent(40.0, 0.0)))` moves a box by pixels and percentages of its own
+  size, as CSS's `translate` would, painted alone: no style text, no parsing, no restyle. `Translate::px` is
+  `set_translate`'s pixels, and `Document::offset` reads either back.
+- Sliders' and progress bars' fills, in immediate mode and the widgets, move this way. Before, each value change
+  wrote `style="transform: translateX(..%)"`, parsed and restyled again.
+- `set_translate` no longer searches the frame's moved boxes for the one it moves: they're sorted and deduplicated
+  once at the update, so moving many boxes a frame (a virtual list's rows) costs each the same.
+
 ## 0.66.0 — Every front end reads every event
 
 - The event log is no longer drained: `Document::events()` lists what input did since the last update, the same
