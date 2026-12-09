@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.67.2 — Transforms at any display scale
+
+- Animated transforms turn about their own boxes again in a native window on a display scaled past 100%. The
+  threaded host sends each frame to its render thread as a `FrameDelta`, which scaled the commands to device pixels
+  but not the running animations, so their pivots stayed in CSS pixels: every turning box swung about a point
+  pulled toward the page's corner (the stress sample streaked across the window). The browser and the unthreaded
+  host scaled them already.
+- A `translate()` in `@keyframes` is drawn at the display's scale too, on the GPU and the CPU alike; before, it moved
+  by CSS pixels on a scaled display. `Track` has a `scale`, applied to the keyframes as they're read, so they stay
+  shared rather than copied each frame.
+
 ## 0.67.1 — Native samples
 
 - `sprig view im.rs`, `widgets.rs` and `both.rs` run the samples built from Rust in a real window, as an app runs
