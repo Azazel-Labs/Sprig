@@ -5,10 +5,11 @@
 //!
 //! There's no markup: the board is the whole page, in an empty `Document::new()`. The widgets are the same `sp-`
 //! elements as immediate mode's, styled by the built-in theme; the app's own look (the plain `div.quest` and
-//! `span.reward` elements, the green accent) is a style sheet it hands the page from Rust. Edit `STYLE` and the
-//! board restyles while it runs.
+//! `span.reward` elements, the green accent) is a style sheet it hands the page from Rust, written as CSS in a `css!`
+//! block, which checks it as it compiles: a misspelled property is a compile error.
 
 use sprig::Document;
+use sprig::css;
 use sprig::widgets::{Ui, Var, ui};
 
 #[derive(Clone, PartialEq)]
@@ -23,27 +24,39 @@ pub struct WidgetsDemo {
     ui: Ui,
 }
 
-/// The app's own styles, beside the theme's.
-const STYLE: &str = "
-    body.sp-root { --sp-accent: #3ecf8e; --sp-accent-soft: rgba(62, 207, 142, 0.25);
-                   background: linear-gradient(160deg, #1b2a22, #0d120f) }
-    /* The window starts 20px in, with a translate that dragging its title changes. */
-    body > .sp-window { left: 12px; top: 8px; width: 380px }
-    .gold { color: #ffd166; font-weight: 700; margin-right: auto }
-    .quest { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 6px;
-             background: #ffffff0a; transition: background-color 0.3s, opacity 0.3s }
-    .quest:hover { background: #ffffff14 }
-    .quest .title { flex: 1 }
-    .quest .reward { color: #ffd166 }
-    .quest.done { opacity: 0.5 }
-    .quest.done .title { text-decoration: line-through }
-";
-
 impl WidgetsDemo {
     /// Builds the UI, once, as the whole page: an empty [`Document::new`] is all it needs.
     pub fn new(doc: &mut Document) -> WidgetsDemo {
         let mut ui = Ui::new(doc);
-        doc.set_stylesheet("quests.css", STYLE);
+        // The app's own styles, beside the theme's: CSS, checked as this compiles.
+        doc.set_stylesheet(
+            "quests.css",
+            css! {
+                body.sp-root {
+                    // The theme's widgets take their accent from these.
+                    --sp-accent: #3fcf8e;
+                    --sp-accent-soft: rgba(62, 207, 142, 0.25);
+                    background: linear-gradient(160deg, #1b2a22, #0d120f);
+                }
+                // The window starts 20px in, with a translate that dragging its title changes.
+                body > .sp-window { left: 12px; top: 8px; width: 380px }
+                .gold { color: #ffd166; font-weight: 700; margin-right: auto }
+                .quest {
+                    display: flex;
+                    align-items: center;
+                    gap: 10px;
+                    padding: 6px 8px;
+                    border-radius: 6px;
+                    background: #ffffff0a;
+                    transition: background-color 0.3s, opacity 0.3s;
+                }
+                .quest:hover { background: #ffffff14 }
+                .quest .title { flex: 1 }
+                .quest .reward { color: #ffd166 }
+                .quest.done { opacity: 0.5 }
+                .quest.done .title { text-decoration: line-through }
+            },
+        );
         let app = ui.root();
 
         let quest = |id, title: &str, reward| Quest {
@@ -64,7 +77,7 @@ impl WidgetsDemo {
 
         ui! { &mut ui, doc, app; [quests, gold, title, show_done, next_id]
             window("Quest board") {
-                row {
+                row() {
                     span.gold { text("{} gold", gold.get()) }
                     text("{} of {} done",
                         quests.get().iter().filter(|x| x.done).count(),
@@ -72,7 +85,7 @@ impl WidgetsDemo {
                 }
                 progress(done_share(&quests.get()))
                 checkbox("Show finished quests", show_done)
-                separator
+                separator()
                 for q in quests by q.id {
                     if show_done.get() || !q.get().done {
                         div.quest(class:done = q.get().done) {
@@ -94,9 +107,9 @@ impl WidgetsDemo {
                         }
                     }
                 }
-                separator
+                separator()
                 field("New quest", title)
-                row {
+                row() {
                     button("Post quest") => {
                         let name = title.get();
                         if !name.trim().is_empty() {

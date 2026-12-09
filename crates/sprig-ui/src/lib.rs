@@ -64,6 +64,9 @@ pub use sprig_text as text;
 #[cfg(feature = "wgpu")]
 pub use sprig_wgpu as gpu;
 
+#[cfg(feature = "components")]
+pub use sprig_widgets_macros::css;
+
 /// A window that shows a page, drawn on the GPU and reloaded live when its files change.
 #[cfg(feature = "window")]
 pub use sprig_host as window;

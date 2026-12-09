@@ -33,8 +33,8 @@ im = ["dep:sprig-im", "components"]
 # Data binding: a page's text, classes and attributes kept in step with values in Rust (`sprig::bind`).
 bind = ["dep:sprig-bind"]
 # The markup and default theme of buttons, sliders, windows and the rest, for pages and builders of your own
-# (`sprig::components`). Immediate mode builds its widgets from them.
-components = ["dep:sprig-components"]
+# (`sprig::components`), and `sprig::css!`, a style sheet written in Rust and checked as it compiles. Immediate mode builds its widgets from them.
+components = ["dep:sprig-components", "dep:sprig-widgets-macros"]
 # Retained widgets: a tree built once that follows values in Rust, with events that bubble, and the ui! macro
 # (`sprig::widgets`).
 widgets = ["dep:sprig-widgets", "components", "bind"]
@@ -59,6 +59,7 @@ sprig-im = { workspace = true, optional = true }
 sprig-bind = { workspace = true, optional = true }
 sprig-components = { workspace = true, optional = true }
 sprig-widgets = { workspace = true, optional = true }
+sprig-widgets-macros = { workspace = true, optional = true }
 sprig-reflector = { workspace = true, optional = true }
 sprig-fx.workspace = true
 

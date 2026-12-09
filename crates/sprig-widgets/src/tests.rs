@@ -99,7 +99,7 @@ fn build(ui: &mut Ui, doc: &mut Document, m: &Model) {
                 label("Deep settings")
             }
             for item in items by item.0 {
-                row {
+                row() {
                     text("{} {}", item.get().0, item.get().1)
                     if item.get().0 % 2 == 0 {
                         span.even { "even" }
@@ -475,4 +475,30 @@ fn a_ui_needs_no_markup() {
         .filter_map(|n| doc.tree().get(n)?.text())
         .collect();
     assert!(text.contains("3 clicks"), "{text}");
+}
+
+/// `css!` puts the sheet's text back as it was written: tokens that touched still touch, the rest are a space or
+/// a line apart, comments are gone, and `0.5 em` and `# "..."` are what Rust can't read written apart.
+#[test]
+fn css_reads_back_the_sheet_as_written() {
+    let sheet = css! {
+        // A comment, gone.
+        body.sp-root > .a:hover, .b .c:first-child { --sp-accent: # "3ecf8e"; margin: -4px 0.5 em calc(100% - 2px) }
+        /* Another. */
+        .d:nth-child(2n+1) { font-family: "Inter", sans-serif; color: #ffd166; transition: opacity 0.3s }
+    };
+    assert_eq!(
+        sheet,
+        "body.sp-root > .a:hover, .b .c:first-child { --sp-accent: #3ecf8e; margin: -4px 0.5em calc(100% - 2px) }\n\
+         .d:nth-child(2n+1) { font-family: \"Inter\", sans-serif; color: #ffd166; transition: opacity 0.3s }"
+    );
+    // One string is the sheet as it is.
+    assert_eq!(
+        css!(".a { margin: 2em }\n.b { color: #1ec }"),
+        ".a { margin: 2em }\n.b { color: #1ec }"
+    );
+    let mut doc = Document::from_html("t", r#"<html><body><p class="d">x</p></body></html>"#);
+    doc.set_stylesheet("t.css", sheet);
+    doc.update(viewport());
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
 }

@@ -57,6 +57,7 @@ use sprig_bind::{Binding, Bindings};
 pub use sprig_bind::{Var, bind};
 use sprig_components::{self as c, Component, Kit, Made, Parts};
 pub use sprig_document::{Document, EditError, Event, EventKind, NodeId};
+pub use sprig_widgets_macros::css;
 #[doc(hidden)]
 pub use sprig_widgets_macros::ui as __ui;
 
@@ -66,12 +67,12 @@ pub use sprig_widgets_macros::ui as __ui;
 /// [`Var`]s (or anything else cheap to clone) that closures read: each closure the macro writes gets clones of
 /// those it uses. The items:
 ///
-/// - Widgets, as [`Ui`]'s methods without the page and the parent: `button("Save") => saved.set(true)`,
-///   `checkbox("Muted", muted)`, `slider("Volume", volume, 0.0..=1.0)`, `field("Name", name)`,
-///   `progress(done.get())`, `radio("Easy", level, Level::Easy)`, `plot("Frame", times)`, `label("Plain")`,
-///   `html("<b>markup</b>")`, `separator`, `space`. `text("{} points", score.get())` is text that follows what it
-///   formats. Containers hold items in braces: `row { .. }`, `group { .. }`, `grid { .. }`, `window("Title")
-///   { .. }`, `collapse("More", open) { .. }`, `tree("Node", open) { .. }`.
+/// - Widgets, as [`Ui`]'s methods without the page and the parent, always written as calls:
+///   `button("Save") => saved.set(true)`, `checkbox("Muted", muted)`, `slider("Volume", volume, 0.0..=1.0)`,
+///   `field("Name", name)`, `progress(done.get())`, `radio("Easy", level, Level::Easy)`, `plot("Frame", times)`,
+///   `label("Plain")`, `html("<b>markup</b>")`, `separator()`, `space()`. `text("{} points", score.get())` is
+///   text that follows what it formats. Containers hold items in braces: `row() { .. }`, `group() { .. }`,
+///   `grid() { .. }`, `window("Title") { .. }`, `collapse("More", open) { .. }`, `tree("Node", open) { .. }`.
 /// - Plain elements: `div.card(id = "hp", title = name.get(), class:low = health.get() < 20) { .. }`. Classes
 ///   after dots and attributes given as string literals are written into the element's markup; other attributes
 ///   follow their expressions, and `class:name = on` keeps a class while `on` is true. `=> handler` after one
@@ -128,6 +129,13 @@ pub use sprig_widgets_macros::ui as __ui;
 /// # use sprig_widgets::{Ui, ui};
 /// # fn f(ui: &mut Ui, doc: &mut sprig_document::Document, root: sprig_document::NodeId) {
 /// ui! { ui, doc, root; [] checkbox("Muted") } // `checkbox` takes (label, value), given 1
+/// # }
+/// ```
+///
+/// ```compile_fail
+/// # use sprig_widgets::{Ui, ui};
+/// # fn f(ui: &mut Ui, doc: &mut sprig_document::Document, root: sprig_document::NodeId) {
+/// ui! { ui, doc, root; [] separator } // `separator` is a widget, written as a call: `separator()`
 /// # }
 /// ```
 ///

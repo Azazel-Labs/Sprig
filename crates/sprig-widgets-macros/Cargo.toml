@@ -1,6 +1,6 @@
 [package]
 name = "sprig-widgets-macros"
-description = "Part of Sprig, a fast UI system styled with HTML and CSS conventions: the ui! macro of sprig-widgets. Depend on sprig-ui with its `widgets` feature, which brings in all of Sprig."
+description = "Part of Sprig, a fast UI system styled with HTML and CSS conventions: the ui! and css! macros. Depend on sprig-ui with its `widgets` feature, which brings in all of Sprig."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,8 @@ categories = ["gui", "game-development"]
 proc-macro = true
 
 [dependencies]
+sprig-dom.workspace = true
+sprig-style.workspace = true
 proc-macro2.workspace = true
 quote.workspace = true
 syn.workspace = true

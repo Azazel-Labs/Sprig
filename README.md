@@ -422,6 +422,19 @@ ui! { &mut ui, &mut doc, app; [volume, muted, players]
 ui.update(&mut doc); // once a frame, before update: handles input, then changes only what follows a write
 ```
 
+An app's own styles can live in Rust too: `sprig::css!` (with `im`, `widgets` or `components`) is a sheet
+written as CSS, with Rust comments, checked as it compiles. A property Sprig doesn't know, a value it can't read
+or a selector it refuses is a compile error on the token it starts at, with the fix when Sprig knows one:
+
+```rust
+doc.set_stylesheet("app.css", sprig::css! {
+    // The theme's widgets take their accent from this.
+    body.sp-root { --sp-accent: #ff8a3d }
+    .quest { display: flex; gap: 10px; padding: 0.5 em }  // `0.5 em`: Rust can't read `0.5em`
+    .quest:hover { background: rgba(255, 255, 255, 0.08); transition: background-color 0.3s }
+});
+```
+
 The inspector (feature `reflector`) reads a page: `outline` its elements, `details` one element's box,
 attributes and computed style, `problems` its diagnostics. `Reflector` shows them in a panel built with the
 widgets, in a document of its own, so inspecting changes nothing of the page:
@@ -578,7 +591,7 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-bind` | Data binding: text, classes and attributes that follow values in Rust (`sprig::bind`, feature `bind`) |
 | `sprig-components` | The markup and default theme of buttons, sliders, windows and the rest (`sprig::components`, feature `components`) |
 | `sprig-widgets` | Retained widgets that follow values in Rust, with bubbling events and the `ui!` macro (`sprig::widgets`, feature `widgets`) |
-| `sprig-widgets-macros` | The `ui!` macro, used through `sprig-widgets` |
+| `sprig-widgets-macros` | The `ui!` and `css!` macros, used through `sprig-widgets` and `sprig` |
 | `sprig-reflector` | The inspector: a page's outline, element details and problems, as data and as a panel (`sprig::reflector`, feature `reflector`) |
 | `sprig-fx` | Vector effects: lines, arcs, discs and rectangles as GPU instances, with glow and light, lightning, and the effects pages name in CSS (`sprig::fx`) |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |

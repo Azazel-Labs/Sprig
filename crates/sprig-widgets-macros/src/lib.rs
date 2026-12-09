@@ -1,5 +1,5 @@
-//! The `ui!` macro of `sprig-widgets`: use it from there (`sprig_widgets::ui!`), which tells it where the crate
-//! is.
+//! The `ui!` macro of `sprig-widgets`, and `css!`: use them from there (`sprig_widgets::ui!`, `sprig::css!`),
+//! which tells `ui!` where the crate is.
 //!
 //! It turns markup-like Rust into the calls that build a tree of widgets, checking at compile time what it can:
 //! that each widget is one there is and has the arguments it takes, that each plain element is an HTML element,
@@ -13,6 +13,45 @@ use syn::ext::IdentExt as _;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Expr, Ident, LitStr, Token, braced, bracketed, parenthesized};
+
+mod css;
+
+/// A style sheet written as CSS, checked as it compiles: `css! { .quest { display: flex; gap: 10px } }` is the
+/// sheet's text, a `&'static str` for [`Document::set_stylesheet`](https://docs.rs/sprig-document).
+///
+/// Write CSS as in a `.css` file, with Rust comments (`//` and `/* */`) between the rules. A property Sprig
+/// doesn't know, a value it can't read or a selector it refuses is a compile error on the token it starts at, with
+/// the fix when Sprig knows one, where a string would only show up as a diagnostic at run time:
+///
+/// ```ignore
+/// doc.set_stylesheet("app.css", sprig::css! {
+///     // The accent the theme's widgets use.
+///     body.sp-root { --sp-accent: #ff8a3d; background: linear-gradient(160deg, #2a1d14, #120d0a) }
+///     .gold { color: #ffd166; font-weight: 700 }
+///     .quest:hover { background: rgba(255, 255, 255, 0.08); transition: background-color 0.3s }
+/// });
+/// ```
+///
+/// Rust reads the CSS as its own tokens first, which costs two things: strings take double quotes (`"Inter"`,
+/// not `'Inter'`), and a color whose digits Rust reads as a broken number (a digit, then an `e` and a letter, as
+/// in `#3ecf8e`) is written as a string after its `#`, with a space, which Rust 2024 asks for:
+/// `# "3ecf8e"`.
+///
+/// ```
+/// # use sprig_widgets_macros as sprig;
+/// let sheet: &str = sprig::css! { .a { color: # "3ecf8e"; margin: 0 auto } };
+/// assert_eq!(sheet, ".a { color: #3ecf8e; margin: 0 auto }");
+/// ```
+///
+/// ```compile_fail
+/// # use sprig_widgets_macros as sprig;
+/// // error: unknown property `colour`
+/// let sheet: &str = sprig::css! { .a { colour: red } };
+/// ```
+#[proc_macro]
+pub fn css(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    css::expand(input)
+}
 
 /// Builds a tree of widgets: see `sprig_widgets::ui!`.
 #[proc_macro]
@@ -386,15 +425,23 @@ impl Parse for Item {
         // A widget takes no classes, so `button.x` is the plain element where `button(..)` is the widget.
         let element = input.peek(Token![.]) && TAGS.contains(&n.as_str());
         if let Some(spec) = WIDGETS.iter().find(|w| w.name == n).filter(|_| !element) {
-            let args = if input.peek(syn::token::Paren) {
-                let inner;
-                parenthesized!(inner in input);
-                Punctuated::<Expr, Token![,]>::parse_terminated(&inner)?
-                    .into_iter()
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            // A widget is always a call, `separator()`, so it reads apart from a plain element (`div { .. }`).
+            if !input.peek(syn::token::Paren) {
+                let call = if spec.body {
+                    format!("{n}() {{ .. }}")
+                } else {
+                    format!("{n}()")
+                };
+                return Err(syn::Error::new(
+                    name.span(),
+                    format!("`{n}` is a widget, written as a call: `{call}`"),
+                ));
+            }
+            let inner;
+            parenthesized!(inner in input);
+            let args: Vec<Expr> = Punctuated::<Expr, Token![,]>::parse_terminated(&inner)?
+                .into_iter()
+                .collect();
             let wanted = spec.args.len();
             if args.len() < wanted || (!spec.more && args.len() > wanted) {
                 let takes = if wanted == 0 {
