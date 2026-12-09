@@ -14,8 +14,8 @@
 
 use sprig::gpu::{Renderer, wgpu};
 use sprig::{
-    AnimationEvent, AnimationEventKind, Damage, DisplayList, Document, Event, Input, KeyOutcome, KeyboardMode,
-    Modifiers, Pointer, PointerKind, Response, User, Viewport,
+    AnimationEvent, AnimationEventKind, Damage, DisplayList, Document, Input, KeyOutcome, KeyboardMode, Modifiers,
+    Pointer, PointerKind, Response, User, Viewport,
 };
 
 #[path = "../../sprig-cli/src/samples.rs"]
@@ -39,8 +39,6 @@ pub struct Page {
     pub unscrolled: (f32, f32),
     /// Where the page's keyframe animations got to in the last update.
     pub animations: Vec<AnimationEvent>,
-    /// What input did, drained each update: each input answers for itself ([`Page::input`]).
-    events: Vec<Event>,
     /// The Rust that builds the page's UI, for a sample that has it: run each frame, before the update.
     app: Option<Box<dyn samples::App>>,
     /// The diagnostics last sent with a drawing, which later drawings leave out while they're the same.
@@ -65,7 +63,6 @@ impl Page {
             cpu_scale: 0.0,
             unscrolled: (0.0, 0.0),
             animations: Vec::new(),
-            events: Vec::new(),
         }
     }
 
@@ -73,7 +70,7 @@ impl Page {
     /// pane `height` tall (the page as tall as it is), and returns what changed in its display list.
     pub fn update(&mut self, width: f32, height: f32, time: f64) -> Damage {
         self.doc.set_time(time);
-        // The app sees what input did since the last frame (it drains the events) and builds before the update.
+        // The app sees what input did since the last frame (the document's events) and builds before the update.
         if let Some(app) = &mut self.app {
             app.frame(&mut self.doc, time);
         }
@@ -84,9 +81,7 @@ impl Page {
         });
         self.unscrolled = self.doc.take_unscrolled();
         self.animations.clear();
-        self.doc.drain_animation_events(&mut self.animations);
-        self.doc.drain_events(&mut self.events);
-        self.events.clear();
+        self.animations.extend_from_slice(self.doc.animation_events());
         damage
     }
 

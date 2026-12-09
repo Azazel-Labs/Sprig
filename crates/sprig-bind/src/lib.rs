@@ -459,7 +459,7 @@ impl Bindings {
     }
 
     /// Takes the document's events for the text fields bound both ways, writing what was typed to their
-    /// values. Give it what [`Document::drain_events`] returned (with the event log on: see
+    /// values. Give it the frame's [`Document::events`] (with the event log on: see
     /// [`Document::set_event_log`]) before [`Bindings::flush`]; other events are passed over.
     pub fn take_events(&mut self, doc: &Document, events: &[Event]) {
         if self.inputs.is_empty() {

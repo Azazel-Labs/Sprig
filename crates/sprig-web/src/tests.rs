@@ -489,3 +489,45 @@ fn the_widgets_sample_follows_its_values() {
     let text = settled(&mut page);
     assert!(text.contains("0 of 2 done") && !text.contains("cellar"), "{text}");
 }
+
+/// Retained widgets and immediate mode on one page: a click in either goes to it, and what the overlay writes to
+/// the menu's values, the menu shows.
+#[test]
+fn both_front_ends_on_one_page_take_their_clicks() {
+    let mut page = Page::new("both.rs", "");
+    page.update(800.0, 600.0, 0.0);
+    page.update(800.0, 600.0, 0.05);
+    let button = |page: &Page, label: &str| {
+        let doc = &page.doc;
+        doc.tree()
+            .descendants(doc.tree().root())
+            .find(|&n| doc.selector(n).contains("sp-button") && text_in(doc, n) == label)
+            .unwrap()
+    };
+    // The menu's button, a retained widget: the overlay, built every frame, reads the run it started.
+    let new_game = button(&page, "New game");
+    let json = click_node(&mut page, new_game, 0.1);
+    assert!(json.contains("\"outcome\":\"activated\""), "{json}");
+    page.update(800.0, 600.0, 0.12);
+    page.update(800.0, 600.0, 0.14);
+    let text = settled(&mut page);
+    assert!(text.contains("Run 1 started."), "{text}");
+    assert!(text.contains("Runs started: 1"), "{text}");
+    // The overlay's checkbox, an immediate-mode widget, takes its click too.
+    let pause = page
+        .doc
+        .tree()
+        .descendants(page.doc.tree().root())
+        .find(|&n| page.doc.selector(n).contains("sp-check") && text_in(&page.doc, n).contains("Pause plot"))
+        .unwrap();
+    click_node(&mut page, pause, 0.2);
+    page.update(800.0, 600.0, 0.22);
+    page.update(800.0, 600.0, 0.24);
+    let classes = page.doc.selector(pause);
+    assert!(classes.split('.').any(|c| c == "on"), "{classes}");
+    // A quiet frame runs no bindings, and the overlay says so.
+    page.update(800.0, 600.0, 0.26);
+    page.update(800.0, 600.0, 0.28);
+    let text = settled(&mut page);
+    assert!(text.contains("Widgets: 0 bindings run"), "{text}");
+}

@@ -456,7 +456,7 @@ each rotation the short way round. The renderer evaluates a transform track on t
 does a transform transition.
 
 With the event log on, each update reports where the page's animations got to since the last
-(`drain_animation_events`): an animation's start, each iteration after the first, its end and its cancel (its
+(`animation_events`, until the next update): an animation's start, each iteration after the first, its end and its cancel (its
 name gone from the element's style before it ended), once an animation however many properties it animates. They
 come from each track's start and length, worked out at the update's time, so an update that jumps past several
 iterations reports the last; animations already playing when the log turns on aren't reported as starting, and the
@@ -536,8 +536,9 @@ by an id made from their container, their kind and their label (or their count a
 code gives); a widget built ahead of where it was is moved, one built for the first time is inserted, and one
 not built is removed when its container ends. A widget changes the document only where it changed, through the
 setters that compare first, so a frame that builds the same UI changes nothing and costs no layout or upload.
-Input comes back through the document's event log (`set_event_log`, `drain_events`): what was activated,
-edited, pressed and dragged, by node, which the context maps back to widgets. The theme is a stylesheet any
+Input comes back through the document's event log (`set_event_log`, `events`, read with an `EventCursor`):
+what was activated, edited, pressed and dragged, by node, which the context maps back to widgets. Reading takes
+nothing, so the widgets and the app's own code on the same page read the same events. The theme is a stylesheet any
 page can restyle, and a widget can carry the page's own classes too.
 
 A list builds only the rows in view, with `space` for the rest, as a list clipper does. Two ids the same in
@@ -586,7 +587,7 @@ fixed as it's found.
 | **S2** | A paint-only `set_transform` that takes percentages, beside `set_translate`: sliders and progress bars stop writing `style="transform: ..."` text that's parsed again at each restyle. |
 | **S3** | Class handles (`ClassId`): classes switched on and off by id, the `class` attribute's text made only when something reads it. |
 | **S4** | See-through by default, in sprig-wgpu and the CPU renderer: where the page paints nothing (no `html` or `body` background), what's under it shows, with no clear to an opaque color and no white backing, so Sprig draws last, over an engine's frame, as it is. Clearing to a color first is an option a host turns on. |
-| **E1** | Events every front end can read: im and the widgets each drain the one event log today, so on one page the first takes the second's clicks. Each frame's events stay readable by all of them. |
+| **E1** | Done in 0.66.0. Events every front end can read: im and the widgets each drain the one event log today, so on one page the first takes the second's clicks. Each frame's events stay readable by all of them. |
 | **P1** | Done in 0.65.5. Restyle roots kept in a set, not found by a linear search (`restyle_from`), which is quadratic in the widgets changed in one frame. |
 | **M1** | An element kind (`Kind`) set when it's made: the forty-odd tag-name lookups in the core become kind checks and kind-indexed sets. The tag stays as the selector name; Sprig's own primitives become new kinds, not made-up tags. |
 | **M2** | Style handles: typed `Decl` blocks applied at inline precedence, so a style set from Rust is parsed once, or never. |

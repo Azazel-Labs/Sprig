@@ -9,6 +9,8 @@ use sprig::Document;
 // Relative to this file's folder in both crates that include it.
 #[path = "../../../examples/rust/im_demo.rs"]
 mod im_demo;
+#[path = "../../../examples/rust/menu_demo.rs"]
+mod menu_demo;
 #[path = "../../../examples/rust/orbit.rs"]
 mod orbit;
 #[path = "../../../examples/rust/sparkle.rs"]
@@ -20,6 +22,7 @@ mod widgets_demo;
 pub const SAMPLES: &[(&str, &str)] = &[
     ("im.rs", ""),
     ("widgets.rs", ""),
+    ("both.rs", ""),
     ("effects.html", include_str!("../../../examples/effects.html")),
     ("flex-cards.html", include_str!("../../../examples/flex-cards.html")),
     (
@@ -46,6 +49,7 @@ pub fn sources(name: &str) -> &'static [(&'static str, &'static str)] {
             "widgets_demo.rs",
             include_str!("../../../examples/rust/widgets_demo.rs"),
         )],
+        "both.rs" => &[("menu_demo.rs", include_str!("../../../examples/rust/menu_demo.rs"))],
         "effects.html" => &[
             ("lightning.rs", include_str!("../../sprig-fx/src/lightning.rs")),
             ("orbit.rs", include_str!("../../../examples/rust/orbit.rs")),
@@ -69,7 +73,7 @@ doc.set_effects(effects);
 /// Which heading of the sample menu a page is under.
 pub fn group(name: &str) -> &'static str {
     match name {
-        "im.rs" | "widgets.rs" => "Built from Rust",
+        "im.rs" | "widgets.rs" | "both.rs" => "Built from Rust",
         "effects.html" => "Effects",
         _ => "Pages",
     }
@@ -96,6 +100,7 @@ pub fn app(name: &str, doc: &mut Document) -> Option<Box<dyn App>> {
     match name {
         "im.rs" => Some(Box::new(im_demo::ImDemo::new(doc))),
         "widgets.rs" => Some(Box::new(widgets_demo::WidgetsDemo::new(doc))),
+        "both.rs" => Some(Box::new(menu_demo::MenuDemo::new(doc))),
         _ => None,
     }
 }

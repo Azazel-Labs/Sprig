@@ -490,9 +490,6 @@ fn animation_events_are_taken_each_frame() {
             "and not the caret's"
         );
     }
-    let mut left = Vec::new();
-    doc.drain_animation_events(&mut left);
-    assert!(left.is_empty(), "the context took them");
 }
 
 #[test]

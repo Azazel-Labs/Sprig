@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use edit::{EditError, Template};
-pub use events::{AnimationEvent, AnimationEventKind, Event, EventKind};
+pub use events::{AnimationEvent, AnimationEventKind, Event, EventCursor, EventKind};
 pub use field::{KeyboardMode, Selection};
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use input::{
@@ -983,7 +983,11 @@ impl Document {
     /// Brings the live frame up to date with every change since the last update, for `viewport`, and returns
     /// what changed in its display list. The first update, and any after a style sheet or font was added,
     /// runs the whole pipeline.
+    ///
+    /// It also starts the next frame's [`Document::events`], and lists where animations got to in
+    /// [`Document::animation_events`].
     pub fn update(&mut self, viewport: Viewport) -> Damage {
+        self.next_frame_events();
         let damage = self.update_pass(viewport);
         // Carets and on-screen keyboards go where the text and fields were laid out: translates, painted by a
         // second pass with nothing to restyle or lay out but a selection's width.
@@ -2764,9 +2768,8 @@ mod tests {
         doc.update(viewport());
         assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
         let drain = |doc: &mut Document| {
-            let mut out = Vec::new();
-            doc.drain_animation_events(&mut out);
-            out.into_iter().map(|e| (e.node, e.kind, e.elapsed)).collect::<Vec<_>>()
+            let out = doc.animation_events().iter();
+            out.map(|e| (e.node, e.kind, e.elapsed)).collect::<Vec<_>>()
         };
 
         // #d plays from before the log is on: it's taken as it is, its start unreported, but its next
@@ -2779,8 +2782,7 @@ mod tests {
         step(&mut doc, |d_| d_.set_time(2.25));
         assert_eq!(drain(&mut doc), [(d, Iteration, 2.0)]);
         step(&mut doc, |d_| _ = d_.set_class(d, "other", true));
-        let mut out = Vec::new();
-        doc.drain_animation_events(&mut out);
+        let out = doc.animation_events();
         assert_eq!(out.len(), 2, "{out:?}");
         assert!(out.contains(&AnimationEvent {
             node: d,

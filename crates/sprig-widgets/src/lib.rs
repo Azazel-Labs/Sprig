@@ -56,6 +56,7 @@ use std::rc::Rc;
 use sprig_bind::{Binding, Bindings};
 pub use sprig_bind::{Var, bind};
 use sprig_components::{self as c, Component, Kit, Made, Parts};
+use sprig_document::EventCursor;
 pub use sprig_document::{Document, EditError, Event, EventKind, NodeId};
 pub use sprig_widgets_macros::css;
 #[doc(hidden)]
@@ -309,6 +310,8 @@ pub struct Ui {
     settling: bool,
     building: Vec<Place>,
     events: Vec<Event>,
+    /// Where the toolkit got to in the document's events.
+    cursor: EventCursor,
     windows: u32,
 }
 
@@ -335,7 +338,8 @@ impl Ui {
     }
 
     /// Mounts a tree of widgets on element `root`, adding [`sprig_components::THEME`] to the page and turning its
-    /// event log on ([`Document::set_event_log`]): [`Ui::update`] drains it.
+    /// event log on ([`Document::set_event_log`]): [`Ui::update`] reads each frame's [`Document::events`], as any
+    /// other front end on the page does too.
     pub fn mount(doc: &mut Document, root: NodeId) -> Result<Ui, EditError> {
         let kit = Kit::new(doc, root)?;
         doc.set_event_log(true);
@@ -352,6 +356,7 @@ impl Ui {
             settling: false,
             building: Vec::new(),
             events: Vec::new(),
+            cursor: EventCursor::default(),
             windows: 0,
         })
     }
@@ -369,7 +374,8 @@ impl Ui {
     /// Handles the user's input since the last call, then brings everything that follows a value written since
     /// in step with it. Returns how many bindings ran: none in a frame where nothing was written.
     pub fn update(&mut self, doc: &mut Document) -> usize {
-        doc.drain_events(&mut self.events);
+        // Each event is read once, however many times this runs before the next update.
+        self.events.extend_from_slice(self.cursor.read(doc));
         let events = std::mem::take(&mut self.events);
         self.binds.take_events(doc, &events);
         for e in &events {

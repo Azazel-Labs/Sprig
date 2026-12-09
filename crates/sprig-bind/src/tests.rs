@@ -214,9 +214,7 @@ fn text_fields_bind_both_ways() {
 
     doc.focus(User::FIRST, Some(field), FocusFrom::Script);
     doc.input(User::FIRST, Input::Text("!"));
-    let mut events = Vec::new();
-    doc.drain_events(&mut events);
-    binds.take_events(&doc, &events);
+    binds.take_events(&doc, doc.events());
     assert_eq!(name.peek(), "Ada!");
     binds.flush(&mut doc);
     assert_eq!(doc.value(field), Some("Ada!"));
@@ -241,9 +239,7 @@ fn removed_text_fields_write_nothing() {
 
     doc.focus(User::FIRST, Some(field), FocusFrom::Script);
     doc.input(User::FIRST, Input::Text("!"));
-    let mut events = Vec::new();
-    doc.drain_events(&mut events);
-    binds.take_events(&doc, &events);
+    binds.take_events(&doc, doc.events());
     assert_eq!(name.peek(), "Ada");
     assert_eq!(doc.value(field), Some("Ada!"));
 }

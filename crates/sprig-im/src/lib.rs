@@ -54,7 +54,9 @@ use std::panic::Location;
 use std::sync::Arc;
 
 use sprig_components::{Component, Parts};
-use sprig_document::{AnimationEvent, Document, EditError, ElementState, Event, EventKind, NodeId, Template};
+use sprig_document::{
+    AnimationEvent, Document, EditError, ElementState, Event, EventCursor, EventKind, NodeId, Template,
+};
 use sprig_hash::{FastHasher, FastMap, Packed};
 
 #[cfg(test)]
@@ -285,6 +287,8 @@ pub struct Context {
     events: Vec<Event>,
     /// The page's animation events taken at the start of the frame.
     animations: Vec<AnimationEvent>,
+    /// Where the context got to in the document's events.
+    cursor: EventCursor,
     /// The slots input landed on, to clear for the next frame.
     touched: Vec<u32>,
     state: FastMap<u64, Stored>,
@@ -319,7 +323,7 @@ impl Context {
 
     /// Mounts an immediate-mode UI on element `root`: its children are the context's from now on (any it has
     /// are removed). Adds [`THEME`] to the page and turns its event log on ([`Document::set_event_log`]): the
-    /// context drains it each frame.
+    /// context reads each frame's [`Document::events`], as any other front end on the page does too.
     pub fn mount(doc: &mut Document, root: NodeId) -> Result<Context, EditError> {
         if doc.tree().element(root).is_none() {
             return Err(EditError::Stale);
@@ -369,6 +373,7 @@ impl Context {
             frame: 0,
             events: Vec::new(),
             animations: Vec::new(),
+            cursor: EventCursor::default(),
             touched: Vec::new(),
             state: FastMap::default(),
             windows: 0,
@@ -397,8 +402,8 @@ impl Context {
     }
 
     /// Where the page's keyframe animations got to in the updates before this frame (see
-    /// [`Document::drain_animation_events`]), which the context takes at the start of each frame, since it keeps
-    /// the document's event log on.
+    /// [`Document::animation_events`]), which the context reads at the start of each frame, since it keeps the
+    /// document's event log on.
     pub fn animation_events(&self) -> &[AnimationEvent] {
         &self.animations
     }
@@ -426,8 +431,11 @@ impl Context {
             }
         }
         self.animations.clear();
-        doc.drain_animation_events(&mut self.animations);
-        doc.drain_events(&mut self.events);
+        // Each event is read once, however many frames run before the next update.
+        if self.cursor.new_frame(doc) {
+            self.animations.extend_from_slice(doc.animation_events());
+        }
+        self.events.extend_from_slice(self.cursor.read(doc));
         for e in self.events.drain(..) {
             let mut at = Some(e.node);
             let found = loop {

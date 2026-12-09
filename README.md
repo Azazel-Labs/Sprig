@@ -65,10 +65,12 @@ each property's keywords, and the page's own custom properties. Diagnostics show
 
 Some samples come with Rust, shown in read-only tabs over the markup: the effects page shows the source of the
 effects it names (lightning, and two small ones written for it in [`examples/rust/`](examples/rust): `orbit` and
-`sparkle`), and two samples are Rust apps with no markup at all, each starting from an empty
+`sparkle`), and three samples are Rust apps with no markup at all, each starting from an empty
 `Document::new()`: an immediate-mode party and settings panel ([`im_demo.rs`](examples/rust/im_demo.rs), with
-`sprig::im`) and a quest board built once with the `ui!` macro ([`widgets_demo.rs`](examples/rust/widgets_demo.rs),
-with `sprig::widgets`), which hands the page its own style sheet from Rust. The web playground runs the apps
+`sprig::im`), a quest board built once with the `ui!` macro ([`widgets_demo.rs`](examples/rust/widgets_demo.rs),
+with `sprig::widgets`), which hands the page its own style sheet from Rust, and both on one page
+([`menu_demo.rs`](examples/rust/menu_demo.rs)): a game menu in widgets under an immediate-mode debug overlay that
+shows what each costs a frame and writes the menu's values. The web playground runs the apps
 every frame, so you can click, type and drag their windows there; the local server draws them as a still. An
 address like `#effects.html/orbit.rs` opens a sample at one of its tabs.
 
@@ -319,22 +321,25 @@ let copy = doc.insert_template(list, None, &row)?;                             /
 ```
 
 `Document::input` answers each input with what it did; a caller that reads input once a frame instead turns the
-event log on and drains it: presses, drags and releases with the element under them, and the buttons activated,
-fields edited and submitted, and focus moved, for every user.
+event log on and reads the frame's events: presses, drags and releases with the element under them, and the
+buttons activated, fields edited and submitted, and focus moved, for every user. Nothing takes them, so the
+immediate-mode layer, the widgets and the app's own code on one page each read them all; each update starts the
+next frame's. A reader that runs more than once a frame keeps an `EventCursor` and reads each event once.
 
 ```rust
 doc.set_event_log(true);
 // ... doc.input(user, input) as input comes in ...
-let mut events = Vec::new();
-doc.drain_events(&mut events); // Event { user, node, kind: EventKind::Activated | Press { x, y } | Drag { .. } | .. }
+for e in doc.events() {} // Event { user, node, kind: EventKind::Activated | Press { x, y } | Drag { .. } | .. }
+let mut cursor = EventCursor::default();
+let new = cursor.read(&doc); // what's come in since this cursor last read
+doc.update(viewport);
 ```
 
 The same log reports the page's keyframe animations as each update reaches them: their start, iterations, end and
 cancel, as `animationstart`, `animationiteration`, `animationend` and `animationcancel` do.
 
 ```rust
-let mut animations = Vec::new();
-doc.drain_animation_events(&mut animations); // AnimationEvent { node, name, kind: Start | Iteration | End | Cancel, elapsed }
+doc.animation_events(); // the last update's: AnimationEvent { node, name, kind: Start | Iteration | End | Cancel, elapsed }
 ```
 
 ### Immediate mode

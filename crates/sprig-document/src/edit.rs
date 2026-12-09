@@ -375,6 +375,7 @@ impl Document {
         self.scrolled.retain(live);
         self.translated.retain(live);
         self.forget_fields();
+        self.forget_events();
         Ok(())
     }
 

@@ -1,9 +1,12 @@
-//! The event log: what input did to the page's elements, kept as a list for a caller that reads it once a frame
-//! (an immediate-mode layer, a widget toolkit) instead of acting on each [`crate::Response`] as it comes.
+//! The event log: what input did to the page's elements, kept as a list for callers that read it once a frame
+//! (an immediate-mode layer, a widget toolkit, a host's own code) instead of acting on each [`crate::Response`]
+//! as it comes.
 //!
 //! It's off until [`Document::set_event_log`] turns it on, and costs nothing while off. Each [`Document::input`]
-//! adds what it did; [`Document::drain_events`] takes them. Each [`Document::update`] adds where the page's keyframe
-//! animations got to; [`Document::drain_animation_events`] takes those.
+//! adds what it did, and [`Document::events`] lists what was added since the last [`Document::update`]; each
+//! update adds where the page's keyframe animations got to, which [`Document::animation_events`] lists until the
+//! next. Nothing takes them: every front end on the page reads the same frame's events, and each update starts
+//! the next frame's.
 
 use std::sync::Arc;
 
@@ -11,7 +14,7 @@ use sprig_dom::NodeId;
 
 use crate::{Document, KeyOutcome, Response, User};
 
-/// Something one user's input did to an element: see [`Document::drain_events`].
+/// Something one user's input did to an element: see [`Document::events`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Event {
     /// Whose input it was.
@@ -43,7 +46,7 @@ pub enum EventKind {
     Release,
 }
 
-/// Where a keyframe animation got to: see [`Document::drain_animation_events`]. As CSS's `animationstart`,
+/// Where a keyframe animation got to: see [`Document::animation_events`]. As CSS's `animationstart`,
 /// `animationiteration`, `animationend` and `animationcancel`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimationEvent {
@@ -72,16 +75,53 @@ pub enum AnimationEventKind {
     Cancel,
 }
 
+/// Where a reader of [`Document::events`] got to, so that one that runs more than once a frame (an
+/// immediate-mode frame drawn twice, a toolkit updated after each handler) reads each event once. Plain data:
+/// any front end keeps one, on any thread its document goes to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EventCursor {
+    frame: u64,
+    read: usize,
+    started: bool,
+}
+
+impl EventCursor {
+    /// The events logged since this cursor last read: this frame's, or those of it added since.
+    pub fn read<'d>(&mut self, doc: &'d Document) -> &'d [Event] {
+        let all = &doc.events.events;
+        let from = if self.started && self.frame == doc.events.frame {
+            self.read.min(all.len())
+        } else {
+            0
+        };
+        *self = EventCursor {
+            frame: doc.events.frame,
+            read: all.len(),
+            started: true,
+        };
+        &all[from..]
+    }
+
+    /// Whether `doc` has updated since this cursor last read: a new frame, with its own
+    /// [`Document::animation_events`].
+    pub fn new_frame(&self, doc: &Document) -> bool {
+        !self.started || self.frame != doc.events.frame
+    }
+}
+
 /// The log, and whether it's kept.
 #[derive(Debug, Default)]
 pub(crate) struct EventLog {
     pub on: bool,
     pub events: Vec<Event>,
+    /// Which frame's events these are: one more at each update.
+    pub frame: u64,
 }
 
 impl Document {
     /// Turns the event log on or off: while it's on, each [`Document::input`] records what it did to the page's
-    /// elements, for [`Document::drain_events`]. Turning it off drops what's logged.
+    /// elements, for [`Document::events`]. Turning it off drops what's logged; with several front ends on one
+    /// page, any of them may have turned it on, so leave it on.
     pub fn set_event_log(&mut self, on: bool) {
         self.events.on = on;
         if !on {
@@ -90,27 +130,38 @@ impl Document {
         self.animating.report(on, &self.media);
     }
 
-    /// Moves the events logged since the last drain into `out`, oldest first (`out` isn't cleared first). Empty
-    /// unless [`Document::set_event_log`] turned the log on.
-    pub fn drain_events(&mut self, out: &mut Vec<Event>) {
-        out.append(&mut self.events.events);
+    /// What input did to the page's elements since the last [`Document::update`], oldest first: this frame's
+    /// events, the same for every reader. Read them between the input and the update (as the app's frame runs);
+    /// the update starts the next frame's list. A reader that runs more than once a frame reads with an
+    /// [`EventCursor`]. Empty unless [`Document::set_event_log`] turned the log on.
+    ///
+    /// An event's node may have been removed since: its id is then stale, and the tree doesn't find it.
+    pub fn events(&self) -> &[Event] {
+        &self.events.events
     }
 
-    /// Moves where the page's keyframe animations got to since the last drain into `out`, oldest first (`out`
-    /// isn't cleared first). Each [`Document::update`] works out what passed since the one before, so events are as
-    /// timely as the updates. Empty unless [`Document::set_event_log`] turned the log on; animations already playing
-    /// then are reported from where they are, with no [`AnimationEventKind::Start`].
+    /// Where the page's keyframe animations got to in the last [`Document::update`], oldest first, until the
+    /// next. Each update works out what passed since the one before, so events are as timely as the updates.
+    /// Empty unless [`Document::set_event_log`] turned the log on; animations already playing then are reported
+    /// from where they are, with no [`AnimationEventKind::Start`].
     ///
     /// Elements removed from the page since report nothing, and neither do the user agent's own animations (the
     /// caret's blink).
-    pub fn drain_animation_events(&mut self, out: &mut Vec<AnimationEvent>) {
+    pub fn animation_events(&self) -> &[AnimationEvent] {
+        &self.animating.events
+    }
+
+    /// Starts a frame's lists: what the last frame's readers had is let go of.
+    pub(crate) fn next_frame_events(&mut self) {
+        self.events.frame += 1;
+        self.events.events.clear();
+        self.animating.events.clear();
+    }
+
+    /// Lets go of animation events on elements no longer in the tree. (Input's events stay, for cursors' counts.)
+    pub(crate) fn forget_events(&mut self) {
         let tree = &self.tree;
-        out.extend(
-            self.animating
-                .events
-                .drain(..)
-                .filter(|e| tree.element(e.node).is_some()),
-        );
+        self.animating.events.retain(|e| tree.get(e.node).is_some());
     }
 
     /// Logs what an input of `user`'s did: `pressed` is what their press was on before it (and `moved`, whether it
@@ -171,8 +222,8 @@ mod tests {
     }
 
     fn drain(doc: &mut Document) -> Vec<Event> {
-        let mut out = Vec::new();
-        doc.drain_events(&mut out);
+        let out = doc.events().to_vec();
+        doc.update(viewport());
         out
     }
 
@@ -230,7 +281,7 @@ mod tests {
                 (b, EventKind::Activated),
             ]
         );
-        assert!(drain(&mut doc).is_empty(), "drained");
+        assert!(drain(&mut doc).is_empty(), "the update started the next frame's");
     }
 
     #[test]
@@ -261,6 +312,33 @@ mod tests {
         doc.focus(User::FIRST, Some(f), crate::FocusFrom::Script);
         doc.input(User::FIRST, Input::Text("hi"));
         assert_eq!(kinds(&drain(&mut doc)), vec![(f, EventKind::Edited)]);
+    }
+
+    #[test]
+    fn every_reader_reads_each_event_once() {
+        let mut doc = doc();
+        doc.set_event_log(true);
+        let f = id(&doc, "f");
+        let (mut im, mut widgets) = (EventCursor::default(), EventCursor::default());
+        doc.focus(User::FIRST, Some(f), crate::FocusFrom::Script);
+        doc.input(User::FIRST, Input::Text("a"));
+        // Both read the frame's event; the first reading again, before more input, reads nothing.
+        assert_eq!(kinds(im.read(&doc)), vec![(f, EventKind::Edited)]);
+        assert!(im.read(&doc).is_empty());
+        assert_eq!(kinds(widgets.read(&doc)), vec![(f, EventKind::Edited)]);
+        // More input in the same frame: each reads just what's new.
+        doc.input(User::FIRST, Input::Text("b"));
+        assert_eq!(im.read(&doc).len(), 1);
+        assert_eq!(widgets.read(&doc).len(), 1);
+        assert_eq!(doc.events().len(), 2);
+        // The update starts the next frame's list, and the cursors start on it.
+        assert!(!im.new_frame(&doc));
+        doc.update(viewport());
+        assert!(im.new_frame(&doc));
+        assert!(doc.events().is_empty());
+        doc.input(User::FIRST, Input::Text("c"));
+        assert_eq!(im.read(&doc).len(), 1);
+        assert_eq!(widgets.read(&doc).len(), 1);
     }
 
     #[test]
