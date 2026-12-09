@@ -1,5 +1,5 @@
 // Sprig's paint shader: one instanced quad per display-list item, with the CPU reference renderer's coverage
-// math (sprig-paint/src/cpu.rs) ported line for line, so the two agree to within rounding.
+// math (sprig-paint/src/cpu.rs and cpu/) ported line for line, so the two agree to within rounding.
 //
 // Colors are premultiplied sRGB and blend source-over in sRGB (One, OneMinusSrcAlpha), as browsers do; the
 // target must be a non-sRGB format so the hardware doesn't convert them.
