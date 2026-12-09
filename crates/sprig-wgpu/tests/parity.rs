@@ -956,8 +956,8 @@ fn lottie_masks_match_the_cpu_reference() {
 fn scrolled_frames_match_the_cpu_reference() {
     let Some(mut gpu) = gpu() else { return };
     let mut rows = String::new();
-    // Few enough rows that all are drawn wherever the list is scrolled: drawing only some is tested on fresh
-    // frames with the document's.
+    // The list scrolls less than a window chunk, so all its rows are drawn wherever it's scrolled: drawing only
+    // some is tested on fresh frames with the document's.
     for i in 0..12 {
         rows.push_str(&format!(
             r#"<div class="row"><span>Row {i}</span><span class="badge">{}</span></div>"#,
@@ -967,9 +967,10 @@ fn scrolled_frames_match_the_cpu_reference() {
     let html = format!(
         r#"<html><head><style>
         body {{ margin: 0; font-size: 13px; background: white }}
-        .list {{ margin: 10px; height: 200px; overflow-y: auto; padding: 6px; border: 2px solid #88a;
+        .list {{ margin: 10px; height: 266px; overflow-y: auto; padding: 6px; border: 2px solid #88a;
                  border-radius: 10px; background: #f8f8ff }}
-        .row {{ display: flex; justify-content: space-between; padding: 3px; border-bottom: 1px solid #ccd }}
+        .row {{ display: flex; justify-content: space-between; height: 16px; padding: 3px;
+                border-bottom: 1px solid #ccd }}
         .badge {{ background: #dde; border-radius: 6px; padding: 0 6px; color: #225 }}
         .tall {{ padding: 9px 3px }}
     </style></head><body><div class="list" id="list">{rows}</div><p>Below the list</p></body></html>"#
@@ -977,7 +978,7 @@ fn scrolled_frames_match_the_cpu_reference() {
     let mut doc = Document::from_html("scroll.html", &html);
     let viewport = Viewport {
         width: 240.0,
-        height: 240.0,
+        height: 320.0,
         auto_height: false,
     };
     let scale = 1.5;

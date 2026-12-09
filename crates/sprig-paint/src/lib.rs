@@ -1601,7 +1601,7 @@ fn recycle_paths(paths: &mut lottie::Scratch, cmds: &mut Vec<Cmd>) {
 
 /// A scroll container's culling chunk, in CSS pixels: see [`Window`]. Crossing into a chunk draws about a chunk's
 /// worth of children, so a small one keeps those frames short.
-const CHUNK: f32 = 128.0;
+const CHUNK: f32 = 32.0;
 
 /// What of a scroll container's content is drawn: from the start of the chunk its scroll offset is in, as far
 /// as the scrollport reaches from the end of that chunk, a chunk being [`CHUNK`] pixels. The scrollport is always

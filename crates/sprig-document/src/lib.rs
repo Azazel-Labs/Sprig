@@ -3697,7 +3697,7 @@ mod tests {
         assert_eq!(doc.scroll_range(list), Some((0.0, 4.0 + 50.0 * 21.0 + 4.0 - 108.0)));
         assert_eq!(doc.scroll_range(doc.element_by_id("after").unwrap()), None);
         // Scrolling within the rows drawn rewrites the one transform they're drawn through, and the thumb.
-        for dy in [30.0, 60.0, -50.0] {
+        for dy in [10.0, 12.0, -15.0] {
             let d = step(&mut doc, |d| assert!(d.scroll_by(list, (0.0, dy))));
             assert!(
                 matches!(d, Damage::Paint(ref r) if r.len() == 2 && r.iter().all(|r| r.len() == 1)),
@@ -3712,7 +3712,7 @@ mod tests {
         assert!(drawn(&doc) < 40, "{} rows drawn", drawn(&doc));
         let d = step(&mut doc, |d| assert!(d.scroll_by(list, (0.0, 400.0))));
         assert!(matches!(d, Damage::Splice(_)), "{d:?}");
-        assert_eq!(doc.scroll_offset(list), (0.0, 440.0));
+        assert_eq!(doc.scroll_offset(list), (0.0, 407.0));
         // It stops at either end, and sideways it doesn't scroll at all.
         assert!(doc.scroll_by(list, (0.0, 10_000.0)));
         assert!(!doc.scroll_by(list, (0.0, 10.0)));
@@ -3779,9 +3779,9 @@ mod tests {
             .row {{ height: 20px; border-bottom: 1px solid #ddd; background: white }}
             .hot {{ background: #fee }}
             .push {{ margin-top: 300px }}
-            .far {{ box-shadow: 0 -1300px 4px #000 }}
+            .far {{ box-shadow: 0 -1400px 4px #000 }}
             .near {{ box-shadow: 0 -400px 4px #000 }}
-            .moved {{ transform: translate(0px, -1300px) }}
+            .moved {{ transform: translate(0px, -1400px) }}
         </style></head><body><div class="list" id="list">{rows}</div></body></html>"#
         );
         let mut doc = Document::from_html("far.html", &html);
