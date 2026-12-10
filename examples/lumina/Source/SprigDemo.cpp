@@ -157,6 +157,8 @@ input {
 .b { background: radial-gradient(circle, #6be3c7, #2a8f7a); color: #08201a; }
 .c { border: 2px dashed #ffd166; }
 .fade { opacity: 0.55; isolation: isolate; }
+.d { background: #ffd166; color: #1a1020; filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.8)); }
+.e { background: linear-gradient(90deg, #ff5fa2, #6be3c7); color: #1a1020; filter: blur(1px) hue-rotate(120deg); }
 .list {
   height: 84px; overflow: auto; margin-top: 12px; border-radius: 10px; background-color: #0b0f17;
   mask-image: linear-gradient(to bottom, black 65%, transparent);
@@ -180,6 +182,8 @@ input {
     <span class="chip b">radial</span>
     <span class="chip c">dashed</span>
     <span class="chip a fade">layer</span>
+    <span class="chip d">shadow</span>
+    <span class="chip e">filter</span>
   </div>
   <div class="list">
     <div>Scroll this list with the wheel</div>
