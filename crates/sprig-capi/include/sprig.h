@@ -726,7 +726,8 @@ typedef uint32_t SprigDamage;
 // The node, a button or link, was activated, as a click would: what that does is the host's to do.
 #define SPRIG_OUTCOME_ACTIVATED 3u
 
-// The node's value, a text field's, changed: `sprig_document_value` has it.
+// The node's value, a text field's or range input's, changed, or the node, a checkbox or radio button, was checked
+// or unchecked: `sprig_document_value` and `sprig_document_checked` have it.
 #define SPRIG_OUTCOME_EDITED 4u
 
 // The caret or selection in the node, a text field, moved.
@@ -1131,7 +1132,21 @@ SprigStatus sprig_document_set_attr(
     const char *value,
     size_t value_len);
 
-// A text field's value, as typed (empty for a node that isn't one). Valid until the next call on the document.
+// Whether a checkbox or radio button is checked: 1 when it is, 0 when it isn't, -1 for a node that's neither.
+//
+// Safety:
+// `doc` is null or a live document.
+int32_t sprig_document_checked(SprigDocument *doc, SprigNode node);
+
+// Checks or unchecks a checkbox or radio button, as a script would; checking a radio button unchecks the others
+// of its group. Returns whether it changed (false for a node that's neither).
+//
+// Safety:
+// `doc` is null or a live document.
+bool sprig_document_set_checked(SprigDocument *doc, SprigNode node, bool checked);
+
+// A text field's value, as typed; a range input's number, as text; a checkbox's or radio button's `value` (`on`
+// without one). Empty for a node that's none of these. Valid until the next call on the document.
 //
 // Safety:
 // `doc` is null or a live document.

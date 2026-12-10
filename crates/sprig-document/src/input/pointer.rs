@@ -44,6 +44,8 @@ enum Drag {
     SelectText,
     /// A mouse or pen dragging this scroll container's thumb, vertical or not (its [`Track::grab`]).
     Thumb(NodeId, bool),
+    /// A pointer moving this slider.
+    Range(NodeId),
     /// One of two touches making a gesture.
     Gesture,
     /// A touch left from a gesture: nothing more until it's lifted.
@@ -220,6 +222,12 @@ impl Document {
             self.drag_thumb(node, vertical, (p.x, p.y), t.grab);
             r.taken = true;
         }
+        if let Drag::Range(node) = t.drag {
+            if self.range_to(node, p.x, p.y) {
+                r.outcome = KeyOutcome::Edited(node);
+            }
+            r.taken = true;
+        }
         if let Drag::Lift(node) = t.drag
             && (p.x - t.start.0).hypot(p.y - t.start.1) > self.density.drag_px
         {
@@ -350,6 +358,23 @@ impl Document {
                 if dx.hypot(dy) < self.density.slop_px {
                     return Response::over(t.origin.is_some_and(|n| !self.fills_page(n)));
                 }
+                // A touch moving along a slider moves it; one moving across it scrolls.
+                if dx.abs() > dy.abs()
+                    && let Some(range) = t.origin.and_then(|o| self.range_at(o))
+                {
+                    self.cancel_press(user);
+                    self.input.pointers.tracks[i].drag = Drag::Range(range);
+                    let edited = self.range_to(range, p.x, p.y);
+                    return Response {
+                        taken: true,
+                        outcome: if edited {
+                            KeyOutcome::Edited(range)
+                        } else {
+                            KeyOutcome::Ignored
+                        },
+                        ..Response::IGNORED
+                    };
+                }
                 let pans = if dx.abs() > dy.abs() {
                     t.allowed.pan_x
                 } else {
@@ -366,6 +391,18 @@ impl Document {
             }
             Drag::Scroll(_) => self.drag_scroll(i, (last.x - p.x, last.y - p.y)),
             Drag::Free => self.touch_free(user, p),
+            Drag::Range(node) => {
+                let edited = self.range_to(node, p.x, p.y);
+                Response {
+                    taken: true,
+                    outcome: if edited {
+                        KeyOutcome::Edited(node)
+                    } else {
+                        KeyOutcome::Ignored
+                    },
+                    ..Response::IGNORED
+                }
+            }
             Drag::Select(_)
             | Drag::SelectText
             | Drag::Thumb(..)
@@ -516,7 +553,15 @@ impl Document {
         let field = self
             .focused(user)
             .filter(|&n| self.is_text_field(n) && origin.is_some_and(|o| self.tree.is_inside(o, n)));
-        if let Some(field) = field {
+        if let Some(range) = origin.and_then(|o| self.range_at(o)) {
+            // A slider jumps to the pointer, and follows it while it's held.
+            self.clear_page_selection(user);
+            self.input.pointers.tracks[i].drag = Drag::Range(range);
+            if self.range_to(range, p.x, p.y) {
+                r.outcome = KeyOutcome::Edited(range);
+            }
+            r.taken = true;
+        } else if let Some(field) = field {
             self.clear_page_selection(user);
             self.input.pointers.tracks[i].drag = Drag::Select(field);
             if count > 1 && self.select_word(user, count == 3) && r.outcome == KeyOutcome::Ignored {

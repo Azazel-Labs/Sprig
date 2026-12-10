@@ -92,7 +92,10 @@ fn fields_show_values_and_placeholders() {
     step(&mut doc, |d| d.set_attr(p, "type", Some("text")));
     assert_eq!(shown(&doc, p), "abc");
 
-    let doc = Document::from_html("check.html", r#"<input type="checkbox">"#);
+    let doc = Document::from_html(
+        "check.html",
+        r#"<input type="date"><input type="checkbox"><input type="range">"#,
+    );
     let d = doc.diagnostics();
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code, "planned-input-type");

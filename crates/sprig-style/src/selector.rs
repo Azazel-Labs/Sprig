@@ -45,6 +45,8 @@ pub enum Pseudo {
     By(ElementState, u8),
     Disabled,
     Enabled,
+    /// A checkbox or radio button that's checked.
+    Checked,
     PlaceholderShown,
     /// Being dragged.
     Dragging,
@@ -76,6 +78,7 @@ const PSEUDOS: &[(&str, Pseudo)] = &[
     ("focus-within", Pseudo::FocusWithin),
     ("disabled", Pseudo::Disabled),
     ("enabled", Pseudo::Enabled),
+    ("checked", Pseudo::Checked),
     ("placeholder-shown", Pseudo::PlaceholderShown),
     ("dragging", Pseudo::Dragging),
     ("drop", Pseudo::Drop),
@@ -151,6 +154,7 @@ impl Pseudo {
                 | Pseudo::By(..)
                 | Pseudo::Disabled
                 | Pseudo::Enabled
+                | Pseudo::Checked
                 | Pseudo::PlaceholderShown
                 | Pseudo::Dragging
                 | Pseudo::Drop
@@ -735,6 +739,7 @@ fn compound_matches(c: &Compound, tree: &Tree, node: NodeId, ma: &MatchAtoms) ->
             Pseudo::By(state, users) => n.users.get(*state) & users != 0,
             Pseudo::Disabled => e.attr(ma.disabled).is_some(),
             Pseudo::Enabled => e.attr(ma.disabled).is_none(),
+            Pseudo::Checked => n.state.contains(ElementState::CHECKED),
             Pseudo::PlaceholderShown => n.state.contains(ElementState::PLACEHOLDER_SHOWN),
             Pseudo::Dragging => n.state.contains(ElementState::DRAGGING),
             Pseudo::Drop => n.state.contains(ElementState::DROP),

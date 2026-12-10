@@ -101,6 +101,7 @@ impl Document {
             layouter: Layouter::default(),
             users: Default::default(),
             fields: Default::default(),
+            controls: Default::default(),
             input: Default::default(),
             events: Default::default(),
             drags: Default::default(),

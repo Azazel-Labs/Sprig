@@ -172,6 +172,15 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   Carets, selections and keys are elements (`sprig-caret`, `sprig-selection`, `sprig-key`), so a page restyles
   them with CSS, and a caret moving repaints only itself. `examples/players.html` is a character select with a
   name field per player. No `textarea` yet.
+- **Checkboxes, radio buttons and sliders:** `<input type="checkbox">`, `type="radio"` and `type="range"`
+  (`checked`, `name`, `min`, `max`, `step`, `value`). A click, Space or a gamepad's press toggles a checkbox and
+  checks a radio button, which unchecks the rest of its group (one `name` in one `form`), and the arrow keys move
+  the check through a group. A `<label>` activates the control it names with `for`, or holds. A slider follows
+  the pointer pressed or dragged on it (a touch moving along it, not across), its arrow keys move it by its
+  `step`, Page Up and Down by a tenth, Home and End to its ends. Each change is `KeyOutcome::Edited`;
+  `Document::checked`, `set_checked`, `value`, `set_value` and `range` read and set them, from C too. `:checked`
+  matches, and the marks are elements (`sprig-check`, `sprig-track`, `sprig-fill`, `sprig-thumb`) a page
+  restyles.
 - **Input:** `Document::input(user, Input)` takes every host's input and answers with what it did and what it
   left (taken or not, what was activated or edited, what scrolled past the page, a pinch). Mouse, touch (taps, drags that
   scroll and fling, two-finger pans and pinches, `touch-action`), pens (pressure, tilt, twist, the eraser), the

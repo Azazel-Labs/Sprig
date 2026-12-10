@@ -65,6 +65,39 @@ input {
 input:disabled { color: #6d6d6d; background-color: #f6f6f6; border-color: #c4c4c4 }
 input:focus { outline: 2px solid #2f6fdf; outline-offset: 0 }
 input:placeholder-shown sprig-text { color: #757575 }
+input[type="checkbox"], input[type="radio"] {
+  display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: 13px; height: 13px;
+  margin: 3px 3px 3px 4px; padding: 0; cursor: default; overflow: visible;
+}
+input[type="radio"] { border-radius: 50% }
+input[type="checkbox"]:checked, input[type="radio"]:checked { background-color: #2f6fdf; border-color: #2f6fdf }
+input[type="checkbox"]:disabled:checked, input[type="radio"]:disabled:checked {
+  background-color: #a0a0a0; border-color: #a0a0a0;
+}
+sprig-check { display: block; flex: none; visibility: hidden; pointer-events: none }
+input:checked > sprig-check { visibility: visible }
+input[type="checkbox"] > sprig-check {
+  width: 28%; height: 60%; margin-top: -15%; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+input[type="radio"] > sprig-check { width: 42%; height: 42%; border-radius: 50%; background-color: #fff }
+input[type="range"] {
+  display: flex; align-items: center; box-sizing: border-box; width: 129px; height: 16px; margin: 2px;
+  padding: 0 7px; border: none; background-color: transparent; cursor: default; overflow: visible;
+}
+sprig-track {
+  display: flex; align-items: center; flex: 1; height: 4px; border-radius: 2px; background-color: #c4c4c4;
+  pointer-events: none;
+}
+sprig-fill { display: block; flex: none; width: 50%; height: 100%; border-radius: 2px; background-color: #2f6fdf }
+sprig-thumb {
+  display: block; flex: none; box-sizing: border-box; width: 14px; height: 14px; margin: 0 -7px; border-radius: 50%;
+  border: 2px solid #fff; background-color: #2f6fdf; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3);
+}
+input[type="range"]:disabled sprig-fill, input[type="range"]:disabled sprig-thumb { background-color: #a0a0a0 }
+input[type="checkbox"]:focus, input[type="radio"]:focus, input[type="range"]:focus { outline: none }
+input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible, input[type="range"]:focus-visible {
+  outline: 2px solid #2f6fdf; outline-offset: 1px;
+}
 sprig-text { display: block; position: relative; white-space: pre; min-height: 1.2em }
 sprig-caret, sprig-selection, sprig-preedit {
   position: absolute; left: 0; top: 0; bottom: 0; visibility: hidden; pointer-events: none;

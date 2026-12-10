@@ -105,7 +105,8 @@ pub enum KeyOutcome {
     Pressed,
     /// This button or link was activated, as a click would: what that does is the host's to do.
     Activated(NodeId),
-    /// The value of this text field changed: [`Document::value`] has it.
+    /// The value of this text field or slider changed, or this checkbox or radio button was checked or
+    /// unchecked: [`Document::value`] and [`Document::checked`] have it.
     Edited(NodeId),
     /// The user's caret or selection in this text field moved, or the key was taken with nothing to do (Backspace
     /// at the start).
@@ -723,6 +724,10 @@ impl Document {
     /// Enter submits ([`KeyOutcome::Submitted`]) or opens their on-screen keyboard (see
     /// [`Document::set_keyboard_mode`]); typed text comes in through [`Document::insert_text`]. On their open
     /// on-screen keyboard, Enter or Space presses the focused key, and Escape closes it.
+    ///
+    /// Space presses a checkbox or radio button as it does a button, toggling it when let go. A slider's arrow
+    /// keys, Page Up and Down, Home and End move it, and a radio button's arrow keys move the check (and the
+    /// focus) through its group: [`KeyOutcome::Edited`].
     pub fn key_down(&mut self, user: User, key: Key, shift: bool) -> KeyOutcome {
         if let Some(out) = self.field_key(user, key, shift) {
             return out;
@@ -740,6 +745,17 @@ impl Document {
         let t = self.tags();
         let focused = self.focused(user);
         let focused_tag = focused.and_then(|n| self.tree.element(n)).map(|e| Some(e.tag));
+        // A slider's keys move it; a radio button's arrows move the check, and the focus with it.
+        if let Some(n) = focused
+            && let Some(out) = self.control_key(n, key)
+        {
+            if let KeyOutcome::Edited(to) = out
+                && to != n
+            {
+                self.focus(user, Some(to), FocusFrom::Keyboard);
+            }
+            return out;
+        }
         // Inside `navkeys="app"`, these are the app's, as `EventKind::Key`s.
         if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End)
             && focused.is_some_and(|n| self.app_keys(n))
@@ -759,7 +775,7 @@ impl Document {
                 _ => KeyOutcome::Ignored,
             },
             Key::Space => match focused {
-                Some(n) if focused_tag == Some(t.button) => {
+                Some(n) if focused_tag == Some(t.button) || self.is_check(n) => {
                     let u = &mut self.users[user.index()];
                     if u.space_pressed != Some(n) {
                         u.space_pressed = Some(n);
@@ -858,7 +874,8 @@ impl Document {
         self.set_user_chain(Some(n), user, ElementState::ACTIVE, false);
         self.set_user_chain(pressed, user, ElementState::ACTIVE, true);
         if self.focused(user) == Some(n) {
-            KeyOutcome::Activated(n)
+            // A checkbox or radio button toggles, as a click does.
+            self.activate_control(n).unwrap_or(KeyOutcome::Activated(n))
         } else {
             KeyOutcome::Ignored
         }

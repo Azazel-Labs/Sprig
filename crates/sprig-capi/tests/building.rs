@@ -322,3 +322,33 @@ fn fonts_typing_and_the_cursor() {
         sprig_document_free(doc);
     }
 }
+
+#[test]
+fn checkboxes_radio_buttons_and_sliders() {
+    let doc = page(
+        r#"<body style="margin: 0"><input id="c" type="checkbox" style="margin: 0; width: 20px; height: 20px">
+        <input id="r" type="radio" checked><input id="s" type="range" value="30"><input id="t"></body>"#,
+        1.0,
+    );
+    // SAFETY: `doc` is live, and the strings are nul-terminated.
+    unsafe {
+        let [c, r, s, t] = [c"c", c"r", c"s", c"t"].map(|id| sprig_document_element(doc, id.as_ptr(), SPRIG_NUL));
+        assert_eq!(sprig_document_checked(doc, c), 0);
+        assert_eq!(sprig_document_checked(doc, r), 1);
+        assert_eq!(sprig_document_checked(doc, s), -1, "a slider isn't checked or not");
+        assert_eq!(sprig_document_checked(doc, t), -1);
+        assert_eq!(text(sprig_document_value(doc, s)), "30");
+        assert_eq!(text(sprig_document_value(doc, c)), "on");
+
+        sprig_document_pointer_move(doc, 10.0, 10.0);
+        sprig_document_pointer_down(doc, 10.0, 10.0, SPRIG_BUTTON_PRIMARY);
+        let clicked = sprig_document_pointer_up(doc, 10.0, 10.0, SPRIG_BUTTON_PRIMARY);
+        assert_eq!((clicked.outcome, clicked.node), (SPRIG_OUTCOME_EDITED, c));
+        assert_eq!(sprig_document_checked(doc, c), 1);
+        assert!(sprig_document_set_checked(doc, c, false));
+        assert!(!sprig_document_set_checked(doc, c, false));
+        assert!(!sprig_document_set_checked(doc, s, true));
+        assert_eq!(sprig_document_checked(doc, c), 0);
+        sprig_document_free(doc);
+    }
+}

@@ -82,6 +82,9 @@ libraries already have both; the bundled window maps winit's. Then send what the
 - Ctrl or Alt (Option) with the arrows moves by word, Ctrl+Backspace deletes one; Command+Left and Right go to
   the ends. Ctrl+C, X and V, and Windows' Shift+Delete, Ctrl+Insert and Shift+Insert, copy, cut and paste.
 - A key named "Unidentified" is read by its `code`.
+- On a focused slider, the arrows move it by its `step`, Page Up and Down by a tenth of its range, Home and End
+  to its ends; on a radio button they move the check, and the focus, through its group. Space toggles a checkbox
+  as it presses a button: on the way up. Each change is `Edited`.
 - Arrows move the focus by direction; Tab and Shift+Tab in order; Enter and Space activate. When the focus can't
   move, the arrows, Page Up and Down, Home, End and Space scroll the scroll container of the focus or the
   pointer (`Scrolled`). Otherwise they're `Ignored`, yours to scroll with.

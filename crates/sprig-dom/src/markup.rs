@@ -156,7 +156,7 @@ pub const ELEMENTS: &[ElementSpec] = &[
     ),
     el(
         "input",
-        "Single-line text entry, edited by each user apart with their own caret and selection, from a physical keyboard or a built-in on-screen one (`value`, `placeholder`, `maxlength`, `type=\"password\"`)",
+        "Single-line text entry, edited by each user apart with their own caret and selection, from a physical keyboard or a built-in on-screen one (`value`, `placeholder`, `maxlength`, `type=\"password\"`); or a checkbox, radio button or slider (`type=\"checkbox\"`, `\"radio\"`, `\"range\"`, with `checked`, `name`, `min`, `max`, `step`)",
     ),
     planned("textarea", "Multi-line text entry", "M3"),
     planned("scene", "A Speedline .pvs scene (`src`)", "M5"),
@@ -186,7 +186,27 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
         "Target of a link or a stylesheet link; the svg element a use draws, or the gradient one starts from",
     ),
     ("rel", "Relation of a link element (`stylesheet`)"),
-    ("value", "Value of an input; setting it replaces what was typed"),
+    (
+        "value",
+        "Value of an input; setting it replaces what was typed, or moves a range input. A checkbox's or radio button's is only text, `on` when it's left out",
+    ),
+    (
+        "checked",
+        "Checks a checkbox or radio button; it then matches `:checked`, and in a radio group the others uncheck",
+    ),
+    ("min", "Lowest value of a range input (0 when left out)"),
+    (
+        "max",
+        "Highest value of a range input (100 when left out, and never below `min`)",
+    ),
+    (
+        "step",
+        "What a range input's value moves by, from `min` (1 when left out); `any` takes every value",
+    ),
+    (
+        "for",
+        "The `id` of the checkbox or radio button a label activates; without it, the first one it holds",
+    ),
     (
         "placeholder",
         "Hint text of an empty input; it then matches `:placeholder-shown`",
@@ -228,9 +248,12 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("title", "Tooltip text"),
     (
         "type",
-        "Kind of an input (`text`, `search`, `email`, `url`, `tel`, `number`, and `password`, shown as dots) or button",
+        "Kind of an input (`text`, `search`, `email`, `url`, `tel`, `number`, and `password`, shown as dots; `checkbox`, `radio` and `range`) or button",
     ),
-    ("name", "Name of a control or meta element"),
+    (
+        "name",
+        "Name of a control or meta element; radio buttons with one name in one form are a group",
+    ),
     ("lang", "Language of the content"),
     ("charset", "Encoding of a meta element (always UTF-8)"),
     ("content", "Value of a meta element"),

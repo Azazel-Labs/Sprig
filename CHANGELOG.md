@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.77.0 — Checkboxes, radio buttons and sliders
+
+- **`<input type="checkbox">`, `type="radio"` and `type="range"`** are controls now, not text fields with a
+  warning.
+  - A click, Space (toggling on the way up, as a button activates) or a gamepad's press toggles a checkbox and
+    checks a radio button. Checking one unchecks the rest of its group: the radio buttons with its `name` in its
+    `form`, or outside any. The arrow keys move the check through a group, skipping disabled ones, and the focus
+    goes with it.
+  - A `<label>` activates the checkbox or radio button it names with `for`, or else the first it holds.
+  - A slider reads `min` (0), `max` (100, never below `min`), `step` (1, or `any`) and `value` (halfway when
+    left out), and keeps its value in bounds and on a step: `step="0.1"` reads `0.3`, not
+    `0.30000000000000004`. A press jumps it to the pointer and a drag follows, past the ends too; a touch moving
+    along it moves it, and one moving across scrolls. Its arrow keys move it by a step, Page Up and Down by a
+    tenth of its range, Home and End to its ends.
+  - Each change is `KeyOutcome::Edited` and `EventKind::Edited`. `Document::checked` and `set_checked` read and
+    set the check, `value` and `set_value` a slider's number as text, `Document::range` its bounds as numbers.
+    The `checked`, `value`, `min`, `max` and `step` attributes set them too.
+  - `:checked` matches. The marks are elements, so a page restyles them: `sprig-check` in a checkbox or radio
+    button, and `sprig-track` holding `sprig-fill` and `sprig-thumb` in a slider. The check and the dot are
+    sized as shares of their box, so a bigger checkbox gets a bigger check.
+  - An input whose `type` changes from one kind to another is made again, live frame equal to a fresh one.
+- **C API:** `sprig_document_checked` (1, 0, or -1 for a node that's neither) and `sprig_document_set_checked`;
+  `sprig_document_value` reads a slider's number. The ABI is unchanged; these are new functions.
+- **Fixed:** a copy of an `input` (`Document::insert_clone`) held its original's text box beside a new one.
+- `select` and `textarea` come next.
+
 ## 0.76.0 — Editor controls and flavors
 
 - **Tool controls in `sprig-im`**, for game editors and tools:

@@ -100,6 +100,8 @@ impl ElementState {
     pub const DROP: ElementState = ElementState(128);
     /// The drop target the drag going on would land on now (`:drop(active)`).
     pub const DROP_ACTIVE: ElementState = ElementState(256);
+    /// A checkbox or radio button that's checked (`:checked`).
+    pub const CHECKED: ElementState = ElementState(512);
 
     #[inline]
     pub fn contains(self, other: ElementState) -> bool {

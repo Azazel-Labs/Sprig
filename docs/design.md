@@ -720,7 +720,7 @@ each.
 | **G3** | Done in 0.72.1. A paint shader any engine can use: the WGSL as Slang/HLSL from the C API, kept equal to it by a test, a binding-agnostic core, and the contract fixes the Lumina port found ([engines.md](engines.md)). The shader and the contract's wording are done in 0.71.0: naga translates the math to HLSL, and an engine writes only its bindings. Key names, wheel lines, density from a native window and the canvas' target came in 0.71.1, see-through by default (S4) in 0.72.0, and a C example that draws canvases, flat and rounded, in 0.72.1. |
 | **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). Done: `filter` in 0.73.0 (see Filters): a blur is two passes, color functions one matrix on the composite, and a drop shadow one pass more. `backdrop-filter` in 0.74.0, a copy of all that's in the target under the element, filtered. |
 | **G5** | Done in 0.75.0. Game art: `border-image` nine-slice (every repeat mode, `fill`, widths and outsets), sprite-sheet regions as images (`#xywh=` media fragments on any image address), image tinting (`image-tint`). An image command draws a region of its image, so a sprite is never copied out of its sheet. |
-| **G6** | Form controls: checkbox, radio, range, `select`, `textarea`. |
+| **G6** | Form controls: checkbox, radio, range, `select`, `textarea`. Checkbox, radio and range are done in 0.77.0: `input` types with anonymous boxes the UA sheet draws, `:checked`, groups by `name` and `form`, labels, keys, pointer and touch dragging, and the C API. Next `select`, then `textarea`. |
 | **G7** | Data binding in markup, and a localization hook for text. |
 | **G8** | MSDF text for big and scaled text, and live reload that keeps scroll, focus and what's been typed. |
 

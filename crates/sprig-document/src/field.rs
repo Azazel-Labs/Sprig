@@ -18,6 +18,7 @@ use std::ops::Range;
 use sprig_dom::{Atom, Diagnostic, ElementState, NodeId, NodeKind, SourceId, Span, Tree, USERS};
 use sprig_layout::{LayoutResult, Rect};
 
+use crate::controls::{CONTROL_TYPES, Kind};
 use crate::focus::{FocusFrom, Key, KeyOutcome, User};
 use crate::{Damage, Document};
 
@@ -278,7 +279,12 @@ fn text_at(layout: &LayoutResult, inner: NodeId, x: f32) -> usize {
 /// The warning for an `input` whose `type` isn't a text one, in `source`, or `None` for a text field.
 pub(crate) fn planned_type(tree: &Tree, node: NodeId, type_name: Atom, source: SourceId) -> Option<Diagnostic> {
     let a = tree.element(node)?.attr(type_name)?;
-    if TEXT_TYPES.iter().any(|t| a.value.eq_ignore_ascii_case(t)) {
+    let t = a.value.trim();
+    if TEXT_TYPES
+        .iter()
+        .chain(CONTROL_TYPES)
+        .any(|n| t.eq_ignore_ascii_case(n))
+    {
         return None;
     }
     let d = Diagnostic::warning(
@@ -290,15 +296,20 @@ pub(crate) fn planned_type(tree: &Tree, node: NodeId, type_name: Atom, source: S
             a.value.as_str()
         ),
     )
-    .with_help(format!("Sprig's inputs are text fields: {}", TEXT_TYPES.join(", ")));
+    .with_help(format!(
+        "Sprig's inputs are text fields ({}) and controls ({})",
+        TEXT_TYPES.join(", "),
+        CONTROL_TYPES.join(", ")
+    ));
     Some(d)
 }
 
 impl Document {
     /// Gives each `input` element in `root`'s subtree its anonymous content, when the page is read or nodes are
-    /// added. An `input` whose `type` isn't a text one is a warning (when `report`: markup added later is
-    /// checked before it joins the page, where its spans still point into it), and a text field until that
-    /// type is built.
+    /// added: a checkbox, radio button or slider its control's boxes (see [`crate::controls`]), the rest a text
+    /// field's. An `input` whose `type` is neither is a warning (when `report`: markup added later is checked
+    /// before it joins the page, where its spans still point into it), and a text field until that type is
+    /// built.
     pub(crate) fn find_fields(&mut self, root: NodeId, report: bool) {
         let Some(tag) = self.atoms.get("input") else { return };
         let inputs: Vec<NodeId> = self
@@ -308,6 +319,15 @@ impl Document {
             .collect();
         let type_name = self.atoms.intern("type");
         for node in inputs {
+            // An input is empty but for what's made here, so a copy of one holds copies of its boxes: they're
+            // made afresh. The subtree hasn't joined the page yet, so nothing else knows them.
+            while let Some(c) = self.tree.node(node).first_child() {
+                self.tree.remove(c);
+            }
+            if let Some(kind) = Kind::of(self.attr(node, "type")) {
+                self.make_control(node, kind);
+                continue;
+            }
             if report && let Some(d) = planned_type(&self.tree, node, type_name, self.page) {
                 self.parse_diagnostics.push(d);
             }
@@ -335,7 +355,7 @@ impl Document {
     }
 
     /// Makes an element with attributes, appended to `parent`. The caller marks the tree restructured.
-    fn new_element(&mut self, parent: NodeId, tag: &str, attrs: &[(&str, &str)]) -> NodeId {
+    pub(crate) fn new_element(&mut self, parent: NodeId, tag: &str, attrs: &[(&str, &str)]) -> NodeId {
         let node = self.build_element(tag, attrs);
         self.tree.append(parent, node);
         node
@@ -360,6 +380,7 @@ impl Document {
                 _ => *k = None,
             }
         }
+        self.forget_controls();
     }
 
     fn field_index(&self, node: NodeId) -> Option<usize> {
@@ -431,6 +452,14 @@ impl Document {
 
     /// Takes in a change to an attribute of a field.
     pub(crate) fn field_attr_changed(&mut self, node: NodeId, name: &str) {
+        if name == "type" && self.input_changes_kind(node) {
+            self.remake_input(node);
+            return;
+        }
+        if self.control_kind(node).is_some() {
+            self.control_attr_changed(node, name);
+            return;
+        }
         let Some(i) = self.field_index(node) else { return };
         match name {
             "value" => {
@@ -446,24 +475,56 @@ impl Document {
         }
     }
 
-    /// Whether `node` is a text field (an `input`).
+    /// Whether input `node`'s `type` now says it's another kind of input than it was made: a text field that's
+    /// now a control, a control that's now a text field or another control.
+    fn input_changes_kind(&self, node: NodeId) -> bool {
+        let now = Kind::of(self.attr(node, "type"));
+        match self.control_kind(node) {
+            Some(was) => now != Some(was),
+            None => now.is_some() && self.field_index(node).is_some(),
+        }
+    }
+
+    /// Makes input `node` afresh as what its `type` says, when that's another kind of input than it was.
+    fn remake_input(&mut self, node: NodeId) {
+        let children: Vec<NodeId> = self.tree.children(node).collect();
+        for c in children {
+            let _ = self.remove(c);
+        }
+        self.drop_control(node);
+        self.fields.list.retain(|f| f.node != node);
+        self.forget_fields();
+        self.find_fields(node, false);
+        let made: Vec<NodeId> = self.tree.children(node).collect();
+        for c in made {
+            self.added(node, c, false);
+        }
+        self.restructured();
+    }
+
+    /// Whether `node` is a text field (an `input` that isn't a checkbox, radio button or slider).
     pub fn is_text_field(&self, node: NodeId) -> bool {
         self.field_index(node).is_some()
     }
 
-    /// A text field's value, as typed.
+    /// A text field's value, as typed; a slider's number as text (`"50"`, `"0.3"`); a checkbox's or radio
+    /// button's `value` attribute, or `on` without one (whether it's checked is [`Document::checked`]).
     pub fn value(&self, field: NodeId) -> Option<&str> {
         self.fields
             .list
             .iter()
             .find(|f| f.node == field)
             .map(|f| f.value.as_str())
+            .or_else(|| self.control_value(field))
     }
 
     /// Replaces a text field's value, as a script would (control characters are left out, and `maxlength` isn't
-    /// applied), moving the caret of every user editing it to the end. Returns whether it changed.
+    /// applied), moving the caret of every user editing it to the end. A slider's value is fitted to its `min`,
+    /// `max` and `step` (text that isn't a number is its default, halfway). Returns whether it changed.
     pub fn set_value(&mut self, field: NodeId, value: &str) -> bool {
-        let Some(i) = self.field_index(field) else { return false };
+        let Some(i) = self.field_index(field) else {
+            return self.set_control_value_of(field, value);
+        };
         let mut clean = String::with_capacity(value.len());
         push_clean(&mut clean, value, usize::MAX);
         if self.fields.list[i].value == clean {
@@ -1048,6 +1109,9 @@ impl Document {
         while let Some(n) = at {
             if let Some(action) = self.os_key(user, n) {
                 return self.press_key(user, action);
+            }
+            if let Some(out) = self.activate_control(n) {
+                return out;
             }
             if let Some(e) = self.tree.element(n) {
                 let tag = Some(e.tag);

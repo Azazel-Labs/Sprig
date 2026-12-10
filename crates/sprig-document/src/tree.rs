@@ -181,7 +181,10 @@ impl Document {
                 self.texts_changed.push(node);
             }
         }
-        if matches!(name, "value" | "placeholder" | "type") {
+        if matches!(
+            name,
+            "value" | "placeholder" | "type" | "checked" | "min" | "max" | "step"
+        ) {
             self.field_attr_changed(node, name);
         }
         true

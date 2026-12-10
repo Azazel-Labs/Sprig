@@ -60,6 +60,7 @@ pub use virtual_list::{Row, VirtualList, VirtualListError};
 
 mod animate;
 mod clock;
+mod controls;
 mod density;
 mod drag;
 mod dump;
@@ -168,6 +169,8 @@ pub struct Document {
     users: focus::Users,
     /// The text fields, and each user's editing and on-screen keyboard.
     fields: field::Fields,
+    /// The checkboxes, radio buttons and sliders.
+    controls: controls::Controls,
     /// Each user's pointers, gamepad and the rest of their input.
     input: input::InputState,
     /// What input did, while it's logged.

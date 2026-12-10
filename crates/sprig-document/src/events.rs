@@ -31,7 +31,8 @@ pub struct Event {
 pub enum EventKind {
     /// A button or link was activated, by a click, a key or a gamepad: [`KeyOutcome::Activated`].
     Activated,
-    /// A text field's value changed: [`KeyOutcome::Edited`].
+    /// A text field's or slider's value changed, or a checkbox or radio button was checked or unchecked:
+    /// [`KeyOutcome::Edited`].
     Edited,
     /// Enter in a text field: [`KeyOutcome::Submitted`].
     Submitted,
