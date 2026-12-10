@@ -300,6 +300,20 @@ fn outline_parses() {
 }
 
 #[test]
+fn line_height_takes_math_of_lengths_and_numbers() {
+    let lh = |v| parse_str("line-height", v).unwrap().remove(0);
+    assert_eq!(
+        lh("calc(20px - 2px)"),
+        Decl::LineHeight(LineHeightValue::Length(Length::Px(18.0)))
+    );
+    assert_eq!(lh("calc(1 + 0.5)"), Decl::LineHeight(LineHeightValue::Number(1.5)));
+    assert!(matches!(
+        lh("calc(1em + 2px)"),
+        Decl::LineHeight(LineHeightValue::Length(Length::Calc(_)))
+    ));
+}
+
+#[test]
 fn font_shorthand_expands() {
     let family = |s| parse_str("font-family", s).unwrap().remove(0);
     assert_eq!(

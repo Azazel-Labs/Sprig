@@ -132,10 +132,17 @@ impl<'t, 'a> Input<'t, 'a> {
                 self.pos += 1;
                 Some(v)
             }
-            Tok::Function(f) if calc::is_math(f) => match self.math()? {
-                Value::Number(v) => Some(v),
-                Value::Length(_) => None,
-            },
+            Tok::Function(f) if calc::is_math(f) => {
+                let save = self.pos;
+                match self.math()? {
+                    Value::Number(v) => Some(v),
+                    // A length, for the caller to read next (`line-height: calc(20px - 2px)`).
+                    Value::Length(_) => {
+                        self.pos = save;
+                        None
+                    }
+                }
+            }
             _ => None,
         }
     }
