@@ -26,8 +26,9 @@ struct Node {
     at: u32,
     len: u32,
     room: u32,
-    /// Out-of-flow boxes it's the containing block of.
-    hoisted: Vec<NodeId>,
+    /// The out-of-flow boxes it's the containing block of: its list in [`Boxes::hoists`], or [`NONE`]. Few boxes
+    /// have any, and a list in each would take 24 bytes.
+    hoisted: u32,
     detailed: DetailedLayoutInfo,
     /// Whether [`View::uniform_grid`] laid this grid out last, leaving `detailed` as it was.
     uniform: Uniform,
@@ -292,8 +293,12 @@ pub(crate) struct Boxes {
     spill: CacheSpill,
     layouts: Vec<Layout>,
     kids: Vec<NodeId>,
-    /// Nodes cleared away whose hoisted lists are kept to fill again.
+    /// Nodes cleared away whose grid details are kept to fill again.
     spare: Vec<Node>,
+    /// The boxes' lists of the out-of-flow boxes they're the containing block of, `hoists_used` of them taken
+    /// (see [`Node::hoisted`]); the rest are kept to fill again.
+    hoists: Vec<Vec<NodeId>>,
+    hoists_used: u32,
     /// Every leaf's [`Asked`] records, in one list so that recording them doesn't allocate once it has grown;
     /// those a leaf let go of are linked from `free`.
     asked: Vec<Asked>,
@@ -358,6 +363,8 @@ impl Default for Boxes {
             layouts: Vec::new(),
             kids: Vec::new(),
             spare: Vec::new(),
+            hoists: Vec::new(),
+            hoists_used: 0,
             asked: Vec::new(),
             free: NONE,
             elastics: Vec::new(),
@@ -458,12 +465,13 @@ const RECENT_STYLES: usize = 8;
 impl Boxes {
     /// Forgets every node, keeping the memory.
     pub(crate) fn clear(&mut self) {
-        // Keep the nodes whose lists have memory.
+        // Keep the nodes whose grid details have memory.
         self.spare.extend(
             self.nodes
                 .drain(..)
-                .filter(|n| n.hoisted.capacity() > 0 || matches!(n.detailed, DetailedLayoutInfo::Grid(_))),
+                .filter(|n| matches!(n.detailed, DetailedLayoutInfo::Grid(_))),
         );
+        self.hoists_used = 0;
         self.styles.clear();
         self.style_refs.clear();
         self.free_styles.clear();
@@ -569,7 +577,7 @@ impl Boxes {
                 n.kind = kind;
                 n.parent = None;
                 (n.at, n.len, n.room) = (0, 0, 0);
-                n.hoisted.clear();
+                n.hoisted = NONE;
                 (n.asked, n.asked_len) = (NONE, 0);
                 n.full = false;
                 n.envelope = None;
@@ -588,7 +596,7 @@ impl Boxes {
                 at: 0,
                 len: 0,
                 room: 0,
-                hoisted: Vec::new(),
+                hoisted: NONE,
                 detailed: DetailedLayoutInfo::None,
                 uniform: Uniform::No,
                 asked: NONE,
@@ -724,7 +732,35 @@ impl Boxes {
 
     /// The out-of-flow boxes `n` is the containing block of, in document order, as its last layout found them.
     pub(crate) fn hoisted_of(&self, n: NodeId) -> &[NodeId] {
-        &self.nodes[index(n)].hoisted
+        match self.nodes[index(n)].hoisted {
+            NONE => &[],
+            h => &self.hoists[h as usize],
+        }
+    }
+
+    /// Forgets the out-of-flow boxes `n` is the containing block of.
+    pub(crate) fn clear_hoisted(&mut self, n: NodeId) {
+        let h = self.nodes[index(n)].hoisted;
+        if h != NONE {
+            self.hoists[h as usize].clear();
+        }
+    }
+
+    /// Notes `hoisted` as more out-of-flow boxes `n` is the containing block of, giving it a list if it has none.
+    pub(crate) fn add_hoisted(&mut self, n: NodeId, hoisted: &[NodeId]) {
+        if hoisted.is_empty() {
+            return;
+        }
+        let node = &mut self.nodes[index(n)];
+        if node.hoisted == NONE {
+            node.hoisted = self.hoists_used;
+            self.hoists_used += 1;
+            match self.hoists.get_mut(node.hoisted as usize) {
+                Some(list) => list.clear(),
+                None => self.hoists.push(Vec::new()),
+            }
+        }
+        self.hoists[node.hoisted as usize].extend_from_slice(hoisted);
     }
 
     /// Whether `n` is out of flow: `position: absolute` or `fixed`.

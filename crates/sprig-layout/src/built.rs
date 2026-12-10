@@ -155,7 +155,7 @@ impl Built {
             }
             // A text box's leaf is its box, counted once; an anonymous text leaf is a box of its own.
             let (leaf, own_box) = match boxed {
-                Some(Kind::TextBox(_, l)) => (Some(l as u32), false),
+                Some(Kind::TextBox(_, l)) => (Some(l), false),
                 _ => (info.leaf, true),
             };
             if let Some(l) = leaf {

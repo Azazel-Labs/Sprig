@@ -13,7 +13,7 @@ pub(crate) fn measure_box(
     let width_only =
         inputs.run_mode == sprig_flow::RunMode::ComputeSize && inputs.axis == sprig_flow::RequestedAxis::Horizontal;
     let measure = |known, avail| match kind {
-        Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf].measure(engine, known, avail, width_only),
+        Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf as usize].measure(engine, known, avail, width_only),
         _ => sprig_flow::Size::ZERO,
     };
     if let Kind::Text(_) = kind {
@@ -53,7 +53,7 @@ pub(crate) fn stretch_from(
             None => return f32::INFINITY,
         },
     };
-    let leaf = &mut leaves[l];
+    let leaf = &mut leaves[l as usize];
     if !leaf.wrap {
         return across;
     }

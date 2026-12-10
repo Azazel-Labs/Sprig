@@ -622,11 +622,11 @@ where
     }
 
     fn clear_hoisted_children(&mut self, n: NodeId) {
-        self.boxes.nodes[index(n)].hoisted.clear();
+        self.boxes.clear_hoisted(n);
     }
 
     fn add_hoisted_children(&mut self, n: NodeId, hoisted: &[NodeId]) {
-        self.boxes.nodes[index(n)].hoisted.extend_from_slice(hoisted);
+        self.boxes.add_hoisted(n, hoisted);
     }
 
     fn get_detailed_layout_info(&self, n: NodeId) -> &DetailedLayoutInfo {

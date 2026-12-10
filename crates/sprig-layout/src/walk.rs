@@ -112,7 +112,7 @@ impl Walk<'_> {
             match kind {
                 Kind::Document => {}
                 Kind::Text(i) => {
-                    let index = self.text(i, rect, false, None);
+                    let index = self.text(i as usize, rect, false, None);
                     self.flow.push(Item::Text(index));
                 }
                 Kind::Element(dom) | Kind::TextBox(dom, _) => {
@@ -137,6 +137,7 @@ impl Walk<'_> {
                     let back = self.enter(dom);
                     self.clipped |= fixed;
                     let items = if let Kind::TextBox(_, leaf) = kind {
+                        let leaf = leaf as usize;
                         // The text fills the content box's width, as an anonymous block child would, and is as
                         // tall as its lines.
                         let content = rect.inset(border).inset(padding);
@@ -237,6 +238,7 @@ impl Walk<'_> {
         match boxes.kind(node) {
             Kind::Document => false,
             Kind::Text(i) => {
+                let i = i as usize;
                 let Some((index, _)) = self.leaves[i].walked.get() else {
                     return false;
                 };
@@ -266,6 +268,7 @@ impl Walk<'_> {
                 let back = self.enter(dom);
                 self.clipped |= fixed;
                 let ok = if let Kind::TextBox(_, leaf) = boxes.kind(node) {
+                    let leaf = leaf as usize;
                     let at = self.out.boxes[index].children.start as usize;
                     let Some(&Item::Text(t)) = self.out.items.get(at) else {
                         return false;

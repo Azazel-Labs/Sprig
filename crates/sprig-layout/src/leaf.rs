@@ -2,17 +2,17 @@
 
 use super::*;
 
-/// What a sprig-flow node stands for.
+/// What a sprig-flow node stands for. Leaves are counted in `u32`s, which keeps it to 16 bytes.
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
     Document,
     Element(NodeId),
     /// An anonymous text leaf.
-    Text(usize),
+    Text(u32),
     /// A block element whose content is one text leaf, laid out as that leaf (sprig-flow measures it directly,
     /// inside the element's padding and border) instead of as a block holding it. Also a flex row whose only
     /// item would be that text (a button's label, say): see [`Place`].
-    TextBox(NodeId, usize),
+    TextBox(NodeId, u32),
 }
 
 /// Where the text of a flex row with no other items goes in its content box, which is where flex layout would

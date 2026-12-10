@@ -352,7 +352,7 @@ impl Builder<'_> {
         run: (NodeId, NodeId),
         c: LeafContent,
         style: Styled,
-        kind: impl FnOnce(usize) -> Kind,
+        kind: impl FnOnce(u32) -> Kind,
     ) -> sprig_flow::NodeId {
         let leaf = self.built.leaves.len();
         let mut next = Some(run.0);
@@ -363,8 +363,8 @@ impl Builder<'_> {
             }
         }
         let n = match style {
-            Styled::Own(style) => self.built.boxes.leaf(style, kind(leaf)),
-            Styled::Like(like) => self.built.boxes.leaf_like(like, kind(leaf)),
+            Styled::Own(style) => self.built.boxes.leaf(style, kind(leaf as u32)),
+            Styled::Like(like) => self.built.boxes.leaf_like(like, kind(leaf as u32)),
         };
         self.built.leaves.push(Leaf {
             owner,
