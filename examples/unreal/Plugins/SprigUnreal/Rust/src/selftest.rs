@@ -103,6 +103,37 @@ body { margin: 0; padding: 12px; background: white; font-family: inter; font-siz
 </div>
 </body></html>"##;
 
+/// Backdrop filters: blurs, a saturate, an invert and a drop-shadow over what's under them, turned, faded and
+/// clipped (from Sprig's crates/sprig-wgpu/tests/filters.rs).
+const BACKDROPS: &str = r##"<html><head><style>
+body { margin: 0; padding: 12px; font-family: inter; font-size: 14px;
+       background: repeating-linear-gradient(45deg, #e33 0 10px, #fff 10px 20px, #39e 20px 30px) }
+.row { display: flex; gap: 16px; margin-bottom: 16px; flex-wrap: wrap }
+.card { position: relative; width: 90px; height: 60px; padding: 4px; background: #fd8 }
+.card i { display: block; width: 40px; height: 20px; background: #222; border-radius: 4px }
+.glass { position: absolute; left: 20px; top: 15px; width: 60px; height: 40px; border-radius: 10px;
+         background: rgba(255, 255, 255, 0.25); border: 1px solid rgba(255, 255, 255, 0.6) }
+.blur { backdrop-filter: blur(4px) }
+.wide { backdrop-filter: blur(10px) saturate(1.8) }
+.inv { backdrop-filter: invert(1) }
+.shadow { backdrop-filter: drop-shadow(3px 3px 2px #000) grayscale(1) }
+.turn { transform: rotate(10deg) }
+.fade { opacity: 0.6 }
+.clip { overflow: hidden; border-radius: 14px }
+</style></head><body>
+<div class="row">
+  <div class="card"><i></i>Text<div class="glass blur"></div></div>
+  <div class="card"><i></i>Wide<div class="glass wide"></div></div>
+  <div class="card"><i></i>Invert<div class="glass inv"></div></div>
+  <div class="card"><i></i>Shadow<div class="glass shadow"></div></div>
+</div>
+<div class="row">
+  <div class="card turn"><i></i>Turned<div class="glass blur"></div></div>
+  <div class="card"><i></i>Faded<div class="glass blur fade"></div></div>
+  <div class="card clip"><i></i>Clipped<div class="glass wide"></div></div>
+</div>
+</body></html>"##;
+
 /// A page changed frame after frame: each change drawn by patching or splicing what the GPU holds, not by
 /// sending it all again.
 const CHANGING: &str = r##"<html><head><style>
@@ -116,11 +147,15 @@ i:hover { background: linear-gradient(90deg, #c63, #fc6) }
 .clip { width: 80px; height: 22px; margin: 4px; overflow: hidden; white-space: nowrap; background: #ffd }
 .layer { isolation: isolate; opacity: 0.7; padding: 6px; background: #2a9d8f; color: white }
 .layer.dim { opacity: 0.35 }
+#g { position: absolute; left: 70px; top: 24px; width: 90px; height: 44px; border-radius: 12px;
+     backdrop-filter: blur(3px) }
+#g.inv { backdrop-filter: invert(1) blur(1px) }
 </style></head><body>
 <div id="f"><i id="a"></i><i></i></div>
 <div class="tilt" id="t">Tilted <b>text</b></div>
 <div class="clip" id="c">Cut off</div>
 <div class="layer" id="l">Layer <b id="n">1</b></div>
+<div id="g"></div>
 </body></html>"##;
 
 /// One frame compared: its name, size, how far it was off, and what it uploaded.
@@ -152,7 +187,11 @@ impl Outcome {
 pub fn run(base: &impl ViewBase, live: Option<(&mut Document, &mut Surface, (u32, u32), f32)>) -> String {
     let mut outcomes = Vec::new();
     let mut slot = FIRST_SLOT;
-    for (name, html, width) in [("features", FEATURES, 640.0), ("filters", FILTERS, 460.0)] {
+    for (name, html, width) in [
+        ("features", FEATURES, 640.0),
+        ("filters", FILTERS, 460.0),
+        ("backdrops", BACKDROPS, 460.0),
+    ] {
         for scale in [1.0, 1.5] {
             let mut doc = Document::from_html(&format!("{name}.html"), html);
             let viewport = Viewport {
@@ -334,13 +373,14 @@ fn changing(base: &impl ViewBase, slot: i32) -> Vec<Outcome> {
         scale,
     )];
     let id = |doc: &Document, id: &str| doc.element_by_id(id);
-    let (Some(f), Some(a), Some(t), Some(c), Some(l), Some(n)) = (
+    let (Some(f), Some(a), Some(t), Some(c), Some(l), Some(n), Some(g)) = (
         id(&doc, "f"),
         id(&doc, "a"),
         id(&doc, "t"),
         id(&doc, "c"),
         id(&doc, "l"),
         id(&doc, "n"),
+        id(&doc, "g"),
     ) else {
         out.push(failure("changing: elements"));
         return out;
@@ -351,8 +391,9 @@ fn changing(base: &impl ViewBase, slot: i32) -> Vec<Outcome> {
         return out;
     };
     type Step = (&'static str, Box<dyn Fn(&mut Document)>);
-    let steps: [Step; 9] = [
+    let steps: [Step; 11] = [
         ("hover", Box::new(move |d| d.set_hovered(User::FIRST, Some(a)))),
+        ("glass-invert", Box::new(move |d| _ = d.set_class(g, "inv", true))),
         ("gray", Box::new(move |d| _ = d.set_class(f, "gray", true))),
         ("tilt", Box::new(move |d| _ = d.set_class(t, "on", true))),
         ("dim", Box::new(move |d| _ = d.set_class(l, "dim", true))),
@@ -361,6 +402,7 @@ fn changing(base: &impl ViewBase, slot: i32) -> Vec<Outcome> {
         ("leave", Box::new(move |d| d.set_hovered(User::FIRST, None))),
         ("blur", Box::new(move |d| _ = d.set_class(f, "gray", false))),
         ("untilt", Box::new(move |d| _ = d.set_class(t, "on", false))),
+        ("glass-blur", Box::new(move |d| _ = d.set_class(g, "inv", false))),
     ];
     for (name, change) in steps {
         change(&mut doc);

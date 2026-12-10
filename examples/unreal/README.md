@@ -17,7 +17,8 @@ The project lives outside Sprig's cargo workspace, as `bench/` does: its crate h
     - `FSprigRenderer`, a render-graph backend for `sprig::render::RenderCore`. It follows the contract in
       `crates/sprig-capi/src/records.rs`. Buffers and atlases stay on the GPU between frames, and each frame copies
       only the byte ranges and atlas rectangles that the core's writes name. Layers, masks and filters each draw
-      into their own transient textures and composite back.
+      into their own transient textures and composite back. A backdrop (`backdrop-filter`) splits its pass: the
+      target under the box is copied out, filtered in late passes, and composited back over it.
   - `Source/SprigUnreal` holds `USprigViewBase`, the C++ parent of the Rust class, plus `SSprigView`, its Slate
     widget. The widget ticks the view at its size in pixels and draws the render target. It also forwards the
     pointer, wheel, keys, text and focus. Whatever the page doesn't take passes on to the game.
@@ -61,8 +62,9 @@ pages are:
 - the feature page from Sprig's wgpu parity test: text, gradients, borders, shadows, opacity, an isolated layer, a
   clip and a transform;
 - the filter page: blur, drop-shadow and color matrices under clips, transforms and opacity;
-- a changing page, at 1.5x, edited frame after frame (hover, class changes, text). Each change goes through the
-  incremental path: what was uploaded is patched, not sent again;
+- the backdrop page: `backdrop-filter` blurs, saturate, invert and drop-shadow, turned, faded and clipped;
+- a changing page, at 1.5x, edited frame after frame (hover, class changes, text, a backdrop's filter). Each
+  change goes through the incremental path: what was uploaded is patched, not sent again;
 - the live demo page, as the view last drew it.
 
 Each frame is held to the bar Sprig's own GPU tests use: at most 0.1% of pixels may differ by more than 3 in any

@@ -36,7 +36,8 @@ namespace SprigItem
 		Layer,
 		Masked,
 		Host,
-		Effect
+		Effect,
+		Backdrop
 	};
 
 	/** No pass: a masked item whose mask drew nothing. */
@@ -77,9 +78,11 @@ struct SPRIGRENDER_API FSprigFrame
 	TArray<FTexelWrite> TexelWrites;
 
 	/**
-	 * The passes, flattened: their count, then for each pass `composited, target, offset x, offset y, width, height,
-	 * item count`, and four numbers per item: `kind, a, b, c` (instances: first, end; layer: pass, instance;
-	 * masked: pass, mask pass or NoPass, instance; host and effect: index).
+	 * The passes, flattened: their count, then for each pass `flags (composited 1, late 2), target, offset x,
+	 * offset y, width, height, item count`, and four numbers per item: `kind, a, b, c` (instances: first, end;
+	 * layer: pass, instance; masked: pass, mask pass or NoPass, instance; host, effect and backdrop: index). Then
+	 * the backdrops: their count, and ten numbers each, `copies, x, y, width, height` of the target to copy,
+	 * `copy pass, x, y` where it goes, and the late passes `first, end` (RenderCore::backdrop_copy).
 	 */
 	TArray<uint32> Passes;
 

@@ -54,19 +54,31 @@ namespace
 	struct FSprigPass
 	{
 		bool bComposited = false;
+		/** Drawn at a backdrop item, not with the other passes of its target. */
+		bool bLate = false;
 		uint32 Target = 0;
 		FIntRect Rect;
 		const uint32* Items = nullptr;
 		uint32 ItemCount = 0;
 	};
 
-	/** The passes of Data, or none when it doesn't parse (a frame cut short draws nothing rather than garbage). */
-	TArray<FSprigPass> ReadPasses(const TArray<uint32>& Data)
+	/** A backdrop item's copy and late passes (RenderCore::backdrop_copy). */
+	struct FSprigBackdrop
 	{
-		TArray<FSprigPass> Passes;
+		bool bCopies = false;
+		FUintVector4 Source;
+		uint32 CopyPass = SprigItem::NoPass;
+		FUintVector2 Dest;
+		uint32 FirstLate = 0;
+		uint32 EndLate = 0;
+	};
+
+	/** The passes of Data and the backdrops they name, or none when it doesn't parse (a frame cut short draws nothing rather than garbage). */
+	bool ReadPasses(const TArray<uint32>& Data, TArray<FSprigPass>& Passes, TArray<FSprigBackdrop>& Backdrops)
+	{
 		if (Data.Num() == 0)
 		{
-			return Passes;
+			return false;
 		}
 		const uint32 Count = Data[0];
 		int32 At = 1;
@@ -74,10 +86,11 @@ namespace
 		{
 			if (At + 7 > Data.Num())
 			{
-				return {};
+				return false;
 			}
 			FSprigPass Pass;
-			Pass.bComposited = Data[At] != 0;
+			Pass.bComposited = (Data[At] & 1) != 0;
+			Pass.bLate = (Data[At] & 2) != 0;
 			Pass.Target = Data[At + 1];
 			const int32 X = (int32)Data[At + 2];
 			const int32 Y = (int32)Data[At + 3];
@@ -86,13 +99,30 @@ namespace
 			At += 7;
 			if (At + int32(Pass.ItemCount) * 4 > Data.Num())
 			{
-				return {};
+				return false;
 			}
 			Pass.Items = Data.GetData() + At;
 			At += Pass.ItemCount * 4;
 			Passes.Add(Pass);
 		}
-		return Passes;
+		if (At >= Data.Num() || At + 1 + int32(Data[At]) * 10 > Data.Num())
+		{
+			return false;
+		}
+		const uint32 BackdropCount = Data[At++];
+		for (uint32 B = 0; B < BackdropCount; ++B, At += 10)
+		{
+			const uint32* E = Data.GetData() + At;
+			FSprigBackdrop Backdrop;
+			Backdrop.bCopies = E[0] != 0;
+			Backdrop.Source = FUintVector4(E[1], E[2], E[3], E[4]);
+			Backdrop.CopyPass = E[5];
+			Backdrop.Dest = FUintVector2(E[6], E[7]);
+			Backdrop.FirstLate = E[8];
+			Backdrop.EndLate = E[9];
+			Backdrops.Add(Backdrop);
+		}
+		return true;
 	}
 
 	/** One paint draw: instances First to First + Count, with a pass's globals and scissor and an item's textures. */
@@ -233,7 +263,13 @@ void FSprigRenderer::Render(FRDGBuilder& GraphBuilder, FSprigFrame&& InFrame, FR
 	}
 
 	// Step 3: a texture for each layer target, of its size, cleared to transparent when its pass begins.
-	const TArray<FSprigPass> Passes = ReadPasses(Frame->Passes);
+	TArray<FSprigPass> Passes;
+	TArray<FSprigBackdrop> Backdrops;
+	if (!ReadPasses(Frame->Passes, Passes, Backdrops))
+	{
+		Passes.Reset();
+		Backdrops.Reset();
+	}
 	TArray<FRDGTextureRef> Layers;
 	for (const FIntPoint& Size : Frame->Targets)
 	{
@@ -255,6 +291,15 @@ void FSprigRenderer::Render(FRDGBuilder& GraphBuilder, FSprigFrame&& InFrame, FR
 		}
 		return Layers[Pass.Target - 1];
 	};
+	// Targets that late passes draw into are drawn at their backdrops, not with the others.
+	TBitArray<> LateTarget(false, Layers.Num() + 1);
+	for (const FSprigPass& Pass : Passes)
+	{
+		if (Pass.bLate && Pass.Target > 0 && Pass.Target <= (uint32)Layers.Num())
+		{
+			LateTarget[Pass.Target] = true;
+		}
+	}
 
 	// The frame's own target starts transparent: the page's canvas color, when it has one, is pass 0's first
 	// instance. A host that wants the page over its own drawing would load it instead.
@@ -264,72 +309,60 @@ void FSprigRenderer::Render(FRDGBuilder& GraphBuilder, FSprigFrame&& InFrame, FR
 	TShaderMapRef<FSprigPaintVS> VertexShader(ShaderMap);
 	TShaderMapRef<FSprigPaintPS> PixelShader(ShaderMap);
 
-	// Step 4: the layer targets from the last to the first, then the frame's: one raster pass each, drawing the
-	// passes whose target it is from the last to the first.
-	for (int32 T = Layers.Num(); T >= 0; --T)
+	// The draws of one raster pass into one texture, and the layer textures they read.
+	struct FSegment
 	{
-		const bool bRoot = T == 0;
-		FRDGTextureRef Into = bRoot ? Target : Layers[T - 1];
-		const FIntPoint Size = Into->Desc.Extent;
-		TArray<FSprigDraw>* DrawList = GraphBuilder.AllocObject<TArray<FSprigDraw>>();
-		TArray<FSprigDraw>& Draws = *DrawList;
+		FRDGTextureRef Into = nullptr;
+		TArray<FSprigDraw>* Draws = nullptr;
 		TArray<FRDGTextureRef, TInlineAllocator<8>> Read;
-		auto Reads = [&Read, Into](FRDGTextureRef Source)
+	};
+	auto Begin = [&GraphBuilder](FRDGTextureRef Into)
+	{
+		FSegment Segment;
+		Segment.Into = Into;
+		Segment.Draws = GraphBuilder.AllocObject<TArray<FSprigDraw>>();
+		return Segment;
+	};
+	// Adds an instances, layer or masked item to Segment; false for any other kind.
+	auto AddItem = [&PassTexture](FSegment& Segment, const uint32* Item, uint32 GlobalsOffset, const FIntRect& Scissor)
+	{
+		auto Reads = [&Segment](FRDGTextureRef Source)
 		{
-			if (Source == Into)
+			if (!Source || Source == Segment.Into)
 			{
 				return false;
 			}
-			Read.AddUnique(Source);
+			Segment.Read.AddUnique(Source);
 			return true;
 		};
-
-		for (int32 P = Passes.Num() - 1; P >= 0; --P)
+		switch (Item[0])
 		{
-			const FSprigPass& Pass = Passes[P];
-			const bool bDrawn = P == 0 ? bRoot : (!bRoot && Pass.bComposited && Pass.Target == (uint32)T);
-			if (!bDrawn)
+		case SprigItem::Instances:
+			if (Item[2] > Item[1])
 			{
-				continue;
+				Segment.Draws->Add({ Item[1], Item[2] - Item[1], GlobalsOffset, Scissor, nullptr, nullptr });
 			}
-			const FIntRect Scissor = bRoot ? FIntRect(FIntPoint::ZeroValue, Size) : Pass.Rect;
-			const uint32 GlobalsOffset = uint32(P) * 256;
-			for (uint32 I = 0; I < Pass.ItemCount; ++I)
+			return true;
+		case SprigItem::Layer:
+			if (FRDGTextureRef Layer = PassTexture(Item[1]); Reads(Layer))
 			{
-				const uint32* Item = Pass.Items + I * 4;
-				switch (Item[0])
-				{
-				case SprigItem::Instances:
-					if (Item[2] > Item[1])
-					{
-						Draws.Add({ Item[1], Item[2] - Item[1], GlobalsOffset, Scissor, nullptr, nullptr });
-					}
-					break;
-				case SprigItem::Layer:
-					if (FRDGTextureRef Layer = PassTexture(Item[1]); Layer && Reads(Layer))
-					{
-						Draws.Add({ Item[2], 1, GlobalsOffset, Scissor, Layer, nullptr });
-					}
-					break;
-				case SprigItem::Masked:
-					if (FRDGTextureRef Layer = PassTexture(Item[1]); Layer && Reads(Layer))
-					{
-						FRDGTextureRef Mask = PassTexture(Item[2]);
-						if (Mask && !Reads(Mask))
-						{
-							Mask = nullptr;
-						}
-						Draws.Add({ Item[3], 1, GlobalsOffset, Scissor, Layer, Mask });
-					}
-					break;
-				default:
-					// Host canvases and registered effects: their pipelines aren't ported.
-					++UnsupportedItems;
-					break;
-				}
+				Segment.Draws->Add({ Item[2], 1, GlobalsOffset, Scissor, Layer, nullptr });
 			}
+			return true;
+		case SprigItem::Masked:
+			if (FRDGTextureRef Layer = PassTexture(Item[1]); Reads(Layer))
+			{
+				FRDGTextureRef Mask = PassTexture(Item[2]);
+				Segment.Draws->Add({ Item[3], 1, GlobalsOffset, Scissor, Layer, Reads(Mask) ? Mask : nullptr });
+			}
+			return true;
+		default:
+			return false;
 		}
-
+	};
+	// The raster pass that draws Segment, loading or clearing its texture first.
+	auto Flush = [&](const FSegment& Segment, ERenderTargetLoadAction Load)
+	{
 		FSprigDrawParameters* Parameters = GraphBuilder.AllocParameters<FSprigDrawParameters>();
 		Parameters->Instances = GraphBuilder.CreateSRV(Buffer[SprigBuffer::Instances]);
 		Parameters->Colors = GraphBuilder.CreateSRV(Buffer[SprigBuffer::Colors]);
@@ -341,15 +374,16 @@ void FSprigRenderer::Render(FRDGBuilder& GraphBuilder, FSprigFrame&& InFrame, FR
 		Parameters->Atlas = AtlasTexture;
 		Parameters->Images = ImageTexture;
 		Parameters->Empty = EmptyTexture;
-		for (FRDGTextureRef Source : Read)
+		for (FRDGTextureRef Source : Segment.Read)
 		{
 			Parameters->Layers.Emplace(Source, ERHIAccess::SRVGraphics);
 		}
-		// Layers clear at their start, even with nothing drawn; the frame's target was cleared above.
-		Parameters->RenderTargets[0] = FRenderTargetBinding(Into, bRoot ? ERenderTargetLoadAction::ELoad : ERenderTargetLoadAction::EClear);
+		Parameters->RenderTargets[0] = FRenderTargetBinding(Segment.Into, Load);
+		const FIntPoint Size = Segment.Into->Desc.Extent;
+		TArray<FSprigDraw>* DrawList = Segment.Draws;
 
 		GraphBuilder.AddPass(
-			bRoot ? RDG_EVENT_NAME("Sprig.Root") : RDG_EVENT_NAME("Sprig.Layer %d", T),
+			RDG_EVENT_NAME("Sprig.Draw %s", Segment.Into->Name),
 			Parameters, ERDGPassFlags::Raster | ERDGPassFlags::NeverCull,
 			[Parameters, DrawList, VertexShader, PixelShader, Size](FRHICommandList& RHICmdList)
 			{
@@ -388,5 +422,104 @@ void FSprigRenderer::Render(FRDGBuilder& GraphBuilder, FSprigFrame&& InFrame, FR
 					RHICmdList.DrawPrimitive(0, 2, Draw.Count);
 				}
 			});
+	};
+	// A backdrop item (backdrop-filter) of a pass drawing into Source: copies what Source holds under the box
+	// into the copy pass's texture, then draws the late passes after it, each into its own texture, for the pass
+	// to composite the last one when it goes on. As sprig-wgpu's backdrop.rs does.
+	auto DrawBackdrop = [&](uint32 Index, FRDGTextureRef Source)
+	{
+		if (Index >= (uint32)Backdrops.Num())
+		{
+			return;
+		}
+		const FSprigBackdrop& B = Backdrops[Index];
+		if (FRDGTextureRef Into = PassTexture(B.CopyPass))
+		{
+			const FIntPoint SourceSize = Source->Desc.Extent;
+			const FIntPoint IntoSize = Into->Desc.Extent;
+			const int64 X = B.bCopies ? B.Source.X : 0;
+			const int64 Y = B.bCopies ? B.Source.Y : 0;
+			const int64 Dx = B.bCopies ? B.Dest.X : 0;
+			const int64 Dy = B.bCopies ? B.Dest.Y : 0;
+			int64 W = B.bCopies ? B.Source.Z : 0;
+			int64 H = B.bCopies ? B.Source.W : 0;
+			W = FMath::Max<int64>(FMath::Min3<int64>(W, SourceSize.X - X, IntoSize.X - Dx), 0);
+			H = FMath::Max<int64>(FMath::Min3<int64>(H, SourceSize.Y - Y, IntoSize.Y - Dy), 0);
+			const FIntRect Rect = Passes[B.CopyPass].Rect;
+			// What the copy doesn't reach (past the target's edge) is clear.
+			if (Dx > Rect.Min.X || Dy > Rect.Min.Y || Dx + W < Rect.Max.X || Dy + H < Rect.Max.Y)
+			{
+				AddClearRenderTargetPass(GraphBuilder, Into, FLinearColor::Transparent);
+			}
+			if (W > 0 && H > 0)
+			{
+				FRHICopyTextureInfo Copy;
+				Copy.Size = FIntVector((int32)W, (int32)H, 1);
+				Copy.SourcePosition = FIntVector((int32)X, (int32)Y, 0);
+				Copy.DestPosition = FIntVector((int32)Dx, (int32)Dy, 0);
+				AddCopyTexturePass(GraphBuilder, Source, Into, Copy);
+			}
+		}
+		for (uint32 L = B.FirstLate; L < B.EndLate && L < (uint32)Passes.Num(); ++L)
+		{
+			FRDGTextureRef LateInto = PassTexture(L);
+			if (!LateInto)
+			{
+				continue;
+			}
+			const FSprigPass& Pass = Passes[L];
+			FSegment Segment = Begin(LateInto);
+			for (uint32 I = 0; I < Pass.ItemCount; ++I)
+			{
+				// A filter's passes composite the passes before them, and nothing else.
+				AddItem(Segment, Pass.Items + I * 4, L * 256, Pass.Rect);
+			}
+			Flush(Segment, ERenderTargetLoadAction::EClear);
+		}
+	};
+
+	// Step 4: the layer targets from the last to the first, then the frame's: one raster pass each, drawing the
+	// passes whose target it is from the last to the first, split where a backdrop copies what it holds.
+	for (int32 T = Layers.Num(); T >= 0; --T)
+	{
+		const bool bRoot = T == 0;
+		if (!bRoot && LateTarget[T])
+		{
+			continue;
+		}
+		FRDGTextureRef Into = bRoot ? Target : Layers[T - 1];
+		// Layers clear at their start, even with nothing drawn; the frame's target was cleared above.
+		ERenderTargetLoadAction Load = bRoot ? ERenderTargetLoadAction::ELoad : ERenderTargetLoadAction::EClear;
+		FSegment Segment = Begin(Into);
+		for (int32 P = Passes.Num() - 1; P >= 0; --P)
+		{
+			const FSprigPass& Pass = Passes[P];
+			const bool bDrawn = P == 0 ? bRoot : (!bRoot && Pass.bComposited && !Pass.bLate && Pass.Target == (uint32)T);
+			if (!bDrawn)
+			{
+				continue;
+			}
+			const FIntRect Scissor = bRoot ? FIntRect(FIntPoint::ZeroValue, Into->Desc.Extent) : Pass.Rect;
+			const uint32 GlobalsOffset = uint32(P) * 256;
+			for (uint32 I = 0; I < Pass.ItemCount; ++I)
+			{
+				const uint32* Item = Pass.Items + I * 4;
+				if (AddItem(Segment, Item, GlobalsOffset, Scissor))
+				{
+					continue;
+				}
+				if (Item[0] == SprigItem::Backdrop)
+				{
+					Flush(Segment, Load);
+					Load = ERenderTargetLoadAction::ELoad;
+					DrawBackdrop(Item[1], Into);
+					Segment = Begin(Into);
+					continue;
+				}
+				// Host canvases and registered effects: their pipelines aren't ported.
+				++UnsupportedItems;
+			}
+		}
+		Flush(Segment, Load);
 	}
 }

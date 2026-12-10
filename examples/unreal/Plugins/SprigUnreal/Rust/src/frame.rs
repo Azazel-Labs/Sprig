@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use sprig::render::{Buffer, PassItem, RenderCore};
-use sprig::{Damage, DisplayList, Document};
+use sprig::{Damage, DisplayList, Document, ListChange, ScaledList};
 
 use crate::ViewBase;
 
@@ -16,13 +16,17 @@ const ITEM_LAYER: u32 = 1;
 const ITEM_MASKED: u32 = 2;
 const ITEM_HOST: u32 = 3;
 const ITEM_EFFECT: u32 = 4;
+const ITEM_BACKDROP: u32 = 5;
+/// A pass header's flags: drawn at all, and drawn late (at a backdrop, not with its target).
+const PASS_COMPOSITED: u32 = 1;
+const PASS_LATE: u32 = 2;
 /// A masked item whose mask drew nothing.
 const NO_PASS: u32 = u32::MAX;
 
 /// A render core and the display list it draws, in pixels, with the scale it was made at.
 pub struct Surface {
     pub core: RenderCore,
-    list: Option<(DisplayList, f32)>,
+    list: ScaledList,
     /// Bytes sent to the GPU, ever, and by the last frame.
     pub uploaded: u64,
     pub last_upload: u64,
@@ -38,7 +42,7 @@ impl Surface {
     pub fn new() -> Surface {
         Surface {
             core: RenderCore::new(MAX_TEXTURE),
-            list: None,
+            list: ScaledList::new(),
             uploaded: 0,
             last_upload: 0,
         }
@@ -52,22 +56,19 @@ impl Surface {
             self.core.set_view(size, (0.0, 0.0));
         }
         if let Some((frame, engine)) = doc.current_with_engine() {
-            let same = self.core.is_prepared();
-            match (&damage, self.list.as_mut().filter(|(_, s)| *s == scale && same)) {
-                (Damage::None, Some(_)) => self.core.set_time(frame.display_list.time),
-                (Damage::Paint(ranges), Some((list, _))) => {
-                    list.patch_scaled(&frame.display_list, ranges, scale);
+            // A core a budget change emptied is built again whole.
+            if !self.core.is_prepared() {
+                self.list.forget();
+            }
+            match self.list.update(&frame.display_list, &damage, scale) {
+                ListChange::Time(t) => self.core.set_time(t),
+                ListChange::Patch(list, ranges) => {
                     self.core.patch(list, ranges, engine);
                 }
-                (Damage::Splice(edit), Some((list, _))) => {
-                    list.splice_scaled(&frame.display_list, edit, scale);
+                ListChange::Splice(list, edit) => {
                     self.core.splice(list, edit, engine);
                 }
-                _ => {
-                    let list = frame.display_list.scaled(scale);
-                    self.core.prepare(&list, engine);
-                    self.list = Some((list, scale));
-                }
+                ListChange::Full(list) => self.core.prepare(list, engine),
             }
         }
         doc.give_back_damage(damage);
@@ -75,7 +76,7 @@ impl Surface {
 
     /// The display list drawn, in pixels.
     pub fn list(&self) -> Option<&DisplayList> {
-        self.list.as_ref().map(|(l, _)| l)
+        self.list.get().map(|(l, _)| l)
     }
 
     /// Sends the core's frame to `base` to draw into `slot`'s render target, `size` pixels big: what to grow,
@@ -163,11 +164,14 @@ pub fn merge_writes(writes: &[(usize, u64, &[u8])]) -> Vec<(usize, u64, Vec<u8>)
     out
 }
 
-/// The core's passes, as `FSprigFrame::Passes` takes them: the count, then for each pass `composited, target,
-/// offset x, offset y, width, height, item count` and four numbers per item, `kind, a, b, c`.
+/// The core's passes, as `FSprigFrame::Passes` takes them: the count, then for each pass `flags (composited 1,
+/// late 2), target, offset x, offset y, width, height, item count` and four numbers per item, `kind, a, b, c`.
+/// Then the backdrops the items name: their count, and ten numbers each, `copies (0 or 1), x, y, width, height`
+/// of the target to copy, `copy pass, x, y` where it goes, and the late passes, `first, end`.
 pub fn encode_passes(core: &RenderCore) -> Vec<u32> {
     let passes = core.passes();
     let mut out = vec![passes.len() as u32];
+    let mut backdrops: Vec<[u32; 10]> = Vec::new();
     for (i, p) in passes.iter().enumerate() {
         let (offset, size) = if i == 0 {
             ([0, 0], core.pass_frame(0).1)
@@ -175,7 +179,7 @@ pub fn encode_passes(core: &RenderCore) -> Vec<u32> {
             (p.offset, p.size())
         };
         out.extend([
-            u32::from(i == 0 || p.composited),
+            if i == 0 || p.composited { PASS_COMPOSITED } else { 0 } | if p.late { PASS_LATE } else { 0 },
             if i == 0 { 0 } else { p.target as u32 },
             offset[0],
             offset[1],
@@ -192,9 +196,31 @@ pub fn encode_passes(core: &RenderCore) -> Vec<u32> {
                 }
                 PassItem::Host(index) => [ITEM_HOST, index as u32, 0, 0],
                 PassItem::Effect(index) => [ITEM_EFFECT, index as u32, 0, 0],
+                PassItem::Backdrop(index) => {
+                    let late = core.backdrop_passes(index);
+                    let copy_pass = late.start.checked_sub(1).map_or(NO_PASS, |c| c as u32);
+                    let entry = match core.backdrop_copy(i, index) {
+                        Some(c) => [
+                            1,
+                            c.src[0],
+                            c.src[1],
+                            c.src[2],
+                            c.src[3],
+                            c.pass as u32,
+                            c.dst[0],
+                            c.dst[1],
+                        ],
+                        None => [0, 0, 0, 0, 0, copy_pass, 0, 0],
+                    };
+                    let [a, b, c, d, e, f, g, h] = entry;
+                    backdrops.push([a, b, c, d, e, f, g, h, late.start as u32, late.end as u32]);
+                    [ITEM_BACKDROP, backdrops.len() as u32 - 1, 0, 0]
+                }
             });
         }
     }
+    out.push(backdrops.len() as u32);
+    out.extend(backdrops.into_iter().flatten());
     out
 }
 
@@ -273,5 +299,53 @@ mod tests {
         let passes = encode_passes(core);
         assert!(passes[0] >= 2, "a layer pass for the opacity: {passes:?}");
         assert_eq!(&passes[1..7], &[1, 0, 0, 0, 120, 80]);
+    }
+
+    #[test]
+    fn backdrops_are_encoded_with_their_copy_and_late_passes() {
+        let mut doc = Document::from_html(
+            "glass.html",
+            r#"<html><body style="margin: 0; background: linear-gradient(#f00, #00f)">
+            <div style="position: absolute; left: 20px; top: 10px; width: 60px; height: 40px;
+                        backdrop-filter: blur(3px)"></div></body></html>"#,
+        );
+        let damage = doc.update(sprig::Viewport {
+            width: 120.0,
+            height: 80.0,
+            auto_height: false,
+        });
+        let mut surface = Surface::new();
+        surface.follow(&mut doc, damage, 1.0, (120, 80));
+        let core = &surface.core;
+        let encoded = encode_passes(core);
+        // Walk the passes to the backdrop table.
+        let mut at = 1;
+        let mut late = Vec::new();
+        let mut items = Vec::new();
+        for i in 0..encoded[0] as usize {
+            if encoded[at] & PASS_LATE != 0 {
+                late.push(i as u32);
+            }
+            let count = encoded[at + 6] as usize;
+            at += 7;
+            items.extend(encoded[at..at + count * 4].chunks(4).map(|c| (i, c.to_vec())));
+            at += count * 4;
+        }
+        let (pass, item) = items
+            .iter()
+            .find(|(_, c)| c[0] == ITEM_BACKDROP)
+            .expect("a backdrop item");
+        assert_eq!(encoded[at], 1, "one backdrop");
+        let entry = &encoded[at + 1..at + 11];
+        assert_eq!(at + 11, encoded.len());
+        assert_eq!(item[1], 0);
+        let copy = core.backdrop_copy(*pass, 0).expect("it copies");
+        assert_eq!(entry[0], 1);
+        assert_eq!(&entry[1..5], &copy.src);
+        assert_eq!(entry[5], copy.pass as u32);
+        assert_eq!(&entry[6..8], &copy.dst);
+        assert_eq!(entry[8]..entry[9], copy.passes.start as u32..copy.passes.end as u32);
+        // The copy and the filter passes after it are late, and nothing else.
+        assert_eq!(late, (copy.pass as u32..entry[9]).collect::<Vec<_>>());
     }
 }
