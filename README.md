@@ -1,4 +1,4 @@
-<img alt="A dark dashboard rendered by Sprig: a header with a gradient and pill tabs, three stat cards with shadows and a radial glow, a text card with inline code and buttons, and a pipeline list with dashed dividers" src="docs/readme/hero.png" width="100%">
+<img alt="A poster drawn by Sprig: the word Sprig in heavy black type on cream under 'The last UI framework you need', the line 'UI for games and apps, on the GPU and changed only where it changed. Write it your way:' over three tiles, HTML and CSS, immediate mode like ImGui, and declarative like Slate; on the right, on big tomato, cobalt, mustard and mint shapes, a pile of every kind of UI: a player's health bars, an inventory grid, a minimap, tabs, a chat bubble, a download ring, a frame-time stat, sliders and switches, a search field, a pause menu, a dropdown, a play button, a tooltip and an achievement toast, with a frosted glass PAUSED panel blurring what's under it and charts out of focus at the bottom of the pile" src="docs/readme/hero.png" width="100%">
 
 # Sprig
 
@@ -10,10 +10,11 @@ line, a column and a fix, so an agent learns the subset by being told instead of
 built as WebAssembly, beside your browser's drawing of the same markup. The
 [conformance report](https://azazel-labs.github.io/Sprig/conform/) is there too.
 
-The page above is [`examples/dashboard.html`](examples/dashboard.html), rendered by Sprig itself:
+The picture above is a page, [`examples/hero.html`](examples/hero.html), rendered by Sprig itself (at 1x it is
+the repository's social card):
 
 ```sh
-cargo run --release -p sprig-cli -- render examples/dashboard.html --size 1000xauto --scale 2
+cargo run --release -p sprig-cli -- render examples/hero.html --size 1280x640 --scale 2
 ```
 
 Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (in

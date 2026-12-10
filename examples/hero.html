@@ -1,0 +1,117 @@
+<!doctype html>
+<html>
+<head>
+  <title>Sprig</title>
+  <!-- The README's hero (rendered at --scale 2) and the repository's social card (at 1280 by 640), one page. -->
+  <link rel="stylesheet" href="hero.css">
+</head>
+<body>
+  <div class="dots"></div>
+  <div class="sun"></div>
+  <div class="wedge"></div>
+  <div class="slab"></div>
+  <div class="pill"></div>
+
+  <div class="copy">
+    <span class="kicker"><i></i>THE LAST UI FRAMEWORK YOU NEED</span>
+    <h1>Sprig<span>.</span></h1>
+    <p class="lede">UI for games and apps, on the GPU and <b>changed only where it changed</b>. Write it your way:</p>
+    <div class="ways">
+      <div class="way page"><b>HTML + CSS</b><code>&lt;button&gt;Play&lt;/button&gt;</code></div>
+      <div class="way im"><b>Immediate, like ImGui</b><code>ui.button("Play")</code></div>
+      <div class="way decl"><b>Declarative, like Slate</b><code>ui! { button("Play") }</code></div>
+    </div>
+    <div class="facts"><span>Rust</span><span>C API</span><span>Godot</span><span>Unreal</span><span>wasm</span></div>
+  </div>
+
+  <!-- The bin: every kind of UI, dumped in a pile. Back to front. -->
+  <div class="card chart far">
+    <p class="k">PLAYERS ONLINE</p>
+    <div class="bars"><i style="height: 40%"></i><i style="height: 65%"></i><i style="height: 50%"></i><i style="height: 85%"></i><i style="height: 70%"></i><i style="height: 95%"></i><i style="height: 60%"></i></div>
+  </div>
+
+  <div class="card swatches far">
+    <i style="background: #ff4f2b"></i><i style="background: #ffc531"></i><i style="background: #1fc58e"></i>
+    <i style="background: #2348ff"></i><i style="background: #b14bff"></i><i style="background: #141414"></i>
+  </div>
+
+  <div class="card map">
+    <div class="ring"></div>
+    <svg viewBox="0 0 24 24"><path d="M12 3 L19 20 L12 16 L5 20 Z" fill="#141414"/></svg>
+  </div>
+
+  <div class="card hud">
+    <div class="who">
+      <div class="face"></div>
+      <div><div class="name">Player one</div><div class="lvl">RANGER · LEVEL 12</div></div>
+      <span class="badge">x3</span>
+    </div>
+    <div class="bar hp"><i></i></div>
+    <div class="bar mp"><i></i></div>
+    <div class="row"><span>HP 780 / 1000</span><span>MP 52</span></div>
+  </div>
+
+  <div class="card tabs"><span class="on">Items</span><span>Skills</span><span>Map</span></div>
+
+  <div class="card loot">
+    <div class="slot"><i class="gem g1"></i><small>12</small></div>
+    <div class="slot"><i class="gem g2"></i></div>
+    <div class="slot"><i class="gem g3"></i><small>3</small></div>
+    <div class="slot"><i class="gem g4"></i></div>
+    <div class="slot sel"><i class="gem g5"></i><small>99</small></div>
+    <div class="slot"></div>
+  </div>
+
+  <div class="card stat">
+    <p class="k">FRAME</p>
+    <p class="v">0.4<small>ms</small></p>
+    <svg viewBox="0 0 118 26">
+      <polyline points="0 20 14 18 28 21 42 12 56 15 70 8 84 11 98 5 118 7" fill="none" stroke="#1fc58e"
+        stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>
+  </div>
+
+  <div class="card dial"><div class="donut"><span>72%</span></div><p>Downloading</p></div>
+
+  <div class="card chat"><div class="who2"></div><p>gg, rematch?<small>2 new</small></p></div>
+
+  <div class="card controls">
+    <div class="line"><span>Volume</span><div class="slider"><i></i><b></b></div></div>
+    <div class="line"><span>Vsync</span><div class="switch"><b></b></div></div>
+    <div class="line"><span>Subtitles</span><div class="check">✓</div></div>
+  </div>
+
+  <div class="card search"><svg viewBox="0 0 18 18"><circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M12 12 L16 16" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>Search settings<i></i></div>
+
+  <div class="card menu">
+    <div class="item on">
+      <svg viewBox="0 0 18 18"><path d="M5 3 L15 9 L5 15 Z" fill="currentColor"/></svg>
+      Continue<kbd>A</kbd>
+    </div>
+    <div class="item">
+      <svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="6" fill="none" stroke="currentColor" stroke-width="2.5"/></svg>
+      Settings<kbd>Y</kbd>
+    </div>
+    <div class="item">
+      <svg viewBox="0 0 18 18"><rect x="3" y="3" width="12" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2.5"/></svg>
+      Quit<kbd>B</kbd>
+    </div>
+  </div>
+
+  <div class="glass">PAUSED<small>Press start</small></div>
+
+  <div class="card pick">
+    <div class="opt">Quality</div>
+    <div class="opt on">Ultra</div>
+    <div class="opt">High</div>
+  </div>
+
+  <div class="play">PLAY</div>
+
+  <div class="card toast">Achievement<small>Drawn without a browser</small></div>
+
+  <div class="tip">Tooltip, too</div>
+
+  <p class="made">This picture is a page drawn by Sprig.</p>
+</body>
+</html>
