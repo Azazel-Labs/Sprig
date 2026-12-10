@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.83.2 — Leaves keep no layout cache
+
+- Boxes holding only text no longer keep a layout cache of their own: their text already keeps what it measured.
+  Only boxes that hold other boxes take one, the first time it's used. Scrolling holds 3.0 MB less (−6.4%), Idle
+  0.7 MB less (−4.4%), and Restyle and Resize 0.7 MB less each, with no scene slower.
+
 ## 0.83.1 — Left-out end tags
 
 - End tags HTML lets a page leave out are read as HTML reads them: `<li>a<li>b` is two items and
