@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.79.0 — Editor controls in every front end
+
+- **Color pickers** (`color`, `color3`): a chip and its hex code, opening a square of saturation and value, hue and
+  opacity strips, the channels as drag fields and the hex code to type.
+- **List boxes** with one or many chosen (`list_box`, `list_box_multi`): a click, Ctrl and Shift clicks, the arrow
+  keys, Home and End (Shift extends the choice).
+- **Tables** (`table`): a heading's click sorts, its edge sizes its column, and a press selects a row. Only the rows
+  in view are built. In immediate mode a cell holds any widgets; `sprig::widgets` tables take `TableVars`, sit on
+  `VirtualList` and show their rows in the order a compare function puts them.
+- **`sprig::widgets` has every tool control immediate mode has**: drag fields and vectors, toggles, searchable
+  pickers, menu bars and context menus, splits and panes, panels, tabs, toolbars, status bars, tooltips, property
+  grids, tree views and logs, and `ui!` writes them.
+- Tool buttons and tree rows take inline SVG icons, with a set in `sprig_components::icons`. Popup placement, search
+  matching, split sizes and log levels are shared by every front end.
+
 ## 0.78.0 — Drop-down lists
 
 - **`<select>`** is a drop-down list of its `<option>`s, which `<optgroup>`s group under a heading (`label`).
