@@ -762,9 +762,9 @@ dependencies = [
 
 [[package]]
 name = "glyphux"
-version = "0.6.5"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be0359abe0020b7c3ddbe0fb5d9646ed9d2b53d7ed512e3dbbb1a2c5b7ae7347"
+checksum = "9c2cf9ce83bf5d537ddc9cc39b54be19fc0db228f35137970f0b87e46acccb8e"
 dependencies = [
  "bytemuck",
  "ttf-parser",
@@ -772,9 +772,9 @@ dependencies = [
 
 [[package]]
 name = "glyphux-gpu"
-version = "0.6.5"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b593888c0a053223d4a934b2cd321b6518672f8b7c4c64bef7a097aef745fe2d"
+checksum = "374f3b9a069a0a90fb5d1a0c54f99d5c8390a38c032f5d44eee5c1387e7c8f7d"
 dependencies = [
  "bytemuck",
  "glyphux",

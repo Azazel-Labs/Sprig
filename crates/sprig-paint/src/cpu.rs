@@ -16,7 +16,9 @@ pub use raster::*;
 use sprig_hash::FastMap;
 
 use sprig_style::values::Color;
-use sprig_text::{FontId, GlyphSource, OutlineSegment};
+use sprig_text::{
+    FIELD_EM, FontId, GlyphField, GlyphSource, OutlineSegment, draws_from_fields, field_coverage, glyph_field,
+};
 use std::ops::Range;
 
 use crate::vector::{self, FillRule, Path, PathStyle, Polylines, Transform, flatten, max_scale, signed_area, stroke};
@@ -133,7 +135,7 @@ fn list_size(list: &DisplayList) -> (usize, usize) {
 /// [`render`]'s of the list.
 #[derive(Default)]
 pub struct Renderer {
-    raster: Raster,
+    pub(crate) raster: Raster,
     image: Image,
     /// What the host's drawn under the page (see [`Renderer::set_backdrop`]); none is transparent.
     backdrop: Option<Color>,
@@ -189,6 +191,9 @@ impl Renderer {
         }
         if r.paths.len() > KEPT_MASKS {
             r.paths.clear();
+        }
+        if r.fields.len() > KEPT_MASKS {
+            r.fields.clear();
         }
         match changed.filter(|_| same) {
             None => {
@@ -435,6 +440,16 @@ fn floor_i32(x: f32) -> i32 {
 fn floor_px(x: f32) -> f32 {
     let t = x as i32 as f32;
     if t > x { t - 1.0 } else { t }
+}
+
+/// Where the top-left corner of glyph `g`'s distance field goes, in a run from `origin` drawn from fields `k`
+/// pixels a texel: at the glyph's own place, not snapped, as scaled text moves smoothly.
+#[inline]
+pub fn field_corner(origin: [f32; 2], g: &GlyphPos, field: &GlyphField, k: f32) -> [f32; 2] {
+    [
+        origin[0] + g.x + field.x as f32 * k,
+        origin[1] + g.y + field.y as f32 * k,
+    ]
 }
 
 /// [`snap_glyph`] for a glyph at (`x`, `y`) from a run's `origin`: the origin snaps to the nearest pixel, and the

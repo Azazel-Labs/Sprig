@@ -23,11 +23,15 @@ use glyphux_gpu::paragraph::{self, ParagraphStyle, Paragraphs, Span};
 use glyphux_gpu::text::Align;
 use glyphux_gpu::{Shaper, ShapingFont};
 
+mod field;
 mod fonts;
 mod glyphs;
 mod shaping;
 mod system;
 
+pub use field::{
+    FIELD_EM, FIELD_FROM, FIELD_RANGE, GlyphField, draws_from_fields, field_coverage, glyph_field, median,
+};
 pub use glyphs::{GlyphFont, GlyphSource, Glyphs};
 
 /// Inter 4.1, the built-in font: variable weight 100 to 900, optical size pinned at text size, subset to Latin,

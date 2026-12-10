@@ -659,6 +659,7 @@ impl RenderCore {
     /// the next [`RenderCore::prepare`] there's nothing to draw, and a patch prepares instead.
     pub fn forget_glyphs(&mut self) {
         self.atlas.clear();
+        self.atlas.fields.clear();
         self.prepared = false;
     }
 

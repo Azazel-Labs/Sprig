@@ -247,6 +247,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   longhands, reaching in-flow descendants as in CSS. `text-shadow`, any number, offset and blurred, each
   blurred glyph cached like any other. `text-overflow: ellipsis` ends a line that runs out of a clipping
   container in `…`.
+  Big text, and text scaled up by a transform, is drawn from each glyph's multi-channel distance field (from 48
+  device pixels up): one field per glyph serves every size, so headings stay sharp at any zoom without a mask per
+  size. Smaller text keeps hinted, cached coverage masks.
   Inter (variable weight, upright and italic) is built in, so a page renders the same on every machine.
   Turn on system fonts (`Document::set_system_fonts`, `--system-fonts` in the CLI) and Sprig finds families
   among the installed fonts as a browser does: by family name and weight, with italic faces and variable

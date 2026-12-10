@@ -138,6 +138,11 @@ impl Build {
             } => {
                 let glyphs = &all_glyphs[run.range()];
                 let color = pack(*color);
+                let scale = if self.xform == 0 { 1.0 } else { self.xf().scale };
+                if sprig_text::draws_from_fields(*size, scale, *blur) {
+                    self.field_run(atlas, engine, (*font, *size, *skew), *origin, glyphs, color);
+                    return;
+                }
                 let start = self.hot.len();
                 if self.patch.is_none() {
                     self.run_key = glyph_key(*font, *size, [*skew, *blur], glyphs);
@@ -477,6 +482,49 @@ impl Build {
             },
             [r.x, r.y, r.right(), r.bottom()],
         );
+    }
+
+    /// A glyph run drawn from its glyphs' distance fields (see [`sprig_text::draws_from_fields`]), as the CPU's
+    /// `Raster::field_run` draws it: a [`FIELD`] instance a glyph, at its own place. It gets no spare instances:
+    /// one with no cold record can't take a field's.
+    pub(crate) fn field_run(
+        &mut self,
+        atlas: &mut Atlas,
+        engine: &mut dyn GlyphSource,
+        (font, size, skew): (FontId, f32, f32),
+        origin: [f32; 2],
+        glyphs: &[GlyphPos],
+        color: u32,
+    ) {
+        let k = size / sprig_text::FIELD_EM;
+        let texels = sprig_text::FIELD_EM / size;
+        for g in glyphs {
+            let mut got = atlas.field(engine, font, g.glyph, skew);
+            while got.is_err() && atlas.images.evict() {
+                got = atlas.field(engine, font, g.glyph, skew);
+            }
+            let slot = match got {
+                Ok(Some(s)) => s,
+                Ok(None) => continue,
+                Err(()) => {
+                    self.images_full = true;
+                    return;
+                }
+            };
+            let (x, y) = (origin[0] + g.x + slot.x as f32 * k, origin[1] + g.y + slot.y as f32 * k);
+            let (w, h) = ((slot.size & 0xffff) as f32 * k, (slot.size >> 16) as f32 * k);
+            self.push(
+                Instance {
+                    kind: FIELD,
+                    rect: [x, y, w, h],
+                    aux0: [0.0, 0.0, texels, texels],
+                    aux1: [slot.uv, slot.size, 0, 0],
+                    color,
+                    ..Instance::default()
+                },
+                [x, y, x + w, y + h],
+            );
+        }
     }
 
     /// An image level's corner in the image atlas, letting the pages this build hasn't drawn from go while it

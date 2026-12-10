@@ -100,6 +100,8 @@ static const uint IMAGE = 11u;
 static const uint BLUR = 12u;
 static const uint BLUR_DOWN = 1u;
 static const int MAX_BLUR_REACH = int(512);
+static const uint FIELD = 13u;
+static const float FIELD_RANGE = 8.0;
 static const uint LAYER_MATRIX = 1u;
 static const uint IMAGE_NEAREST = 1u;
 static const uint IMAGE_REPEAT_X = 2u;
@@ -1402,16 +1404,38 @@ float4 shade(Varyings v_3)
             }
             break;
         }
+        case 13u: {
+            int2 base_5 = int2(uint2((v_3.aux1_.x & 65535u), (v_3.aux1_.x >> 16u)));
+            int2 size_5 = int2(uint2((v_3.aux1_.y & 65535u), (v_3.aux1_.y >> 16u)));
+            float2 q_4 = (((_e32 - v_3.rect.xy) * v_3.aux0_.z) - (0.5).xx);
+            float2 i_15 = floor(q_4);
+            float2 f_7 = (q_4 - i_15);
+            int2 k_7 = naga_f2i32(i_15);
+            const float4 _e473 = image_texel(base_5, size_5, 0u, k_7);
+            const float4 _e479 = image_texel(base_5, size_5, 0u, asint(asuint(k_7) + asuint(int2(int(1), int(0)))));
+            float4 top_3 = lerp(_e473, _e479, f_7.x);
+            const float4 _e487 = image_texel(base_5, size_5, 0u, asint(asuint(k_7) + asuint(int2(int(0), int(1)))));
+            const float4 _e493 = image_texel(base_5, size_5, 0u, asint(asuint(k_7) + asuint(int2(int(1), int(1)))));
+            float4 bottom_3 = lerp(_e487, _e493, f_7.x);
+            float4 s_6 = lerp(top_3, bottom_3, f_7.y);
+            float d_10 = (max(min(s_6.x, s_6.y), min(max(s_6.x, s_6.y), s_6.z)) - 0.5);
+            const Xform _e509 = xform(x_9);
+            float scale = ((x_9 != 0u) ? _e509.t.z : 1.0);
+            cov = clamp(((((d_10 * FIELD_RANGE) * scale) / v_3.aux0_.z) + 0.5), 0.0, 1.0);
+            const float4 _e527 = premul(color);
+            src = _e527;
+            break;
+        }
         case 7u: {
             int2 texel_1 = naga_f2i32(((p_13 - v_3.rect.xy) + v_3.radii.xy));
             cov = sigma_3;
-            const float4 _e447 = sprig_layer(texel_1);
-            src = _e447;
+            const float4 _e535 = sprig_layer(texel_1);
+            src = _e535;
             if ((v_3.tail.w & LAYER_MATRIX) != 0u) {
-                const Cold _e456 = sprig_cold(v_3.tail.y);
-                float4 _e457 = src;
-                const float4 _e458 = color_matrix(_e456, _e457);
-                src = _e458;
+                const Cold _e544 = sprig_cold(v_3.tail.y);
+                float4 _e545 = src;
+                const float4 _e546 = color_matrix(_e544, _e545);
+                src = _e546;
             }
             break;
         }
@@ -1425,50 +1449,50 @@ float4 shade(Varyings v_3)
                 if (all(loop_bound_7 == uint2(0u, 0u))) { break; }
                 loop_bound_7 -= uint2(loop_bound_7.y == 0u, 1u);
                 if (!loop_init_5) {
-                    int _e538 = i_11;
-                    i_11 = asint(asuint(_e538) + asuint(int(1)));
+                    int _e626 = i_11;
+                    i_11 = asint(asuint(_e626) + asuint(int(1)));
                 }
                 loop_init_5 = false;
-                int _e485 = i_11;
-                if (_e485 <= reach) {
+                int _e573 = i_11;
+                if (_e573 <= reach) {
                 } else {
                     break;
                 }
                 {
-                    int _e487 = i_11;
-                    float x_10 = float(_e487);
+                    int _e575 = i_11;
+                    float x_10 = float(_e575);
                     float w_3 = exp((-((x_10 * x_10)) / ((2.0 * sigma_3) * sigma_3)));
-                    float _e496 = total;
-                    total = (_e496 + w_3);
-                    float2 q_4 = ((p_13 + (step_3 * x_10)) - v_3.aux0_.xy);
-                    if (q_4.x >= 0.0) {
-                        local_24 = (q_4.y >= 0.0);
+                    float _e584 = total;
+                    total = (_e584 + w_3);
+                    float2 q_5 = ((p_13 + (step_3 * x_10)) - v_3.aux0_.xy);
+                    if (q_5.x >= 0.0) {
+                        local_24 = (q_5.y >= 0.0);
                     } else {
                         local_24 = false;
                     }
-                    bool _e512 = local_24;
-                    if (_e512) {
-                        local_25 = (q_4.x < v_3.aux0_.z);
+                    bool _e600 = local_24;
+                    if (_e600) {
+                        local_25 = (q_5.x < v_3.aux0_.z);
                     } else {
                         local_25 = false;
                     }
-                    bool _e520 = local_25;
-                    if (_e520) {
-                        local_26 = (q_4.y < v_3.aux0_.w);
+                    bool _e608 = local_25;
+                    if (_e608) {
+                        local_26 = (q_5.y < v_3.aux0_.w);
                     } else {
                         local_26 = false;
                     }
-                    bool _e528 = local_26;
-                    if (_e528) {
-                        float4 _e529 = sum;
-                        const float4 _e534 = sprig_layer(naga_f2i32((q_4 + v_3.radii.xy)));
-                        sum = (_e529 + (w_3 * _e534));
+                    bool _e616 = local_26;
+                    if (_e616) {
+                        float4 _e617 = sum;
+                        const float4 _e622 = sprig_layer(naga_f2i32((q_5 + v_3.radii.xy)));
+                        sum = (_e617 + (w_3 * _e622));
                     }
                 }
             }
-            float4 _e540 = sum;
-            float _e541 = total;
-            src = (_e540 / (_e541).xxxx);
+            float4 _e628 = sum;
+            float _e629 = total;
+            src = (_e628 / (_e629).xxxx);
             cov = 1.0;
             break;
         }
@@ -1479,65 +1503,65 @@ float4 shade(Varyings v_3)
             } else {
                 local_27 = false;
             }
-            bool _e559 = local_27;
-            if (_e559) {
+            bool _e647 = local_27;
+            if (_e647) {
                 local_28 = (mp.x < v_3.aux0_.z);
             } else {
                 local_28 = false;
             }
-            bool _e567 = local_28;
-            if (_e567) {
+            bool _e655 = local_28;
+            if (_e655) {
                 local_29 = (mp.y < v_3.aux0_.w);
             } else {
                 local_29 = false;
             }
-            bool _e575 = local_29;
-            if (_e575) {
-                const float4 _e580 = sprig_mask_layer(naga_f2i32((mp + v_3.radii.zw)));
+            bool _e663 = local_29;
+            if (_e663) {
+                const float4 _e668 = sprig_mask_layer(naga_f2i32((mp + v_3.radii.zw)));
                 if ((v_3.tail.w & 1u) != 0u) {
-                    m_1 = (((0.2125 * _e580.x) + (0.7154 * _e580.y)) + (0.0721 * _e580.z));
+                    m_1 = (((0.2125 * _e668.x) + (0.7154 * _e668.y)) + (0.0721 * _e668.z));
                 } else {
-                    m_1 = _e580.w;
+                    m_1 = _e668.w;
                 }
-                float _e599 = m_1;
-                m_1 = clamp(_e599, 0.0, 1.0);
+                float _e687 = m_1;
+                m_1 = clamp(_e687, 0.0, 1.0);
             }
             if ((v_3.tail.w & 2u) != 0u) {
-                float _e609 = m_1;
-                m_1 = (1.0 - _e609);
+                float _e697 = m_1;
+                m_1 = (1.0 - _e697);
             }
-            float _e612 = m_1;
-            cov = (sigma_3 * _e612);
-            const float4 _e621 = sprig_layer(naga_f2i32(((p_13 - v_3.rect.xy) + v_3.radii.xy)));
-            src = _e621;
+            float _e700 = m_1;
+            cov = (sigma_3 * _e700);
+            const float4 _e709 = sprig_layer(naga_f2i32(((p_13 - v_3.rect.xy) + v_3.radii.xy)));
+            src = _e709;
             break;
         }
         case 11u: {
-            const float _e624 = coverage_x(v_3.rect, v_3.radii, x_9, p_13);
-            cov = _e624;
+            const float _e712 = coverage_x(v_3.rect, v_3.radii, x_9, p_13);
+            cov = _e712;
             float4 t_14 = (float4(uint4((v_3.aux1_.w & 255u), ((v_3.aux1_.w >> 8u) & 255u), ((v_3.aux1_.w >> 16u) & 255u), (v_3.aux1_.w >> 24u))) / (255.0).xxxx);
-            const float4 _e650 = image_color(v_3, _e32);
-            src = (_e650 * float4((t_14.xyz * t_14.w), t_14.w));
+            const float4 _e738 = image_color(v_3, _e32);
+            src = (_e738 * float4((t_14.xyz * t_14.w), t_14.w));
             break;
         }
         case 8u: {
             int2 texel_2 = naga_f2i32((p_13 - v_3.aux0_.xy));
-            const float _e663 = coverage(v_3.rect, v_3.radii, p_13);
-            cov = _e663;
-            const float4 _e664 = sprig_layer(texel_2);
-            src = _e664;
+            const float _e751 = coverage(v_3.rect, v_3.radii, p_13);
+            cov = _e751;
+            const float4 _e752 = sprig_layer(texel_2);
+            src = _e752;
             break;
         }
         default: {
             break;
         }
     }
-    float _e665 = cov;
-    const float _e670 = clip_coverage(v_3.head.z, p_13);
-    cov = (max(_e665, 0.0) * _e670);
-    float4 _e672 = src;
-    float _e673 = cov;
-    return (_e672 * _e673);
+    float _e753 = cov;
+    const float _e758 = clip_coverage(v_3.head.z, p_13);
+    cov = (max(_e753, 0.0) * _e758);
+    float4 _e760 = src;
+    float _e761 = cov;
+    return (_e760 * _e761);
 }
 
 float4 sprig_fragment(Varyings v_4)

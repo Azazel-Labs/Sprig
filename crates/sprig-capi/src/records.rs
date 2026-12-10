@@ -222,6 +222,13 @@ pub const SPRIG_KIND_IMAGE: u32 = 11;
 /// [`SprigCold::radii`] x, y. Taps run from `-r` to `r`, `r = min(ceil(3 * sigma), 512)`, weighted
 /// `exp(-i * i / (2 * sigma * sigma))` and divided by their sum.
 pub const SPRIG_KIND_BLUR: u32 = 12;
+/// A glyph of big or scaled text, drawn from its multi-channel signed distance field in the image atlas:
+/// [`SprigCold::aux1`] is the field's top-left texel (u in the low 16 bits, v in the high) and its size (width
+/// low, height high), and [`SprigCold::aux0`] z its texels to a pixel of the instance's rectangle. The field is
+/// sampled bilinearly at `(p - rect.xy) * aux0.z - 0.5`, clamped to its edge texels; `d` is the median of red,
+/// green and blue, less 0.5, and the coverage `clamp(d * 8 * s / aux0.z + 0.5, 0, 1)`, where `s` is how much the
+/// instance's transform scales distances (1 for none). The color is the instance's.
+pub const SPRIG_KIND_FIELD: u32 = 13;
 /// A glyph with nothing but its atlas corner, in [`SprigInstance::more`], and no cold record: most of what a page
 /// draws.
 pub const SPRIG_KIND_BARE_GLYPH: u32 = 16;

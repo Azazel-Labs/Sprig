@@ -398,6 +398,14 @@ typedef uint32_t SprigBuffer;
 // `exp(-i * i / (2 * sigma * sigma))` and divided by their sum.
 #define SPRIG_KIND_BLUR 12u
 
+// A glyph of big or scaled text, drawn from its multi-channel signed distance field in the image atlas:
+// `SprigCold::aux1` is the field's top-left texel (u in the low 16 bits, v in the high) and its size (width
+// low, height high), and `SprigCold::aux0` z its texels to a pixel of the instance's rectangle. The field is
+// sampled bilinearly at `(p - rect.xy) * aux0.z - 0.5`, clamped to its edge texels; `d` is the median of red,
+// green and blue, less 0.5, and the coverage `clamp(d * 8 * s / aux0.z + 0.5, 0, 1)`, where `s` is how much the
+// instance's transform scales distances (1 for none). The color is the instance's.
+#define SPRIG_KIND_FIELD 13u
+
 // A glyph with nothing but its atlas corner, in `SprigInstance::more`, and no cold record: most of what a page
 // draws.
 #define SPRIG_KIND_BARE_GLYPH 16u

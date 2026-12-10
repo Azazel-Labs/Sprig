@@ -117,6 +117,8 @@ const IMAGE: u32 = 11;
 /// One pass of a filter's blur, of the layer it's drawn with: along x, or along y with flag [`BLUR_DOWN`]
 /// (`BLUR` in `paint.wgsl`).
 const BLUR: u32 = 12;
+/// A glyph drawn from its distance field in the image atlas (paint.wgsl `FIELD`).
+const FIELD: u32 = 13;
 /// A [`BLUR`]'s flag: it blurs along y.
 const BLUR_DOWN: u32 = 1;
 /// A [`LAYER`] composite's flag: its color goes through the matrix in the cold record its `stops` names (a

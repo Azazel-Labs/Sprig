@@ -94,6 +94,8 @@ pub(crate) struct Raster {
     pub(crate) xfs: Vec<Xf>,
     pub(crate) glyphs: FastMap<(FontId, u32, u32, u8, u32, u32), GlyphMask>,
     pub(crate) paths: FastMap<vector::MaskKey, GlyphMask>,
+    /// Glyphs' distance fields, by font, glyph and skew: big and scaled text is drawn from them.
+    pub(crate) fields: FastMap<(FontId, u32, u32), GlyphField>,
     /// The pixels drawing may change: all of them, but for drawing part of a page again.
     pub(crate) limit: Region,
     /// The pixels what's drawn reaches, inside the page and the clips, whatever the limit: set as it's drawn.
@@ -781,6 +783,10 @@ impl Raster {
         glyphs: &[GlyphPos],
     ) {
         let c = premul(color);
+        if draws_from_fields(size, self.xf().scale, blur) {
+            self.field_run(engine, font, size, c, skew, origin, glyphs);
+            return;
+        }
         for g in glyphs {
             let (ox, oy, sub) = snap_glyph_at(origin, g.x, g.y);
             let key = (font, g.glyph, size.to_bits(), sub, skew.to_bits(), blur.to_bits());
@@ -791,6 +797,56 @@ impl Raster {
             };
             self.mask(&mask, ox as i32 + mask.x, oy as i32 + mask.y, c, None);
             self.glyphs.insert(key, mask);
+        }
+    }
+
+    /// [`Raster::glyph_run`] for a run drawn from its glyphs' distance fields ([`draws_from_fields`]): each at its
+    /// own place, not snapped to pixels, a field texel [`FIELD_EM`]th of an em.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn field_run(
+        &mut self,
+        engine: &mut dyn GlyphSource,
+        font: FontId,
+        size: f32,
+        c: [f32; 4],
+        skew: f32,
+        origin: [f32; 2],
+        glyphs: &[GlyphPos],
+    ) {
+        let k = size / FIELD_EM;
+        for g in glyphs {
+            let key = (font, g.glyph, skew.to_bits());
+            let field = match self.fields.remove(&key) {
+                Some(f) => f,
+                None => glyph_field(engine, font, g.glyph, skew),
+            };
+            if field.w > 0 {
+                let at = field_corner(origin, g, &field, k);
+                self.field(&field, at, size, c);
+            }
+            self.fields.insert(key, field);
+        }
+    }
+
+    /// Blends `c` through a glyph's distance field whose top-left corner is at `at`, drawn `size` pixels to the em.
+    pub(crate) fn field(&mut self, field: &GlyphField, at: [f32; 2], size: f32, c: [f32; 4]) {
+        let k = size / FIELD_EM;
+        let (w, h) = (field.w as f32 * k, field.h as f32 * k);
+        let Some(reg) = self.region([at[0], at[1], at[0] + w, at[1] + h]) else {
+            return;
+        };
+        let xf = self.xf();
+        let texels = FIELD_EM / size;
+        let px_per_texel = xf.scale / texels;
+        for y in reg.y0..reg.y1 {
+            for x in reg.x0..reg.x1 {
+                let [lx, ly] = local(&xf, x, y);
+                let rgb = field.sample((lx - at[0]) * texels - 0.5, (ly - at[1]) * texels - 0.5);
+                let a = field_coverage(rgb, px_per_texel);
+                if a > 0.0 {
+                    self.put(x, y, c, a);
+                }
+            }
         }
     }
 

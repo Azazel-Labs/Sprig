@@ -38,6 +38,9 @@ const IMAGE: u32 = 11u;
 const BLUR: u32 = 12u;
 const BLUR_DOWN: u32 = 1u;
 const MAX_BLUR_REACH: i32 = 512;
+const FIELD: u32 = 13u;
+// How far a glyph field's distances reach, in texels (sprig-text `FIELD_RANGE`).
+const FIELD_RANGE: f32 = 8.0;
 // A layer composite's flag: its color goes through the matrix in the cold record tail.y names (lib.rs
 // `LAYER_MATRIX`).
 const LAYER_MATRIX: u32 = 1u;
@@ -865,6 +868,25 @@ fn shade(v: Varyings) -> vec4<f32> {
             } else {
                 src = premul(color);
             }
+        }
+        case FIELD: {
+            // A glyph drawn from its multi-channel distance field in the image atlas (sprig-text
+            // `field_coverage`): the field's top-left texel in aux1.x and size in aux1.y (16 bits each), its
+            // texels to a unit in aux0.z. Sampled bilinearly, clamped to its edge texels; the median of red, green
+            // and blue is the distance, 0.5 on the outline, over FIELD_RANGE texels.
+            let base = vec2<i32>(vec2(v.aux1.x & 0xffffu, v.aux1.x >> 16u));
+            let size = vec2<i32>(vec2(v.aux1.y & 0xffffu, v.aux1.y >> 16u));
+            let q = (lc - v.rect.xy) * v.aux0.z - 0.5;
+            let i = floor(q);
+            let f = q - i;
+            let k = vec2<i32>(i);
+            let top = mix(image_texel(base, size, 0u, k), image_texel(base, size, 0u, k + vec2(1, 0)), f.x);
+            let bottom = mix(image_texel(base, size, 0u, k + vec2(0, 1)), image_texel(base, size, 0u, k + vec2(1, 1)), f.x);
+            let s = mix(top, bottom, f.y);
+            let d = max(min(s.r, s.g), min(max(s.r, s.g), s.b)) - 0.5;
+            let scale = select(1.0, xform(x).t.z, x != 0u);
+            cov = clamp(d * FIELD_RANGE * scale / v.aux0.z + 0.5, 0.0, 1.0);
+            src = premul(color);
         }
         case LAYER: {
             // The layer's top-left corner is at rect.xy on the page, and at radii.xy in its texture, which it may

@@ -372,6 +372,7 @@ fn the_contract_matches_the_shaders() {
         ("CONIC", SPRIG_KIND_CONIC),
         ("IMAGE", SPRIG_KIND_IMAGE),
         ("BLUR", SPRIG_KIND_BLUR),
+        ("FIELD", SPRIG_KIND_FIELD),
         ("BLUR_DOWN", SPRIG_BLUR_DOWN),
         ("LAYER_MATRIX", SPRIG_LAYER_MATRIX),
         ("IMAGE_NEAREST", SPRIG_IMAGE_NEAREST),

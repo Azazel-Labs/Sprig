@@ -301,7 +301,8 @@ fn a_core_over_its_atlas_budget_draws_what_a_fresh_core_does() {
     let html = r#"<html><body style="margin:0;font-family:sans-serif">
         <p style="font-size:14px">Static words that stay put the whole time.</p>
         <p id="t">The quick brown fox jumps over the lazy dog 0123456789</p>
-        <div id="big" style="font-size:300px;line-height:1">W</div></body></html>"#;
+        <div id="big" style="font-size:300px;line-height:1;color:transparent;text-shadow:0 0 2px #000">W</div>
+        </body></html>"#;
     let viewport = Viewport {
         width: 1400.0,
         height: 800.0,
@@ -313,11 +314,16 @@ fn a_core_over_its_atlas_budget_draws_what_a_fresh_core_does() {
     let mut used = RenderCore::new(8192);
     used.set_atlas_budget(1024 * 1024);
     let (mut replay, mut atlas) = (Replay::default(), AtlasReplay::default());
-    for (step, size) in [20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 36, 20]
+    // Under 48 px, and the big glyph's blurred shadow: masks, not distance fields.
+    for (step, size) in [20, 23, 26, 29, 32, 35, 38, 41, 44, 47, 45, 36, 20]
         .into_iter()
         .enumerate()
     {
-        _ = doc.set_attr(t, "style", Some(&format!("font-size:{size}px")));
+        _ = doc.set_attr(
+            t,
+            "style",
+            Some(&format!("font-size:{size}px;text-shadow:0 0 1px #000")),
+        );
         _ = doc.set_text(big, ["W", "M", "Q"][step % 3]);
         doc.update(viewport);
         let list = doc.current().unwrap().display_list.clone();
@@ -597,7 +603,7 @@ fn drawn_with(core: &RenderCore, atlas: Option<&AtlasReplay>) -> Vec<Vec<u32>> {
                 words.extend(mask(corner(cold.aux0[0], cold.aux0[1]), h.rect[2], h.rect[3]));
                 cold.aux0[..2].fill(0.0);
             }
-            if let Some(a) = atlas.filter(|_| h.kind & KIND == IMAGE) {
+            if let Some(a) = atlas.filter(|_| matches!(h.kind & KIND, IMAGE | FIELD)) {
                 let size = cold.aux1[1];
                 words.extend(a.image(cold.aux1[0], size & 0xffff, size >> 16));
                 cold.aux1[0] = 0;
@@ -1130,6 +1136,80 @@ fn images_through_one_core_on_a_small_budget_draw_what_fresh_cores_do() {
     }
     assert!(patched >= 2, "{patched} patched");
     assert!(core.image_atlas_stats().size <= 512);
+}
+
+#[test]
+fn big_text_through_one_core_on_a_small_budget_draws_what_fresh_cores_do() {
+    // Big glyphs draw from distance fields in the image atlas: each step brings new glyphs into a four-page atlas,
+    // which lets the ones nothing draws now go and makes the rest again later.
+    let html = r#"<html><body style="margin:0;background:white;font-family:sans-serif">
+        <div id="big" style="font-size:90px;line-height:1">ABCDEFGHIJKLM</div>
+        <p style="font-size:14px">Small words drawn from masks.</p></body></html>"#;
+    let viewport = Viewport {
+        width: 1400.0,
+        height: 300.0,
+        auto_height: false,
+    };
+    let mut doc = Document::from_html("big.html", html);
+    let big = doc.tree().children(doc.element_by_id("big").unwrap()).next().unwrap();
+    doc.update(viewport);
+    let mut core = RenderCore::new(8192);
+    core.set_image_atlas_budget(512 * 512 * 4);
+    let (mut replay, mut atlas) = (Replay::default(), AtlasReplay::default());
+    let mut list = doc.current().unwrap().display_list.clone();
+    core.prepare(&list, doc.engine_mut());
+    let steps = [
+        "ABCDEFGHIJKLM",
+        "NOPQRSTUVWXYZ",
+        "abcdefghijklm",
+        "nopqrstuvwxyz",
+        "0123456789&@$",
+        "ÀÉÎÕÜÇÑåéîõüç",
+        "ÁÈÍÒÚÝÃÂÊÔÛÄË",
+        "ABCDEFGHIJKLM",
+    ];
+    for (step, text) in steps.into_iter().enumerate() {
+        if step > 0 {
+            _ = doc.set_text(big, text);
+        }
+        match doc.update(viewport) {
+            Damage::None => {}
+            Damage::Paint(ranges) => {
+                list.patch_scaled(&doc.current().unwrap().display_list, &ranges, 1.0);
+                core.patch(&list, &ranges, doc.engine_mut());
+            }
+            Damage::Splice(edit) => {
+                list.splice_scaled(&doc.current().unwrap().display_list, &edit, 1.0);
+                core.splice(&list, &edit, doc.engine_mut());
+            }
+            Damage::Full => {
+                list = doc.current().unwrap().display_list.clone();
+                core.prepare(&list, doc.engine_mut());
+            }
+        }
+        atlas.apply(&core);
+        replay.apply(&mut core, &format!("step {step}"));
+        let mut fresh = RenderCore::new(8192);
+        fresh.set_image_atlas_budget(512 * 512 * 4);
+        let mut fresh_atlas = AtlasReplay::default();
+        fresh.prepare(&list, doc.engine_mut());
+        fresh_atlas.apply(&fresh);
+        assert!(
+            drawn_with(&core, Some(&atlas)) == drawn_with(&fresh, Some(&fresh_atlas)),
+            "step {step} ({text}) isn't what a fresh core draws: {:?}",
+            core.image_atlas_stats()
+        );
+        let fields = (0..core.cpu_hot.len())
+            .filter(|&i| core.cpu_hot[i].kind & KIND == FIELD)
+            .count();
+        assert_eq!(fields, 13, "step {step}: {fields} glyphs from fields");
+    }
+    assert!(core.image_atlas_stats().size <= 512);
+    assert!(
+        core.image_atlas_stats().evicted_pages > 0,
+        "{:?}",
+        core.image_atlas_stats()
+    );
 }
 
 #[test]

@@ -26,6 +26,24 @@ impl AtlasSlot {
     }
 }
 
+/// A glyph's distance field as an image for the image atlas (none for a glyph without an outline), and its
+/// top-left corner in texels from the glyph's origin (see [`sprig_text::GlyphField`]).
+pub(crate) struct FieldImage {
+    pub(crate) image: Option<Arc<Image>>,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+}
+
+/// Where a glyph's distance field is in the image atlas: its top-left texel (u in the low half, v in the high),
+/// its size in texels, width in the low half, and its corner from the glyph's origin, in texels.
+#[derive(Clone, Copy)]
+pub(crate) struct FieldSlot {
+    pub(crate) uv: u32,
+    pub(crate) size: u32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+}
+
 /// A glyph mask's font, glyph, size, subpixel offset, skew and blur.
 pub(crate) type GlyphKey = (FontId, u32, u32, u8, u32, u32);
 
@@ -572,6 +590,9 @@ pub(crate) struct Atlas {
     /// How many times masks were let go of: a slot found in one epoch is good until the next.
     pub(crate) epoch: u32,
     pub(crate) images: ImageAtlas,
+    /// Glyphs' distance fields, by font, glyph and skew: made once, they draw a glyph at any size, from the image
+    /// atlas, which copies one in again after letting it go.
+    pub(crate) fields: FastMap<(FontId, u32, u32), FieldImage>,
 }
 
 impl Atlas {
@@ -600,6 +621,7 @@ impl Atlas {
             mask: MaskScratch::default(),
             epoch: 0,
             images: ImageAtlas::new(atlas_side(IMAGE_ATLAS_BUDGET / 4, max)),
+            fields: FastMap::default(),
         }
     }
 
@@ -859,6 +881,33 @@ impl Atlas {
         let slot = slot?;
         self.paths.insert(key, slot);
         Ok(slot)
+    }
+
+    /// Where glyph `glyph` of `font`, sheared by `skew`, has its distance field in the image atlas, made the first
+    /// time and put in the image atlas when it isn't there: `None` for a glyph without an outline, `Err` when
+    /// the image atlas is full.
+    pub(crate) fn field(
+        &mut self,
+        engine: &mut dyn GlyphSource,
+        font: FontId,
+        glyph: u32,
+        skew: f32,
+    ) -> Result<Option<FieldSlot>, ()> {
+        let f = self.fields.entry((font, glyph, skew.to_bits())).or_insert_with(|| {
+            let f = sprig_text::glyph_field(engine, font, glyph, skew);
+            let image = Image::from_premultiplied_rgba8(f.w, f.h, f.rgba).ok().map(Arc::new);
+            FieldImage { image, x: f.x, y: f.y }
+        });
+        let Some(image) = &f.image else {
+            return Ok(None);
+        };
+        let uv = self.images.slot(image, 0)?;
+        Ok(Some(FieldSlot {
+            uv,
+            size: image.width() | image.height() << 16,
+            x: f.x,
+            y: f.y,
+        }))
     }
 
     /// Puts a mask in the atlas: `None` if it covers nothing, `Err` when the atlas is full.

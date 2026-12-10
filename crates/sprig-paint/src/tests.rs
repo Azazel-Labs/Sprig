@@ -2,6 +2,7 @@ use super::*;
 use sprig_dom::{SourceId, parse};
 use sprig_layout::Viewport;
 
+mod fields;
 mod filter;
 mod game_art;
 
@@ -60,6 +61,12 @@ fn path_gradients_spread_past_their_ends() {
 use sprig_style::{CascadeInput, Origin, RuleIndex, USER_AGENT_CSS, compute, parse_sheet};
 
 fn draw(body: &str, css: &str, w: f32, h: f32) -> (DisplayList, cpu::Image) {
+    let (list, image, _) = draw_with_engine(body, css, w, h);
+    (list, image)
+}
+
+/// [`draw`], with the text engine it drew with (holding the page's fonts).
+fn draw_with_engine(body: &str, css: &str, w: f32, h: f32) -> (DisplayList, cpu::Image, TextEngine) {
     let mut atoms = Atoms::default();
     let html = format!("<html><body>{body}</body></html>");
     let m = parse(SourceId(0), &html, &mut atoms);
@@ -99,7 +106,7 @@ fn draw(body: &str, css: &str, w: f32, h: f32) -> (DisplayList, cpu::Image) {
     let mut cpu = cpu::Renderer::new();
     cpu.set_backdrop(Color::WHITE);
     let image = cpu.render(&list, &mut engine, None).clone();
-    (list, image)
+    (list, image, engine)
 }
 
 #[test]
