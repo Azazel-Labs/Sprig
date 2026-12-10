@@ -19,7 +19,8 @@ cargo run --release -p sprig-cli -- render examples/dashboard.html --size 1000xa
 Sprig has markup and CSS parsing, the cascade, block, flex and grid layout (in
 `sprig-flow`, grown from [taffy](https://github.com/DioxusLabs/taffy)), shaped text (through Glyphux), a display list, a CPU reference
 renderer, and a GPU renderer on wgpu that draws the same pixels, checked against the reference in CI.
-`sprig view` opens a page in a window, reloads it as you edit, and shows `:hover` and `:active` as you point and
+`sprig view` opens a page in a window, reloads it as you edit (keeping where you scrolled, the focus, and what's
+typed, checked and picked), and shows `:hover` and `:active` as you point and
 click, and scrolls scroll containers with the wheel or a finger. Tab and Shift+Tab move the focus, the arrow keys move it by
 direction (as a gamepad's d-pad would), Enter activates the focused button or link, and Space a button. Text
 fields take typing from each user apart, each with their own caret and selection, from the machine's keyboard and

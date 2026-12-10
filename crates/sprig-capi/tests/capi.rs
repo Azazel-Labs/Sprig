@@ -640,6 +640,32 @@ fn input_comes_back_as_outcomes() {
 }
 
 #[test]
+fn a_reloaded_page_keeps_what_was_typed() {
+    let old = page(PAGE);
+    // SAFETY: both documents are live until freed, and each string is NUL-terminated.
+    unsafe {
+        let (name, x, y) = middle(old, "name");
+        sprig_document_pointer_down(old, x, y, SPRIG_BUTTON_PRIMARY);
+        sprig_document_pointer_up(old, x, y, SPRIG_BUTTON_PRIMARY);
+        sprig_document_text(old, c"kept".as_ptr(), SPRIG_NUL);
+        let doc = sprig_document_from_html(PAGE.as_ptr().cast(), PAGE.len());
+        assert_eq!(sprig_document_keep_state_from(doc, doc), SPRIG_ERROR_STATE);
+        assert_eq!(sprig_document_keep_state_from(doc, old), SPRIG_OK);
+        sprig_document_free(old);
+        sprig_document_update(doc, 400, 240, 1.0);
+        assert_eq!(text(sprig_document_value(doc, name)), "kept");
+        let typed = sprig_document_text(doc, c"!".as_ptr(), SPRIG_NUL);
+        assert_eq!(
+            (typed.outcome, typed.node),
+            (SPRIG_OUTCOME_EDITED, name),
+            "focus carried over"
+        );
+        assert_eq!(text(sprig_document_value(doc, name)), "kept!");
+        sprig_document_free(doc);
+    }
+}
+
+#[test]
 fn edits_from_the_host_redraw() {
     let doc = page(PAGE);
     // SAFETY: `doc` is live until freed, and each string is NUL-terminated or as long as its length says.

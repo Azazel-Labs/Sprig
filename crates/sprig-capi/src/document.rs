@@ -13,8 +13,8 @@ use sprig::{
 };
 
 use crate::ffi::{
-    Fail, Handle, SPRIG_ERROR_FORMAT, SPRIG_ERROR_IO, SPRIG_ERROR_STATE, SprigStatus, SprigStr, free, guard, keep, put,
-    status, utf8, with, with_status,
+    Fail, Handle, SPRIG_ERROR_FORMAT, SPRIG_ERROR_IO, SPRIG_ERROR_STATE, SprigStatus, SprigStr, free, guard, handle,
+    keep, put, status, utf8, with, with_status,
 };
 
 /// A page: its markup, style sheets, fonts, layout, input state and the frame its last update made. Make one with
@@ -333,6 +333,32 @@ pub unsafe extern "C" fn sprig_document_open(path: *const c_char, len: usize) ->
         let doc = Document::open(path).map_err(|e| Fail::new(SPRIG_ERROR_IO, format!("can't read {path}: {e}")))?;
         Ok(Box::into_raw(Box::new(SprigDocument::new(doc))))
     })
+}
+
+/// For live reload: carries what users did in `old`, an earlier version of the same page, over to `doc`, a new
+/// one not updated yet. Scrolled places, focus, the text selection, and what's been typed, checked and picked
+/// come along; elements are matched by `id`, or by their place under the nearest element with one. A control
+/// whose markup changed keeps the new markup's value. Free `old` after.
+///
+/// # Safety
+///
+/// `doc` and `old` are null or live, different documents.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_document_keep_state_from(
+    doc: *mut SprigDocument,
+    old: *mut SprigDocument,
+) -> SprigStatus {
+    if std::ptr::eq(doc, old) {
+        return status(|| Err(Fail::new(SPRIG_ERROR_STATE, "doc and old are the same document")));
+    }
+    // SAFETY: the caller promises both are null or live, and they're different, so the borrows don't overlap.
+    unsafe {
+        with_status(doc, |d| {
+            let old = handle(old)?;
+            d.doc.keep_state_from(&old.doc);
+            Ok(())
+        })
+    }
 }
 
 /// Frees a document. Null does nothing. A core that drew it draws whatever it's given next from scratch.

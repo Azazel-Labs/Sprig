@@ -563,6 +563,8 @@ impl Page {
                 // Watch what the new version links to, so fixing an error is noticed too.
                 self.watched = watch_list(&self.path, &doc);
                 if errors == 0 {
+                    // Scrolled places, focus, and what's been typed, checked and picked carry over.
+                    doc.keep_state_from(&self.doc);
                     doc.set_clipboard(Some(Box::new(self.clipboard.clone())));
                     doc.set_screen_density(self.doc.screen_density());
                     self.doc = doc;

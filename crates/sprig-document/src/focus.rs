@@ -305,6 +305,20 @@ impl Document {
         self.tab_index(node, &t).is_some() && self.shown(node, &t)
     }
 
+    /// Whether `node` has what it takes to be focused, whether or not it's rendered (there may be no frame yet).
+    pub(crate) fn takes_focus(&self, node: NodeId) -> bool {
+        self.tab_index(node, &self.tags()).is_some()
+    }
+
+    /// Whether `user`'s focus was last moved by a pointer, so focus moved by a script isn't shown.
+    pub(crate) fn pointer_focus(&self, user: User) -> bool {
+        self.users[user.index()].pointer_focus
+    }
+
+    pub(crate) fn set_pointer_focus(&mut self, user: User, on: bool) {
+        self.users[user.index()].pointer_focus = on;
+    }
+
     /// `user`'s focused element, if any.
     pub fn focused(&self, user: User) -> Option<NodeId> {
         self.users[user.index()].focused

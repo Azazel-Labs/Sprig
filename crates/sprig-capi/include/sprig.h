@@ -876,6 +876,15 @@ SprigDocument *sprig_document_from_html(const char *html, size_t len);
 // `path` points to `len` readable bytes (to a NUL byte, for `SPRIG_NUL`).
 SprigDocument *sprig_document_open(const char *path, size_t len);
 
+// For live reload: carries what users did in `old`, an earlier version of the same page, over to `doc`, a new
+// one not updated yet. Scrolled places, focus, the text selection, and what's been typed, checked and picked
+// come along; elements are matched by `id`, or by their place under the nearest element with one. A control
+// whose markup changed keeps the new markup's value. Free `old` after.
+//
+// Safety:
+// `doc` and `old` are null or live, different documents.
+SprigStatus sprig_document_keep_state_from(SprigDocument *doc, SprigDocument *old);
+
 // Frees a document. Null does nothing. A core that drew it draws whatever it's given next from scratch.
 //
 // Safety:
