@@ -18,7 +18,7 @@ pub(crate) fn moved_text_in_place(
 ) -> bool {
     let (styles, text) = (b.styles, &b.layout.texts[t]);
     let key = TextKey::of(text);
-    let (Some(range), Some(runs)) = (index.texts.get(t).cloned(), index.run_ranges.get(t).cloned()) else {
+    let (Some(range), Some(runs)) = (index.text_cmds(t), index.run_ranges.get(t).cloned()) else {
         return false;
     };
     if key.paragraph == 0
@@ -97,7 +97,7 @@ pub(crate) fn lane_text(
     changed: &mut Vec<Range<usize>>,
 ) -> bool {
     let (Some(range), Some(&(space, cut)), Some(runs)) =
-        (index.texts.get(t), index.text_space.get(t), index.run_ranges.get(t))
+        (index.text_cmds(t), index.text_space.get(t), index.run_ranges.get(t))
     else {
         return false;
     };
@@ -408,7 +408,7 @@ impl<'a> Builder<'a> {
         let end = self.cmds.len();
         let cut = self.index.is_some() && self.may_cut(t);
         if let Some(index) = &mut self.index {
-            index.texts[i] = start..end;
+            index.texts[i] = narrow(start..end);
             index.drawn_texts.push(i as u32);
             index.text_units[i] = self.unit;
             index.text_space[i] = (self.space, cut);
@@ -903,7 +903,7 @@ impl<'a> Builder<'a> {
             return false;
         };
         let local = (t.rect.x - self.origin.0, t.rect.y - self.origin.1);
-        let range = prev.texts.get(i).cloned().unwrap_or(0..0);
+        let range = prev.texts.get(i).map_or(0..0, wide);
         let runs = prev.run_ranges.get(i).cloned().unwrap_or(STALE_RUNS);
         let key = TextKey::of(t);
         let same = key.paragraph != 0

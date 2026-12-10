@@ -24,8 +24,9 @@ pub struct PaintIndex {
     /// a scroll container that scrolled into another chunk builds again, and its unseen children cost nothing.
     pub(crate) drawn_boxes: Vec<u32>,
     pub(crate) drawn_texts: Vec<u32>,
-    /// Parallel to the layout's texts: all of a text's commands (inline decorations, then glyph runs).
-    pub(crate) texts: Vec<Range<usize>>,
+    /// Parallel to the layout's texts: all of a text's commands (inline decorations, then glyph runs), as `u32`
+    /// positions (see [`PaintIndex::text_cmds`]).
+    pub(crate) texts: Vec<Range<u32>>,
     /// Which texts' runs or inline spans take their style from which element, as (element, text) pairs in order:
     /// one list, searched, rather than a list per element.
     pub(crate) node_texts: Vec<(NodeId, u32)>,
@@ -438,7 +439,7 @@ pub(crate) struct Prev {
     pub(crate) reaches_hold: bool,
     pub(crate) cmds: Vec<Cmd>,
     pub(crate) glyphs: Vec<GlyphPos>,
-    pub(crate) texts: Vec<Range<usize>>,
+    pub(crate) texts: Vec<Range<u32>>,
     pub(crate) run_ranges: Vec<Range<u32>>,
     pub(crate) text_runs: Vec<TextRun>,
     pub(crate) keys: Vec<TextKey>,
@@ -499,6 +500,26 @@ pub(crate) const NO_SPAN: Span = Span {
     start: NO_CMD,
     end: NO_CMD,
 };
+
+/// A text's commands' place in the list, from where [`PaintIndex::texts`] keeps it.
+#[inline]
+pub(crate) fn wide(r: &Range<u32>) -> Range<usize> {
+    r.start as usize..r.end as usize
+}
+
+/// [`wide`]'s inverse, for a range of the list's commands (which never number past `u32`).
+#[inline]
+pub(crate) fn narrow(r: Range<usize>) -> Range<u32> {
+    r.start as u32..r.end as u32
+}
+
+impl PaintIndex {
+    /// Text `t`'s commands' place in the list, if the index has it.
+    #[inline]
+    pub(crate) fn text_cmds(&self, t: usize) -> Option<Range<usize>> {
+        self.texts.get(t).map(wide)
+    }
+}
 
 impl BoxCmds {
     /// Whether it opens anything: a transform, a layer, a clip, a mask, a scroll container's transform or a

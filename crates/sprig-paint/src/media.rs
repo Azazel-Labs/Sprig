@@ -367,7 +367,7 @@ pub(crate) fn attach_tracks(
         let ranges = bc
             .map(|bc| bc.decor.range())
             .into_iter()
-            .chain(texts_of(t.node).filter_map(|i| index.texts.get(i).cloned()));
+            .chain(texts_of(t.node).filter_map(|i| index.text_cmds(i)));
         for r in ranges {
             for c in r {
                 match (&cmds[c], t.property) {
@@ -392,7 +392,7 @@ pub(crate) fn attach_tracks(
             let Some(k) = media.color_track(tree, styles, node) else {
                 continue;
             };
-            let (Some(range), Some(style)) = (index.texts.get(text as usize), styles.get(node)) else {
+            let (Some(range), Some(style)) = (index.text_cmds(text as usize), styles.get(node)) else {
                 continue;
             };
             let glyph_cmds = || range.clone().filter(|&c| matches!(cmds[c], Cmd::Glyphs { .. }));

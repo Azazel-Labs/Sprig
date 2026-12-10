@@ -867,12 +867,8 @@ fn shift(
     }
     for &t in &index.drawn_texts[..texts] {
         let r = &mut index.texts[t as usize];
-        let e = if r.start == r.end {
-            f(r.end as u32)
-        } else {
-            end(r.end as u32)
-        };
-        *r = f(r.start as u32) as usize..e as usize;
+        let e = if r.start == r.end { f(r.end) } else { end(r.end) };
+        *r = f(r.start)..e;
     }
     // Of a sorted window, only the children in its span may be drawn: a long list's others aren't looked at.
     for w in windows {
@@ -1101,7 +1097,7 @@ fn draw_units(
         }
         for &t in &index.drawn_texts[ti..p.texts as usize] {
             let r = &mut index.texts[t as usize];
-            *r = r.start + at as usize..r.end + at as usize;
+            *r = r.start + at..r.end + at;
         }
         let u = &mut index.units[p.unit as usize];
         (u.drawn, u.cmds) = (

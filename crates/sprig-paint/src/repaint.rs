@@ -419,7 +419,7 @@ pub(crate) fn patch_with(
                 continue;
             }
         }
-        let range = index.texts.get(t as usize)?.clone();
+        let range = index.text_cmds(t as usize)?;
         // Text only restyled is where it was: when its color is all that changed, its runs are recolored.
         if !laid_out && !lit {
             let runs = index.run_ranges.get(t as usize).cloned().unwrap_or(STALE_RUNS);
