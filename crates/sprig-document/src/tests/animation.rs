@@ -571,3 +571,45 @@ fn a_pinned_turn_among_tied_ones_is_painted_again() {
         assert!(matches!(damage, Damage::Paint(_)), "at {t}: {damage:?}");
     }
 }
+
+/// Elements with several animations each, named out of order, report each animation's iterations once, and one
+/// that starts in the middle of them is reported where it goes.
+#[test]
+fn animations_of_many_elements_report_each_one() {
+    use crate::AnimationEventKind::*;
+    let tiles = r#"<i></i><i class="two"></i>"#.repeat(20);
+    let html = format!(
+        r#"<html><head><style>
+        @keyframes zoom {{ to {{ transform: scale(2) }} }}
+        @keyframes fade {{ to {{ opacity: 0 }} }}
+        @keyframes hue {{ to {{ background-color: #f00 }} }}
+        i {{ display: block; width: 10px; height: 10px; background: #00f; animation: zoom 1s linear infinite }}
+        i.two {{ animation: zoom 1s linear infinite, fade 1s linear infinite, hue 1s linear infinite }}
+        i.late {{ animation: zoom 1s linear infinite, hue 0.5s linear infinite }}
+    </style></head><body>{tiles}</body></html>"#
+    );
+    let mut doc = Document::from_html("many.html", &html);
+    doc.set_event_log(true);
+    doc.update(viewport());
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let count = |doc: &Document, kind| doc.animation_events().iter().filter(|e| e.kind == kind).count();
+    assert_eq!(count(&doc, Start), 80);
+    step(&mut doc, |d| d.set_time(1.25));
+    assert_eq!((count(&doc, Iteration), doc.animation_events().len()), (80, 80));
+    // The fifth tile takes an animation it didn't have, keeps one, and lets go of none.
+    let tile = doc
+        .tree()
+        .descendants(doc.tree().root())
+        .filter(|&n| doc.tree().element(n).is_some() && doc.selector(n).starts_with('i'))
+        .nth(4)
+        .unwrap();
+    step(&mut doc, |d| _ = d.set_class(tile, "late", true));
+    assert_eq!(
+        (count(&doc, Start), count(&doc, Cancel)),
+        (1, 0),
+        "{:?}",
+        doc.animation_events()
+    );
+    step(&mut doc, |d| d.set_time(2.25));
+    assert_eq!(count(&doc, Iteration), 81);
+}

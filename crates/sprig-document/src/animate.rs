@@ -204,6 +204,19 @@ impl Animating {
             .binary_search_by(|r| (r.node, &*r.name).cmp(&(node, name)))
     }
 
+    /// [`Animating::find`] for a report at `lo` or after, where those of `node` start if it has any.
+    fn find_from(&self, lo: usize, node: NodeId, name: &str) -> Result<usize, usize> {
+        let mut i = lo;
+        while let Some(r) = self.reported.get(i).filter(|r| r.node == node) {
+            match (*r.name).cmp(name) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Equal => return Ok(i),
+                std::cmp::Ordering::Greater => break,
+            }
+        }
+        Err(i)
+    }
+
     /// Reports where each animation got to since the last sync: the animations of `media`'s tracks, and those that
     /// played to their end at `time` and were let go of, `over`, with their lengths.
     fn report_events(&mut self, media: &Media, time: f64, over: &[(NodeId, Arc<str>, f64)]) {
@@ -218,6 +231,9 @@ impl Animating {
         for r in &mut self.reported {
             r.found = false;
         }
+        // The tracks are in order of element, as the reports are: those of elements before this track's are
+        // passed once, not searched for each track (a page of thousands of animations has as many reports).
+        let mut lo = 0;
         // Each animation once, however many properties it animates: its tracks are together, by element.
         for (k, t) in media.tracks.iter().enumerate() {
             let Some(a) = t.animation.as_ref().filter(|a| !user_agents(a)) else {
@@ -229,7 +245,12 @@ impl Animating {
                 continue;
             }
             let (now, elapsed) = phase(t, a, time);
-            let at = match self.find(t.node, &a.name) {
+            while self.reported.get(lo).is_some_and(|r| r.node < t.node) {
+                lo += 1;
+            }
+            let found = self.find_from(lo, t.node, &a.name);
+            debug_assert_eq!(found, self.find(t.node, &a.name), "the reports are in order");
+            let at = match found {
                 Ok(i) => i,
                 Err(at) => {
                     // New this sync: started already if its delay was none, or negative.
