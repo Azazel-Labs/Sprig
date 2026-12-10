@@ -4,7 +4,7 @@ use sprig_bind::Var;
 use sprig_components::{self as c, place_popup};
 use sprig_document::{Document, EventKind, NodeId};
 
-use crate::basic::{drawn_rect, set_label};
+use crate::basic::set_label;
 use crate::popups::{Hover, Popup};
 use crate::{Reply, Ui};
 
@@ -46,7 +46,7 @@ impl Ui {
             hover,
             back: (!submenu).then_some(head),
             place: Box::new(move |doc| {
-                let Some(r) = drawn_rect(doc, head) else { return };
+                let Some(r) = doc.drawn_rect(head) else { return };
                 if submenu {
                     place_popup(doc, popup, (r.x + r.w, r.y - 5.0), 0.0);
                 } else {

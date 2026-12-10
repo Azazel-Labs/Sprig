@@ -8,7 +8,6 @@ use sprig_components::{self as c, Made};
 use sprig_document::{Button, DisplayList, Input, Key, Pointer, User, Viewport};
 
 use super::*;
-use crate::basic::drawn_rect;
 
 const PAGE: &str = r#"<html><head><style>body { margin: 0 }</style></head><body><div id="ui"></div></body></html>"#;
 
@@ -61,7 +60,7 @@ pub(super) fn same(a: &DisplayList, b: &DisplayList) {
 }
 
 pub(super) fn center(doc: &Document, n: NodeId) -> (f32, f32) {
-    let r = drawn_rect(doc, n).unwrap();
+    let r = doc.drawn_rect(n).unwrap();
     (r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
@@ -526,8 +525,9 @@ fn menus_open_switch_and_close() {
     run(&mut ui, &mut doc);
     assert!(has_class(&doc, n.recent, "open"));
     let (sub, head) = (
-        drawn_rect(&doc, Made::find(&doc, n.recent, &c::MENU).body.unwrap()).unwrap(),
-        drawn_rect(&doc, recent_head).unwrap(),
+        doc.drawn_rect(Made::find(&doc, n.recent, &c::MENU).body.unwrap())
+            .unwrap(),
+        doc.drawn_rect(recent_head).unwrap(),
     );
     assert!(sub.x >= head.x + head.w - 1.0, "beside: {sub:?} {head:?}");
     hover_on(&mut doc, n.new);
@@ -565,7 +565,7 @@ fn pickers_pick_and_close() {
     assert_eq!(options.len(), 3);
     assert!(has_class(&doc, options[0], "on"));
     // Under its button, at least as wide.
-    let (b, p) = (drawn_rect(&doc, button).unwrap(), drawn_rect(&doc, popup).unwrap());
+    let (b, p) = (doc.drawn_rect(button).unwrap(), doc.drawn_rect(popup).unwrap());
     assert!(p.y >= b.y + b.h && p.w >= b.w.round() - 0.5, "{b:?} {p:?}");
     click_on(&mut doc, options[2]);
     run(&mut ui, &mut doc);
@@ -607,7 +607,7 @@ fn long_pickers_search() {
                     .element(o)
                     .is_some_and(|_| !doc.selector(o).contains("hidden"))
             })
-            .filter(|&o| drawn_rect(doc, o).is_some_and(|r| r.h > 0.0))
+            .filter(|&o| doc.drawn_rect(o).is_some_and(|r| r.h > 0.0))
             .collect()
     };
     click_on(&mut doc, button);
@@ -701,7 +701,7 @@ fn tabs_and_splitters() {
     run(&mut ui, &mut doc);
     up(&mut doc, (450.0, at.1), Button::Primary);
     run(&mut ui, &mut doc);
-    let split = drawn_rect(&doc, n.first).unwrap();
+    let split = doc.drawn_rect(n.first).unwrap();
     assert!(
         (m.split.peek() - (450.0 - split.x) / split.w).abs() < 0.01,
         "{}",
@@ -725,7 +725,7 @@ fn a_tooltip_shows_once_the_pointer_rests() {
     run(&mut ui, &mut doc);
     run(&mut ui, &mut doc);
     assert!(has_class(&doc, n.tooltip, "open"));
-    let (t, tool) = (drawn_rect(&doc, n.tooltip).unwrap(), drawn_rect(&doc, n.tool).unwrap());
+    let (t, tool) = (doc.drawn_rect(n.tooltip).unwrap(), doc.drawn_rect(n.tool).unwrap());
     assert!(t.y >= tool.y + tool.h, "under it: {t:?} {tool:?}");
     hover_on(&mut doc, n.status);
     run(&mut ui, &mut doc);
@@ -749,7 +749,7 @@ fn context_menus_open_at_the_pointer() {
     run(&mut ui, &mut doc);
     run(&mut ui, &mut doc);
     assert!(has_class(&doc, popup, "open"));
-    let r = drawn_rect(&doc, popup).unwrap();
+    let r = doc.drawn_rect(popup).unwrap();
     assert_eq!((r.x, r.y), (x.round(), y.round()));
     click_on(&mut doc, rename);
     run(&mut ui, &mut doc);
@@ -792,7 +792,7 @@ fn a_log_builds_the_lines_in_view() {
     // Kept at the end: the last line is in view, and stays so as lines come.
     let shown = |doc: &Document, line: &str| {
         rows.iter().any(|&r| {
-            text(doc, r) == line && has_class(doc, r, "warn") && drawn_rect(doc, r).is_some_and(|r| r.y < 600.0)
+            text(doc, r) == line && has_class(doc, r, "warn") && doc.drawn_rect(r).is_some_and(|r| r.y < 600.0)
         })
     };
     assert!(shown(&doc, "line 99999"));

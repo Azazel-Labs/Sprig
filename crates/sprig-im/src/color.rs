@@ -2,7 +2,7 @@
 //! channels as numbers and the hex code to type.
 
 use sprig_components::{
-    DragSpec, along, hsv_kept, parse_hex, rgb_of, write_alpha_fill, write_chip, write_hex, write_square_style,
+    DragSpec, hsv_kept, parse_hex, rgb_of, write_alpha_fill, write_chip, write_hex, write_square_style,
     write_square_thumb, write_strip_thumb,
 };
 
@@ -53,8 +53,7 @@ impl Ui<'_> {
             let (sq_node, thumb, input) = (slot.node, slot.rail, slot.input);
             held |= slot.held;
             if let Some((x, y)) = input.drag.or(input.press)
-                && let Some(r) = ui.doc.drawn_rect(sq_node)
-                && let (Some(a), Some(b)) = (along(x, r.x, r.w), along(y, r.y, r.h))
+                && let Some((a, b)) = ui.doc.fraction_in(sq_node, x, y)
             {
                 (sat, v) = (a, 1.0 - b);
                 moved = true;
@@ -151,9 +150,8 @@ impl Ui<'_> {
     fn strip_at(&mut self, s: u32, held: &mut bool) -> Option<f32> {
         let slot = self.slot(s);
         *held |= slot.held;
-        let (x, _) = slot.input.drag.or(slot.input.press)?;
-        let r = self.doc.drawn_rect(slot.node)?;
-        along(x, r.x, r.w)
+        let (x, y) = slot.input.drag.or(slot.input.press)?;
+        self.doc.fraction_in(slot.node, x, y).map(|(t, _)| t)
     }
 
     /// Puts color strip `s`'s thumb `t` (0 to 1) of the way along.

@@ -6,7 +6,6 @@ use sprig_document::{Button, DisplayList, FocusFrom, Input, Key, KeyEvent, Modif
 
 use super::tests_tools::{center, click, click_on, down, has_class, key, mounted, run, same, up, viewport};
 use super::*;
-use crate::basic::drawn_rect;
 
 /// The elements in `root` (or it) with class `class`, in document order.
 fn with_class(doc: &Document, root: NodeId, class: &str) -> Vec<NodeId> {
@@ -99,7 +98,7 @@ fn colors_pick_from_the_square_the_strips_and_the_hex_code() {
     run(&mut ui, &mut doc);
     assert!(close(c.peek(), [0.25, 0.5, 0.5, 1.0]), "{:?}", c.peek());
     // Dragged to the square's right edge: full saturation.
-    let r = drawn_rect(&doc, square).unwrap();
+    let r = doc.drawn_rect(square).unwrap();
     let at = center(&doc, square);
     down(&mut doc, at, Button::Primary);
     run(&mut ui, &mut doc);
@@ -172,7 +171,7 @@ fn colors_take_input_only_from_their_own_picker() {
     assert!(!has_class(&doc, one(&doc, node, "sp-popup"), "open"));
     assert_eq!(with_class(&doc, tint_node, "sp-strip").len(), 1);
     let square = one(&doc, tint_node, "sp-sv");
-    let r = drawn_rect(&doc, square).unwrap();
+    let r = doc.drawn_rect(square).unwrap();
     // The square's top-right corner: the color at full saturation and value.
     click(&mut doc, (r.x + r.w - 0.5, r.y + 0.5));
     run(&mut ui, &mut doc);
@@ -295,11 +294,11 @@ fn columns() -> Vec<Column> {
 /// The texts of a table's cells drawn in view, row by row, top to bottom.
 fn shown_rows(doc: &Document, table: NodeId) -> Vec<String> {
     let body = one(doc, table, "sp-tbody");
-    let view = drawn_rect(doc, body).unwrap();
+    let view = doc.drawn_rect(body).unwrap();
     let mut rows: Vec<(f32, String)> = with_class(doc, body, "sp-tr")
         .into_iter()
         .filter_map(|r| {
-            let b = drawn_rect(doc, r)?;
+            let b = doc.drawn_rect(r)?;
             let style = doc.atoms().get("style").and_then(|a| doc.tree().element(r)?.attr(a));
             if style.is_some_and(|s| s.value.as_str().contains("visibility:hidden")) {
                 return None;
@@ -331,8 +330,8 @@ fn tables_sort_size_select_and_build_only_the_rows_in_view() {
     // The cells take their columns' widths.
     let heads = with_class(&doc, table, "sp-th");
     let first = with_class(&doc, built[0], "sp-td");
-    assert_eq!(drawn_rect(&doc, heads[0]).unwrap().w, 120.0);
-    assert_eq!(drawn_rect(&doc, first[1]).unwrap().w, 80.0);
+    assert_eq!(doc.drawn_rect(heads[0]).unwrap().w, 120.0);
+    assert_eq!(doc.drawn_rect(first[1]).unwrap().w, 80.0);
     // A heading's click sorts by its column, a second turns it; an unsorted column's does nothing.
     let names = with_class(&doc, table, "sp-th-name");
     click_on(&mut doc, names[1]);
@@ -371,7 +370,7 @@ fn tables_sort_size_select_and_build_only_the_rows_in_view() {
     run(&mut ui, &mut doc);
     assert!(!has_class(&doc, heads[1], "held"));
     assert_eq!(vars.columns.with(|c| c[1].width), 110.0);
-    assert_eq!(drawn_rect(&doc, first[1]).unwrap().w, 110.0);
+    assert_eq!(doc.drawn_rect(first[1]).unwrap().w, 110.0);
     // A press on a row selects the row it shows, wherever the sort puts it.
     let third = with_class(&doc, table, "sp-tr")
         .into_iter()
@@ -395,7 +394,7 @@ fn tables_sort_size_select_and_build_only_the_rows_in_view() {
     same(&doc.frame(viewport()).display_list, &want);
     // Scrolled far down, it builds the rows there, and no more.
     let body = one(&doc, table, "sp-tbody");
-    let line = drawn_rect(&doc, third).unwrap().h;
+    let line = doc.drawn_rect(third).unwrap().h;
     doc.scroll_to(body, (0.0, line * 50_000.0));
     for _ in 0..3 {
         run(&mut ui, &mut doc);

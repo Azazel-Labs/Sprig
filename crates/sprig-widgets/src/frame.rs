@@ -8,7 +8,7 @@ use sprig_bind::Var;
 use sprig_components::{self as c, TOOLTIP_FRAMES, place_popup, set_icon, split_fraction, split_percent};
 use sprig_document::{Document, ElementState, EventKind, NodeId};
 
-use crate::basic::{drawn_rect, set_label};
+use crate::basic::set_label;
 use crate::{Reply, Ui};
 
 impl Ui {
@@ -64,9 +64,9 @@ impl Ui {
                 }
                 _ => return Reply::Unhandled,
             };
-            if let Some(r) = drawn_rect(doc, split) {
-                let (pos, start, len) = if vertical { (y, r.y, r.h) } else { (x, r.x, r.w) };
-                if let Some(share) = split_fraction(pos, start, len) {
+            if let (Some((across, down)), Some(r)) = (doc.fraction_in(split, x, y), doc.element_rect(split)) {
+                let (at, len) = if vertical { (down, r.h) } else { (across, r.w) };
+                if let Some(share) = split_fraction(at, len) {
                     f.set(share);
                 }
             }
@@ -183,7 +183,7 @@ impl Ui {
                 if !shown.peek() {
                     shown.set(true);
                 }
-                if let Some(r) = drawn_rect(doc, of) {
+                if let Some(r) = doc.drawn_rect(of) {
                     place_popup(doc, node, (r.x, r.y + r.h + 4.0), r.h + 8.0);
                 }
             }

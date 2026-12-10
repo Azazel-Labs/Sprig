@@ -62,11 +62,9 @@ impl Ui<'_> {
         let span = hi - lo;
         let slot = self.slot(s);
         let mut changed = false;
-        if let Some((x, _)) = slot.input.drag.or(slot.input.press)
-            && let Some(track) = slot.handle.and_then(|t| self.doc.drawn_rect(t))
-            && track.w > 0.0
+        if let Some((x, y)) = slot.input.drag.or(slot.input.press)
+            && let Some((t, _)) = slot.handle.and_then(|track| self.doc.fraction_in(track, x, y))
         {
-            let t = ((x - track.x) / track.w).clamp(0.0, 1.0);
             let v = lo + t * span;
             changed = v != *value;
             *value = v;

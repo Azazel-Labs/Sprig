@@ -6,12 +6,12 @@ use std::rc::Rc;
 
 use sprig_bind::Var;
 use sprig_components::{
-    self as c, DragSpec, along, hsv_kept, hsv_of, parse_hex, rgb_of, write_alpha_fill, write_chip, write_hex,
+    self as c, DragSpec, hsv_kept, hsv_of, parse_hex, rgb_of, write_alpha_fill, write_chip, write_hex,
     write_square_style, write_square_thumb, write_strip_thumb,
 };
 use sprig_document::{Document, EventKind, NodeId, User};
 
-use crate::basic::{drawn_rect, set_label};
+use crate::basic::set_label;
 use crate::{Reply, Ui};
 
 /// How the channels' number fields scrub and show: 0 to 1, a 500th a pixel.
@@ -104,13 +104,9 @@ impl Ui {
             }
         });
         let (h, v) = (hsv.clone(), value.clone());
-        self.drag_along(sq, move |doc, x, y| {
-            let Some(r) = drawn_rect(doc, sq) else { return };
-            let (Some(s), Some(b)) = (along(x, r.x, r.w), along(y, r.y, r.h)) else {
-                return;
-            };
+        self.drag_along(sq, move |(s, down)| {
             let [hue, ..] = h.peek();
-            set_hsv(&h, &v, [hue, s, 1.0 - b]);
+            set_hsv(&h, &v, [hue, s, 1.0 - down]);
         });
 
         // The hue's strip.
@@ -125,10 +121,7 @@ impl Ui {
             });
         }
         let (h, v) = (hsv.clone(), value.clone());
-        self.drag_along(node, move |doc, x, _| {
-            let Some(hue) = drawn_rect(doc, node).and_then(|r| along(x, r.x, r.w)) else {
-                return;
-            };
+        self.drag_along(node, move |(hue, _)| {
             let [_, s, b] = h.peek();
             set_hsv(&h, &v, [hue, s, b]);
         });
@@ -153,10 +146,7 @@ impl Ui {
                 }
             });
             let v = value.clone();
-            self.drag_along(node, move |doc, x, _| {
-                let Some(a) = drawn_rect(doc, node).and_then(|r| along(x, r.x, r.w)) else {
-                    return;
-                };
+            self.drag_along(node, move |(a, _)| {
                 let mut c = v.with(rgba_of);
                 c[3] = a;
                 v.set(of_rgba(c));
@@ -169,17 +159,22 @@ impl Ui {
         made.node
     }
 
-    /// Runs `to` with where a press on `node` went down, and where it's dragged to, until it's let go.
-    fn drag_along(&mut self, node: NodeId, mut to: impl FnMut(&mut Document, f32, f32) + 'static) {
+    /// Runs `to` with how far across `node` a press on it went down, and where it's dragged to until it's let
+    /// go: `(across, down)`, each 0 to 1 over its box (see [`Document::fraction_in`]).
+    fn drag_along(&mut self, node: NodeId, mut to: impl FnMut((f32, f32)) + 'static) {
         let held = Cell::new(false);
         self.on(node, move |doc, e| match e.kind {
             EventKind::Press { x, y } => {
                 held.set(true);
-                to(doc, x, y);
+                if let Some(at) = doc.fraction_in(node, x, y) {
+                    to(at);
+                }
                 Reply::Handled
             }
             EventKind::Drag { x, y } if held.get() => {
-                to(doc, x, y);
+                if let Some(at) = doc.fraction_in(node, x, y) {
+                    to(at);
+                }
                 Reply::Handled
             }
             EventKind::Release => {

@@ -1213,15 +1213,14 @@ impl Document {
     fn field_byte_at(&self, field: NodeId, x: f32, y: f32) -> Option<usize> {
         let i = self.field_index(field)?;
         let inner = self.fields.list[i].inner;
-        let rect = self.element_rect(inner)?;
-        // The point as the field is laid out: one in a moved window is where it's seen.
-        let (x, y) = self.to_layout(field, x, y)?;
+        // The point in the field's text box: one in a moved window is where it's seen.
+        let (x, y) = self.point_in(inner, x, y)?;
         if self.fields.list[i].multiline {
-            return self.area_byte_at(i, x - rect.x, y - rect.y);
+            return self.area_byte_at(i, x, y);
         }
         let (frame, _) = self.current.as_ref()?;
         let f = &self.fields.list[i];
-        Some(Self::value_at(f, text_at(&frame.layout, inner, x - rect.x + f.scroll)))
+        Some(Self::value_at(f, text_at(&frame.layout, inner, x + f.scroll)))
     }
 
     /// What a key of `user`'s does to the field they're editing or their on-screen keyboard, if anything.

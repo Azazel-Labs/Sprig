@@ -10,7 +10,7 @@ use std::ffi::c_char;
 use sprig::{AnimationEventKind, EventKind};
 
 use crate::document::{SprigDocument, SprigNode, handle_of};
-use crate::ffi::{Fail, SprigStatus, keep, with, with_status};
+use crate::ffi::{Fail, SprigStatus, keep, put, with, with_status};
 
 /// A button or link was activated, by a click, a key or a gamepad.
 pub const SPRIG_EVENT_ACTIVATED: u32 = 0;
@@ -166,6 +166,40 @@ pub unsafe extern "C" fn sprig_document_event(doc: *mut SprigDocument, index: us
             };
             *out = ev;
             Ok(true)
+        })
+    }
+}
+
+/// Writes how far across and down an element's border box the target pixel `x`, `y` is (a press's or a drag's) to
+/// `across` and `down`, each from 0 to 1 and held there when it's outside: through the transforms and the scrolls
+/// it's drawn under, as hit testing goes, so it's where the pointer is on what's seen. A slider's value or a color
+/// square's saturation is read from it, with no pixels to get wrong. Fails with
+/// [`SPRIG_ERROR_RANGE`](crate::ffi::SPRIG_ERROR_RANGE) when the element isn't drawn.
+///
+/// # Safety
+///
+/// `doc` is null or a live document; `across` and `down` are each null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_document_fraction_in(
+    doc: *mut SprigDocument,
+    node: SprigNode,
+    x: f32,
+    y: f32,
+    across: *mut f32,
+    down: *mut f32,
+) -> SprigStatus {
+    // SAFETY: the caller promises `doc` is null or live, and `across` and `down` null or writable.
+    unsafe {
+        with_status(doc, |d| {
+            let n = d.node(node)?;
+            let s = d.scale;
+            let (a, b) = d
+                .doc
+                .fraction_in(n, x / s, y / s)
+                .ok_or_else(|| Fail::range(format!("node {node} isn't drawn")))?;
+            put(across, a);
+            put(down, b);
+            Ok(())
         })
     }
 }

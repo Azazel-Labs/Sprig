@@ -17,6 +17,7 @@ mod animation;
 mod decor;
 mod flow;
 mod generated;
+mod geometry;
 mod media;
 mod patching;
 mod recolor;

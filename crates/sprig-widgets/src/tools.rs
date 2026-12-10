@@ -10,7 +10,7 @@ use sprig_components::{
 };
 use sprig_document::{Document, EventKind, FocusFrom, Key, NodeId, User};
 
-use crate::basic::{drawn_rect, set_label};
+use crate::basic::set_label;
 use crate::popups::{Hover, Popup};
 use crate::{Reply, Ui};
 
@@ -396,7 +396,7 @@ impl Ui {
             hover: Hover::Off,
             back: Some(handle),
             place: Box::new(move |doc| {
-                let Some(r) = drawn_rect(doc, handle) else { return };
+                let Some(r) = doc.drawn_rect(handle) else { return };
                 place_popup(doc, popup, (r.x, r.y + r.h + 2.0), r.h + 4.0);
                 let w = r.w.round();
                 if width.get() != w {

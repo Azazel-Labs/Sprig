@@ -4,7 +4,6 @@ use std::rc::Rc;
 use sprig_document::{Button, DisplayList, Input, Pointer, User, Viewport};
 
 use super::*;
-use crate::basic::drawn_rect;
 
 const PAGE: &str = r#"<html><head><style>body { margin: 0 }</style></head><body><div id="ui"></div></body></html>"#;
 
@@ -308,7 +307,7 @@ fn clicks_and_drags_reach_their_widgets() {
     ui.update(&mut doc);
     doc.update(viewport());
     let center = |doc: &Document, n: NodeId| {
-        let r = drawn_rect(doc, n).unwrap();
+        let r = doc.drawn_rect(n).unwrap();
         (r.x + r.w / 2.0, r.y + r.h / 2.0)
     };
     let click = |doc: &mut Document, (x, y): (f32, f32)| {
@@ -333,7 +332,7 @@ fn clicks_and_drags_reach_their_widgets() {
     click(&mut doc, g);
     click(&mut doc, k);
     let track = sprig_components::part(&doc, slider, sprig_components::SLIDER.parts.handle.unwrap()).unwrap();
-    let r = drawn_rect(&doc, track).unwrap();
+    let r = doc.drawn_rect(track).unwrap();
     click(&mut doc, (r.x + r.w * 0.75, r.y + r.h / 2.0));
     ui.update(&mut doc);
     assert_eq!(clicks.get(), 1);
@@ -361,7 +360,7 @@ fn a_window_drags_by_its_title() {
     let before = doc.translate(window).unwrap();
     assert_eq!(before, (20.0, 20.0), "the first window's place");
     let title = doc.tree().children(window).next().unwrap();
-    let t = drawn_rect(&doc, title).unwrap();
+    let t = doc.drawn_rect(title).unwrap();
     let (x, y) = (t.x + 10.0, t.y + t.h / 2.0);
     doc.input(
         User::FIRST,

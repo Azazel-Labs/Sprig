@@ -58,12 +58,6 @@ pub fn hsv_kept(rgb: [f32; 3], kept: [f32; 3]) -> [f32; 3] {
     [h, s, v]
 }
 
-/// Where `pos` is along `len` from `start`, 0 to 1: a picker's square or strip pressed or dragged. `None` while
-/// it has no length.
-pub fn along(pos: f32, start: f32, len: f32) -> Option<f32> {
-    (len > 0.0).then(|| ((pos - start) / len).clamp(0.0, 1.0))
-}
-
 fn byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }

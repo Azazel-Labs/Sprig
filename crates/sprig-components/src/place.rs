@@ -11,12 +11,13 @@ pub fn place_popup(doc: &mut Document, popup: NodeId, (x, y): (f32, f32), flip: 
     let drawn = doc.drawn_rect(popup);
     doc.set_class(popup, "sp-placing", drawn.is_none());
     let size = drawn.map_or((0.0, 0.0), |r| (r.w, r.h));
-    // A transformed ancestor (a window, a menu's popup) holds a fixed box as the page would: its translate is from
-    // where the box lands without it.
+    // Its translate is from where it's drawn without it. A translated ancestor (a window, a menu's popup) doesn't
+    // hold a fixed box, as a CSS transform would: the box isn't drawn in it, and isn't moved by it.
     let origin = match (drawn, doc.translate(popup)) {
         (Some(r), Some((tx, ty))) => (r.x - tx, r.y - ty),
         (Some(r), None) => (r.x, r.y),
-        _ => transformed_origin(doc, popup),
+        // Not drawn yet: where a fixed box with no offsets lands, the page's corner, until it's placed again.
+        _ => (0.0, 0.0),
     };
     let view = doc.current().map_or((f32::INFINITY, f32::INFINITY), |f| {
         (f.viewport.width, f.viewport.height)
@@ -28,20 +29,6 @@ pub fn place_popup(doc: &mut Document, popup: NodeId, (x, y): (f32, f32), flip: 
         y.min(view.1 - size.1).max(0.0)
     };
     doc.set_translate(popup, Some(((x - origin.0).round(), (y - origin.1).round())));
-}
-
-/// Where a fixed box with no offsets lands, before it's drawn: at its nearest translated ancestor, or the page's
-/// corner.
-fn transformed_origin(doc: &Document, node: NodeId) -> (f32, f32) {
-    let tree = doc.tree();
-    let mut at = tree.get(node).and_then(|n| n.parent());
-    while let Some(n) = at {
-        if doc.translate(n).is_some() {
-            return doc.drawn_rect(n).map_or((0.0, 0.0), |r| (r.x, r.y));
-        }
-        at = tree.get(n).and_then(|n| n.parent());
-    }
-    (0.0, 0.0)
 }
 
 /// Shows `icon` in icon part `part` (a tool's, a tree row's): a short text, a glyph of the page's font, or the

@@ -123,22 +123,20 @@ impl Ui {
             let v = value.clone();
             let held = Cell::new(false);
             self.on(track, move |doc, e| {
-                let x = match e.kind {
-                    EventKind::Press { x, .. } => {
+                let (x, y) = match e.kind {
+                    EventKind::Press { x, y } => {
                         held.set(true);
-                        x
+                        (x, y)
                     }
-                    EventKind::Drag { x, .. } if held.get() => x,
+                    EventKind::Drag { x, y } if held.get() => (x, y),
                     EventKind::Release => {
                         held.set(false);
                         return Reply::Unhandled;
                     }
                     _ => return Reply::Unhandled,
                 };
-                if let Some(r) = drawn_rect(doc, track)
-                    && r.w > 0.0
-                {
-                    v.set(lo + ((x - r.x) / r.w).clamp(0.0, 1.0) * span);
+                if let Some((t, _)) = doc.fraction_in(track, x, y) {
+                    v.set(lo + t * span);
                 }
                 Reply::Handled
             });
@@ -316,18 +314,4 @@ fn points(values: &[f32], buf: &mut String) {
         let y = 31.0 - (v - lo) / range * 30.0;
         _ = write!(buf, "{:.1},{:.1} ", i as f32 * step, y);
     }
-}
-
-/// Where `node` is drawn: its box, moved by its own translate and its ancestors'.
-pub(crate) fn drawn_rect(doc: &Document, node: NodeId) -> Option<sprig_document::Rect> {
-    let mut rect = doc.element_rect(node)?;
-    let mut at = Some(node);
-    while let Some(n) = at {
-        if let Some((dx, dy)) = doc.translate(n) {
-            rect.x += dx;
-            rect.y += dy;
-        }
-        at = doc.tree().get(n).and_then(|n| n.parent());
-    }
-    Some(rect)
 }

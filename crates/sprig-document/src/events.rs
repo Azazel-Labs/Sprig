@@ -38,9 +38,12 @@ pub enum EventKind {
     Submitted,
     /// The user's focus moved to the element: [`KeyOutcome::Focused`].
     Focused,
-    /// The user's primary button (or a touch) went down on the element, at this point on the page.
+    /// The user's primary button (or a touch) went down on the element, at this point on the page, in the page
+    /// pixels input comes in. [`Document::point_in`] and [`Document::fraction_in`] say where it is in an
+    /// element's own box, wherever that's drawn.
     Press { x: f32, y: f32 },
-    /// The pointer moved, with the button still down on what it pressed, to this point on the page.
+    /// The pointer moved, with the button still down on what it pressed, to this point on the page, as
+    /// [`EventKind::Press`] has it.
     Drag { x: f32, y: f32 },
     /// The press ended: let go, cancelled, or taken over by a scroll or a gesture. Whether it was a click is
     /// [`EventKind::Activated`]'s to say.

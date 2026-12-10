@@ -203,6 +203,17 @@ fn the_event_log_reads_what_input_did() {
             (100.0, 50.0, 1),
             "target pixels, user 1"
         );
+        let (mut across, mut down) = (-1.0, -1.0);
+        assert_eq!(
+            sprig_document_fraction_in(doc, go, press.x, press.y, &mut across, &mut down),
+            SPRIG_OK
+        );
+        assert_eq!((across, down), (0.5, 0.5), "the middle of the button");
+        assert_eq!(
+            sprig_document_fraction_in(doc, go, 0.0, 400.0, &mut across, &mut down),
+            SPRIG_OK
+        );
+        assert_eq!((across, down), (0.0, 1.0), "held to the box");
         assert!(
             events.iter().any(|e| e.kind == SPRIG_EVENT_ACTIVATED && e.node == go),
             "{events:?}"

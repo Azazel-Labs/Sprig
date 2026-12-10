@@ -461,16 +461,8 @@ impl Document {
             return false;
         };
         let track = self.controls.list[i].part;
-        let Some(rect) = self.element_rect(track) else {
+        let Some((share, _)) = self.fraction_in(track, x, y) else {
             return false;
-        };
-        let Some((x, _)) = self.to_layout(node, x, y) else {
-            return false;
-        };
-        let share = if rect.w > 0.0 {
-            ((x - rect.x) / rect.w).clamp(0.0, 1.0)
-        } else {
-            0.0
         };
         let s = self.controls.list[i].span;
         let v = s.fit(s.min + f64::from(share) * (s.max - s.min));

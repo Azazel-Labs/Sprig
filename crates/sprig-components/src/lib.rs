@@ -39,7 +39,7 @@ pub use behavior::{
     split_fraction, split_percent, tree_key,
 };
 pub use color::{
-    along, hsv_kept, hsv_of, parse_hex, rgb_of, write_alpha_fill, write_chip, write_css, write_hex, write_square_style,
+    hsv_kept, hsv_of, parse_hex, rgb_of, write_alpha_fill, write_chip, write_css, write_hex, write_square_style,
     write_square_thumb, write_strip_thumb,
 };
 pub use controls::*;

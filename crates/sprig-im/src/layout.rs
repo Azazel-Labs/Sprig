@@ -76,13 +76,16 @@ impl Ui<'_> {
         let at = self.cx.splits.last().copied().filter(|a| Some(a.slot) == container);
         let second = at.is_some_and(|a| a.first.is_some());
         if let Some(a) = at.filter(|_| second) {
-            let rect = self.doc.drawn_rect(self.slot(a.slot).node);
+            let split = self.slot(a.slot).node;
             let bar = self.widget(Kind::Splitter, None);
             let slot = self.slot(bar);
             let (bar_node, held, input) = (slot.node, slot.held, slot.input);
-            if let (Some(at), Some(r)) = (input.drag.or(input.press), rect) {
-                let (pos, start, len) = if a.vertical { (at.1, r.y, r.h) } else { (at.0, r.x, r.w) };
-                if let Some(f) = split_fraction(pos, start, len) {
+            if let Some((x, y)) = input.drag.or(input.press)
+                && let (Some((across, down)), Some(r)) =
+                    (self.doc.fraction_in(split, x, y), self.doc.element_rect(split))
+            {
+                let (at, len) = if a.vertical { (down, r.h) } else { (across, r.w) };
+                if let Some(f) = split_fraction(at, len) {
                     self.cx.splits.last_mut().expect("the split is open").fraction = f;
                 }
             }

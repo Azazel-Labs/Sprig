@@ -1593,6 +1593,22 @@ size_t sprig_document_event_count(SprigDocument *doc);
 // `doc` is null or a live document; `out` is null or writable.
 bool sprig_document_event(SprigDocument *doc, size_t index, SprigEvent *out);
 
+// Writes how far across and down an element's border box the target pixel `x`, `y` is (a press's or a drag's) to
+// `across` and `down`, each from 0 to 1 and held there when it's outside: through the transforms and the scrolls
+// it's drawn under, as hit testing goes, so it's where the pointer is on what's seen. A slider's value or a color
+// square's saturation is read from it, with no pixels to get wrong. Fails with
+// `SPRIG_ERROR_RANGE` when the element isn't drawn.
+//
+// Safety:
+// `doc` is null or a live document; `across` and `down` are each null or writable.
+SprigStatus sprig_document_fraction_in(
+    SprigDocument *doc,
+    SprigNode node,
+    float x,
+    float y,
+    float *across,
+    float *down);
+
 // How many animation events the last update reported.
 //
 // Safety:

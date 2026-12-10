@@ -109,11 +109,12 @@ pub fn contains_folded(text: &str, part: &str) -> bool {
     part.is_empty() || (part.len() <= text.len() && text.windows(part.len()).any(|w| w.eq_ignore_ascii_case(part)))
 }
 
-/// The share of a split's first pane with its bar dragged to `pos`, for a split from `start` that's `len` long
-/// (across, or down for one over the other): each pane keeps [`MIN_PANE`]. `None` when the split is too small to
-/// share.
-pub fn split_fraction(pos: f32, start: f32, len: f32) -> Option<f32> {
-    (len > 2.0 * MIN_PANE).then(|| ((pos - start) / len).clamp(MIN_PANE / len, 1.0 - MIN_PANE / len))
+/// The share of a split's first pane with its bar dragged `at` of the way along it (0 to 1, as
+/// `Document::fraction_in` has a press or a drag on the split), for a split `len` long as it's laid out
+/// (`Document::element_rect`'s width, or height for one over the other): each pane keeps [`MIN_PANE`]. `None`
+/// when the split is too small to share.
+pub fn split_fraction(at: f32, len: f32) -> Option<f32> {
+    (len > 2.0 * MIN_PANE).then(|| at.clamp(MIN_PANE / len, 1.0 - MIN_PANE / len))
 }
 
 /// The `flex-basis` percent a split's first pane is given for `fraction`, to a tenth.
@@ -227,9 +228,9 @@ mod tests {
         assert!(contains_folded("Main Camera", "cam"));
         assert!(!contains_folded("Sun", "moon"));
         assert!(contains_folded("x", ""));
-        assert_eq!(split_fraction(150.0, 100.0, 200.0), Some(0.25));
-        assert_eq!(split_fraction(100.0, 100.0, 200.0), Some(0.2), "a pane keeps 40 px");
-        assert_eq!(split_fraction(10.0, 0.0, 60.0), None);
+        assert_eq!(split_fraction(0.25, 200.0), Some(0.25));
+        assert_eq!(split_fraction(0.0, 200.0), Some(0.2), "a pane keeps 40 px");
+        assert_eq!(split_fraction(0.5, 60.0), None);
         assert_eq!(split_percent(0.33333), 33.3);
     }
 

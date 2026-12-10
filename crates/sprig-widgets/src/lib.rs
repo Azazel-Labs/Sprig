@@ -180,6 +180,8 @@ mod tests;
 #[cfg(test)]
 mod tests_lists;
 #[cfg(test)]
+mod tests_places;
+#[cfg(test)]
 mod tests_tools;
 mod tools;
 mod tree;

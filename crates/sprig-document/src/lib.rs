@@ -71,6 +71,7 @@ mod extent;
 mod field;
 mod focus;
 mod generated;
+mod geometry;
 mod hit;
 mod input;
 mod keep;
