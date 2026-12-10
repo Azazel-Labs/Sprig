@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.87.0 — Inline padding, borders and margins move text
+
+- **An inline element's padding, border and margin** at its start and end take room in its line: the text after
+  them moves over, and lines break as if they were glyphs. A tag or `code` span no longer has its background
+  painted over its neighbors.
+- Broken over lines, an inline element is sliced: its start padding, border and rounded corners only on the line
+  it starts on, its end's only on the line it ends on.
+- Percentages of inline padding and margins resolve to nothing.
+- Glyphux 0.11.0 lays the edges out (`Span::edges`).
+
 ## 0.86.0 — vertical-align
 
 - **`vertical-align`** moves text and inline boxes off the baseline: `sub`, `super`, `middle`, `text-top`,
