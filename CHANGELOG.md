@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.72.1 — A C host that draws canvases
+
+- The C example draws two canvases: stripes of its own, in a flat canvas straight in its target (the render pass
+  break) and in a rounded one in a layer, composited inside its corners by the shader's `SPRIG_KIND_HOST`. It
+  checks the stripes show, and compares the rest of each frame with the CPU renderer. That finishes G3.
+
 ## 0.72.0 — See-through by default
 
 - A page with no `html` or `body` background is see-through: what's under it shows, an engine's frame or the

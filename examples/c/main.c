@@ -38,7 +38,8 @@
 #include "sprig.h"
 
 /* The page: a panel with a button, a text field, a scrolling list, a faded note, an isolated layer, a rounded
- * clip and a tilted badge. It uses nothing this backend doesn't draw: no shadows, gradients, masks or effects. */
+ * clip, a tilted badge and two canvases the host draws in, one rounded. It uses nothing this backend doesn't
+ * draw: no shadows, gradients, masks or effects. */
 static const char PAGE[] =
     "<!doctype html><html><head><style>"
     "body { margin: 0; background: #1d2129; color: #e8e8e8; font: 15px sans-serif; }"
@@ -60,6 +61,9 @@ static const char PAGE[] =
     ".badge { position: absolute; left: 300px; top: 14px; padding: 2px 8px; background: #d9b74a;"
     "         color: #1d2129; border-radius: 6px; transform: rotate(-8deg); }"
     ".moved { position: absolute; left: 230px; top: 205px; transform: translate(12px, 3px); color: #9fc4ff; }"
+    "canvas { position: absolute; top: 236px; width: 120px; height: 36px; }"
+    "#flat { left: 16px; }"
+    "#round { left: 150px; border-radius: 12px; }"
     "</style></head><body>"
     "<h1>Sprig from C</h1><span class=\"badge\">new</span>"
     "<button id=\"go\">Press me</button><span id=\"status\">Not pressed</span>"
@@ -72,9 +76,10 @@ static const char PAGE[] =
     "<div class=\"note\">Faded by opacity, with no layer</div>"
     "<div class=\"layer\"><span>An isolated layer</span></div>"
     "<span class=\"moved\">Moved by a transform</span>"
+    "<canvas id=\"flat\"></canvas><canvas id=\"round\"></canvas>"
     "</body></html>";
 
-enum { WIDTH = 400, HEIGHT = 240 };
+enum { WIDTH = 400, HEIGHT = 284 };
 
 static const char *out_dir;
 static int frame_number;
@@ -121,6 +126,7 @@ static Texture *layers; /* layers[t - 1] is the texture of target t */
 static size_t layer_count; /* allocated */
 static size_t target_count; /* in use */
 static Texture screen; /* target 0: the backend's own */
+static unsigned canvases; /* drawn by the host, in the last frame */
 static unsigned unsupported; /* things this backend doesn't draw, in the last frame */
 static const char *skipped; /* the last of them */
 
@@ -738,6 +744,12 @@ static void shade(const Varyings *v, const Texture *layer, float px, float py, f
         texture_load(layer, (int)(px - v->rect[0] + c->radii[0]), (int)(py - v->rect[1] + c->radii[1]), src);
         cov = c->param;
         break;
+    case SPRIG_KIND_HOST:
+        /* A canvas the host drew into a texture of its own, whose top-left corner is page pixel aux0.xy, shown
+         * inside its rounded corners. */
+        texture_load(layer, (int)(px - c->aux0[0]), (int)(py - c->aux0[1]), src);
+        cov = coverage(v->rect, c->radii, px, py);
+        break;
     default:
         /* Gradients, shadows, masked composites and host canvases: the rest of the shader. */
         skip("a gradient, shadow, masked composite or host canvas");
@@ -824,6 +836,24 @@ static void draw_instance(Texture *dst, const SprigGlobals *g, const uint32_t sc
     }
 }
 
+/* The host's own drawing in a canvas: stripes, opaque, in the target pixels `place` lets it draw (a GPU host
+ * sets its scissor to them, and its viewport to the canvas' rect). Where the canvas starts on the page, the
+ * stripes start too, so they're where they were whichever target the canvas is drawn in. */
+static void host_color(const SprigHostPlace *place, long qx, long qy, uint8_t out[4]) {
+    long band = (long)floorf(((float)qx - place->rect[0] + (float)qy - place->rect[1]) / 8.0f);
+    static const uint8_t stripes[2][4] = {{0xe0, 0x6c, 0x3a, 0xff}, {0x2a, 0x6f, 0xd6, 0xff}};
+    memcpy(out, stripes[band & 1], 4);
+}
+
+static void host_draw(Texture *dst, const SprigHostPlace *place) {
+    const uint32_t *s = place->scissor;
+    for (uint32_t qy = s[1]; qy < s[1] + s[3] && qy < dst->height; qy++) {
+        for (uint32_t qx = s[0]; qx < s[0] + s[2] && qx < dst->width; qx++) {
+            host_color(place, (long)qx, (long)qy, dst->rgba + ((size_t)qy * dst->width + qx) * 4);
+        }
+    }
+}
+
 /* The texture a pass draws into. */
 static Texture *target_texture(uint32_t target) {
     if (target == 0) {
@@ -885,11 +915,21 @@ static unsigned backend_draw(SprigCore *core) {
                     if (child.composited) {
                         draw_instance(dst, &g, scissor, item->first, target_texture(child.target));
                     }
+                } else if (item->kind == SPRIG_ITEM_HOST) {
+                    /* A GPU backend ends the render pass here, and the host records its own (loading what's
+                     * drawn), in the target the place names; then the backend begins its pass again, loading. A
+                     * rounded canvas is drawn into a layer, which a SPRIG_KIND_HOST instance composites. */
+                    SprigHostPlace place;
+                    check_status(sprig_core_host_place(core, (uint32_t)p, item->index, &place), "place a canvas");
+                    check(place.target == (uint32_t)target, "a canvas is drawn in its pass' target");
+                    if (place.visible) {
+                        host_draw(dst, &place);
+                        canvases++;
+                    }
                 } else {
-                    /* SPRIG_ITEM_MASKED binds a mask's texture too; SPRIG_ITEM_HOST ends the render pass for the
-                     * host's own drawing (sprig_core_host_place); SPRIG_ITEM_EFFECT switches to the effect
-                     * pipeline (sprig_core_effect_place). This page has none of them. */
-                    skip("a masked composite, host canvas or effect item");
+                    /* SPRIG_ITEM_MASKED binds a mask's texture too; SPRIG_ITEM_EFFECT switches to the effect
+                     * pipeline (sprig_core_effect_place). This page has neither. */
+                    skip("a masked composite or effect item");
                 }
                 drawn++;
             }
@@ -927,10 +967,37 @@ static void frame(SprigDocument *doc, SprigCore *core, const char *what) {
     size_t bytes = backend_upload(core);
     backend_targets(core);
     unsupported = 0;
+    canvases = 0;
     unsigned items = backend_draw(core);
     if (unsupported) {
         fprintf(stderr, "FAILED: %s: %u things this backend doesn't draw, such as %s\n", what, unsupported, skipped);
         exit(1);
+    }
+
+    check(canvases == 2, "the host draws both canvases");
+
+    /* The CPU renderer shows what's under a canvas, so the canvases are compared with the host's stripes, at
+     * their middles (inside the rounded one's corners), and left out of the comparison with it. */
+    float boxes[2][4];
+    const char *ids[2] = {"flat", "round"};
+    for (int k = 0; k < 2; k++) {
+        SprigNode n = sprig_document_element(doc, ids[k], SPRIG_NUL);
+        SprigRect r;
+        check_status(sprig_document_element_rect(doc, n, &r), "find a canvas");
+        boxes[k][0] = r.x;
+        boxes[k][1] = r.y;
+        boxes[k][2] = r.x + r.width;
+        boxes[k][3] = r.y + r.height;
+        SprigHostPlace mid = {0};
+        mid.rect[0] = r.x;
+        mid.rect[1] = r.y;
+        for (long qx = (long)(r.x + r.width / 4); qx < (long)(r.x + 3 * r.width / 4); qx++) {
+            long qy = (long)(r.y + r.height / 2);
+            uint8_t want[4];
+            host_color(&mid, qx, qy, want);
+            check(memcmp(screen.rgba + ((size_t)qy * screen.width + (size_t)qx) * 4, want, 4) == 0,
+                  "a canvas shows the host's drawing");
+        }
     }
 
     SprigImage reference = {0, 0, NULL, 0};
@@ -938,6 +1005,14 @@ static void frame(SprigDocument *doc, SprigCore *core, const char *what) {
     check(reference.width == screen.width && reference.height == screen.height, "the frames are the same size");
     unsigned worst = 0, off = 0;
     for (size_t i = 0; i < (size_t)screen.width * screen.height; i++) {
+        float px = (float)(i % screen.width) + 0.5f, py = (float)(i / screen.width) + 0.5f;
+        int in_canvas = 0;
+        for (int k = 0; k < 2; k++) {
+            in_canvas |= px > boxes[k][0] && px < boxes[k][2] && py > boxes[k][1] && py < boxes[k][3];
+        }
+        if (in_canvas) {
+            continue;
+        }
         const uint8_t *ref = reference.pixels + i * 4;
         const uint8_t *ours = screen.rgba + i * 4;
         unsigned pixel = 0;
