@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.76.0 — Editor controls and flavors
+
+- **Tool controls in `sprig-im`**, for game editors and tools:
+  - drag fields (`drag`, `drag_int`: Shift scrubs 10 times faster, Alt 10 times slower; click or Enter types a
+    value, Escape cancels);
+  - `vec2`/`vec3`/`vec4` with colored axes, and `toggle`;
+  - pickers (`combo`, `combo_enum`, `combo_with`) that grow a search box past nine items;
+  - `menu_bar`, `menu` with submenus, `menu_item`, `menu_check` and `context_menu`;
+  - `tabs`, `split_h`/`split_v` with `pane`, `panel`, `toolbar` with `tool`, `icon` and `tool_separator`,
+    `status_bar` and `tooltip`;
+  - property grids (`props`, `prop`, `prop_group`, and `inspect` for anything implementing `Inspect`);
+  - `tree_view`/`tree_item` with arrow keys, Home and End, building children only while open;
+  - `log`, which builds only the lines in view and stays scrolled to the end.
+- **Flavors:** the components read every color, type size and row height from tokens on `.sp-root`, and
+  `components::set_flavor(doc, Flavor)` swaps them all at once:
+  - `Editor`: dark and dense, neutral grays so a viewport's colors read true, one blue accent, 12 px type, 20 px
+    rows, square corners, no transitions;
+  - `EditorLight`: the same sizes on light grays;
+  - `App` and `AppDark`: 14 px type, 32 px rows, soft corners and a focus halo;
+  - `Hud`, for in-game menus: a see-through page, translucent panels, 16 px type and 40 px rows for a couch, an
+    amber accent, and 3 px focus rings for controller focus;
+  - `Base`: the look from before flavors.
+
+  docs/design.md compares the controls with what Dear ImGui and Slate offer, as a roadmap, and gives each flavor's
+  reasons.
+- **Samples:** `sprig view editor.rs` is a game editor (menus, toolbar, hierarchy, viewport, inspector, log,
+  status bar and a flavor picker), and `gallery.rs` shows every control. `sprig render`, `check` and `dump` take
+  the Rust samples too.
+- **Core:** `EventKind::Key` and context-menu events reach widgets; `Document::modifiers(user)` gives the keys
+  held; `navkeys="app"` keeps the arrow keys, Home and End for the app's own widget instead of moving focus.
+  Drag-field scrubbing and tree keys live in `sprig-components`, so immediate-mode and retained controls share them.
+- **Fixed:** hiding or removing one scroll container while another is shown panicked in a live frame; it paints
+  the frame afresh now. `line-height: calc(var(--row) - 2px)` and other math of lengths were dropped as invalid.
+
 ## 0.75.1 — Unreal Engine 5.8 example
 
 - **Unreal Engine 5.8 example** (`examples/unreal`): Sprig pages as a Rust UCLASS through Ferreal. They draw with
