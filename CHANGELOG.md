@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.84.2 — Animation stress page 20× faster
+
+- **Thousands of animations play many times faster.** On the playground's animation stress page (4,800 tiles,
+  14,400 animations) a frame's update took 23 ms on the bench and now takes 1.1 ms; no other scene moved.
+  - `Document::set_time` marks which tracks the painted commands draw with once, instead of searching every
+    animated command for each transform track (a cost that grew with the square of the page, since 0.40.0).
+  - Buffer writes that follow on from the last write of the same records join it: the page's 4,800 transform
+    writes are one copy a frame, not 4,800 (each one a WebGPU call in a browser).
+  - Animation events find each animation's report by walking the reports in element order.
+- **The playground's CPU drawing moves with GPU-played animations.** Without WebGPU, a page whose every animation
+  plays from the clock on the GPU never redrew. `sprig_web::Page::cpu_behind` says when the CPU must draw again.
+- The bench has a Sprig-only `stress` scene: the stress page as the playground runs it.
+
 ## 0.84.1 — Popups placed before they're seen, dragged cards on top
 
 - **A popup is unseen until it has been placed by its size.** A color picker opened near the bottom of the window
