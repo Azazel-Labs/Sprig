@@ -46,6 +46,7 @@ pub fn patch(
         prev: None,
         text_runs: std::mem::take(&mut index.work.text_runs),
         cuts: Vec::new(),
+        boxes: false,
         svg: std::mem::take(&mut index.svg),
         svg_gen: index.svg_gen,
         styles,

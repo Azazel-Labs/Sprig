@@ -40,6 +40,8 @@ pub(crate) struct Builder<'a> {
     pub(crate) text_runs: Vec<TextRun>,
     /// Where the last text's lines end in an ellipsis.
     pub(crate) cuts: Vec<Cut>,
+    /// Whether the text being drawn holds inline boxes, whose glyphs aren't drawn.
+    pub(crate) boxes: bool,
     /// The boxes whose drawing reads an element outside their own svg (a used symbol, a clip path, a gradient).
     pub(crate) readers: Vec<NodeId>,
     /// Set when an svg lookup found its element outside the svg it searched first.
@@ -232,6 +234,7 @@ pub fn rebuild(
         prev: Some(prev),
         text_runs,
         cuts: Vec::new(),
+        boxes: false,
         svg: svg_cache,
         svg_gen,
         styles,

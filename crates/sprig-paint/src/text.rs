@@ -404,7 +404,9 @@ impl<'a> Builder<'a> {
         let start = self.cmds.len();
         self.text_runs.clear();
         if !self.moved_text(i, t) {
+            self.boxes = t.content.has_boxes();
             self.text_cmds(i, t);
+            self.boxes = false;
         }
         let end = self.cmds.len();
         let cut = self.index.is_some() && self.may_cut(t);
@@ -1068,9 +1070,13 @@ impl<'a> Builder<'a> {
         // many at once, not growing a few at a time.
         let (fewest, most) = positions.size_hint();
         self.glyphs.reserve(most.unwrap_or(fewest));
-        // An inline box's glyph holds its place in the text; the box draws itself.
-        self.glyphs
-            .extend(positions.filter(|g| g.glyph != sprig_text::INLINE_BOX));
+        if self.boxes {
+            // An inline box's glyph holds its place in the text; the box draws itself.
+            self.glyphs
+                .extend(positions.filter(|g| g.glyph != sprig_text::INLINE_BOX));
+        } else {
+            self.glyphs.extend(positions);
+        }
         let glyphs = GlyphRun {
             start,
             end: self.glyphs.len() as u32,
