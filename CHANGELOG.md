@@ -16,6 +16,7 @@
   which needs no window library. Both `sprig-host` and `sprig-capi` use it.
 - The header generator writes `f32` constants.
 - The Lumina example uses all four.
+- 0.71.0 was never tagged: its CI stopped on a lint of the workflow file. This release carries it.
 
 ## 0.71.0 — Shaders an engine can take
 
