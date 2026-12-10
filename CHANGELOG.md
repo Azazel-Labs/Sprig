@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.75.1 — Unreal Engine 5.8 example
+
+- **Unreal Engine 5.8 example** (`examples/unreal`): Sprig pages as a Rust UCLASS through Ferreal. They draw with
+  Sprig's paint shader as an Unreal global shader, through a render-graph backend that uploads only what changed,
+  `backdrop-filter` included. Input is forwarded. `-SprigSelftest` checks every frame against the CPU renderer:
+  19 frames, worst channel difference 2. `-SprigShot=<png>` saves a screenshot. Custom effects and host canvases
+  aren't drawn in Unreal yet; CI can't build the example, since that needs an Unreal install.
+- The generated HLSL has no typedefs, so Unreal's shader preprocessor compiles it; `sprig-capi-gen` refuses shader
+  math that would bring them back (arrays built in a function, where a vector does).
+- `scripts/bump.sh` also moves the lockfiles of the bench and the Godot and Unreal examples.
+
 ## 0.75.0 — Game art: sprites, tints and border images
 
 - **Sprites:** any image address takes a media fragment, `#xywh=x,y,w,h` (pixels, or `pixel:` / `percent:`), and
