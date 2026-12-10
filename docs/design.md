@@ -551,7 +551,9 @@ remove elements from a template. The same protocol serves an embedded language, 
 scripting, and an agent driving the UI over a socket or MCP.
 
 The language is chosen after the prototype, by measurement; candidates are TypeScript/JavaScript (what agents write
-best), Luau (fast, sandboxed, built for game UI) and WASM modules.
+best), Luau (fast, sandboxed, built for game UI) and WASM modules. Decided after G8: no embedded language for now.
+Behavior is Rust (callbacks, `sprig-bind`, the immediate-mode and widget crates), the C API for engines, and the
+remote-control protocol for agents.
 
 ## Immediate mode
 
