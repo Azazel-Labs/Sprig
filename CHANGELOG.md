@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.86.0 — vertical-align
+
+- **`vertical-align`** moves text and inline boxes off the baseline: `sub`, `super`, `middle`, `text-top`,
+  `text-bottom`, `top` and `bottom`, plus lengths and percentages of the line height. Nested spans add up, and
+  a raised piece makes its line taller instead of overlapping the line above.
+- `sub` and `sup` elements are new in the markup, drawn smaller and lowered or raised.
+- Glyphux 0.10.0 places the raised pieces (`Span::vertical_align`).
+- Raised text's background, borders and decorations still sit on the line's baseline, not its own.
+
 ## 0.85.3 — Combo boxes center their text
 
 - A combo box (the widgets' and components' picker) centers its choice up and down in its button, in every
