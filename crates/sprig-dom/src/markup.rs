@@ -59,6 +59,13 @@ pub const ELEMENTS: &[ElementSpec] = &[
     el("aside", "Block container"),
     el("article", "Block container"),
     el("form", "Block container"),
+    el("address", "Block container, italic"),
+    el("blockquote", "Block container, indented 40px each side"),
+    el("figure", "Block container, indented 40px each side"),
+    el("figcaption", "Block container"),
+    el("dl", "Block container: a list of terms (`dt`) and descriptions (`dd`)"),
+    el("dt", "Block container: a term"),
+    el("dd", "Block container: a description, indented 40px"),
     el("ul", "Block container (no list markers yet)"),
     el("ol", "Block container (no list markers yet)"),
     el("li", "Block container"),
@@ -82,6 +89,18 @@ pub const ELEMENTS: &[ElementSpec] = &[
     el("sub", "Inline text run, smaller and lowered (subscript)"),
     el("sup", "Inline text run, smaller and raised (superscript)"),
     el("code", "Inline text run, monospace"),
+    el("kbd", "Inline text run, monospace: keys to press"),
+    el("samp", "Inline text run, monospace: a program's output"),
+    el("var", "Inline text run, italic"),
+    el("cite", "Inline text run, italic"),
+    el("dfn", "Inline text run, italic"),
+    el("mark", "Inline text run, highlighted"),
+    el("s", "Inline text run, struck through"),
+    el("del", "Inline text run, struck through"),
+    el("u", "Inline text run, underlined"),
+    el("ins", "Inline text run, underlined"),
+    el("abbr", "Inline text run; with a `title`, underlined with dots"),
+    el("time", "Inline text run"),
     el("label", "Inline text run"),
     el("br", "Line break"),
     el("hr", "Horizontal rule"),
@@ -497,6 +516,9 @@ pub struct StyleBlock {
 pub struct StyleLink {
     pub href: String,
     pub span: Span,
+    /// How many `<style>` blocks come before it in the page: its sheet goes after theirs and before the rest, so
+    /// the cascade sees sheets in the page's order.
+    pub after_blocks: usize,
 }
 
 /// What [`parse`] makes of a page.
@@ -910,6 +932,7 @@ impl<'a> Parser<'a> {
             self.out_links.push(StyleLink {
                 href: h.value.to_string(),
                 span,
+                after_blocks: self.out_styles.len(),
             });
         }
     }
@@ -1179,6 +1202,7 @@ mod tests {
         let (m, _) = parse_str(src);
         assert_eq!(m.style_links.len(), 1);
         assert_eq!(m.style_links[0].href, "a.css");
+        assert_eq!(m.style_links[0].after_blocks, 0);
         assert_eq!(m.style_blocks.len(), 1);
         let b = &m.style_blocks[0];
         assert_eq!(b.text, "p { color: red }");

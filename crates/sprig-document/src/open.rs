@@ -382,9 +382,14 @@ impl Document {
     /// returns a sheet's name (what its diagnostics call it) and text from its `href`, or why it can't: for a
     /// host that keeps its files somewhere other than a directory.
     pub fn load_links_with(&mut self, mut read: impl FnMut(&str) -> Result<(String, String), String>) {
+        // In the page's order among its `<style>` blocks (after the user agent's sheet), not after them all.
+        let mut loaded = 0;
         for link in std::mem::take(&mut self.pending_links) {
             match read(&link.href) {
-                Ok((name, css)) => self.set_stylesheet(&name, &css),
+                Ok((name, css)) => {
+                    self.put_stylesheet(&name, &css, Some(1 + link.after_blocks + loaded));
+                    loaded += 1;
+                }
                 Err(e) => self.parse_diagnostics.push(Diagnostic::error(
                     "missing-stylesheet",
                     self.page,
@@ -398,6 +403,11 @@ impl Document {
     /// Adds an author style sheet, or replaces the one already added under `name`: the way to live-update
     /// styles.
     pub fn set_stylesheet(&mut self, name: &str, css: &str) {
+        self.put_stylesheet(name, css, None);
+    }
+
+    /// As [`Document::set_stylesheet`], a new sheet going at `at` among the sheets (the end without one).
+    fn put_stylesheet(&mut self, name: &str, css: &str, at: Option<usize>) {
         let source = self.sources.add(name, css);
         let mut diagnostics = Vec::new();
         let sheet = parse_sheet(css, source, 0, Origin::Author, &mut self.atoms, &mut diagnostics);
@@ -411,8 +421,9 @@ impl Document {
                 self.sheet_info[i] = info;
             }
             None => {
-                self.sheets.push(sheet);
-                self.sheet_info.push(info);
+                let at = at.unwrap_or(self.sheets.len()).min(self.sheets.len());
+                self.sheets.insert(at, sheet);
+                self.sheet_info.insert(at, info);
             }
         }
         self.index = None;

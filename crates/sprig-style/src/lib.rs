@@ -33,6 +33,7 @@ head, title, meta, link, style, script, [hidden] { display: none }
 [dir="ltr"] { direction: ltr }
 :dragging { position: relative; z-index: 2147483647 }
 html, body, div, section, header, footer, nav, main, aside, article, form,
+address, blockquote, figure, figcaption, dl, dt, dd,
 ul, ol, li, p, h1, h2, h3, h4, h5, h6, hr { display: block }
 body { margin: 8px }
 html, button, input, select, textarea { user-select: none }
@@ -50,7 +51,15 @@ i, em { font-style: italic }
 small { font-size: smaller }
 sub { vertical-align: sub; font-size: smaller }
 sup { vertical-align: super; font-size: smaller }
-code { font-family: monospace }
+code, kbd, samp { font-family: monospace }
+var, cite, dfn, address { font-style: italic }
+mark { background-color: yellow; color: black }
+s, del { text-decoration: line-through }
+u, ins { text-decoration: underline }
+abbr[title] { text-decoration: underline dotted }
+blockquote, figure { margin: 1em 40px }
+dl { margin: 1em 0 }
+dd { margin-left: 40px }
 hr { margin: 0.5em 0; border-top: 1px solid #c0c0c0 }
 canvas { display: block; width: 300px; height: 150px }
 svg, lottie { display: block; overflow: hidden }

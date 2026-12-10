@@ -54,12 +54,14 @@ impl Builder<'_> {
         if visible && !self.bare(b, style) {
             if let Some(bg) = self.bg_fill(b.node, style) {
                 match decor.next() {
+                    // Filled where it was: inside the border, or out to it, as its colors have it now.
                     Some((
                         k,
                         Cmd::Fill {
-                            paint: Paint::Solid(_), ..
+                            shape,
+                            paint: Paint::Solid(_),
                         },
-                    )) => {
+                    )) if (shape.rect.w < b.rect.w) == self.ring_hides_fill(b.node, style, b.border) => {
                         out.push((bc.decor.start as usize + k, DecorColor::Fill(bg)));
                     }
                     _ => return give_up(out, mark),

@@ -139,7 +139,11 @@ fn list_boxes_show_their_options() {
     for (node, rows) in [(n, 4.0), (z, 3.0), (m, 8.0)] {
         // Within a fifth of a pixel a row: a line is never shorter than the font's extents yet (G15), a
         // little over the 1.2em the height is set from.
-        assert!((tall(node) - (rows * row + 2.0)).abs() < rows * 0.2, "{} vs {row}", tall(node));
+        assert!(
+            (tall(node) - (rows * row + 2.0)).abs() < rows * 0.2,
+            "{} vs {row}",
+            tall(node)
+        );
     }
 }
 

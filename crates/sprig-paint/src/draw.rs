@@ -930,6 +930,27 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Where an outer shadow of the box `shape` isn't drawn, and the shape its background fills. CSS has both be
+    /// the box, but two layers cut along the same antialiased edge add up short of the whole pixel: a hard shadow
+    /// the color of the border shows a light seam along it, and a background under a border bleeds into its
+    /// outer edge. So when the edge is opaque (a solid background, or solid borders 2px wide or more all round)
+    /// the shadow's hole is a pixel smaller, reaching under the edge's soft pixels, and under such a border the
+    /// background is a pixel smaller too, its edge hidden under the border's solid middle.
+    fn edge_shapes(&self, node: NodeId, style: &ComputedStyle, shape: RRect, border: [f32; 4]) -> (RRect, RRect) {
+        let still = self.media.track(node, Animatable::BackgroundColor).is_none();
+        let bg = self.bg_fill(node, style).is_some_and(|c| c.a >= 1.0) && still;
+        let ring = self.ring_hides_fill(node, style, border);
+        let inner = shape.outset(-1.0);
+        (if bg || ring { inner } else { shape }, if ring { inner } else { shape })
+    }
+
+    /// Whether the box's border is solid, opaque, still and 2px wide or more all round, so its background is
+    /// filled a pixel inside it (see [`Builder::edge_shapes`]).
+    pub(crate) fn ring_hides_fill(&self, node: NodeId, style: &ComputedStyle, border: [f32; 4]) -> bool {
+        let (colors, moving) = self.border_colors(node, style);
+        !moving && (0..4).all(|k| border[k] >= 2.0 && colors[k].a >= 1.0 && style.border_style[k] == BorderStyle::Solid)
+    }
+
     /// Shadows, background and border of one box (or one line fragment of an inline element).
     pub(crate) fn decorate(
         &mut self,
@@ -941,6 +962,7 @@ impl<'a> Builder<'a> {
         border: [f32; 4],
     ) {
         let current = style.color;
+        let (clip_out, fill) = self.edge_shapes(node, style, shape, border);
         // The first shadow is on top, so they paint last to first.
         for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
             let color = s.color.resolve(current);
@@ -953,12 +975,12 @@ impl<'a> Builder<'a> {
                 shape: shape.outset(spread).translate(x, y),
                 color,
                 sigma: px(s.blur, ctx).max(0.0) / 2.0,
-                clip_out: shape,
+                clip_out,
             });
         }
         if let Some(bg) = self.bg_fill(node, style) {
             self.cmds.push(Cmd::Fill {
-                shape,
+                shape: fill,
                 paint: Paint::Solid(bg),
             });
         }
@@ -978,7 +1000,7 @@ impl<'a> Builder<'a> {
                             repeat,
                         });
                         self.cmds.push(Cmd::Fill {
-                            shape,
+                            shape: fill,
                             paint: gradient(g, rect, current, ctx, tile),
                         });
                     }

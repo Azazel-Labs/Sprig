@@ -164,3 +164,41 @@ fn colors_changed_with_more_are_patched_whole() {
         d.set_translate(c, None);
     });
 }
+
+/// Under a solid, opaque border 2px wide or more the background fills a pixel inside it, its edge hidden. A
+/// border turned see-through brings the fill back out to the edge, so that recolor patches the fill whole; one
+/// that stays opaque still recolors in place.
+#[test]
+fn a_border_turned_see_through_fills_to_the_edge_again() {
+    let html = r##"<html><head><style>
+        body { margin: 0 }
+        #a { width: 40px; height: 20px; background: #ffcc00; border: 3px solid #141414; border-radius: 8px;
+             box-shadow: 6px 6px 0 #141414 }
+        #b { width: 40px; height: 20px; background: #ffcc00; border: 3px solid #141414 }
+        #a.fade, #b.fade { border-color: rgba(20, 20, 20, 0.5) }
+        #b.other { border-color: #2348ff }
+    </style></head><body><div id="a"></div><div id="b"></div></body></html>"##;
+    let mut doc = Document::from_html("edge.html", html);
+    doc.update(viewport());
+    let (a, b) = (doc.element_by_id("a").unwrap(), doc.element_by_id("b").unwrap());
+    let fill_w = |doc: &Document| {
+        let list = &doc.current().unwrap().display_list;
+        list.cmds.iter().find_map(|c| match c {
+            Cmd::Fill {
+                shape,
+                paint: sprig_paint::Paint::Solid(_),
+            } if shape.rect.y > 20.0 => Some(shape.rect.w),
+            _ => None,
+        })
+    };
+    assert_eq!(fill_w(&doc), Some(44.0), "a pixel inside the 46px border box");
+    for on in [true, false] {
+        step(&mut doc, |d| {
+            _ = d.set_class(a, "fade", on);
+            _ = d.set_class(b, "fade", on);
+        });
+        assert_eq!(fill_w(&doc), Some(if on { 46.0 } else { 44.0 }));
+    }
+    let damage = step(&mut doc, |d| _ = d.set_class(b, "other", true));
+    assert!(recolored_only(&doc, &damage), "{damage:?}");
+}
