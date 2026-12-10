@@ -1310,22 +1310,18 @@ SprigNode sprig_document_insert_clone(SprigDocument *doc, SprigNode node, SprigN
 // `doc` is null or a live document; `html` points to `len` readable bytes.
 SprigTemplate sprig_document_template(SprigDocument *doc, const char *html, size_t len);
 
-// Puts a copy of `template` into `parent` before its child `before` (`SPRIG_NO_NODE`: after its last child),
+// Puts a copy of template `source` into `parent` before its child `before` (`SPRIG_NO_NODE`: after its last child),
 // and returns it; `SPRIG_NO_NODE` when it fails.
 //
 // Safety:
 // `doc` is null or a live document.
-SprigNode sprig_document_insert_template(
-    SprigDocument *doc,
-    SprigTemplate template,
-    SprigNode parent,
-    SprigNode before);
+SprigNode sprig_document_insert_template(SprigDocument *doc, SprigTemplate source, SprigNode parent, SprigNode before);
 
-// Frees `template`. Copies of it already in the page stay.
+// Frees template `source`. Copies of it already in the page stay.
 //
 // Safety:
 // `doc` is null or a live document.
-SprigStatus sprig_document_drop_template(SprigDocument *doc, SprigTemplate template);
+SprigStatus sprig_document_drop_template(SprigDocument *doc, SprigTemplate source);
 
 // The node `node` is in, or `SPRIG_NO_NODE` for the document node (and when it fails).
 //

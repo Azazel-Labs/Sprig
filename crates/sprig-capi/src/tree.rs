@@ -276,7 +276,7 @@ pub unsafe extern "C" fn sprig_document_template(
     }
 }
 
-/// Puts a copy of `template` into `parent` before its child `before` ([`SPRIG_NO_NODE`]: after its last child),
+/// Puts a copy of template `source` into `parent` before its child `before` ([`SPRIG_NO_NODE`]: after its last child),
 /// and returns it; [`SPRIG_NO_NODE`] when it fails.
 ///
 /// # Safety
@@ -285,31 +285,31 @@ pub unsafe extern "C" fn sprig_document_template(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sprig_document_insert_template(
     doc: *mut SprigDocument,
-    template: SprigTemplate,
+    source: SprigTemplate,
     parent: SprigNode,
     before: SprigNode,
 ) -> SprigNode {
     // SAFETY: the caller promises `doc` is null or live.
     unsafe {
         with(doc, SPRIG_NO_NODE, |d| {
-            let t = d.template_of(template)?;
+            let t = d.template_of(source)?;
             let (parent, before) = d.place(parent, before)?;
             Ok(handle_of(d.doc.insert_template(parent, before, &t).map_err(refused)?))
         })
     }
 }
 
-/// Frees `template`. Copies of it already in the page stay.
+/// Frees template `source`. Copies of it already in the page stay.
 ///
 /// # Safety
 ///
 /// `doc` is null or a live document.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sprig_document_drop_template(doc: *mut SprigDocument, template: SprigTemplate) -> SprigStatus {
+pub unsafe extern "C" fn sprig_document_drop_template(doc: *mut SprigDocument, source: SprigTemplate) -> SprigStatus {
     // SAFETY: the caller promises `doc` is null or live.
     unsafe {
         with_status(doc, |d| {
-            let t = d.template_of(template)?;
+            let t = d.template_of(source)?;
             d.templates.retain(|&x| x != t);
             d.doc.drop_template(t);
             Ok(())
