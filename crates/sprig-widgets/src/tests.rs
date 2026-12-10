@@ -397,7 +397,7 @@ fn typing_writes_the_field_value() {
     let field = ui.field(&mut doc, root, "Name", &name);
     let input = sprig_components::part(&doc, field, &[0]).unwrap();
     ui.update(&mut doc);
-    doc.focus(User::FIRST, Some(input), sprig_document::FocusFrom::Script);
+    doc.focus(User::FIRST, Some(input), FocusFrom::Script);
     doc.input(User::FIRST, Input::Text("!"));
     ui.update(&mut doc);
     assert_eq!(name.peek(), "Ada!");

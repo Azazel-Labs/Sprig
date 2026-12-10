@@ -45,7 +45,7 @@
 //! returns [`Reply::Handled`]. A button's click, a checkbox's toggle and a slider's drag are handlers like any
 //! other, so a handler on an element around them sees what they didn't handle.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::rc::Rc;
@@ -53,13 +53,14 @@ use std::rc::Rc;
 use sprig_bind::{Binding, Bindings};
 pub use sprig_bind::{Var, bind};
 use sprig_components::{self as c, Component, Kit, Made, Parts};
-use sprig_document::EventCursor;
 pub use sprig_document::{Document, EditError, Event, EventKind, NodeId};
+use sprig_document::{EventCursor, FocusFrom, User};
 pub use sprig_widgets_macros::css;
 #[doc(hidden)]
 pub use sprig_widgets_macros::ui as __ui;
 
 use blocks::{Block, Place, Scope};
+use popups::Popups;
 
 /// Builds a tree of widgets from markup-like Rust: `ui! { ui, doc, parent; [values] items }`.
 ///
@@ -73,6 +74,12 @@ use blocks::{Block, Place, Scope};
 ///   `label("Plain")`, `html("<b>markup</b>")`, `separator()`, `space()`. `text("{} points", score.get())` is
 ///   text that follows what it formats. Containers hold items in braces: `row() { .. }`, `group() { .. }`,
 ///   `grid() { .. }`, `window("Title") { .. }`, `collapse("More", open) { .. }`, `tree("Node", open) { .. }`.
+/// - Tool widgets: `toggle("Snap", on)`, `drag("Speed", speed, DragSpec::default())`, `drag_int(..)`,
+///   `vec2`/`vec3`/`vec4("Position", pos, spec)`, `combo("Mode", mode, names)`, `search("Find", text)`,
+///   `tabs(names, current)`, `tool("Move", mode.get() == 0) => mode.set(0)`, `tool_separator()`,
+///   `menu_item("Open", "Ctrl+O") => open()`, `menu_check("Grid", "", grid)`, and the containers `app()`,
+///   `menu_bar()`, `menu("File")`, `toolbar()`, `panel("Title")`, `props()`, `prop("Name")`,
+///   `prop_group("Name", open)` and `status_bar()`.
 /// - Plain elements: `div.card(id = "hp", title = name.get(), class:low = health.get() < 20) { .. }`. Classes
 ///   after dots and attributes given as string literals are written into the element's markup; other attributes
 ///   follow their expressions, and `class:name = on` keeps a class while `on` is true. `=> handler` after one
@@ -161,8 +168,19 @@ macro_rules! ui {
 
 mod basic;
 mod blocks;
+mod frame;
+mod log;
+mod menus;
+mod popups;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_tools;
+mod tools;
+mod tree;
+
+pub use sprig_components::{DragSpec, Level, icons};
+pub use tree::TreeView;
 
 /// What a handler did with an event: [`Reply::Handled`] stops it going further up the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +190,9 @@ pub enum Reply {
 }
 
 type Handler = Box<dyn FnMut(&mut Document, &Event) -> Reply>;
+/// Run at each update, after the events and the bindings they set off, while the part of the tree that made it
+/// lasts.
+pub(crate) type Tick = Box<dyn FnMut(&mut Document)>;
 pub(crate) type Build = Box<dyn FnMut(&mut Ui, &mut Document, NodeId)>;
 pub(crate) type BuildRow<T> = dyn FnMut(&mut Ui, &mut Document, NodeId, Var<T>);
 /// Where a drag began, and where what it moves was then.
@@ -196,6 +217,32 @@ pub struct Ui {
     /// Where the toolkit got to in the document's events.
     cursor: EventCursor,
     windows: u32,
+    ticks: Vec<(u32, Tick)>,
+    popups: Popups,
+    shared: Rc<Shared>,
+    /// The icon the next tool or tree item gets ([`Ui::icon`]).
+    icon: Option<String>,
+}
+
+/// What handlers ask the UI to do once the events are handled.
+#[derive(Default)]
+pub(crate) struct Shared {
+    /// What to focus at the start of the next update, once the page has drawn it, and whether to select its text.
+    focus: Cell<Option<(User, NodeId, FocusFrom, bool)>>,
+    /// An item or a choice was clicked: every open popup closes, and the focus goes back where it came from.
+    closing: Cell<Option<User>>,
+}
+
+impl Shared {
+    /// Focuses `node` at the start of the next update, and selects its text when `select`.
+    pub(crate) fn focus_next(&self, user: User, node: NodeId, from: FocusFrom, select: bool) {
+        self.focus.set(Some((user, node, from, select)));
+    }
+
+    /// Closes every open popup once the events are handled.
+    pub(crate) fn close_popups(&self, user: User) {
+        self.closing.set(Some(user));
+    }
 }
 
 impl std::fmt::Debug for Ui {
@@ -241,6 +288,10 @@ impl Ui {
             events: Vec::new(),
             cursor: EventCursor::default(),
             windows: 0,
+            ticks: Vec::new(),
+            popups: Popups::default(),
+            shared: Rc::default(),
+            icon: None,
         })
     }
 
@@ -257,16 +308,33 @@ impl Ui {
     /// Handles the user's input since the last call, then brings everything that follows a value written since
     /// in step with it. Returns how many bindings ran: none in a frame where nothing was written.
     pub fn update(&mut self, doc: &mut Document) -> usize {
+        // A field shown last update can take the focus now that it's drawn.
+        if let Some((user, node, from, select)) = self.shared.focus.take()
+            && doc.focus(user, Some(node), from)
+            && select
+        {
+            doc.select_all(user);
+        }
         // Each event is read once, however many times this runs before the next update.
         self.events.extend_from_slice(self.cursor.read(doc));
         let events = std::mem::take(&mut self.events);
         self.binds.take_events(doc, &events);
+        self.popups.before(doc, &events);
         for e in &events {
             self.dispatch(doc, e);
         }
         self.events = events;
         self.events.clear();
-        self.flush(doc)
+        self.popups.after(doc, &self.shared);
+        // Ticks see what the events wrote, and what they write is shown this update too.
+        let ran = self.flush(doc);
+        if self.ticks.is_empty() {
+            return ran;
+        }
+        for (_, tick) in &mut self.ticks {
+            tick(doc);
+        }
+        ran + self.flush(doc)
     }
 
     /// Runs the bindings of values written since the last flush, and builds and takes away the parts of the
@@ -337,6 +405,19 @@ impl Ui {
 
     fn keep(&mut self, binding: Binding) {
         self.scope_mut().bindings.push(binding);
+    }
+
+    /// Runs `tick` at each update, after the events and the bindings they set off, while the part of the tree being
+    /// built lasts: for what follows the page rather than a value (the pointer resting, a list's scroll).
+    pub(crate) fn tick(&mut self, tick: impl FnMut(&mut Document) + 'static) {
+        let scope = self.place().scope;
+        self.ticks.push((scope, Box::new(tick)));
+        self.scope_mut().extras = true;
+    }
+
+    /// Runs `done` when the part of the tree being built goes.
+    pub(crate) fn on_drop(&mut self, done: impl FnOnce() + 'static) {
+        self.scope_mut().drops.push(Box::new(done));
     }
 
     /// Puts a copy of `component` into `parent`.

@@ -20,6 +20,10 @@ pub(crate) struct Scope {
     pub(crate) blocks: Vec<u32>,
     /// What it put straight into its block's parent: the elements to remove with it, and to move with its row.
     pub(crate) tops: Vec<NodeId>,
+    /// Whether it made ticks or popups, to take away with it.
+    pub(crate) extras: bool,
+    /// What to run when it goes.
+    pub(crate) drops: Vec<Box<dyn FnOnce()>>,
 }
 
 /// A part being built: what it makes is its scope's, and what it puts into `parent` goes before `anchor`.
@@ -314,6 +318,13 @@ impl Ui {
         }
         for n in scope.tops {
             _ = doc.remove(n);
+        }
+        if scope.extras {
+            self.ticks.retain(|(owner, _)| *owner != s);
+            self.popups.drop_scope(s);
+        }
+        for done in scope.drops {
+            done();
         }
         self.free_scopes.push(s);
     }

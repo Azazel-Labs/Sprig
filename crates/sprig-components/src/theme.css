@@ -481,6 +481,7 @@ body.sp-root {
   white-space: nowrap;
 }
 .sp-popup .sp-menu-head > .sp-label, .sp-mitem > .sp-label, .sp-option > .sp-label { flex: 1; }
+.sp-option[hidden] { display: none; }
 .sp-popup .sp-menu-head { padding-left: calc(var(--sp-icon) + 14px); }
 .sp-popup .sp-menu.open > .sp-menu-head { background: var(--sp-hover); }
 .sp-popup .sp-more {

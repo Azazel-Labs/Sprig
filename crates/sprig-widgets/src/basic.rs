@@ -249,7 +249,7 @@ impl Ui {
         self.fold(doc, parent, &c::TREE, label, open)
     }
 
-    fn fold(
+    pub(crate) fn fold(
         &mut self,
         doc: &mut Document,
         parent: NodeId,
@@ -284,9 +284,13 @@ impl Ui {
     }
 }
 
+/// Sets a widget's label to `text`: one left empty is hidden, with the class `nolabel`.
 pub(crate) fn set_label(doc: &mut Document, made: &Made, text: &str) {
     if let Some(l) = made.label {
         doc.set_text(l, text);
+        if text.is_empty() {
+            doc.set_class(made.node, "nolabel", true);
+        }
     }
 }
 

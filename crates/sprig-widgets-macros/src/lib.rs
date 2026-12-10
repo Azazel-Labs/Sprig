@@ -257,6 +257,160 @@ const WIDGETS: &[Spec] = &[
         body: true,
         handler: false,
     },
+    Spec {
+        name: "toggle",
+        args: &["label", "value"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "drag",
+        args: &["label", "value", "spec"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "drag_int",
+        args: &["label", "value", "spec"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "vec2",
+        args: &["label", "value", "spec"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "vec3",
+        args: &["label", "value", "spec"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "vec4",
+        args: &["label", "value", "spec"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "combo",
+        args: &["label", "value", "items"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "search",
+        args: &["hint", "value"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "tabs",
+        args: &["labels", "value"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "app",
+        args: &[],
+        more: false,
+        body: true,
+        handler: false,
+    },
+    Spec {
+        name: "toolbar",
+        args: &[],
+        more: false,
+        body: true,
+        handler: false,
+    },
+    Spec {
+        name: "tool",
+        args: &["label", "on"],
+        more: false,
+        body: false,
+        handler: true,
+    },
+    Spec {
+        name: "tool_separator",
+        args: &[],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "status_bar",
+        args: &[],
+        more: false,
+        body: true,
+        handler: false,
+    },
+    Spec {
+        name: "panel",
+        args: &["title"],
+        more: false,
+        body: true,
+        handler: false,
+    },
+    Spec {
+        name: "menu_bar",
+        args: &[],
+        more: false,
+        body: true,
+        handler: false,
+    },
+    Spec {
+        name: "menu",
+        args: &["label"],
+        more: false,
+        body: true,
+        handler: false,
+    },
+    Spec {
+        name: "menu_item",
+        args: &["label", "shortcut"],
+        more: false,
+        body: false,
+        handler: true,
+    },
+    Spec {
+        name: "menu_check",
+        args: &["label", "shortcut", "value"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "props",
+        args: &[],
+        more: false,
+        body: true,
+        handler: false,
+    },
+    Spec {
+        name: "prop",
+        args: &["name"],
+        more: false,
+        body: true,
+        handler: false,
+    },
+    Spec {
+        name: "prop_group",
+        args: &["name", "open"],
+        more: false,
+        body: true,
+        handler: false,
+    },
 ];
 
 /// The HTML elements a plain element can be.
@@ -832,7 +986,7 @@ impl Cx {
                 let h = handler.map_or_else(|| quote! { |_| {} }, |h| self.handler(h));
                 quote! { #ui.button(#doc, #parent, #t, #h) }
             }
-            "checkbox" | "field" | "plot" | "collapse" | "tree" => {
+            "checkbox" | "field" | "plot" | "collapse" | "tree" | "toggle" | "search" | "prop_group" => {
                 let (t, v) = (text(&args[0]), &args[1]);
                 quote! { #ui.#name(#doc, #parent, #t, &(#v)) }
             }
@@ -852,11 +1006,37 @@ impl Cx {
                 let t = text(&args[0]);
                 quote! { #ui.html(#doc, #parent, #t) }
             }
-            "window" => {
+            "window" | "panel" | "menu" | "prop" => {
                 let t = text(&args[0]);
-                quote! { #ui.window(#doc, #parent, #t) }
+                quote! { #ui.#name(#doc, #parent, #t) }
             }
-            // separator, space, row, group, grid
+            "drag" | "drag_int" | "vec2" | "vec3" | "vec4" => {
+                let (t, v, spec) = (text(&args[0]), &args[1], &args[2]);
+                quote! { #ui.#name(#doc, #parent, #t, &(#v), #spec) }
+            }
+            "combo" => {
+                let (t, v, items) = (text(&args[0]), &args[1], &args[2]);
+                quote! { #ui.combo(#doc, #parent, #t, &(#v), &(#items)) }
+            }
+            "tabs" => {
+                let (labels, v) = (&args[0], &args[1]);
+                quote! { #ui.tabs(#doc, #parent, &(#labels), &(#v)) }
+            }
+            "tool" => {
+                let (t, on) = (text(&args[0]), self.closure(&args[1]));
+                let h = handler.map_or_else(|| quote! { |_| {} }, |h| self.handler(h));
+                quote! { #ui.tool(#doc, #parent, #t, #on, #h) }
+            }
+            "menu_item" => {
+                let (t, keys) = (text(&args[0]), text(&args[1]));
+                let h = handler.map_or_else(|| quote! { |_| {} }, |h| self.handler(h));
+                quote! { #ui.menu_item(#doc, #parent, #t, #keys, #h) }
+            }
+            "menu_check" => {
+                let (t, keys, v) = (text(&args[0]), text(&args[1]), &args[2]);
+                quote! { #ui.menu_check(#doc, #parent, #t, #keys, &(#v)) }
+            }
+            // separator, space, row, group, grid, app, toolbar, tool_separator, status_bar, menu_bar, props
             _ => quote! { #ui.#name(#doc, #parent) },
         };
         match body {
