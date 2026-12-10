@@ -1136,8 +1136,8 @@ mod tests {
     #[test]
     fn tells_every_use_of_a_name() {
         let (m, atoms) = parse_str(
-            r#"<dvi clas="a"></dvi><dvi clas="b" class="c"></dvi><textarea style="x"></textarea>
-               <style></style><textarea style="y"></textarea><svg viewBox="0 0 1 1"></svg><div title="t" data-x="1"></div>"#,
+            r#"<dvi clas="a"></dvi><dvi clas="b" class="c"></dvi><scene style="x"></scene>
+               <style></style><scene style="y"></scene><svg viewBox="0 0 1 1"></svg><div title="t" data-x="1"></div>"#,
         );
         assert_eq!(
             codes(&m),

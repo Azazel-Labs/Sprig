@@ -25,6 +25,9 @@
 - Each binding is an ordinary binding: it runs only when what it read changes, and the document's setters skip
   what's unchanged.
 - `Document::take_template` takes an element out of the page as a template.
+- **Less memory per box and per text:** paint records take 36 bytes (were 72), text positions in the paint index
+  8 (were 16), text cache entries 104 (were 128) and layout caches 176 (were 192), with debug builds checking the
+  places worked out again. The scrolling page holds about 2.4 MB (4.8%) less; timings are unchanged.
 
 ## 0.80.0 — Text areas
 

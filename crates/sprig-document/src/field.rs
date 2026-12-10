@@ -1275,16 +1275,16 @@ impl Document {
         let (anchor, caret) = match key {
             // A line up or down; on the first or last line, to the text's start or end, and from there the focus
             // moves on.
-            Key::Up | Key::Down if on_field && let Some(i) = area => {
-                let down = key == Key::Down;
+            Key::Up | Key::Down if on_field && area.is_some() => {
+                let (i, down) = (area.expect("a text area"), key == Key::Down);
                 match self.area_vertical(i, e.caret, down) {
                     Some(c) => to(c),
                     None if e.caret != if down { len } else { 0 } => to(if down { len } else { 0 }),
                     None => return None,
                 }
             }
-            Key::Home | Key::End if on_field && let Some(i) = area => {
-                to(self.area_line_edge(i, e.caret, key == Key::End))
+            Key::Home | Key::End if on_field && area.is_some() => {
+                to(self.area_line_edge(area.expect("a text area"), e.caret, key == Key::End))
             }
             Key::Left | Key::Right if on_field => {
                 let left = key == Key::Left;
