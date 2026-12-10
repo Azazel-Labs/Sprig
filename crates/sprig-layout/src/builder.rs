@@ -413,6 +413,7 @@ impl Builder<'_> {
             walked: Walked::NONE,
             read: NO_TEXT,
             dead: false,
+            bands: None,
         });
         n
     }

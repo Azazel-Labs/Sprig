@@ -401,11 +401,17 @@ pub(crate) fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContaine
                 let insets = FloatInsets::new(inset_left, inset_right);
 
                 // Compute child layout. The child's position is estimated from its top margin collapsed with
-                // the preceding margins (the child's own collapsed-through margins are not yet known).
-                let estimated_y = committed_y_offset
-                    + active_collapsible_margin_set
-                        .collapse_with_margin(item_non_auto_margin.top)
-                        .resolve();
+                // the preceding margins (the child's own collapsed-through margins are not yet known). Margins
+                // that collapse with the container's own top margin are applied outside it, as they are for a
+                // float placed here: the child is then where floats in that strut are.
+                let estimated_y = if is_collapsing_with_first_margin_set && own_margins_collapse_with_children.start {
+                    committed_y_offset
+                } else {
+                    committed_y_offset
+                        + active_collapsible_margin_set
+                            .collapse_with_margin(item_non_auto_margin.top)
+                            .resolve()
+                };
                 let mut child_block_ctx = block_ctx.sub_context(estimated_y.max(clear_pos), insets);
                 let output = tree.compute_block_child_layout(item.node_id, inputs, Some(&mut child_block_ctx));
 

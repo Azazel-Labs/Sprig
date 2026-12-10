@@ -40,6 +40,46 @@ impl TextEngine {
         }
     }
 
+    /// [`TextEngine::layout_unaligned`] with its lines set beside `bands` (see [`Band`]): laid out afresh, past the
+    /// cache, and aligned.
+    pub fn layout_around(
+        &mut self,
+        text: &str,
+        runs: &[TextRun],
+        params: &ParagraphParams,
+        bands: &[Band],
+    ) -> Arc<Paragraph> {
+        if runs.is_empty() {
+            return Arc::default();
+        }
+        self.bands.clear();
+        self.bands.extend_from_slice(bands);
+        let p = self.layout_uncached(text, runs, params).0;
+        self.bands.clear();
+        Arc::new(p)
+    }
+
+    /// [`TextEngine::measure`] with its lines set beside `bands`, past the cache.
+    pub fn measure_around(
+        &mut self,
+        text: &str,
+        runs: &[TextRun],
+        params: &ParagraphParams,
+        bands: &[Band],
+    ) -> (f32, f32) {
+        if runs.is_empty() {
+            return (0.0, 0.0);
+        }
+        self.bands.clear();
+        self.bands.extend_from_slice(bands);
+        let mut p = std::mem::take(&mut self.scratch);
+        self.layout_uncached_into(text, runs, params, &mut p);
+        self.bands.clear();
+        let size = (p.content_width, p.height);
+        self.scratch = p;
+        size
+    }
+
     /// The size laying out would give, without the glyphs: the widest line's ink advance (trailing spaces
     /// excluded) and the lines' height.
     pub fn measure(&mut self, text: &str, runs: &[TextRun], params: &ParagraphParams) -> (f32, f32) {
@@ -403,19 +443,29 @@ impl TextEngine {
                 let p = &pairs[k];
                 &p[..if k < ids.len() { list(k, p) } else { 1 }]
             });
-            paragraph::layout_into(
+            paragraph::layout_around_into(
                 &mut self.shaper,
                 text,
                 &spans,
                 &lists[..ids.len()],
                 &style,
+                &self.bands,
                 has,
                 &mut self.laid,
             );
         } else {
             let pairs: Vec<[&ShapingFont; 2]> = ids.iter().map(|&f| pair(f)).collect();
             let lists: Vec<&[&ShapingFont]> = pairs.iter().enumerate().map(|(k, p)| &p[..list(k, p)]).collect();
-            paragraph::layout_into(&mut self.shaper, text, &spans, &lists, &style, has, &mut self.laid);
+            paragraph::layout_around_into(
+                &mut self.shaper,
+                text,
+                &spans,
+                &lists,
+                &style,
+                &self.bands,
+                has,
+                &mut self.laid,
+            );
         }
         // Characters no font in the lists has come out as glyph 0: with installed fonts, laid out again with the
         // platform's fallback fonts that have them after the built-in.
@@ -438,7 +488,16 @@ impl TextEngine {
                 })
                 .collect();
             let lists: Vec<&[&ShapingFont]> = lists.iter().map(Vec::as_slice).collect();
-            paragraph::layout_into(&mut self.shaper, text, &spans, &lists, &style, has, &mut self.laid);
+            paragraph::layout_around_into(
+                &mut self.shaper,
+                text,
+                &spans,
+                &lists,
+                &style,
+                &self.bands,
+                has,
+                &mut self.laid,
+            );
         }
         // A glyph's font by its span's list and its place in it: the run's font, the built-in unless that's the
         // run's font, then the fallbacks.

@@ -9,11 +9,14 @@ pub(crate) fn measure_box(
     inputs: sprig_flow::LayoutInput,
     kind: Kind,
     style: &sprig_flow::Style,
+    bands: &[sprig_text::Band],
 ) -> sprig_flow::LayoutOutput {
     let width_only =
         inputs.run_mode == sprig_flow::RunMode::ComputeSize && inputs.axis == sprig_flow::RequestedAxis::Horizontal;
     let measure = |known, avail| match kind {
-        Kind::Text(leaf) | Kind::TextBox(_, leaf) => leaves[leaf as usize].measure(engine, known, avail, width_only),
+        Kind::Text(leaf) | Kind::TextBox(_, leaf) => {
+            leaves[leaf as usize].measure(engine, known, avail, width_only, bands)
+        }
         _ => sprig_flow::Size::ZERO,
     };
     if let Kind::Text(_) = kind {

@@ -19,6 +19,7 @@ use sprig_hash::{FastHasher, FastMap};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
+pub use glyphux_gpu::paragraph::Band;
 use glyphux_gpu::paragraph::{self, ParagraphStyle, Paragraphs, Span};
 use glyphux_gpu::text::Align;
 use glyphux_gpu::{Shaper, ShapingFont};
@@ -170,6 +171,9 @@ pub struct Line {
     pub top: f32,
     pub baseline: f32,
     pub height: f32,
+    /// How far in from the paragraph's left and right edges the room the line is set in starts: 0 unless floats
+    /// beside it narrow it (see [`TextEngine::layout_around`]).
+    pub inset: [f32; 2],
 }
 
 impl Line {
@@ -177,10 +181,11 @@ impl Line {
     /// add to their x.
     pub fn shift(&self, width: f32, align: TextAlign) -> f32 {
         // The same sums the line breaker makes, so the glyphs land on the same pixels.
+        let [left, right] = self.inset;
         let x = match align {
             TextAlign::Start => return 0.0,
-            TextAlign::End => width - self.width,
-            TextAlign::Center => 0.5 * (width - self.width),
+            TextAlign::End => width - right - self.width,
+            TextAlign::Center => left + 0.5 * (width - left - right - self.width),
         };
         x - self.x
     }
@@ -299,6 +304,7 @@ fn ascii_line(
         top: 0.0,
         baseline: line.baseline,
         height: line.height,
+        inset: [0.0; 2],
     });
     out.content_width = line.width;
     out.height = line.height;
@@ -341,6 +347,7 @@ fn fill_paragraph(laid: &Paragraphs, pick: impl Fn(usize, usize) -> FontId, out:
         top: l.top,
         baseline: l.baseline,
         height: l.height,
+        inset: l.inset,
     }));
     out.content_width = out.lines.iter().map(|l| l.width).fold(0.0, f32::max);
     out.height = laid.height;
@@ -449,6 +456,8 @@ pub struct TextEngine {
     paragraphs: Vec<Arc<Paragraph>>,
     /// A paragraph to lay out into when only its size is kept, and text to set it from.
     scratch: Paragraph,
+    /// What [`TextEngine::layout_around`] sets lines beside while it lays out.
+    bands: Vec<Band>,
     words: String,
     /// Recent [`TextEngine::choose`] calls and what they chose, the newest last: elements styled alike ask with
     /// the same family list.
@@ -764,6 +773,7 @@ impl TextEngine {
             laid: Paragraphs::default(),
             paragraphs: Vec::new(),
             scratch: Paragraph::default(),
+            bands: Vec::new(),
             words: String::new(),
             system_fonts: false,
             looked_up: FastMap::default(),

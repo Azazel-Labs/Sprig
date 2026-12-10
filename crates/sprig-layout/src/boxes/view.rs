@@ -113,11 +113,25 @@ impl Boxes {
     }
 }
 
+/// A text leaf as block layout sees it: block-level text in its container's formatting context, so the floats
+/// there narrow its lines (its own style, the default, is a flex container's).
+static BLOCK_TEXT: std::sync::LazyLock<Style> = std::sync::LazyLock::new(|| Style {
+    display: sprig_flow::Display::Block,
+    ..Style::DEFAULT
+});
+
 /// What lays out the leaves' text, for [`View`].
 pub(crate) trait Measure {
     /// Leaf `kind`'s layout from `inputs`, and the narrowest width it lays out alike at but for its width (see
     /// `sizing::stretch_from`).
-    fn leaf(&mut self, inputs: LayoutInput, kind: Kind, style: &Style) -> (LayoutOutput, f32);
+    /// Beside floats, `bands` are where they narrow its lines (see [`View::float_bands`]).
+    fn leaf(
+        &mut self,
+        inputs: LayoutInput,
+        kind: Kind,
+        style: &Style,
+        bands: &[sprig_text::Band],
+    ) -> (LayoutOutput, f32);
 
     /// The size of leaf `kind`'s text, given its content box's `known` size and the room it has (`avail`), with
     /// its inline boxes `boxes` in it (in the text's order). Only its width when `width_only`.
@@ -192,7 +206,7 @@ where
         {
             self.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
             let kind = self.boxes.nodes[index(n)].kind;
-            let (output, _) = self.measure.leaf(inputs, kind, self.boxes.style_at(n));
+            let (output, _) = self.measure.leaf(inputs, kind, self.boxes.style_at(n), &[]);
             self.boxes.record(index(n), inputs, &output);
             return output;
         }
@@ -248,7 +262,15 @@ where
             },
             (_, false) => {
                 let kind = self.boxes.nodes[index(n)].kind;
-                let (output, from) = self.measure.leaf(inputs, kind, self.boxes.style_at(n));
+                let mut bands = std::mem::take(&mut self.boxes.bands);
+                bands.clear();
+                if let Some(ctx) = block_ctx
+                    && self.boxes.floaters > 0
+                {
+                    self.float_bands(n, &inputs, ctx, &mut bands);
+                }
+                let (output, from) = self.measure.leaf(inputs, kind, self.boxes.style_at(n), &bands);
+                self.boxes.bands = bands;
                 self.boxes.record(index(n), inputs, &output);
                 if inputs.run_mode == RunMode::PerformLayout {
                     self.boxes.nodes[index(n)].stretch_from = from;
@@ -267,6 +289,24 @@ impl<M> View<'_, M>
 where
     M: Measure,
 {
+    /// Where the floats in leaf `n`'s block formatting context (`ctx`, its own block's) narrow its lines, from
+    /// its content box's top left, into `out`.
+    fn float_bands(&self, n: NodeId, inputs: &LayoutInput, ctx: &BlockContext<'_>, out: &mut Vec<sprig_text::Band>) {
+        let style = self.boxes.style_at(n);
+        let calc = |v, b| self.boxes.resolve_calc(v, b);
+        let padding = sprig_flow::ResolveOrZero::resolve_or_zero(style.padding, inputs.parent_size, calc);
+        let border = sprig_flow::ResolveOrZero::resolve_or_zero(style.border, inputs.parent_size, calc);
+        let content = sprig_flow::FloatInsets::new(padding.left + border.left, padding.right + border.right);
+        let mut floats = Vec::new();
+        ctx.float_bands(padding.top + border.top, content, &mut floats);
+        out.extend(floats.iter().map(|f| sprig_text::Band {
+            top: f.top,
+            bottom: f.bottom,
+            left: f.left,
+            right: f.right,
+        }));
+    }
+
     /// Lays out a grid of the shape most are, as sprig-flow would, without sprig-flow's bookkeeping for every shape a grid
     /// can take: columns all the same (see [`uniform_columns`]), at the width it's given, and rows made as items
     /// fill them, each as tall as its tallest item, of items that take their place and size from the grid (see
@@ -710,11 +750,15 @@ where
     }
 
     fn get_block_child_style(&self, n: NodeId) -> &Style {
-        self.boxes.style_at(n)
+        match self.boxes.nodes[index(n)].kind {
+            Kind::Text(_) => &BLOCK_TEXT,
+            _ => self.boxes.style_at(n),
+        }
     }
 
     fn same_block_child_style(&self, a: NodeId, b: NodeId) -> bool {
-        self.boxes.style_of[index(a)] == self.boxes.style_of[index(b)]
+        let text = |n: NodeId| matches!(self.boxes.nodes[index(n)].kind, Kind::Text(_));
+        self.boxes.style_of[index(a)] == self.boxes.style_of[index(b)] && text(a) == text(b)
     }
 
     fn compute_block_child_layout(

@@ -1,6 +1,7 @@
 //! Leaves: boxes of text or replaced content, measured for the box layout.
 
 use super::*;
+use sprig_text::Band;
 
 /// What a sprig-flow node stands for. Leaves are counted in `u32`s, which keeps it to 16 bytes.
 #[derive(Clone, Copy)]
@@ -96,6 +97,9 @@ pub(crate) struct Leaf {
     pub(crate) read: u32,
     /// Whether its nodes were removed (see [`Built::splice`]): nothing reaches it.
     pub(crate) dead: bool,
+    /// Where floats beside it narrow its lines, as the last pass laid it out: then it's laid out afresh, past
+    /// what's kept of it, each time.
+    pub(crate) bands: Option<Arc<[Band]>>,
 }
 
 /// Where a pass put a leaf's text: at `index` in its texts, laid out in `rect`. [`Walked::NONE`] for text placed by
@@ -227,6 +231,11 @@ impl Leaf {
     /// [`TextLayout::shift`]).
     pub(crate) fn paragraph(&mut self, engine: &mut TextEngine, rect: Rect) -> (Arc<Paragraph>, sprig_text::TextAlign) {
         let width = rect.w + 1e-3;
+        if let Some(bands) = &self.bands {
+            let params = self.params(Some(width), self.align);
+            let p = engine.layout_around(&self.content.text, &self.content.runs, &params, bands);
+            return (p, sprig_text::TextAlign::Start);
+        }
         if let Some(p) = self.fitting(engine, Some(width)) {
             return (p.clone(), self.align);
         }
@@ -238,6 +247,10 @@ impl Leaf {
     /// Its unwrapped paragraph, if that's how it's laid out at `limit` (or unwrapped): when it doesn't wrap, or
     /// fits unbroken, as [`TextEngine`] has it.
     pub(crate) fn fitting(&mut self, engine: &mut TextEngine, limit: Option<f32>) -> Option<&Arc<Paragraph>> {
+        // Beside floats, its lines are wherever they leave room: never the unwrapped ones as they are.
+        if self.bands.is_some() && self.wrap && limit.is_some() {
+            return None;
+        }
         if self.unwrapped.is_none() {
             let (text, runs, line_height) = (&self.content.text, &self.content.runs, Some(self.line_height));
             self.unwrapped = Some(if self.fresh {
@@ -342,9 +355,23 @@ impl Leaf {
         known: sprig_flow::Size<Option<f32>>,
         avail: sprig_flow::Size<AvailableSpace>,
         width_only: bool,
+        bands: &[Band],
     ) -> sprig_flow::Size<f32> {
         if let (Some(width), Some(height)) = (known.width, known.height) {
             return sprig_flow::Size { width, height };
+        }
+        // Beside floats, its lines are as the room they leave has them, laid out afresh.
+        if !bands.is_empty()
+            && self.wrap
+            && !width_only
+            && let (Some(w), _) | (None, AvailableSpace::Definite(w)) = (known.width, avail.width)
+        {
+            let params = self.params(Some(w), self.align);
+            let (_, height) = engine.measure_around(&self.content.text, &self.content.runs, &params, bands);
+            return sprig_flow::Size {
+                width: known.width.unwrap_or(w),
+                height: known.height.unwrap_or(height),
+            };
         }
         // A flex row's lone item is as wide as flex layout makes it, which is the row's width when it shrinks to fit
         // (as CSS fit-content is), not its widest line's.

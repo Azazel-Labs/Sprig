@@ -168,7 +168,7 @@ resolving it is a multiply-add; any other names an entry in a per-element list t
 Viewport units are pixels in layout's styles, so a resize converts again the styles of the elements that have
 them, and nothing else.
 
-Not in v0: 3D transforms, text wrapping around floats, `@media` (except a later
+Not in v0: 3D transforms, `@media` (except a later
 `width` query), `!important`. `display: table`
 isn't planned. The Milestones list where the rest land.
 
@@ -665,7 +665,7 @@ same picker.
 | **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (single-line fields, the on-screen keyboard and IME composition came early, see Status; `textarea` came in 0.80.0). |
 | **M4** | Hosts: C ABI, Godot and Unreal plugins sharing the engine's GPU device, wasm/WebGPU. Mobile hosts with their screen-density helpers: Android's measured `xdpi`/`ydpi` through JNI, iOS from a table of models, both as `ScreenDensity` (the desktop window measures it already). |
 | **M5** | `<scene>`: Speedline scenes as elements. |
-| **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline boxes in lines (`inline-block`, `inline-flex`, `inline-grid`) came in 0.85.0 (G10); `vertical-align` came in 0.86.0 (G11), and inline padding, borders and margins that move text in 0.87.0 (G12). `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` came in 0.73.0, as GPU passes the size of the element (blur as two separable passes, color filters as one matrix on the composite); `backdrop-filter` came in 0.74.0, a copy of the target under the element, filtered. `::before` and `::after` with `content` came in 0.88.0 (G13). Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
+| **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); text wrapping around floats, its lines shortened beside them, came in 0.89.0 (G14). Inline boxes in lines (`inline-block`, `inline-flex`, `inline-grid`) came in 0.85.0 (G10); `vertical-align` came in 0.86.0 (G11), and inline padding, borders and margins that move text in 0.87.0 (G12). `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` came in 0.73.0, as GPU passes the size of the element (blur as two separable passes, color filters as one matrix on the composite); `backdrop-filter` came in 0.74.0, a copy of the target under the element, filtered. `::before` and `::after` with `content` came in 0.88.0 (G13). Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
 
 ### First: one core, equal front ends
 
@@ -730,6 +730,7 @@ each.
 | **G11** | Done in 0.86.0. `vertical-align` on inline text and inline boxes: `sub`, `super`, lengths and percentages (of the element's line height) raise or lower it, adding up when nested; `middle` centers it on the parent's middle (its baseline plus half an x-height, taken as 0.5em); `text-top` and `text-bottom` line its top or bottom up with the parent font's; `top` and `bottom` put it at its line's top or bottom, the line growing to fit. Glyphux 0.10.0 lays this out (`Span::vertical_align`: a raise, or the line's top or bottom), and a raised piece makes its line as tall as it reaches. `sub` and `sup` elements are smaller and lowered or raised. A raised element's background, borders and decorations stay where they'd be unraised, on the line's baseline. |
 | **G12** | Done in 0.87.0. An inline element's margin, border and padding at its start and end take room in its line: the text after them moves, and lines break as if they were glyphs. Glyphux 0.11.0 lays them out (`Span::edges`: pixels before a span's first byte and after its last, swapped in right-to-left runs); Sprig adds up the edges of the elements each run starts and ends, cutting runs where an element starts or ends. Broken over lines, an element is sliced, as `box-decoration-break: slice` has it: its start edge, border and rounded corners only where it starts, its end's only where it ends. Percentages are of nothing, as the text is built before its width is known. |
 | **G13** | Done in 0.88.0. `::before` and `::after` (and the old one-colon `:before` and `:after`) end a selector and count as a type; `content` takes `normal`, `none`, strings and `attr()`. Their rules join the element's matched set, so its style holds their computed styles (`ComputedStyle::generated`), inherited from it, and a change to them is a change to it. The document makes each a node of its own, an element tagged `::before` or `::after` with the text in it: its parent is the element, but it's in none of the element's lists of children (`Tree::generated`), so the document's structure, selectors and the C API never see it, while layout reads `Tree::rendered` and lays it out like any child. One made or taken away is a splice; one restyled or retexted changes in place. A pointer over one is over its element. They don't transition or animate yet (a warning says so); quotes and counters aren't in. |
+| **G14** | Done in 0.89.0. Text wraps around floats. sprig-flow's `BlockContext::float_bands` gives the stretches of a box's content that floats narrow; a text leaf laid out in a block formatting context with floats in it takes them as Glyphux `Band`s, and Glyphux 0.12.0 breaks each line at the room the bands leave where it sits (found by the paragraph's strut), moves a line too narrow for its first word down past them, and aligns each line in its own room (`LaidLine::inset`). Anonymous text is block-level to block layout, so it joins its container's formatting context. A leaf beside floats is measured and laid out afresh, past its caches, as blocks beside floats already were. |
 
 Scripting: no embedded language for now (see Scripting); Rust is the way to script a page.
 
@@ -914,9 +915,11 @@ from a browser today:
 - **Floats came early from M6,** in sprig-flow from taffy's float layout: `float: left | right` and `clear`
   place floats, move cleared blocks below them, and fit blocks that are formatting contexts of their own
   (`flow-root`, `overflow` other than `visible`, `contain: layout` or `paint`) beside them. A floated element is
-  block-level, and paints after the in-flow boxes beside it, in the box holding it. Not yet: text wrapping around
-  floats (a paragraph beside a float sets its lines across its whole width, and the float paints over them), `inline-start` and
-  `inline-end`, and floats inside inline elements, which are laid out with the inline's text and reported.
+  block-level, and paints after the in-flow boxes beside it, in the box holding it. Text wraps around floats
+  since 0.89.0 (G14): each line beside one is set in the room it leaves, aligned there, and a line too narrow
+  for its first word moves down past it. Not yet: `inline-start` and `inline-end`, floats inside inline
+  elements, which are laid out with the inline's text and reported, and text around inline boxes beside a
+  float, which is set across the whole width.
   While a page has floats, a block in another's formatting context is laid out afresh each time it's asked
   rather than from its cache, which doesn't know the floats placed before it.
 - **Scroll containers came early from M3,** culled by chunks on the CPU. An `overflow: scroll` or `auto` box draws

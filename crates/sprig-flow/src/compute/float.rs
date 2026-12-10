@@ -54,6 +54,20 @@ pub struct ContentSlot {
     pub height: f32,
 }
 
+/// A stretch of a box's content where floats narrow its lines (see [`crate::BlockContext::float_bands`]): from
+/// `top` to `bottom` down from the content's top, floats reaching `left` and `right` in from its edges.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FloatBand {
+    /// Where it starts, down from the top of the content
+    pub top: f32,
+    /// Where it ends, down from the top of the content
+    pub bottom: f32,
+    /// How far floats reach in from the content's left edge
+    pub left: f32,
+    /// How far floats reach in from the content's right edge
+    pub right: f32,
+}
+
 /// An empty "slot" that avoids floats that is suitable for a box that establishes
 /// an independent formatting context (and therefore must not overlap floats) to be
 /// laid out into. Unlike [`ContentSlot`], this accounts for the box's own margins,
@@ -684,6 +698,34 @@ impl FloatContext {
                 [l, r] => l.or(r),
             },
             Clear::None => None,
+        }
+    }
+
+    /// The stretches from `min_y` down where floats reach in past `insets` (the content's edges, in from the
+    /// context's), each from its top and bottom less `min_y`, into `out`.
+    pub(crate) fn bands(&self, min_y: f32, insets: FloatInsets, out: &mut Vec<FloatBand>) {
+        out.clear();
+        if !self.has_active_floats(min_y) {
+            return;
+        }
+        for segment in self.segments.iter().filter(|s| s.y.end > min_y) {
+            let reach = |side: usize, inset: f32, edge: f32| {
+                if segment.has_float[side] {
+                    (inset - edge).max(0.0)
+                } else {
+                    0.0
+                }
+            };
+            let left = reach(0, segment.insets.left, insets.left);
+            let right = reach(1, segment.insets.right, insets.right);
+            if left > 0.0 || right > 0.0 {
+                out.push(FloatBand {
+                    top: segment.y.start.max(min_y) - min_y,
+                    bottom: segment.y.end - min_y,
+                    left,
+                    right,
+                });
+            }
         }
     }
 

@@ -135,7 +135,7 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   grid columns and start/end alignment mirror; glyphs within a line are still set left to right),
   `position: static | relative | absolute | fixed` (an absolute box against its nearest positioned ancestor, a fixed
   one against the viewport, unless a transform holds it) with `z-index` and stacking contexts, `overflow`, `float: left | right` and `clear` (blocks and formatting contexts
-  go around floats; text doesn't wrap around them yet), `contain: layout | paint | content`. A change inside an absolutely positioned box with a set width and
+  go around floats, and text wraps around them), `contain: layout | paint | content`. A change inside an absolutely positioned box with a set width and
   height lays out that box alone, however much else the page holds. A scroll container (`overflow: scroll` or `auto`) scrolls by
   rewriting one GPU transform, however much it holds, and hit testing follows it; only the children near its view
   are drawn. Its scrollbars overlay its content and a mouse drags them (`scrollbar-width: auto | thin | none`,

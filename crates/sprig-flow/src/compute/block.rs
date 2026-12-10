@@ -27,7 +27,7 @@ use crate::{
     RequestedAxis, TextAlign,
 };
 
-use super::float::{BfcSlot, ContentSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator};
+use super::float::{BfcSlot, ContentSlot, FIT_TOLERANCE, FloatBand, FloatContext, FloatIntrinsicWidthCalculator};
 use crate::{Clear, Float, FloatDirection};
 
 /// Compute the block-axis offset that `align-content` applies to the in-flow content of a block
@@ -232,6 +232,15 @@ impl BlockContext<'_> {
         slot.y -= self.y_offset;
         slot.x -= self.insets.left;
         slot
+    }
+
+    /// Where floats narrow the lines of this block's content: the stretches from `y` (down from the block's
+    /// border top) beside floats, each down from `y`, with how far floats reach in past the content's edges,
+    /// `content` in from the block's border box edges. Into `out`, replacing what it held.
+    pub fn float_bands(&self, y: f32, content: FloatInsets, out: &mut Vec<FloatBand>) {
+        self.bfc
+            .float_context
+            .bands(y + self.y_offset, self.insets + content, out);
     }
 
     /// Search for a space suitable for laying out a box that establishes an independent

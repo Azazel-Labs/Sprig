@@ -331,6 +331,8 @@ pub(crate) struct Boxes {
     /// formatting context is laid out afresh each time it's asked, and no block is laid out from its
     /// [`Elastic`] record.
     floaters: usize,
+    /// Where floats narrow a leaf's lines, as it's laid out: grown into once and kept.
+    pub(crate) bands: Vec<sprig_text::Band>,
     caches: Vec<Cache>,
     /// The measure entries past the few each cache holds, for all of them: grown into once and kept.
     spill: CacheSpill,
@@ -403,6 +405,7 @@ impl Default for Boxes {
             recent_styles: [NONE; RECENT_STYLES],
             style_of: Vec::new(),
             floaters: 0,
+            bands: Vec::new(),
             caches: Vec::new(),
             spill: CacheSpill::new(),
             layouts: Vec::new(),

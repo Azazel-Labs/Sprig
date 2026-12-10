@@ -39,6 +39,76 @@ fn floats_update_as_fresh_frames() {
     assert_eq!(rect(&doc, beside).x, 120.0);
 }
 
+/// Text beside a float wraps around it: its lines beside the float start past it and those below it take the
+/// whole width, aligned in the room they have. Moving, widening and removing the float, aligning the text and
+/// changing it lay out as a fresh frame does.
+#[test]
+fn text_wraps_around_floats() {
+    let html = r#"<html><head><style>
+        body { margin: 0; font-size: 14px }
+        #w { width: 300px }
+        #f { float: left; width: 80px; height: 40px; background: red }
+        #f.wide { width: 140px }
+        #f.right { float: right }
+        .center { text-align: center }
+        .gone { display: none }
+    </style></head><body><div id="w">
+        <div id="f"></div>
+        <p id="p">Lines beside a float start past it, and lines below it take the whole width of the paragraph
+        again, as a page of text set around a picture does.</p>
+    </div></body></html>"#;
+    let mut doc = Document::from_html("wrap.html", html);
+    doc.update(viewport());
+    assert!(doc.current().unwrap().diagnostics.is_empty());
+    let id = |d: &Document, s| d.element_by_id(s).unwrap();
+    let (f, p) = (id(&doc, "f"), id(&doc, "p"));
+    // Each line's left and right ink edges, and its top, in the paragraph's own coordinates.
+    let lines = |d: &Document| -> Vec<(f32, f32, f32)> {
+        let t = &d.current().unwrap().layout.texts[0];
+        t.paragraph
+            .lines
+            .iter()
+            .map(|l| {
+                let x = l.x + l.shift(t.align_width, t.align);
+                (x, x + l.width, l.top)
+            })
+            .collect()
+    };
+    // Every line in the room the float leaves beside it (`left` and `right` in), and some below it.
+    let check = |d: &Document, left: f32, right: f32| {
+        let layout = &d.current().unwrap().layout;
+        let (t, float) = (&layout.texts[0], layout.box_of(f).unwrap().rect);
+        let (top, bottom) = (float.y - t.rect.y, float.bottom() - t.rect.y);
+        let ls = lines(d);
+        assert!(ls.iter().any(|l| l.2 >= bottom), "{ls:?}");
+        for (x0, x1, y) in ls {
+            let beside = y < bottom && y + 1.0 > top;
+            let (l, r) = if beside { (left, 300.0 - right) } else { (0.0, 300.0) };
+            assert!(x0 >= l - 0.01 && x1 <= r + 0.01, "{x0}..{x1} at {y}, room {l}..{r}");
+        }
+    };
+    check(&doc, 80.0, 0.0);
+    assert!(lines(&doc)[0].0 >= 80.0 && lines(&doc).last().unwrap().0 < 1.0);
+    step(&mut doc, |d| assert!(d.set_class(f, "wide", true)));
+    check(&doc, 140.0, 0.0);
+    step(&mut doc, |d| assert!(d.set_class(f, "right", true)));
+    check(&doc, 0.0, 140.0);
+    step(&mut doc, |d| assert!(d.set_class(p, "center", true)));
+    check(&doc, 0.0, 140.0);
+    // Centered in the room beside the float.
+    let first = lines(&doc)[0];
+    assert!((first.0 - (160.0 - first.1)).abs() < 1.0, "{first:?}");
+    let text = doc.tree().children(p).next().unwrap();
+    step(&mut doc, |d| {
+        _ = d.set_text(text, "Other words now, set beside the float where it leaves room, and set past it below at the full width once the lines reach its bottom edge.")
+    });
+    check(&doc, 0.0, 140.0);
+    step(&mut doc, |d| assert!(d.set_class(f, "gone", true)));
+    assert!(lines(&doc).iter().all(|l| l.0 >= 0.0 && l.1 <= 300.01));
+    step(&mut doc, |d| assert!(d.set_class(f, "gone", false)));
+    check(&doc, 0.0, 140.0);
+}
+
 /// Boxes placed against an ancestor that isn't their parent, fixed boxes and boxes lifted by `z-index` lay out
 /// and paint again as a fresh frame does: their text changed (laid out again in place), a scroll container
 /// between them scrolled, their `z-index`, position and the transform holding them switched.

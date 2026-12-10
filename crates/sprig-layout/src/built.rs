@@ -406,8 +406,9 @@ impl Built {
             boxes, leaves, replay, ..
         } = self;
         let node = leaves[l].node;
-        // Text around inline boxes places them: it's laid out again with them.
-        if !boxes.kids_of(node).is_empty() {
+        // Text around inline boxes places them, and text beside floats is set by where they are: it's laid out
+        // again with them.
+        if !boxes.kids_of(node).is_empty() || leaves[l].bands.is_some() {
             return false;
         }
         // Text within what its records answer, as they did for the text before, answers them alike: they're
@@ -443,7 +444,7 @@ impl Built {
                     && matches!(input.available_space.width, AvailableSpace::MaxContent)
         };
         for (input, old) in asked.filter(|(input, _)| unwrapped(input)) {
-            let new = measure_box(leaves, engine, *input, kind, style);
+            let new = measure_box(leaves, engine, *input, kind, style, &[]);
             if new != old
                 && !(intrinsic_width(input)
                     && column
@@ -458,7 +459,7 @@ impl Built {
         // its column holds. A record that asks anything else answers with the text's own width.
         let (mut width, mut intrinsic, mut enclosed) = (f32::INFINITY, false, true);
         for (input, old) in asked {
-            let new = measure_box(leaves, engine, *input, kind, style);
+            let new = measure_box(leaves, engine, *input, kind, style, &[]);
             let mut fits = || {
                 let width = *column.get_or_insert_with(|| grid_column(boxes, node, &mut replay.grids));
                 width.is_some_and(|w| new.size.width <= w)
@@ -609,9 +610,16 @@ impl boxes::Measure for Measurer<'_> {
         inputs: sprig_flow::LayoutInput,
         kind: Kind,
         style: &sprig_flow::Style,
+        bands: &[sprig_text::Band],
     ) -> (sprig_flow::LayoutOutput, f32) {
-        let output = measure_box(self.leaves, self.engine, inputs, kind, style);
+        let output = measure_box(self.leaves, self.engine, inputs, kind, style, bands);
+        let performed = inputs.run_mode == sprig_flow::RunMode::PerformLayout;
+        if performed && let Some((leaf, _)) = self.of(kind) {
+            leaf.bands = (!bands.is_empty()).then(|| bands.into());
+        }
         let from = match inputs.run_mode {
+            // Beside floats, it lays out by where it is, not by its width alone.
+            _ if !bands.is_empty() => f32::INFINITY,
             sprig_flow::RunMode::PerformLayout => stretch_from(self.leaves, self.engine, &inputs, kind, style),
             _ => f32::INFINITY,
         };
@@ -630,7 +638,7 @@ impl boxes::Measure for Measurer<'_> {
             return sprig_flow::Size::ZERO;
         };
         leaf.set_boxes(boxes);
-        leaf.measure(engine, known, avail, width_only)
+        leaf.measure(engine, known, avail, width_only, &[])
     }
 
     fn places(
