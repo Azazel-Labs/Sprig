@@ -89,7 +89,7 @@ fn leaves_answer_as_the_engine_does() {
             Some(max),
             Some(max + 10.0),
         ] {
-            leaf.cache = [None; 4];
+            leaf.cache = Measures::NONE;
             let (w, h) = engine.measure(&text, &runs, &leaf.params(limit, start));
             let want = (limit.map_or(w, |l| w.min(l)), h);
             assert_eq!(leaf.measured(&mut engine, limit), want, "{text:?} at {limit:?}");
@@ -237,4 +237,25 @@ fn each_leaf_input(spaces: &[AvailableSpace], knowns: &[Option<f32>], mut f: imp
             }
         }
     }
+}
+
+/// A leaf's measurements keep the last four widths (and no width at all apart from 0), and never a NaN one.
+#[test]
+fn measures_keep_the_last_four() {
+    let mut m = Measures::NONE;
+    assert_eq!(m.get(None), None);
+    assert_eq!(m.get(Some(0.0)), None);
+    m.put(None, 1.0, 2.0);
+    m.put(Some(0.0), 3.0, 4.0);
+    m.put(Some(f32::NAN), 5.0, 6.0);
+    assert_eq!(m.get(None), Some((1.0, 2.0)));
+    assert_eq!(m.get(Some(0.0)), Some((3.0, 4.0)));
+    assert_eq!(m.get(Some(-0.0)), None, "keyed by bits");
+    assert_eq!(m.get(Some(f32::NAN)), None);
+    for w in [10.0, 20.0, 30.0] {
+        m.put(Some(w), w, w);
+    }
+    assert_eq!(m.get(None), None, "the oldest went");
+    assert_eq!(m.get(Some(0.0)), Some((3.0, 4.0)));
+    assert_eq!(m.get(Some(30.0)), Some((30.0, 30.0)));
 }

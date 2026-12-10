@@ -542,7 +542,7 @@ impl Built {
         positioned.clear();
         lifted.clear();
         for leaf in &mut self.leaves {
-            leaf.walked = Walked::None;
+            leaf.walked = Walked::NONE;
         }
         let mut walk = Walk {
             boxes: &self.boxes,

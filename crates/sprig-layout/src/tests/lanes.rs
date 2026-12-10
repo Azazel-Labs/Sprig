@@ -557,7 +557,7 @@ fn laned_texts_hold_their_own_and_share_again() {
             // Every content its leaf's again.
             let built = live.built.as_ref().unwrap();
             for leaf in &built.leaves {
-                if let Walked::Text { index, .. } = leaf.walked {
+                if let Some((index, _)) = leaf.walked.get() {
                     assert!(!leaf.stale, "{what}");
                     assert!(last.texts[index as usize].content.is(&leaf.content), "{what}: shared");
                 }

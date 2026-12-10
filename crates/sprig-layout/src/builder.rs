@@ -380,10 +380,9 @@ impl Builder<'_> {
             fresh: false,
             cached: false,
             retired: [None, None],
-            cache: [None; 4],
-            cache_next: 0,
+            cache: Measures::NONE,
             place: None,
-            walked: Walked::None,
+            walked: Walked::NONE,
             read: NO_TEXT,
             dead: false,
         });

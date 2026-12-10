@@ -521,7 +521,7 @@ impl Layouter {
         redo.clear();
         let fits = b.dirty.iter().all(|&l| {
             let leaf = &mut b.leaves[l as usize];
-            let Walked::Text { index, rect } = leaf.walked else {
+            let Some((index, rect)) = leaf.walked.get() else {
                 return false;
             };
             let Some(old) = last.texts.get(index as usize).filter(|t| t.owner == leaf.owner) else {

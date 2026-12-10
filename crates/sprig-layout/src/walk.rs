@@ -237,7 +237,7 @@ impl Walk<'_> {
         match boxes.kind(node) {
             Kind::Document => false,
             Kind::Text(i) => {
-                let Walked::Text { index, .. } = self.leaves[i].walked else {
+                let Some((index, _)) = self.leaves[i].walked.get() else {
                     return false;
                 };
                 let t = index as usize;
@@ -369,7 +369,7 @@ impl Walk<'_> {
         self.reach(rect.bottom());
         let index = self.text(i, rect, false, at);
         // It's placed by its widths, not where its box puts it.
-        self.leaves[i].walked = Walked::None;
+        self.leaves[i].walked = Walked::NONE;
         index
     }
 
@@ -382,10 +382,7 @@ impl Walk<'_> {
             self.texts += 1;
         }
         let was = std::mem::replace(&mut leaf.read, index as u32);
-        leaf.walked = Walked::Text {
-            index: index as u32,
-            rect,
-        };
+        leaf.walked = Walked::text(index as u32, rect);
         // The same text there before, with the same lines (moved, or resized without wrapping differently): only
         // where it is changes, and what it shares stays shared without counting it again.
         if let Some(old) = self.out.texts.get_mut(index)

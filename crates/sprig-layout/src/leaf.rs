@@ -85,10 +85,8 @@ pub(crate) struct Leaf {
     pub(crate) cached: bool,
     /// Its last two unwrapped paragraphs, newest first, to lay the next out in once nothing else holds them.
     pub(crate) retired: [Option<Arc<Paragraph>>; 2],
-    /// Recent measurements: wrap width (as bits, `None` for unwrapped) to size.
-    pub(crate) cache: [Option<(Option<u32>, f32, f32)>; 4],
-    /// The cache slot the next measurement goes in.
-    pub(crate) cache_next: u8,
+    /// Recent measurements: wrap width to size.
+    pub(crate) cache: Measures,
     /// Set when the leaf is a flex row's lone item, laid out as the row.
     pub(crate) place: Option<Place>,
     /// Where the last pass put its text.
@@ -99,16 +97,80 @@ pub(crate) struct Leaf {
     pub(crate) dead: bool,
 }
 
-/// Where a pass put a leaf's text: at `index` in its texts, laid out in `rect`. `None` for text placed by its
-/// own widths, such as a flex row's.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) enum Walked {
-    #[default]
-    None,
-    Text {
-        index: u32,
-        rect: Rect,
-    },
+/// Where a pass put a leaf's text: at `index` in its texts, laid out in `rect`. [`Walked::NONE`] for text placed by
+/// its own widths, such as a flex row's.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Walked {
+    /// [`NO_TEXT`] for none, which takes less room than an enum's tag.
+    index: u32,
+    rect: Rect,
+}
+
+impl Walked {
+    pub(crate) const NONE: Walked = Walked {
+        index: NO_TEXT,
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        },
+    };
+
+    pub(crate) fn text(index: u32, rect: Rect) -> Walked {
+        debug_assert!(index != NO_TEXT);
+        Walked { index, rect }
+    }
+
+    /// Where its text is in the texts, and the rect it was laid out in, if a pass put it there.
+    #[inline]
+    pub(crate) fn get(self) -> Option<(u32, Rect)> {
+        (self.index != NO_TEXT).then_some((self.index, self.rect))
+    }
+}
+
+/// A leaf's last few measurements: the width it wrapped at (as bits, [`UNWRAPPED`] for none, [`EMPTY`] for a slot
+/// not filled) to its size, 12 bytes each rather than an `Option` pair's 16.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Measures {
+    entries: [(u32, f32, f32); 4],
+    /// The slot the next measurement goes in.
+    next: u8,
+}
+
+/// [`Measures`]' key for a slot not filled, and for text not wrapped: bits of NaNs, which no width kept has.
+const EMPTY: u32 = 0x7fc0_0001;
+const UNWRAPPED: u32 = 0x7fc0_0002;
+
+impl Measures {
+    pub(crate) const NONE: Measures = Measures {
+        entries: [(EMPTY, 0.0, 0.0); 4],
+        next: 0,
+    };
+
+    /// The key of a measurement wrapped at `limit`, or `None` for a width that's NaN, which isn't kept.
+    fn key(limit: Option<f32>) -> Option<u32> {
+        match limit {
+            None => Some(UNWRAPPED),
+            Some(l) if l.is_nan() => None,
+            Some(l) => Some(l.to_bits()),
+        }
+    }
+
+    /// The size measured wrapped at `limit`, if it's kept.
+    #[inline]
+    pub(crate) fn get(&self, limit: Option<f32>) -> Option<(f32, f32)> {
+        let key = Self::key(limit)?;
+        self.entries.iter().find(|e| e.0 == key).map(|e| (e.1, e.2))
+    }
+
+    /// Keeps a size measured wrapped at `limit`, in place of the oldest.
+    pub(crate) fn put(&mut self, limit: Option<f32>, width: f32, height: f32) {
+        if let Some(key) = Self::key(limit) {
+            self.entries[usize::from(self.next)] = (key, width, height);
+            self.next = (self.next + 1) % 4;
+        }
+    }
 }
 
 /// [`Leaf::read`] for a leaf whose text wasn't read out.
@@ -198,8 +260,7 @@ impl Leaf {
         }
         self.fresh = true;
         self.cached = false;
-        self.cache = [None; 4];
-        self.cache_next = 0;
+        self.cache = Measures::NONE;
     }
 
     /// Its size given `known` and `avail`. Only the width when `width_only` (a width sprig-flow asks for alone): at a
@@ -264,9 +325,8 @@ impl Leaf {
         if let Some(p) = self.fitting(engine, limit) {
             return (limit.map_or(p.content_width, |l| p.content_width.min(l)), p.height);
         }
-        let key = limit.map(f32::to_bits);
-        match self.cache.iter().flatten().find(|c| c.0 == key) {
-            Some(&(_, w, h)) => (w, h),
+        match self.cache.get(limit) {
+            Some(size) => size,
             None => {
                 self.cached = true;
                 let (content_width, height) = engine.measure(
@@ -275,8 +335,7 @@ impl Leaf {
                     &self.params(limit, sprig_text::TextAlign::Start),
                 );
                 let w = limit.map_or(content_width, |l| content_width.min(l));
-                self.cache[usize::from(self.cache_next)] = Some((key, w, height));
-                self.cache_next = (self.cache_next + 1) % 4;
+                self.cache.put(limit, w, height);
                 (w, height)
             }
         }

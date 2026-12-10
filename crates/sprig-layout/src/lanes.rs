@@ -162,8 +162,7 @@ impl Built {
                 leaf.unwrapped = None;
                 leaf.fresh = true;
                 leaf.cached = false;
-                leaf.cache = [None; 4];
-                leaf.cache_next = 0;
+                leaf.cache = Measures::NONE;
                 t.align = leaf.align;
                 self.boxes.watch(leaf.node);
             }
@@ -260,9 +259,7 @@ impl Built {
     pub(crate) fn lane_place(&self, styles: &Styles, last: &LayoutResult, n: NodeId) -> Option<LanePlace> {
         let l = self.info.get(n.index()).and_then(|i| i.leaf)?;
         let leaf = &self.leaves[l as usize];
-        let Walked::Text { index, rect } = leaf.walked else {
-            return None;
-        };
+        let (index, rect) = leaf.walked.get()?;
         // Its content as its layout has it: the leaf's own, or what it holds in its place.
         let before = last.texts.get(index as usize).filter(|t| t.owner == leaf.owner)?;
         let old = &before.content;
