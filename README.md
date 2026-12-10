@@ -119,7 +119,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
 ## What it supports
 
 - **Markup:** an HTML-shaped document with lowercase tags, closed elements and quoted attributes. It's stricter than
-  HTML so that a mistake is reported where it is. Block containers (`div`, `section`, `header`, `nav`, `main`, …),
+  HTML so that a mistake is reported where it is. End tags HTML lets a page leave out (`li`, `option`, `p`, `dt`,
+  `dd`, `tr`, `td`, `th`) are read as HTML reads them, so `<li>a<li>b` is two items, with a warning. Block containers (`div`, `section`, `header`, `nav`, `main`, …),
   text (`p`, `h1`–`h6`, `span`, `b`, `i`, `code`, `a`, `br`, …), lists, `button`, `input`, `canvas` (where your engine
   draws, see below), `<style>`, `<link rel="stylesheet">` and `style` attributes.
 - **Selectors:** type, class, id, universal and attribute selectors, compounds, descendant and child combinators,

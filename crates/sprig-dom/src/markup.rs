@@ -185,6 +185,58 @@ pub const ELEMENTS: &[ElementSpec] = &[
 /// Elements without content or an end tag.
 const VOID: &[&str] = &["br", "hr", "img", "input", "link", "meta"];
 
+/// Elements whose end tag HTML lets a page leave out: the next of their kind, or their parent's end, closes them.
+/// Sprig reads them as HTML does and warns.
+const OPTIONAL_END: &[&str] = &["li", "option", "optgroup", "dt", "dd", "tr", "td", "th", "p"];
+
+/// Start tags that close an open `<p>` in HTML: block-level elements, which a paragraph can't hold.
+const CLOSES_P: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "details",
+    "div",
+    "dl",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "ul",
+];
+
+/// Whether a `<start>` tag closes `open` when that's the innermost open element, as HTML has it: `<li>a<li>b`
+/// is two items, not one inside the other.
+fn start_closes(open: &str, start: &str) -> bool {
+    match open {
+        "li" => start == "li",
+        "option" => matches!(start, "option" | "optgroup"),
+        "optgroup" => start == "optgroup",
+        "dt" | "dd" => matches!(start, "dt" | "dd"),
+        "tr" => start == "tr",
+        "td" | "th" => matches!(start, "td" | "th" | "tr"),
+        "p" => CLOSES_P.contains(&start),
+        _ => false,
+    }
+}
+
 /// Attributes Sprig knows, besides `data-*` and `on*`.
 pub const ATTRIBUTES: &[(&str, &str)] = &[
     (
@@ -605,8 +657,18 @@ impl<'a> Parser<'a> {
         }
         while let Some(open) = self.stack.pop() {
             let name = open.name.clone();
-            self.error("unclosed-element", open.span, format!("`<{name}>` is never closed"))
-                .help = Some(format!("add `</{name}>` where its content ends"));
+            let help = Some(format!("add `</{name}>` where its content ends"));
+            if OPTIONAL_END.contains(&&*name) {
+                self.warn(
+                    "implied-end-tag",
+                    open.span,
+                    format!("`<{name}>` is closed by the end of the page"),
+                )
+                .help = help;
+            } else {
+                self.error("unclosed-element", open.span, format!("`<{name}>` is never closed"))
+                    .help = help;
+            }
         }
     }
 
@@ -803,6 +865,13 @@ impl<'a> Parser<'a> {
         if name == "body" && self.stack.last().is_some_and(|o| o.name == "head") {
             self.stack.pop();
         }
+        while let Some(open) = self.stack.last()
+            && start_closes(&open.name, &name)
+        {
+            let open = self.stack.pop().expect("an open element");
+            let msg = format!("`<{}>` is closed by the `<{name}>` after it", open.name);
+            self.warn("implied-end-tag", open.span, msg).help = Some(format!("add `</{}>` before it", open.name));
+        }
         if name == "link" {
             self.link(&element, span);
         }
@@ -989,9 +1058,14 @@ impl<'a> Parser<'a> {
         // Elements opened after the one this closes were left open.
         while self.stack.len() > depth + 1 {
             let open = self.stack.pop().unwrap();
-            let msg = format!("`<{}>` is never closed before `</{name}>`", open.name);
             let help = format!("add `</{}>` before `</{name}>`", open.name);
-            self.error("unclosed-element", open.span, msg).help = Some(help);
+            if OPTIONAL_END.contains(&&*open.name) {
+                let msg = format!("`<{}>` is closed by `</{name}>`", open.name);
+                self.warn("implied-end-tag", open.span, msg).help = Some(help);
+            } else {
+                let msg = format!("`<{}>` is never closed before `</{name}>`", open.name);
+                self.error("unclosed-element", open.span, msg).help = Some(help);
+            }
         }
         self.stack.pop();
     }
@@ -1174,6 +1248,25 @@ mod tests {
                 "uppercase-name"
             ]
         );
+    }
+
+    #[test]
+    fn reads_left_out_end_tags_as_html_does() {
+        let (m, atoms) = parse_str("<ul><li>a<li>b</ul><select><option>red<option>green</select>");
+        assert_eq!(
+            shape(&m, &atoms),
+            r#"(ul(li("a") li("b")) select(option("red") option("green")))"#
+        );
+        assert!(codes(&m).iter().all(|&c| c == "implied-end-tag"), "{:?}", codes(&m));
+        assert_eq!(codes(&m).len(), 4);
+        let (m, atoms) = parse_str("<p>one<p>two<div>x</div><dl><dt>t<dd>d</dl>");
+        assert_eq!(shape(&m, &atoms), r#"(p("one") p("two") div("x") dl(dt("t") dd("d")))"#);
+        let (m, atoms) = parse_str("<table><tr><td>1<td>2<tr><td>3</table>");
+        assert_eq!(shape(&m, &atoms), r#"(table(tr(td("1") td("2")) tr(td("3"))))"#);
+        // An item in a nested list stays in it, and other elements left open are still errors.
+        let (m, atoms) = parse_str("<ul><li>a<ul><li>b</ul></li></ul><div><span>x</div>");
+        assert_eq!(shape(&m, &atoms), r#"(ul(li("a" ul(li("b")))) div(span("x")))"#);
+        assert_eq!(codes(&m), ["implied-end-tag", "unclosed-element"]);
     }
 
     #[test]
