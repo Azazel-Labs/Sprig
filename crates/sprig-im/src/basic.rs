@@ -220,7 +220,7 @@ impl Ui<'_> {
     }
 
     #[track_caller]
-    fn fold<R>(&mut self, kind: Kind, label: &str, build: impl FnOnce(&mut Self) -> R) -> Option<R> {
+    pub(crate) fn fold<R>(&mut self, kind: Kind, label: &str, build: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let first = std::mem::take(&mut self.cx.pending_open);
         let s = self.widget(kind, Some(label));
         self.set_label(s, shown_part(label));

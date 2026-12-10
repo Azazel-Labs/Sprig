@@ -196,6 +196,8 @@ body.sp-root {
   white-space: nowrap;
 }
 .sp-label { color: var(--sp-text); }
+/* A control whose label is left out: its control takes the row. */
+.nolabel > .sp-label { display: none; }
 .sp-slider > .sp-label, .sp-field > .sp-label, .sp-plot > .sp-label, .sp-drag > .sp-label, .sp-vec > .sp-label,
 .sp-combo > .sp-label {
   width: 35%;
@@ -553,13 +555,14 @@ body.sp-root {
 /* Tree views: a flat run of rows, each indented by its depth. */
 .sp-treeview { display: flex; flex-direction: column; }
 .sp-titem {
+  --d: 0;
   box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 5px;
   width: 100%;
   min-height: var(--sp-row);
-  padding: 0 6px;
+  padding: 0 6px 0 calc(2px + var(--d) * var(--sp-indent));
   border: 0;
   border-radius: 0;
   background: transparent;

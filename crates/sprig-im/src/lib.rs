@@ -51,95 +51,38 @@ use std::fmt::{Display, Write as _};
 use std::hash::Hasher as _;
 use std::panic::Location;
 
-use sprig_components::{Component, Parts};
+use sprig_components::{Parts, TreeRow};
 use sprig_document::{
-    AnimationEvent, Document, EditError, ElementState, Event, EventCursor, EventKind, NodeId, Template, Translate,
+    AnimationEvent, Document, EditError, ElementState, Event, EventCursor, EventKind, FocusFrom, Key, Modifiers,
+    NodeId, Template, Translate, User,
 };
 use sprig_hash::{FastHasher, FastMap, Packed};
 
 mod basic;
 mod classes;
+mod fields;
+mod kinds;
+mod layout;
+mod log;
+mod menus;
+mod props;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_tools;
+mod tree;
 
 use classes::ClassSets;
+pub use fields::SEARCH_FROM;
+use kinds::{KINDS, Kind, component_of, kind_name};
+pub use log::Level;
+pub use props::Inspect;
+pub use sprig_components::{DragSpec, Flavor, set_flavor};
 
 /// The default theme: dark, with rounded corners and quick hover transitions. [`Context::mount`] adds it to the
 /// page as the style sheet named [`sprig_components::THEME_NAME`]; replace it with [`Document::set_stylesheet`]
 /// under that name.
 pub use sprig_components::THEME;
-
-/// The kinds of widget, each with its template.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    /// The container the context was mounted on.
-    Root,
-    Text,
-    Button,
-    Check,
-    Radio,
-    Slider,
-    Progress,
-    Input,
-    Separator,
-    Space,
-    Row,
-    Grid,
-    Group,
-    Window,
-    Collapse,
-    Tree,
-    Plot,
-    Html,
-}
-
-const KINDS: usize = 18;
-
-/// Each kind's component: its markup and where its parts are.
-fn component_of(kind: Kind) -> Option<&'static Component> {
-    use sprig_components as c;
-    Some(match kind {
-        Kind::Root => return None,
-        Kind::Text => &c::TEXT,
-        Kind::Button => &c::BUTTON,
-        Kind::Check => &c::CHECKBOX,
-        Kind::Radio => &c::RADIO,
-        Kind::Slider => &c::SLIDER,
-        Kind::Progress => &c::PROGRESS,
-        Kind::Input => &c::FIELD,
-        Kind::Separator => &c::SEPARATOR,
-        Kind::Space => &c::SPACE,
-        Kind::Row => &c::ROW,
-        Kind::Grid => &c::GRID,
-        Kind::Group => &c::GROUP,
-        Kind::Window => &c::WINDOW,
-        Kind::Collapse => &c::COLLAPSE,
-        Kind::Tree => &c::TREE,
-        Kind::Plot => &c::PLOT,
-        Kind::Html => &c::HTML,
-    })
-}
-
-const ALL: [Kind; KINDS] = [
-    Kind::Root,
-    Kind::Text,
-    Kind::Button,
-    Kind::Check,
-    Kind::Radio,
-    Kind::Slider,
-    Kind::Progress,
-    Kind::Input,
-    Kind::Separator,
-    Kind::Space,
-    Kind::Row,
-    Kind::Grid,
-    Kind::Group,
-    Kind::Window,
-    Kind::Collapse,
-    Kind::Tree,
-    Kind::Plot,
-    Kind::Html,
-];
 
 /// What a widget's part a node is, for the input that lands on it.
 const WHOLE: u8 = 0;
@@ -156,6 +99,12 @@ struct Input {
     released: bool,
     edited: bool,
     submitted: bool,
+    /// The deepest element a press went down on, on any of its parts: a tree row's arrow, say.
+    pressed: Option<NodeId>,
+    /// Where a secondary press asked for a context menu.
+    context: Option<(f32, f32)>,
+    /// The focus came to it.
+    focused: bool,
 }
 
 /// One widget: its element and its parts, its place among its container's widgets, and what it last showed.
@@ -170,6 +119,7 @@ struct Slot {
     fill: Option<NodeId>,
     rail: Option<NodeId>,
     handle: Option<NodeId>,
+    icon: Option<NodeId>,
     /// The container it's in (a slot's index), and its place among the container's widgets last frame.
     parent: u32,
     index: u32,
@@ -185,6 +135,8 @@ struct Slot {
     shown_hash: u64,
     /// Whether a press on its handle is held.
     held: bool,
+    /// Where it is in its tree view, as the keys see it (a tree item's).
+    row: TreeRow,
     input: Input,
 }
 
@@ -211,6 +163,24 @@ struct Stored {
     pos: (f32, f32),
     /// Where a window's drag went down, and where the window was then.
     grab: Option<((f32, f32), (f32, f32))>,
+    /// The id of what in it is open or chosen: a menu bar's open menu.
+    pick: u64,
+    /// A drag field's value when its drag went down, whether the drag has moved past [`DRAG_THRESHOLD`], and
+    /// whether (and since which frame) it's being typed in.
+    ///
+    /// [`DRAG_THRESHOLD`]: sprig_components::DRAG_THRESHOLD
+    value: f64,
+    moved: bool,
+    editing: bool,
+    since: u64,
+}
+
+/// A navigation key that went down this frame, and the widget it went to (the one the focus was in).
+#[derive(Clone, Copy, Debug)]
+struct KeyPress {
+    slot: Option<u32>,
+    key: Key,
+    user: User,
 }
 
 /// Something wrong in how the UI was built, at the line that did it.
@@ -276,7 +246,8 @@ const ROOT_SEED: u64 = 0x5e1d_0f1a_17e5_3a11;
 
 /// An immediate-mode UI mounted on an element of a page: [`Context::frame`] builds it.
 pub struct Context {
-    templates: Vec<Option<(Template, Parts)>>,
+    /// Each kind's template, parsed the first time a widget of the kind is built.
+    templates: [Option<(Template, Parts)>; KINDS],
     slots: Vec<Slot>,
     free: Vec<u32>,
     by_id: FastMap<u64, u32>,
@@ -302,6 +273,32 @@ pub struct Context {
     pending_id: Option<u64>,
     pending_open: bool,
     pending_at: Option<(f32, f32)>,
+    /// Where each press this frame went down: what a popup checks to close when one lands outside it.
+    presses: Vec<NodeId>,
+    /// The navigation keys that went down this frame, in order.
+    keys: Vec<KeyPress>,
+    /// Escape went down this frame: open popups close.
+    escape: bool,
+    /// The user whose input came last: the one a widget moves the focus of.
+    user: User,
+    /// What to focus at the start of the next frame, once the page has drawn it (an element just shown can't
+    /// take the focus until then), and whether to select its text.
+    focus_next: Option<(User, NodeId, FocusFrom, bool)>,
+    /// A menu's item or a picker's option was chosen: the popups it's in close as they end.
+    closing: bool,
+    /// How many popups (menus, pickers, context menus) are being built inside one another.
+    popups: u32,
+    /// How deep the tree item being built is in its tree view.
+    tree_depth: u16,
+    /// The id of a tree item the keys moved to last frame: it reports a click, so the selection follows.
+    pending_select: Option<u64>,
+    /// The text typed into each picker's search box, by its id.
+    filters: FastMap<u64, String>,
+    /// The next widget's icon, from [`Ui::icon`].
+    pending_icon: String,
+    /// The menu bars and menus being built, innermost last, by id, and whether each is a bar: whose open menu a
+    /// menu is.
+    menu_owners: Vec<(u64, bool)>,
 }
 
 impl Context {
@@ -337,13 +334,6 @@ impl Context {
         doc.set_class(root, sprig_components::ROOT_CLASS, true);
         doc.set_stylesheet(sprig_components::THEME_NAME, THEME);
         doc.set_event_log(true);
-        let mut templates = Vec::with_capacity(KINDS);
-        for kind in ALL {
-            templates.push(match component_of(kind) {
-                Some(c) => Some((doc.template(c.markup)?, c.parts)),
-                None => None,
-            });
-        }
         let root_slot = Slot {
             id: ROOT_SEED,
             kind: Kind::Root,
@@ -354,6 +344,7 @@ impl Context {
             fill: None,
             rail: None,
             handle: None,
+            icon: None,
             parent: ROOT,
             index: 0,
             seen: 0,
@@ -362,10 +353,11 @@ impl Context {
             shown: f32::NAN,
             shown_hash: 0,
             held: false,
+            row: TreeRow::default(),
             input: Input::default(),
         };
         Ok(Context {
-            templates,
+            templates: [None; KINDS],
             slots: vec![root_slot],
             free: Vec::new(),
             by_id: FastMap::default(),
@@ -386,6 +378,18 @@ impl Context {
             pending_id: None,
             pending_open: false,
             pending_at: None,
+            presses: Vec::new(),
+            keys: Vec::new(),
+            escape: false,
+            user: User::FIRST,
+            focus_next: None,
+            closing: false,
+            popups: 0,
+            tree_depth: 0,
+            pending_select: None,
+            filters: FastMap::default(),
+            pending_icon: String::new(),
+            menu_owners: Vec::new(),
         })
     }
 
@@ -396,6 +400,12 @@ impl Context {
         self.frame += 1;
         self.problems.clear();
         self.take_input(doc);
+        if let Some((user, node, from, select)) = self.focus_next.take()
+            && doc.focus(user, Some(node), from)
+            && select
+        {
+            doc.select_all(user);
+        }
         self.open(ROOT);
         let mut ui = Ui { cx: self, doc };
         let r = build(&mut ui);
@@ -433,12 +443,27 @@ impl Context {
             }
         }
         self.animations.clear();
+        self.presses.clear();
+        self.keys.clear();
+        self.escape = false;
         // Each event is read once, however many frames run before the next update.
         if self.cursor.new_frame(doc) {
             self.animations.extend_from_slice(doc.animation_events());
         }
         self.events.extend_from_slice(self.cursor.read(doc));
         for e in self.events.drain(..) {
+            match e.kind {
+                EventKind::Press { .. } | EventKind::ContextMenu { .. } => {
+                    self.presses.push(e.node);
+                    self.user = e.user;
+                }
+                EventKind::Key { key, .. } => {
+                    self.escape |= key == Key::Escape;
+                    self.user = e.user;
+                }
+                EventKind::Activated => self.user = e.user,
+                _ => {}
+            }
             let mut at = Some(e.node);
             let found = loop {
                 let Some(n) = at else { break None };
@@ -447,6 +472,14 @@ impl Context {
                 }
                 at = doc.tree().get(n).and_then(|n| n.parent());
             };
+            if let EventKind::Key { key, .. } = e.kind {
+                self.keys.push(KeyPress {
+                    slot: found.map(|(s, _)| s),
+                    key,
+                    user: e.user,
+                });
+                continue;
+            }
             let Some((s, part)) = found else { continue };
             let slot = &mut self.slots[s as usize];
             let i = &mut slot.input;
@@ -454,10 +487,14 @@ impl Context {
                 EventKind::Activated => i.clicks += 1,
                 EventKind::Edited => i.edited = true,
                 EventKind::Submitted => i.submitted = true,
+                EventKind::Focused => i.focused = true,
+                EventKind::ContextMenu { x, y } => i.context = Some((x, y)),
                 EventKind::Press { x, y } if part == HANDLE => {
                     slot.held = true;
                     i.press = Some((x, y));
+                    i.pressed = Some(e.node);
                 }
+                EventKind::Press { .. } => i.pressed = Some(e.node),
                 EventKind::Drag { x, y } if slot.held => i.drag = Some((x, y)),
                 EventKind::Release if slot.held => {
                     slot.held = false;
@@ -596,7 +633,15 @@ impl Context {
                 s
             }
             None => {
-                let (template, paths) = self.templates[kind as usize].expect("a widget kind has a template");
+                let (template, paths) = match self.templates[kind as usize] {
+                    Some(t) => t,
+                    None => {
+                        let c = component_of(kind).expect("a widget kind has a template");
+                        let t = (doc.template(c.markup).expect("the built-in components parse"), c.parts);
+                        self.templates[kind as usize] = Some(t);
+                        t
+                    }
+                };
                 let node = doc
                     .insert_template(body, before, &template)
                     .expect("sprig-im's elements stay in the page");
@@ -611,6 +656,7 @@ impl Context {
                     fill: part(paths.fill),
                     rail: part(paths.rail),
                     handle: part(paths.handle),
+                    icon: part(paths.icon),
                     parent,
                     index: u32::MAX,
                     seen: 0,
@@ -619,6 +665,7 @@ impl Context {
                     shown: f32::NAN,
                     shown_hash: 0,
                     held: false,
+                    row: TreeRow::default(),
                     input: Input::default(),
                 };
                 let s = match self.free.pop() {
@@ -667,6 +714,15 @@ impl Context {
         }
         self.pending_classes.clear();
         self.pending_at = None;
+        // The icon from `Ui::icon`, shown with the class `with-icon`.
+        if let Some(icon) = self.slots[s as usize].icon {
+            let node = self.slots[s as usize].node;
+            doc.set_class(node, "with-icon", !self.pending_icon.is_empty());
+            if let Some(text) = doc.tree().node(icon).first_child() {
+                doc.set_text(text, &self.pending_icon);
+            }
+        }
+        self.pending_icon.clear();
         s
     }
 }
@@ -676,29 +732,6 @@ type Kids = Packed<u32, 6>;
 
 /// A slot with no classes of the page's own.
 const NO_CLASSES: u32 = u32::MAX;
-
-fn kind_name(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Root => "root",
-        Kind::Text => "text",
-        Kind::Button => "button",
-        Kind::Check => "checkbox",
-        Kind::Radio => "radio",
-        Kind::Slider => "slider",
-        Kind::Progress => "progress",
-        Kind::Input => "input",
-        Kind::Separator => "separator",
-        Kind::Space => "space",
-        Kind::Row => "row",
-        Kind::Grid => "grid",
-        Kind::Group => "group",
-        Kind::Window => "window",
-        Kind::Collapse => "collapsing",
-        Kind::Tree => "tree node",
-        Kind::Plot => "plot",
-        Kind::Html => "html",
-    }
-}
 
 /// The node at `path`, child indices down from `node`.
 fn child_at(doc: &Document, node: NodeId, path: &[u8]) -> NodeId {
@@ -800,10 +833,104 @@ impl Ui<'_> {
         &self.cx.slots[s as usize]
     }
 
+    /// Sets widget `s`'s label to `text`: one left empty (`"##id"`) is hidden, with the class `nolabel`, so the
+    /// control takes the row.
     fn set_label(&mut self, s: u32, text: &str) {
-        if let Some(n) = self.slot(s).label {
+        let slot = self.slot(s);
+        let (node, label) = (slot.node, slot.label);
+        if let Some(n) = label {
             self.doc.set_text(n, text);
+            self.doc.set_class(node, "nolabel", text.is_empty());
         }
+    }
+
+    /// The state kept for widget `s`'s id.
+    fn stored(&mut self, s: u32) -> &mut Stored {
+        let id = self.cx.slots[s as usize].id;
+        self.cx.state.entry(id).or_default()
+    }
+
+    /// Focuses `node` at the start of the next frame, once the page has drawn it, and selects its text when
+    /// `select`.
+    fn focus_next(&mut self, node: NodeId, from: FocusFrom, select: bool) {
+        self.cx.focus_next = Some((self.cx.user, node, from, select));
+    }
+
+    /// Whether a press this frame went down outside element `node` (and what's in it).
+    fn pressed_outside(&self, node: NodeId) -> bool {
+        self.cx.presses.iter().any(|&p| !self.contains(node, p))
+    }
+
+    /// Whether `node` is `ancestor` or inside it.
+    fn contains(&self, ancestor: NodeId, node: NodeId) -> bool {
+        let tree = self.doc.tree();
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if n == ancestor {
+                return true;
+            }
+            at = tree.get(n).and_then(|n| n.parent());
+        }
+        false
+    }
+
+    /// Whether element `node` is under a pointer.
+    fn hovered(&self, node: NodeId) -> bool {
+        self.doc
+            .tree()
+            .get(node)
+            .is_some_and(|n| n.state.contains(ElementState::HOVER))
+    }
+
+    /// Places popup `popup` (a `position: fixed` box) with its top-left at `(x, y)` on the page, moved left or
+    /// up to stay in view; `flip` is how far up it goes instead when it doesn't fit below (an anchor's height).
+    fn place_popup(&mut self, popup: NodeId, (x, y): (f32, f32), flip: f32) {
+        let drawn = self.doc.drawn_rect(popup);
+        let size = drawn.map_or((0.0, 0.0), |r| (r.w, r.h));
+        // A transformed ancestor (a window, a menu's popup) holds a fixed box as the page would: its translate is
+        // from where the box lands without it.
+        let origin = match (drawn, self.doc.translate(popup)) {
+            (Some(r), Some((tx, ty))) => (r.x - tx, r.y - ty),
+            (Some(r), None) => (r.x, r.y),
+            _ => self.transformed_origin(popup),
+        };
+        let view = self.doc.current().map_or((f32::INFINITY, f32::INFINITY), |f| {
+            (f.viewport.width, f.viewport.height)
+        });
+        let x = x.min(view.0 - size.0).max(0.0);
+        let y = if y + size.1 > view.1 && y - flip - size.1 >= 0.0 {
+            y - flip - size.1
+        } else {
+            y.min(view.1 - size.1).max(0.0)
+        };
+        self.doc
+            .set_translate(popup, Some(((x - origin.0).round(), (y - origin.1).round())));
+    }
+
+    /// Where a fixed box with no offsets lands, before it's drawn: at its nearest translated ancestor, or the
+    /// page's corner.
+    fn transformed_origin(&self, node: NodeId) -> (f32, f32) {
+        let tree = self.doc.tree();
+        let mut at = tree.get(node).and_then(|n| n.parent());
+        while let Some(n) = at {
+            if self.doc.translate(n).is_some() {
+                return self.doc.drawn_rect(n).map_or((0.0, 0.0), |r| (r.x, r.y));
+            }
+            at = tree.get(n).and_then(|n| n.parent());
+        }
+        (0.0, 0.0)
+    }
+
+    /// The modifier keys the last user to give input holds: Ctrl or Shift on a click that adds to a selection.
+    pub fn modifiers(&self) -> Modifiers {
+        self.doc.modifiers(self.cx.user)
+    }
+
+    /// Gives the next widget an icon (a tool's, a tree item's): a short text, a glyph of the page's icon font.
+    pub fn icon(&mut self, icon: &str) -> &mut Self {
+        self.cx.pending_icon.clear();
+        self.cx.pending_icon.push_str(icon);
+        self
     }
 
     /// Sets a text node of widget `s` to `text` written out.

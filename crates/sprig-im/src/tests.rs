@@ -434,7 +434,7 @@ fn typing_edits_the_string() {
     doc.update(viewport());
     let input = doc.tree().children(field.unwrap()).next().unwrap();
     assert_eq!(doc.value(input), Some("ab"));
-    doc.focus(User::FIRST, Some(input), sprig_document::FocusFrom::Script);
+    doc.focus(User::FIRST, Some(input), FocusFrom::Script);
     doc.input(User::FIRST, Input::Text("c"));
     let mut changed = false;
     cx.frame(&mut doc, |ui| changed = ui.input_text("Name", &mut name).changed());
@@ -469,7 +469,7 @@ fn animation_events_are_taken_each_frame() {
     };
     let field = draw(&mut doc, &mut cx);
     let input = doc.tree().children(field).next().unwrap();
-    doc.focus(User::FIRST, Some(input), sprig_document::FocusFrom::Script);
+    doc.focus(User::FIRST, Some(input), FocusFrom::Script);
     doc.set_time(0.25);
     draw(&mut doc, &mut cx);
     let kinds = |cx: &Context| {
