@@ -7,10 +7,10 @@ mod stretch;
 mod view;
 
 use sprig_flow::{
-    AlignContentKeyword, AlignItemsKeyword, AvailableSpace, BlockContext, Cache, CacheSpill, CacheTree, CompactLength,
-    DetailedGridInfo, DetailedLayoutInfo, Layout, LayoutBlockContainer, LayoutContainingBlock, LayoutFlexboxContainer,
-    LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, RunMode, Size, Style,
-    TraversePartialTree, TraverseTree,
+    AlignContentKeyword, AlignItemsKeyword, AvailableSpace, Baselines, BlockContext, Cache, CacheSpill, CacheTree,
+    CollapsibleMarginSet, CompactLength, DetailedGridInfo, DetailedLayoutInfo, Layout, LayoutBlockContainer,
+    LayoutContainingBlock, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
+    NodeId, RunMode, Size, Style, TraversePartialTree, TraverseTree,
 };
 
 use sprig_style::values::{Calc, LengthCtx};
@@ -272,8 +272,43 @@ pub(crate) const SAME: f32 = 1e-3;
 /// One question a leaf was asked and its answer, and the next of the leaf's records (or of the free ones).
 struct Asked {
     input: LayoutInput,
-    output: LayoutOutput,
+    output: Answer,
     next: u32,
+}
+
+/// A leaf's answer, as [`Asked`] keeps it: its size, baselines and whether margins collapse through it, without
+/// the margins and out-of-flow boxes a leaf never has (under half the room a [`LayoutOutput`] takes, in a record
+/// kept for each question every text that changes is asked).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Answer {
+    size: Size<f32>,
+    baselines: Baselines,
+    through: bool,
+}
+
+impl Answer {
+    /// `output` as an answer, if it has nothing an answer leaves out.
+    pub(crate) fn of(output: &LayoutOutput) -> Option<Self> {
+        (output.top_margin == CollapsibleMarginSet::ZERO
+            && output.bottom_margin == CollapsibleMarginSet::ZERO
+            && output.oof_candidates.is_empty()
+            && output.oof_positioning_area.is_none())
+        .then_some(Self {
+            size: output.size,
+            baselines: output.baselines,
+            through: output.margins_can_collapse_through,
+        })
+    }
+
+    /// The layout output it was made from.
+    pub(crate) fn output(self) -> LayoutOutput {
+        LayoutOutput {
+            size: self.size,
+            baselines: self.baselines,
+            margins_can_collapse_through: self.through,
+            ..LayoutOutput::HIDDEN
+        }
+    }
 }
 
 /// The tree of boxes for sprig-flow, by index.
@@ -823,9 +858,9 @@ impl Boxes {
 
     /// What leaf `n` was asked since it was last marked dirty, with its answers; `None` when it was asked
     /// nothing, or more than it keeps.
-    pub(crate) fn asked(&self, n: NodeId) -> Option<impl Iterator<Item = (&LayoutInput, &LayoutOutput)>> {
+    pub(crate) fn asked(&self, n: NodeId) -> Option<impl Iterator<Item = (&LayoutInput, LayoutOutput)>> {
         let node = &self.nodes[index(n)];
-        (!node.full && node.asked != NONE).then(|| self.records(node.asked).map(|r| (&r.input, &r.output)))
+        (!node.full && node.asked != NONE).then(|| self.records(node.asked).map(|r| (&r.input, r.output.output())))
     }
 
     /// The records from `first` on.
@@ -876,10 +911,19 @@ impl Boxes {
     /// measures afresh when next asked.
     pub(crate) fn answered(&mut self, n: NodeId, answers: &mut Vec<LayoutOutput>) {
         let mut at = self.nodes[index(n)].asked;
+        let mut kept = true;
         for answer in answers.drain(..) {
             let r = &mut self.asked[at as usize];
-            r.output = answer;
+            match Answer::of(&answer) {
+                Some(a) => r.output = a,
+                None => kept = false,
+            }
             at = r.next;
+        }
+        // An answer a record can't keep (which a leaf's layout doesn't give) leaves it nothing to answer from.
+        if !kept {
+            self.forget_asked(index(n));
+            self.nodes[index(n)].full = true;
         }
         self.clear_cache(index(n));
         self.unstretch_up(n);

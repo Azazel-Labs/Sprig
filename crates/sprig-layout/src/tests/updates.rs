@@ -511,3 +511,27 @@ fn only_boxes_holding_others_take_a_cache() {
         assert!(caches <= holders, "{what}: {caches} caches, {holders} holders");
     }
 }
+
+/// A leaf's record keeps its answer in under half a layout output's room, and gives back the output it was made
+/// from; an output with margins or out-of-flow boxes, which a leaf's layout doesn't give, isn't kept.
+#[test]
+fn records_keep_answers_small_and_whole() {
+    use crate::boxes::Answer;
+    use sprig_flow::{Baselines, CollapsibleMarginSet, LayoutOutput, Size};
+    assert!(2 * size_of::<Answer>() < size_of::<LayoutOutput>());
+    let output = LayoutOutput {
+        size: Size {
+            width: 31.5,
+            height: 15.0,
+        },
+        baselines: Baselines::from_first(Some(12.0)),
+        margins_can_collapse_through: true,
+        ..LayoutOutput::HIDDEN
+    };
+    assert_eq!(Answer::of(&output).map(Answer::output), Some(output.clone()));
+    let margined = LayoutOutput {
+        top_margin: CollapsibleMarginSet::from_margin(4.0),
+        ..output
+    };
+    assert!(Answer::of(&margined).is_none());
+}

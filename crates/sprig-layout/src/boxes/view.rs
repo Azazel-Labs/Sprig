@@ -542,7 +542,7 @@ where
             self.boxes.uniform_grids += 1;
         }
         let mut output = LayoutOutput::from_outer_size(size);
-        output.baselines = sprig_flow::Baselines::from_first(baseline);
+        output.baselines = Baselines::from_first(baseline);
         output.oof_positioning_area = Some(sprig_flow::OofPositioningArea {
             size: Size {
                 width: size.width - border.horizontal_axis_sum(),

@@ -437,7 +437,7 @@ impl Built {
         };
         for (input, old) in asked.filter(|(input, _)| unwrapped(input)) {
             let new = measure_box(leaves, engine, *input, kind, style);
-            if new != *old
+            if new != old
                 && !(intrinsic_width(input)
                     && column
                         .get_or_insert_with(|| grid_column(boxes, node, &mut replay.grids))
@@ -456,7 +456,7 @@ impl Built {
                 let width = *column.get_or_insert_with(|| grid_column(boxes, node, &mut replay.grids));
                 width.is_some_and(|w| new.size.width <= w)
             };
-            if new != *old && !(intrinsic_width(input) && fits()) {
+            if new != old && !(intrinsic_width(input) && fits()) {
                 return false;
             }
             if intrinsic_width(input) {

@@ -241,6 +241,12 @@ impl Boxes {
             node.envelope = None;
             return;
         }
+        // An answer a record can't keep (which a leaf's layout doesn't give) leaves it nothing to answer from.
+        let Some(answer) = Answer::of(output) else {
+            self.forget_asked(i);
+            self.nodes[i].full = true;
+            return;
+        };
         let mut at = node.asked;
         while at != NONE {
             let r = &mut self.asked[at as usize];
@@ -248,8 +254,8 @@ impl Boxes {
                 // A question it was asked before, answered the same, leaves its records as they are, and what new
                 // text may measure as with them (it's asked again each time, past sprig-flow's cache: see
                 // [`View::child_layout`]).
-                if r.output != *output {
-                    r.output.clone_from(output);
+                if r.output != answer {
+                    r.output = answer;
                     node.envelope = None;
                 }
                 return;
@@ -266,7 +272,7 @@ impl Boxes {
         }
         let record = Asked {
             input,
-            output: output.clone(),
+            output: answer,
             next: node.asked,
         };
         let at = if self.free == NONE {
