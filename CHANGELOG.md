@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.88.0 — `::before` and `::after`
+
+- **Generated content.** `::before` and `::after` (and the one-colon `:before` and `:after`) end a selector and
+  count as a type in its specificity. `content` takes `normal`, `none`, strings (with CSS escapes, `"\2713"`)
+  and `attr(name)`. A pseudo-element with content that isn't `display: none` is a box laid out as the element's
+  first or last child: inline text in its line, or a block, flex or grid box of its own. `content: ""` with a
+  size and a background makes a decorative bar or dot.
+- Their styles inherit from the element and are kept in its computed style (`ComputedStyle::generated`), so a
+  restyle that changes them changes the element. The document makes each a node tagged `::before` or `::after`
+  whose parent is the element but which is in none of its lists of children (`Tree::generated`,
+  `Tree::rendered`): selectors, the tree's own walks and the C API don't see it. A box made or taken away is a
+  splice; one restyled or retexted (an `attr()` whose attribute changed) changes in place, and updates match a
+  fresh frame.
+- A pointer over generated content is over its element.
+- Not yet: transitions and animations on them (a warning says so), quotes, counters and images in `content`.
+- `examples/inline.html` has a card drawn mostly from generated boxes.
+
 ## 0.87.0 — Inline padding, borders and margins move text
 
 - **An inline element's padding, border and margin** at its start and end take room in its line: the text after
