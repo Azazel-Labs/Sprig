@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.70.1 — The C header compiles as C++
+
+- `sprig.h` compiles as C++ again. `sprig_document_insert_template` and `sprig_document_drop_template` called their
+  template parameter `template`, which is a C++ keyword. The parameter is now named `source`. Only the name changed;
+  the ABI is the same.
+
 ## 0.70.0 — The C API catches up
 
 - A C host builds the page without markup: `sprig_document_body`, `sprig_document_create_element` (with its
