@@ -137,7 +137,7 @@ jobs:
       - name: Compile the HLSL shaders with dxc
         shell: bash
         run: |
-          DXC=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/dxc.exe | sort -V | tail -1)
+          DXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/dxc.exe | sort -V | tail -1)
           echo "$DXC"
           DXC="$DXC" bash scripts/check-hlsl.sh
 
