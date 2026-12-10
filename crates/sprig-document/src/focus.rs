@@ -319,8 +319,14 @@ impl Document {
         self.users[user.index()].pointer_focus = on;
     }
 
-    /// `user`'s focused element, if any.
+    /// `user`'s focused element, if any. In a [`crate::FocusDomain`], none once another document there took the
+    /// user's focus.
     pub fn focused(&self, user: User) -> Option<NodeId> {
+        self.users[user.index()].focused.filter(|_| !self.focus_lost(user))
+    }
+
+    /// The element holding `user`'s focus here, even one another document in the domain took it from since.
+    pub(crate) fn held_focus(&self, user: User) -> Option<NodeId> {
         self.users[user.index()].focused
     }
 
@@ -354,7 +360,8 @@ impl Document {
                 .get(n)
                 .is_some_and(|x| x.users.get(ElementState::FOCUS_VISIBLE) & user.bit() != 0)
         });
-        if old == node && (node.is_none() || was_visible == visible) {
+        // Focusing again what another document in the domain took the focus from takes it back.
+        if old == node && (node.is_none() || was_visible == visible) && !self.focus_lost(user) {
             return false;
         }
         // A button pressed with Space that loses the focus isn't activated.
@@ -369,6 +376,7 @@ impl Document {
             self.set_user_state(n, user, ElementState::FOCUS_VISIBLE, visible);
         }
         self.users[user.index()].focused = node;
+        self.claim_focus(user, node.is_some());
         self.focus_moved(user, node);
         true
     }

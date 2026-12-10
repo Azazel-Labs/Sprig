@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use density::{DensitySource, InputDistances, ScreenDensity, edid_size_mm};
+pub use domain::FocusDomain;
 pub use drag::{Drag, DragData, DragItem, DragKind, DragSource};
 pub use edit::{EditError, Template};
 pub use events::{AnimationEvent, AnimationEventKind, Event, EventCursor, EventKind};
@@ -62,6 +63,7 @@ mod animate;
 mod clock;
 mod controls;
 mod density;
+mod domain;
 mod drag;
 mod dropdown;
 mod dump;
@@ -171,6 +173,8 @@ pub struct Document {
     features: Vec<Feature>,
     /// Each user's pointer and focus.
     users: focus::Users,
+    /// The focus domain the document shares its users' focus in, if any.
+    domain: Option<domain::Membership>,
     /// The text fields, and each user's editing and on-screen keyboard.
     fields: field::Fields,
     /// The checkboxes, radio buttons and sliders.

@@ -17,6 +17,7 @@ impl Document {
     /// It also starts the next frame's [`Document::events`], and lists where animations got to in
     /// [`Document::animation_events`].
     pub fn update(&mut self, viewport: Viewport) -> Damage {
+        self.sync_focus_domain();
         self.next_frame_events();
         self.next_frame_drops();
         self.sync_selects();

@@ -1480,6 +1480,57 @@ bool sprig_document_set_option_selected(SprigDocument *doc, SprigNode option, bo
 // `doc` is null or a live document.
 int32_t sprig_document_is_open(SprigDocument *doc, SprigNode node);
 
+// domain --------------------------------------------------------------------------------------------------------------
+//
+// Each user's focus, and focus domains: documents that share it, apart from those that keep their own.
+
+// A group of documents that share each user's focus, as one window's panels do: focusing an element in one takes
+// that user's focus out of the others. Documents in other domains, or in none, keep their own: a game's UI
+// playing inside an editor focuses its elements without moving the editor's focus. Make one with
+// `sprig_focus_domain_new`, put documents in it with `sprig_document_join_focus_domain`, and free it with
+// `sprig_focus_domain_free` (the documents in it stay in it until they leave or are freed).
+//
+// A domain doesn't route input: which document gets a user's keys is the host's to say. Within a domain, the one
+// `sprig_document_focused` names an element of is where they go. It can be used from any thread.
+typedef struct SprigFocusDomain SprigFocusDomain;
+
+// Makes a focus domain with no documents in it yet.
+SprigFocusDomain *sprig_focus_domain_new(void);
+
+// Frees a focus domain. Null does nothing. The documents in it go on sharing their focus until they leave it.
+//
+// Safety:
+// `domain` is null or a focus domain from this library that isn't used again.
+void sprig_focus_domain_free(SprigFocusDomain *domain);
+
+// Whether a document in `domain` has `user`'s focus (1 to 8). False for null or a user out of range.
+//
+// Safety:
+// `domain` is null or a live focus domain.
+bool sprig_focus_domain_is_focused(const SprigFocusDomain *domain, uint32_t user);
+
+// Puts `doc` in `domain`, out of the one it was in, or takes it out of any with a null `domain`. A document that
+// joins keeps a user's focus only if no other document there has it; one that leaves keeps its focus as its own.
+//
+// Safety:
+// `doc` is null or a live document; `domain` is null or a live focus domain.
+SprigStatus sprig_document_join_focus_domain(SprigDocument *doc, const SprigFocusDomain *domain);
+
+// The element that has `user`'s focus (1 to 8) in `doc`, or `SPRIG_NO_NODE`: none once another document in its
+// focus domain took it.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigNode sprig_document_focused(SprigDocument *doc, uint32_t user);
+
+// Moves `user`'s focus (1 to 8) to `node`, as a program does (shown unless their last focus was from a pointer),
+// or takes it away with `SPRIG_NO_NODE`. In a focus domain, it takes the user's focus from the other documents
+// there. Returns whether it moved: an element that can't take the focus leaves it where it was.
+//
+// Safety:
+// `doc` is null or a live document.
+bool sprig_document_focus(SprigDocument *doc, uint32_t user, SprigNode node);
+
 // events --------------------------------------------------------------------------------------------------------------
 //
 // The event log: what input did to the page's elements, and where its keyframe animations got to, read once a

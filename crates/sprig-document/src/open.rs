@@ -104,6 +104,7 @@ impl Document {
             lottie_attrs,
             layouter: Layouter::default(),
             users: Default::default(),
+            domain: None,
             fields: Default::default(),
             controls: Default::default(),
             selects: Default::default(),

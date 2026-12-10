@@ -600,6 +600,7 @@ impl Document {
     /// Takes an input event of `user`'s: see [`Input`] for each. The live frame (from the last
     /// [`Document::update`]) is what's hit; update again to see what changed.
     pub fn input(&mut self, user: User, input: Input<'_>) -> Response {
+        self.sync_focus_domain();
         self.track_modifiers(user, &input);
         if !self.events.on {
             return self.dispatch(user, input);

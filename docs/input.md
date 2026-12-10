@@ -235,6 +235,37 @@ and turn inches into CSS pixels with `doc.inches(0.15)` for a gesture of your ow
 Send `Input::Blur`. Presses let go without clicking, held directions stop, a composition is taken back, and a drag
 is called off.
 
+## Many documents: focus domains
+
+Each document keeps its own focus for each user until you put documents in a `FocusDomain`. Documents in one domain
+share each user's focus, as one window's panels do. When an element is focused in one, that user's focus leaves
+the others. Documents in another domain, or in none, keep their own. A game playing inside an editor (play in
+editor) focuses its widgets without moving the editor's focus, though both are Sprig documents.
+
+```rust
+use sprig::{FocusDomain, FocusFrom, User};
+
+let editor = FocusDomain::new();
+outliner.join_focus_domain(&editor);
+details.join_focus_domain(&editor);
+game.join_focus_domain(&FocusDomain::new()); // or no domain: its own focus
+
+details.focus(User::FIRST, Some(field), FocusFrom::Pointer);
+assert_eq!(outliner.focused(User::FIRST), None); // taken at once
+```
+
+- `focused(user)` in the document that lost the focus says `None` at once. Its element stops matching `:focus`,
+  and editing in it ends, at that document's next `update` or `input`.
+- The domain doesn't route input; you decide which document gets a user's keys. Within a domain, send them to
+  the document whose `focused(user)` is `Some`. `editor.is_focused(user)` says whether any of them has it.
+- Users stay apart: user 2 focusing in one panel leaves user 1's focus in another alone.
+- A domain is a cheap handle (clones are the same domain), safe to use from other threads. Joining keeps a
+  user's focus only if no other document in the domain has it. `leave_focus_domain` keeps it as the document's
+  own. A document that's dropped lets go of the focus, and live reload (`keep_state_from`) joins the old page's
+  domain and takes over its focus.
+- In C: `sprig_focus_domain_new`, `sprig_document_join_focus_domain` (null to leave), `sprig_document_focused`,
+  `sprig_document_focus` and `sprig_focus_domain_is_focused`.
+
 ## Where to look
 
 - `crates/sprig-host/src/lib.rs` maps winit's events (mouse, touch, touchpad gestures, keys, its IME, files dragged

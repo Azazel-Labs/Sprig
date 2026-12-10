@@ -47,6 +47,8 @@ pub mod tree;
 
 pub mod controls;
 
+pub mod domain;
+
 pub mod events;
 
 pub mod text;

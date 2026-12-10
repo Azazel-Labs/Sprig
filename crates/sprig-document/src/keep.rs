@@ -53,7 +53,8 @@ impl Document {
             }
         }
 
-        // Focus, and the selection in a field.
+        // The focus domain, then focus, and the selection in a field.
+        self.join_domain_of(old);
         for number in 1..=USERS {
             let user = User::new(number).expect("a user");
             let Some(f) = old.focused(user) else { continue };
@@ -77,6 +78,7 @@ impl Document {
                 self.select(user, s.anchor, s.caret);
             }
         }
+        self.let_go_of_domain(old);
 
         // Scroll offsets: fitted to the new version's ranges at its first update.
         for (&n, &offset) in &old.media.scroll {
