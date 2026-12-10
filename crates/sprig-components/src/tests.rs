@@ -219,3 +219,29 @@ fn icons_are_text_or_svg() {
     let raised: Vec<_> = all.iter().filter(|d| d.code != "unquoted-attribute").collect();
     assert!(raised.is_empty(), "{raised:?}");
 }
+
+/// A combo's choice sits in the middle of its button, as a select's does, not at its top.
+#[test]
+fn a_combos_choice_is_centered_in_its_button() {
+    let viewport = Viewport {
+        width: 320.0,
+        height: 200.0,
+        auto_height: false,
+    };
+    let (mut doc, ui) = page();
+    let mut kit = Kit::new(&mut doc, ui).unwrap();
+    let made = kit.insert(&mut doc, ui, None, &COMBO).unwrap();
+    doc.set_text(made.value.unwrap(), "High");
+    doc.update(viewport);
+    let value = doc.tree().get(made.value.unwrap()).unwrap().parent().unwrap();
+    let (button, value) = (
+        doc.element_rect(made.handle.unwrap()).unwrap(),
+        doc.element_rect(value).unwrap(),
+    );
+    assert!(value.h < button.h - 4.0, "{value:?} in {button:?}");
+    let middle = |r: &sprig_document::Rect| r.y + r.h / 2.0;
+    assert!(
+        (middle(&value) - middle(&button)).abs() < 0.5,
+        "{value:?} in {button:?}"
+    );
+}

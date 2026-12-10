@@ -278,6 +278,9 @@ body.sp-root {
 .sp-pick > .sp-value {
   position: static;
   flex: 1;
+  /* As tall as its line, which the button centers: not the button's full height, its text at the top. */
+  width: auto;
+  height: auto;
   overflow: hidden;
   text-align: left;
   text-overflow: ellipsis;
