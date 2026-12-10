@@ -539,28 +539,75 @@ fn invisible(c: char) -> bool {
 const STACK_FONTS: usize = 8;
 
 /// A paragraph shaped once, kept for laying it out again.
-#[derive(Default)]
+///
+/// There's one for every paragraph laid out, so it's kept small (104 bytes): its line height and min-content width
+/// are kept with sentinels rather than as `Option`s, and its wrapped layouts, which most paragraphs never have,
+/// behind a pointer.
 struct Shaped {
     text: SmallString,
     runs: Few<TextRun>,
-    line_height: Option<u32>,
+    /// Its line height as [`line_bits`] has it.
+    line_height: u32,
     /// Laid out unwrapped and start-aligned. `None` if it has right-to-left lines, whose glyphs move with the
     /// box's width even when start-aligned: those are always laid out afresh.
     unwrapped: Option<Arc<Paragraph>>,
-    min_content: Option<f32>,
+    /// Its min-content width once worked out, NaN before.
+    min_content: f32,
     /// Start-aligned layouts at widths it wraps at (as bits), the most recent last.
-    wrapped: Vec<(u32, Arc<Paragraph>)>,
+    wrapped: Option<Box<Wrapped>>,
     /// Laid out since the last [`TextEngine::trim`].
     used: bool,
 }
 
-impl Shaped {
-    fn is(&self, text: &str, runs: &[TextRun], line_height: Option<u32>) -> bool {
-        self.line_height == line_height && self.text == *text && *self.runs == *runs
+impl Default for Shaped {
+    fn default() -> Shaped {
+        Shaped {
+            text: SmallString::new(),
+            runs: Few::default(),
+            line_height: NO_LINE_HEIGHT,
+            unwrapped: None,
+            min_content: f32::NAN,
+            wrapped: None,
+            used: false,
+        }
     }
 }
 
-fn shaped_key(text: &str, runs: &[TextRun], line_height: Option<u32>) -> u64 {
+impl Shaped {
+    fn is(&self, text: &str, runs: &[TextRun], line_height: u32) -> bool {
+        self.line_height == line_height && self.text == *text && *self.runs == *runs
+    }
+
+    /// Its wrapped layouts.
+    fn wrapped(&self) -> &[(u32, Arc<Paragraph>)] {
+        self.wrapped.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// Its wrapped layouts, to change.
+    fn wrapped_mut(&mut self) -> &mut Wrapped {
+        self.wrapped.get_or_insert_default()
+    }
+}
+
+/// A paragraph's start-aligned layouts at widths it wraps at (as bits), the most recent last.
+type Wrapped = Vec<(u32, Arc<Paragraph>)>;
+
+/// [`Shaped::line_height`] for no line height.
+const NO_LINE_HEIGHT: u32 = u32::MAX;
+
+/// A line height as a cache key has it: its bits, every NaN alike (so none is [`NO_LINE_HEIGHT`]), or
+/// [`NO_LINE_HEIGHT`] for none.
+fn line_bits(line_height: Option<f32>) -> u32 {
+    match line_height {
+        None => NO_LINE_HEIGHT,
+        Some(h) if h.is_nan() => f32::NAN.to_bits(),
+        Some(h) => h.to_bits(),
+    }
+}
+
+const _: () = assert!(size_of::<usize>() != 8 || size_of::<Shaped>() == 104);
+
+fn shaped_key(text: &str, runs: &[TextRun], line_height: u32) -> u64 {
     let mut h = FastHasher::default();
     text.hash(&mut h);
     line_height.hash(&mut h);
@@ -585,8 +632,10 @@ const PARAGRAPHS_KEPT: usize = 64;
 /// Keeps an entry dropped from the cache, to fill again, its wrapped layouts going straight to `paragraphs` for
 /// whatever text wraps next (rather than waiting for the entry to come round).
 fn retire(spare: &mut VecDeque<Shaped>, paragraphs: &mut Vec<Arc<Paragraph>>, mut s: Shaped) {
-    let room = PARAGRAPHS_KEPT.saturating_sub(paragraphs.len()).min(s.wrapped.len());
-    paragraphs.extend(s.wrapped.drain(..room).map(|(_, p)| p));
+    if let Some(wrapped) = s.wrapped.as_deref_mut() {
+        let room = PARAGRAPHS_KEPT.saturating_sub(paragraphs.len()).min(wrapped.len());
+        paragraphs.extend(wrapped.drain(..room).map(|(_, p)| p));
+    }
     if spare.len() < SPARE_KEPT {
         spare.push_back(s);
     }

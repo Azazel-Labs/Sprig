@@ -70,7 +70,7 @@ impl TextEngine {
             _ => return self.at(key).unwrapped.as_ref(),
         };
         let bits = width.to_bits();
-        if !entry.wrapped.iter().any(|(b, _)| *b == bits) {
+        if !entry.wrapped().iter().any(|(b, _)| *b == bits) {
             let start = ParagraphParams {
                 width: Some(width),
                 wrap: true,
@@ -78,8 +78,8 @@ impl TextEngine {
                 line_height: params.line_height,
             };
             // The oldest layout makes way, its buffers filled again when nothing else holds it.
-            let entry = self.entry(key);
-            let mut p = match (entry.wrapped.len() >= WRAPPED_KEPT).then(|| entry.wrapped.remove(0).1) {
+            let wrapped = self.entry(key).wrapped_mut();
+            let mut p = match (wrapped.len() >= WRAPPED_KEPT).then(|| wrapped.remove(0).1) {
                 Some(p) if unshared(&p) => p,
                 Some(p) => {
                     self.keep_paragraph(p);
@@ -88,15 +88,15 @@ impl TextEngine {
                 None => self.spare_paragraph(),
             };
             self.layout_uncached_into(text, runs, &start, Arc::get_mut(&mut p).expect("not shared"));
-            self.entry(key).wrapped.push((bits, p));
+            self.entry(key).wrapped_mut().push((bits, p));
         }
-        self.at(key).wrapped.iter().find(|(b, _)| *b == bits).map(|(_, p)| p)
+        self.at(key).wrapped().iter().find(|(b, _)| *b == bits).map(|(_, p)| p)
     }
 
     /// Drops a paragraph from the cache: it's laid out no more. (The next [`TextEngine::trim`] would, but a host
     /// that lays out only what changed may not call it.)
     pub fn forget(&mut self, text: &str, runs: &[TextRun], line_height: Option<f32>) {
-        let bits = line_height.map(f32::to_bits);
+        let bits = line_bits(line_height);
         let key = shaped_key(text, runs, bits);
         if self.find(key).is_some_and(|s| s.is(text, runs, bits)) {
             self.remove(key);
@@ -228,7 +228,7 @@ impl TextEngine {
 
     /// The key of the cache entry for a paragraph, with its unwrapped layout, made if it's new.
     pub(crate) fn shaped_entry(&mut self, text: &str, runs: &[TextRun], line_height: Option<f32>) -> u64 {
-        let bits = line_height.map(f32::to_bits);
+        let bits = line_bits(line_height);
         let key = shaped_key(text, runs, bits);
         if let Some(&i) = self.shaped.get(&key)
             && self.entries[i as usize].is(text, runs, bits)
@@ -261,8 +261,10 @@ impl TextEngine {
             Some(p) => p,
             None => self.spare_paragraph(),
         };
-        for (_, w) in s.wrapped.drain(..) {
-            self.keep_paragraph(w);
+        if let Some(wrapped) = s.wrapped.as_deref_mut() {
+            for (_, w) in wrapped.drain(..) {
+                self.keep_paragraph(w);
+            }
         }
         let rtl = self.layout_uncached_into(text, runs, &params, Arc::get_mut(&mut p).expect("not shared"));
         s.text.set(text);
@@ -270,8 +272,7 @@ impl TextEngine {
         s.runs.extend_from_slice(runs);
         s.line_height = bits;
         s.unwrapped = (!rtl).then_some(p);
-        s.min_content = None;
-        s.wrapped.clear();
+        s.min_content = f32::NAN;
         s.used = true;
         match self.shaped.get(&key) {
             // Another paragraph with the same key: this one takes its place.
@@ -464,21 +465,21 @@ impl TextEngine {
         }
         let key = self.shaped_entry(text, runs, line_height);
         let entry = self.entry(key);
-        if let Some(w) = entry.min_content {
-            return w;
+        if !entry.min_content.is_nan() {
+            return entry.min_content;
         }
         // One word: it's as wide as the whole text, already laid out.
         if !text.contains(WORD_BREAKS)
             && let Some(u) = &entry.unwrapped
         {
             let w = u.content_width;
-            entry.min_content = Some(w);
+            entry.min_content = w;
             return w;
         }
         // The widest word as the text shapes whole, which is how lines break: no wider, and none breaks.
         if let Some(u) = &entry.unwrapped {
             let w = widest_word(text, u);
-            entry.min_content = Some(w);
+            entry.min_content = w;
             return w;
         }
         // Right to left: every breakable space becomes a line break of the same byte length (a zero-width space a
@@ -501,7 +502,7 @@ impl TextEngine {
         self.layout_uncached_into(&words, runs, &params, &mut p);
         let w = p.content_width;
         (self.scratch, self.words) = (p, words);
-        self.entry(key).min_content = Some(w);
+        self.entry(key).min_content = w;
         w
     }
 
