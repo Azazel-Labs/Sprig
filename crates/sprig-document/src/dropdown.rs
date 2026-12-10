@@ -100,7 +100,7 @@ impl Document {
     }
 
     /// An element's tag name.
-    fn tag_name(&self, node: NodeId) -> Option<&str> {
+    pub(crate) fn tag_name(&self, node: NodeId) -> Option<&str> {
         self.tree.element(node).map(|e| self.atoms.name(e.tag))
     }
 

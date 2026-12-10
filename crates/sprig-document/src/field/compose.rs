@@ -51,7 +51,7 @@ impl Document {
         }
         p.user = Some(user);
         p.text.clear();
-        push_clean(&mut p.text, text, usize::MAX);
+        push_clean(&mut p.text, text, usize::MAX, false);
         let end = p.text.len();
         let (a, b) = cursor.unwrap_or((end, end));
         p.cursor = (floor(&p.text, a), floor(&p.text, b));
@@ -96,12 +96,17 @@ impl Document {
     }
 
     /// Where `user`'s caret was drawn in field `field` by the last update, on the page: a line as tall as the
-    /// field's text box, for a host to put an input method's candidates by.
+    /// field's text box (a text area's caret's line), for a host to put an input method's candidates by.
     pub(crate) fn caret_rect(&self, user: User, field: NodeId) -> Option<Rect> {
         let f = &self.fields.list[self.field_index(field)?];
         let text = self.seen_text_rect(field, f.inner)?;
         let field_rect = self.drawn_rect(field)?;
         let x = (text.x + f.carets[user.index()]).clamp(field_rect.x, field_rect.right());
+        if f.multiline {
+            let (top, h) = f.rows[user.index()];
+            let y = (text.y + top).clamp(field_rect.y, field_rect.bottom());
+            return Some(Rect::new(x, y, 1.0, h));
+        }
         Some(Rect::new(x, text.y, 1.0, text.h))
     }
 }

@@ -735,7 +735,8 @@ typedef uint32_t SprigDamage;
 // The caret or selection in the node, a text field, moved.
 #define SPRIG_OUTCOME_CARET 5u
 
-// Enter in the node, a text field: what submitting does is the host's to do.
+// Enter in the node, a text field: what submitting does is the host's to do. (Enter in a textarea types a line
+// break instead.)
 #define SPRIG_OUTCOME_SUBMITTED 6u
 
 // The user copied text: `sprig_document_copied` has it, for the host's clipboard.
@@ -1134,7 +1135,7 @@ SprigStatus sprig_document_set_attr(
     const char *value,
     size_t value_len);
 
-// A text field's value, as typed; a range input's number, as text; a checkbox's or radio button's `value` (`on`
+// A text field's value, as typed (a textarea's with its line breaks); a range input's number, as text; a checkbox's or radio button's `value` (`on`
 // without one); a select's chosen option's `value` (or its text). Empty for a node that's none of these. Valid until the next call on the document.
 //
 // Safety:

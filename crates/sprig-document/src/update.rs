@@ -6,6 +6,7 @@ impl Document {
     /// Computes styles, lays out and paints, from scratch.
     pub fn frame(&mut self, viewport: Viewport) -> Frame {
         self.sync_selects();
+        self.sync_areas();
         self.run(viewport, false).0
     }
 
@@ -19,6 +20,7 @@ impl Document {
         self.next_frame_events();
         self.next_frame_drops();
         self.sync_selects();
+        self.sync_areas();
         let mut damage = self.update_pass(viewport);
         // Carets and on-screen keyboards go where the text and fields were laid out, and an open select's list
         // under it: translates, painted by a second pass with nothing to restyle or lay out but a selection's

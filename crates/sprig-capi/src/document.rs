@@ -142,7 +142,8 @@ pub const SPRIG_OUTCOME_ACTIVATED: u32 = 3;
 pub const SPRIG_OUTCOME_EDITED: u32 = 4;
 /// The caret or selection in the node, a text field, moved.
 pub const SPRIG_OUTCOME_CARET: u32 = 5;
-/// Enter in the node, a text field: what submitting does is the host's to do.
+/// Enter in the node, a text field: what submitting does is the host's to do. (Enter in a textarea types a line
+/// break instead.)
 pub const SPRIG_OUTCOME_SUBMITTED: u32 = 6;
 /// The user copied text: [`sprig_document_copied`] has it, for the host's clipboard.
 pub const SPRIG_OUTCOME_COPIED: u32 = 7;
@@ -1081,7 +1082,7 @@ pub unsafe extern "C" fn sprig_document_set_attr(
     }
 }
 
-/// A text field's value, as typed; a range input's number, as text; a checkbox's or radio button's `value` (`on`
+/// A text field's value, as typed (a textarea's with its line breaks); a range input's number, as text; a checkbox's or radio button's `value` (`on`
 /// without one); a select's chosen option's `value` (or its text). Empty for a node that's none of these. Valid until the next call on the document.
 ///
 /// # Safety

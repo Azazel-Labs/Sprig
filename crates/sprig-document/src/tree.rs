@@ -221,6 +221,7 @@ impl Document {
             None => self.texts_changed.push(node),
         }
         self.select_content_changed(node);
+        self.area_content_changed(node);
         true
     }
 }

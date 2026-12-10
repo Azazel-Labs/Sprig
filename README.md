@@ -171,7 +171,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   driven by their d-pad, with shift and a symbols page: what a console's own keyboard would pause everyone for.
   Carets, selections and keys are elements (`sprig-caret`, `sprig-selection`, `sprig-key`), so a page restyles
   them with CSS, and a caret moving repaints only itself. `examples/players.html` is a character select with a
-  name field per player. No `textarea` yet.
+  name field per player. A `<textarea>` is the same over several lines: its text wraps, Enter types a line break,
+  Up and Down move a line, Home and End go to the line's ends, it scrolls to keep the caret in view, and a
+  selection over lines is drawn on each. Its text in markup is its starting value.
 - **Checkboxes, radio buttons and sliders:** `<input type="checkbox">`, `type="radio"` and `type="range"`
   (`checked`, `name`, `min`, `max`, `step`, `value`). A click, Space or a gamepad's press toggles a checkbox and
   checks a radio button, which unchecks the rest of its group (one `name` in one `form`), and the arrow keys move

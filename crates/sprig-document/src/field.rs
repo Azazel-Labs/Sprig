@@ -12,6 +12,8 @@
 //!
 //! An input method's composition (see [`crate::Input::Compose`]) is shown in the field, underlined by a
 //! `sprig-preedit` box, but isn't part of the value until it's committed.
+//!
+//! A `<textarea>` is a text field over several lines: see [`area`].
 
 use std::ops::Range;
 
@@ -69,6 +71,8 @@ impl Selection {
 struct Marks {
     caret: NodeId,
     selection: NodeId,
+    /// A text area's two more selection boxes, for a selection over several lines.
+    more: Option<[NodeId; 2]>,
 }
 
 /// Where each editing user's caret and selection go in a field: the caret's x, and the selection's left and
@@ -94,6 +98,35 @@ struct Field {
     preedit: Preedit,
     /// Where each editing user's caret was placed last, in pixels from the text box's left edge, scrolled.
     carets: [f32; USER_COUNT],
+    /// A `textarea`: its value has lines, and its marks are placed on them.
+    multiline: bool,
+    /// A text area's: each editing user's caret's line's top and height, in pixels from the text box's top.
+    rows: [(f32, f32); USER_COUNT],
+    /// Whether a user has edited it (a text area's value no longer follows its starting text).
+    dirty: bool,
+    /// Whether a caret moved since a text area was last scrolled to its followed one.
+    reveal: bool,
+}
+
+impl Field {
+    fn new(node: NodeId, inner: NodeId, text: NodeId, value: String, multiline: bool) -> Self {
+        Field {
+            node,
+            inner,
+            text,
+            value,
+            password: false,
+            marks: [None; USER_COUNT],
+            scroll: 0.0,
+            follow: None,
+            preedit: Preedit::default(),
+            carets: [0.0; USER_COUNT],
+            multiline,
+            rows: [(0.0, 0.0); USER_COUNT],
+            dirty: false,
+            reveal: false,
+        }
+    }
 }
 
 /// An input method's composition in a field: text shown at a place in the value, not yet in it. One user
@@ -173,6 +206,9 @@ pub(crate) struct Fields {
     keyboards: [Option<Keyboard>; USER_COUNT],
     /// What a field shows, spelled out here to keep its memory.
     shown: String,
+    /// How many of the fields are text areas, and whether one's starting text changed since the last update.
+    areas: usize,
+    areas_stale: bool,
 }
 
 impl Fields {
@@ -312,6 +348,7 @@ impl Document {
     /// built.
     pub(crate) fn find_fields(&mut self, root: NodeId, report: bool) {
         self.find_selects(root);
+        self.find_areas(root);
         let Some(tag) = self.atoms.get("input") else { return };
         let inputs: Vec<NodeId> = self
             .tree
@@ -336,19 +373,8 @@ impl Document {
             let text = self.tree.create(NodeKind::Text("".into()), Span::default());
             self.tree.append(inner, text);
             let mut value = String::new();
-            push_clean(&mut value, self.attr(node, "value").unwrap_or(""), usize::MAX);
-            self.fields.list.push(Field {
-                node,
-                inner,
-                text,
-                value,
-                password: false,
-                marks: [None; USER_COUNT],
-                scroll: 0.0,
-                follow: None,
-                preedit: Preedit::default(),
-                carets: [0.0; USER_COUNT],
-            });
+            push_clean(&mut value, self.attr(node, "value").unwrap_or(""), usize::MAX, false);
+            self.fields.list.push(Field::new(node, inner, text, value, false));
             let i = self.fields.list.len() - 1;
             self.read_type(i);
             self.refresh(i);
@@ -369,6 +395,7 @@ impl Document {
         self.fields
             .list
             .retain(|f| live(f.node) && live(f.inner) && live(f.text));
+        self.fields.areas = self.fields.list.iter().filter(|f| f.multiline).count();
         let list = &self.fields.list;
         for e in &mut self.fields.edits {
             if e.is_some_and(|s| !list.iter().any(|f| f.node == s.field)) {
@@ -504,7 +531,7 @@ impl Document {
         self.restructured();
     }
 
-    /// Whether `node` is a text field (an `input` that isn't a checkbox, radio button or slider).
+    /// Whether `node` is a text field: a `textarea`, or an `input` that isn't a checkbox, radio button or slider.
     pub fn is_text_field(&self, node: NodeId) -> bool {
         self.field_index(node).is_some()
     }
@@ -521,8 +548,8 @@ impl Document {
             .or_else(|| self.select_value(field))
     }
 
-    /// Replaces a text field's value, as a script would (control characters are left out, and `maxlength` isn't
-    /// applied), moving the caret of every user editing it to the end. A slider's value is fitted to its `min`,
+    /// Replaces a text field's value, as a script would (control characters but a text area's line breaks and
+    /// tabs are left out, and `maxlength` isn't applied), moving the caret of every user editing it to the end. A slider's value is fitted to its `min`,
     /// `max` and `step` (text that isn't a number is its default, halfway). Returns whether it changed.
     pub fn set_value(&mut self, field: NodeId, value: &str) -> bool {
         let Some(i) = self.field_index(field) else {
@@ -532,7 +559,8 @@ impl Document {
             return self.set_control_value_of(field, value);
         };
         let mut clean = String::with_capacity(value.len());
-        push_clean(&mut clean, value, usize::MAX);
+        push_clean(&mut clean, value, usize::MAX, self.fields.list[i].multiline);
+        self.fields.list[i].dirty = true;
         if self.fields.list[i].value == clean {
             return false;
         }
@@ -579,6 +607,7 @@ impl Document {
         let (anchor, caret) = (floor(v, anchor), floor(v, caret));
         if (anchor, caret) != (e.anchor, e.caret) {
             self.end_compose(user);
+            self.fields.list[i].reveal = true;
         }
         self.fields.list[i].follow = Some(user);
         let new = Selection { anchor, caret, ..e };
@@ -587,7 +616,8 @@ impl Document {
     }
 
     /// Types `text` into the field `user` is editing, over their selection, as a keyboard's characters or a
-    /// paste would: control characters (line breaks among them) are left out, and no more than `maxlength`
+    /// paste would: control characters (line breaks among them, but in a text area) are left out, and no more
+    /// than `maxlength`
     /// characters are taken. Other users' carets in the field keep their place in the text. Returns whether the
     /// value changed.
     pub fn insert_text(&mut self, user: User, text: &str) -> bool {
@@ -615,7 +645,7 @@ impl Document {
         let room = max.map_or(usize::MAX, |m| {
             m.saturating_sub(f.value.chars().count() - f.value[at.clone()].chars().count())
         });
-        push_clean(&mut shown, text, room);
+        push_clean(&mut shown, text, room, f.multiline);
         if at.is_empty() && shown.is_empty() {
             self.fields.shown = shown;
             return false;
@@ -626,6 +656,7 @@ impl Document {
         }
         f.value.replace_range(at.clone(), &shown);
         f.follow = Some(user);
+        (f.dirty, f.reveal) = (true, true);
         let end = at.start + shown.len();
         let moved = |c: usize| {
             if c >= at.end {
@@ -670,7 +701,9 @@ impl Document {
             self.fields.edits[u] = None;
             if let Some(m) = self.field_index(field).and_then(|i| self.fields.list[i].marks[u]) {
                 self.set_class(m.caret, "on", false);
-                self.set_class(m.selection, "on", false);
+                for s in std::iter::once(m.selection).chain(m.more.into_iter().flatten()) {
+                    self.set_class(s, "on", false);
+                }
             }
         }
         let Some(i) = to.and_then(|n| self.field_index(n)) else {
@@ -683,15 +716,17 @@ impl Document {
             caret: len,
         });
         self.fields.list[i].follow = Some(user);
+        self.fields.list[i].reveal = true;
         let marks = match self.fields.list[i].marks[u] {
             Some(m) => m,
             None => {
                 let n = user.number().to_string();
                 let inner = self.fields.list[i].inner;
                 let selection = self.new_element(inner, "sprig-selection", &[("data-user", &n)]);
+                let more = self.more_marks(i, &n);
                 let caret = self.new_element(inner, "sprig-caret", &[("data-user", &n)]);
                 self.restructured();
-                let m = Marks { caret, selection };
+                let m = Marks { caret, selection, more };
                 self.fields.list[i].marks[u] = Some(m);
                 m
             }
@@ -740,6 +775,9 @@ impl Document {
 
     /// Places field `i`'s marks; returns whether any moved, and whether a caret did.
     fn place_field(&mut self, i: usize) -> (bool, bool) {
+        if self.fields.list[i].multiline {
+            return self.place_area(i);
+        }
         let Some((frame, _)) = self.current.as_ref() else {
             return (false, false);
         };
@@ -1177,7 +1215,10 @@ impl Document {
         let inner = self.fields.list[i].inner;
         let rect = self.element_rect(inner)?;
         // The point as the field is laid out: one in a moved window is where it's seen.
-        let (x, _) = self.to_layout(field, x, y)?;
+        let (x, y) = self.to_layout(field, x, y)?;
+        if self.fields.list[i].multiline {
+            return self.area_byte_at(i, x - rect.x, y - rect.y);
+        }
         let (frame, _) = self.current.as_ref()?;
         let f = &self.fields.list[i];
         Some(Self::value_at(f, text_at(&frame.layout, inner, x - rect.x + f.scroll)))
@@ -1203,7 +1244,9 @@ impl Document {
                 self.close_keyboard(user);
                 Some(KeyOutcome::Focused(field))
             }
+            Key::Enter if self.is_area(field) => Some(self.type_line_break(user, field)),
             Key::Enter => Some(KeyOutcome::Submitted(field)),
+            Key::Up | Key::Down if self.is_area(field) => self.field_key_on(user, key, shift, true),
             Key::Space | Key::Up | Key::Down => Some(KeyOutcome::Caret(field)),
             Key::PageUp | Key::PageDown => None,
             _ => self.field_key_on(user, key, shift, true),
@@ -1225,10 +1268,24 @@ impl Document {
         if key == Key::Escape {
             return self.close_keyboard(user).then_some(KeyOutcome::Focused(field));
         }
+        let area = self.field_index(field).filter(|&i| self.fields.list[i].multiline);
         let v = self.value(field)?;
         let (len, r, on_field) = (v.len(), e.range(), typed || focused == Some(field));
         let to = |caret: usize| (if shift { e.anchor } else { caret }, caret);
         let (anchor, caret) = match key {
+            // A line up or down; on the first or last line, to the text's start or end, and from there the focus
+            // moves on.
+            Key::Up | Key::Down if on_field && let Some(i) = area => {
+                let down = key == Key::Down;
+                match self.area_vertical(i, e.caret, down) {
+                    Some(c) => to(c),
+                    None if e.caret != if down { len } else { 0 } => to(if down { len } else { 0 }),
+                    None => return None,
+                }
+            }
+            Key::Home | Key::End if on_field && let Some(i) = area => {
+                to(self.area_line_edge(i, e.caret, key == Key::End))
+            }
             Key::Left | Key::Right if on_field => {
                 let left = key == Key::Left;
                 to(match (shift, r.is_empty(), left) {
@@ -1283,6 +1340,9 @@ impl Document {
                 return Some(KeyOutcome::Cut(field));
             }
             Key::Paste => return Some(self.paste_from_clipboard(user, field)),
+            Key::Enter if on_field && area.is_some() && self.keyboard_mode(user) == KeyboardMode::Host => {
+                return Some(self.type_line_break(user, field));
+            }
             Key::Enter if on_field => {
                 return Some(match self.keyboard_mode(user) {
                     KeyboardMode::Host => KeyOutcome::Submitted(field),
@@ -1298,9 +1358,33 @@ impl Document {
     }
 }
 
-/// Appends `text` to `out` without its control characters, and no more than `room` characters of it.
-fn push_clean(out: &mut String, text: &str, room: usize) {
-    out.extend(text.chars().filter(|c| !c.is_control()).take(room));
+/// Appends `text` to `out` without its control characters, and no more than `room` characters of it. With
+/// `lines` (a text area's), line breaks and tabs stay, each `\r\n` or `\r` a `\n`.
+fn push_clean(out: &mut String, text: &str, room: usize, lines: bool) {
+    if !lines {
+        out.extend(text.chars().filter(|c| !c.is_control()).take(room));
+        return;
+    }
+    let mut chars = text.chars().peekable();
+    let mut taken = 0;
+    while let Some(c) = chars.next() {
+        if taken == room {
+            break;
+        }
+        let c = match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                '\n'
+            }
+            '\n' | '\t' => c,
+            c if c.is_control() => continue,
+            c => c,
+        };
+        out.push(c);
+        taken += 1;
+    }
 }
 
 /// Two updates' damage as one.
@@ -1329,6 +1413,8 @@ pub(crate) fn join(a: Damage, b: Damage) -> Damage {
     }
 }
 
+mod area;
 mod compose;
+mod lines;
 #[cfg(test)]
 mod tests;

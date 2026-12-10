@@ -119,7 +119,7 @@ instead of being repaired into a different tree.
 | `lottie` | A Lottie animation (`src`, `loop`), sized like an svg (see Lottie); its children are fallback and aren't rendered |
 | `img` | An image (`src`) |
 | `input` | One line of text entry, edited by each user apart (`value`, `placeholder`, `maxlength`, `type="password"`; see Status) |
-| `textarea` | Text entry over several lines (M3) |
+| `textarea` | Text entry over several lines, wrapped and scrolled, edited by each user apart; its text is its starting value (`placeholder`, `maxlength`; see Status) |
 | `scene` | A Speedline `.pvs` scene (M5) |
 
 Attributes: `id`, `class`, `style` (declarations), `src`, `alt`, `value`, `placeholder`, `maxlength`, `type`, `disabled`, `hidden`, `tabindex`,
@@ -591,7 +591,7 @@ yet. The rows marked next are the roadmap, roughly in order.
 | Combo, searchable | `Combo` (no search) | `SComboBox`, `SSearchableComboBox` | `combo` (search box past 9 items), `combo_enum`, `combo_with` | `combo`, `combo_enum`, `combo_with` | |
 | Color swatch and picker (HSV, alpha, hex) | `ColorEdit4`, `ColorPicker4` | `SColorPicker` | `color`, `color3`: a chip and its hex code, opening a square of saturation and value, hue and opacity strips, the channels as drag fields and the hex code to type | `color`, `color3` | eyedropper, saved colors |
 | Text input, placeholder, search box | `InputTextWithHint` | `SEditableTextBox`, `SSearchBox` | `input_text`, `search` | `field`, `search` | |
-| Multiline text | `InputTextMultiline` | `SMultiLineEditableTextBox` | — | — | core `textarea` (M3) |
+| Multiline text | `InputTextMultiline` | `SMultiLineEditableTextBox` | — | — | im and widgets on the core's `textarea` |
 | Collapsing header | `CollapsingHeader` | `SExpandableArea` | `collapsing` | `collapse` | |
 | Tree view (selection, keys, lazy children) | `TreeNode` | `STreeView` | `tree_view`, `tree_item`: arrows, Home, End; children built only while open | `tree_view`, `tree_item` | multi-selection |
 | List box (single, multiple) | `Selectable`, `BeginMultiSelect` | `SListView` | `list_box`, `list_box_multi`: a click, Ctrl and Shift clicks, arrows, Home and End (Shift extends) | `list_box`, `list_box_multi` | virtual rows for long lists |
@@ -660,7 +660,7 @@ same picker.
 | **M0** | Headless pipeline: markup and CSS parsing with diagnostics, cascade, sprig-flow layout, display list (fills, gradients, borders, box shadows, clips, opacity layers), CPU reference renderer, text through Glyphux; `sprig render`, `check`, `dump`, `spec`. |
 | **M1** | The GPU scene in wgpu: resident instance records with transform, clip and track indices, per-node uploads, analytic AA and Glyphux MSDF text, image-compared against the CPU reference. Incremental style, layout and paint from the dirty bits. A winit host with live reload. The benchmark workspace with the idle, restyle, resize and cold-start scenes. |
 | **M2** | Input: hit testing, hover/active/focus, keyboard navigation, events; the script protocol and a first language. |
-| **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (single-line fields, the on-screen keyboard and IME composition came early, see Status; `textarea` left). |
+| **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (single-line fields, the on-screen keyboard and IME composition came early, see Status; `textarea` came in 0.80.0). |
 | **M4** | Hosts: C ABI, Godot and Unreal plugins sharing the engine's GPU device, wasm/WebGPU. Mobile hosts with their screen-density helpers: Android's measured `xdpi`/`ydpi` through JNI, iOS from a table of models, both as `ScreenDensity` (the desktop window measures it already). |
 | **M5** | `<scene>`: Speedline scenes as elements. |
 | **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` came in 0.73.0, as GPU passes the size of the element (blur as two separable passes, color filters as one matrix on the composite); `backdrop-filter` came in 0.74.0, a copy of the target under the element, filtered. `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
@@ -720,7 +720,7 @@ each.
 | **G3** | Done in 0.72.1. A paint shader any engine can use: the WGSL as Slang/HLSL from the C API, kept equal to it by a test, a binding-agnostic core, and the contract fixes the Lumina port found ([engines.md](engines.md)). The shader and the contract's wording are done in 0.71.0: naga translates the math to HLSL, and an engine writes only its bindings. Key names, wheel lines, density from a native window and the canvas' target came in 0.71.1, see-through by default (S4) in 0.72.0, and a C example that draws canvases, flat and rounded, in 0.72.1. |
 | **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). Done: `filter` in 0.73.0 (see Filters): a blur is two passes, color functions one matrix on the composite, and a drop shadow one pass more. `backdrop-filter` in 0.74.0, a copy of all that's in the target under the element, filtered. |
 | **G5** | Done in 0.75.0. Game art: `border-image` nine-slice (every repeat mode, `fill`, widths and outsets), sprite-sheet regions as images (`#xywh=` media fragments on any image address), image tinting (`image-tint`). An image command draws a region of its image, so a sprite is never copied out of its sheet. |
-| **G6** | Form controls: checkbox, radio, range, `select`, `textarea`. Checkbox, radio and range are done in 0.77.0: `input` types with anonymous boxes the UA sheet draws, `:checked`, groups by `name` and `form`, labels, keys, pointer and touch dragging, and the C API. `select` is done in 0.78.0: options and groups, a list fixed under it (made while it's open), `:open`, keys, and the C API; no `multiple` list boxes yet. Next `textarea`. |
+| **G6** | Form controls: checkbox, radio, range, `select`, `textarea`. Checkbox, radio and range are done in 0.77.0: `input` types with anonymous boxes the UA sheet draws, `:checked`, groups by `name` and `form`, labels, keys, pointer and touch dragging, and the C API. `select` is done in 0.78.0: options and groups, a list fixed under it (made while it's open), `:open`, keys, and the C API; no `multiple` list boxes yet. `textarea` is done in 0.80.0: wrapped lines in a scroll container, carets and selections over lines, Enter, Up and Down, and a starting value from its text. |
 | **G7** | Data binding in markup, and a localization hook for text. |
 | **G8** | MSDF text for big and scaled text, and live reload that keeps scroll, focus and what's been typed. |
 
@@ -801,8 +801,10 @@ from a browser today:
   once without the console's keyboard pausing all input. `sprig view --on-screen-keyboard` uses it. An input
   method's composition is kept per field beside the value: shown spliced into the field's text, underlined by a
   `sprig-preedit` element, with the composing user's caret at its cursor; it ends when it's committed, taken
-  back, or the user edits or moves their caret, and another user's edit before it moves it along. Still to come:
-  `textarea`, a blinking caret, caret steps by grapheme rather than character, and the input types beyond text
+  back, or the user edits or moves their caret, and another user's edit before it moves it along. A `textarea`
+  is a field over several lines: its value wraps in its text box (`pre-wrap`) and the textarea is the scroll
+  container, scrolled to the caret only when a caret moves, so a wheel's scroll stays. Still to come: caret
+  steps by grapheme rather than character, breaking words too long for a line, and the input types beyond text
   (which `TextInput::kind` already tells a system keyboard).
 - **All input goes through `Document::input`** (see [`input.md`](input.md)): pointers of every kind, with the
   gestures a touch screen makes (taps, drags with a slop, flings with exponential decay, two-finger pans and

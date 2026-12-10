@@ -32,7 +32,7 @@ head, title, meta, link, style, script, [hidden] { display: none }
 html, body, div, section, header, footer, nav, main, aside, article, form,
 ul, ol, li, p, h1, h2, h3, h4, h5, h6, hr { display: block }
 body { margin: 8px }
-html, button, input, select { user-select: none }
+html, button, input, select, textarea { user-select: none }
 p, h1, h2, h3, h4, h5, h6, li, label { user-select: text }
 p, ul, ol { margin: 1em 0 }
 ul, ol { padding-left: 40px }
@@ -64,6 +64,17 @@ input {
 }
 input:disabled { color: #6d6d6d; background-color: #f6f6f6; border-color: #c4c4c4 }
 input:focus { outline: 2px solid #2f6fdf; outline-offset: 0 }
+textarea {
+  display: block; width: 180px; height: 2.4em; overflow-x: hidden; overflow-y: auto; padding: 2px 3px;
+  border: 1px solid #767676; border-radius: 2px; background-color: #fff; color: #000; font-size: 13.333px;
+  line-height: 1.2; cursor: text;
+}
+textarea:disabled { color: #6d6d6d; background-color: #f6f6f6; border-color: #c4c4c4 }
+textarea:focus { outline: 2px solid #2f6fdf; outline-offset: 0 }
+textarea:placeholder-shown sprig-text { color: #757575 }
+textarea > sprig-text { white-space: pre-wrap }
+textarea sprig-caret, textarea sprig-selection { bottom: auto; height: 1.2em }
+sprig-default { display: none }
 input:placeholder-shown sprig-text { color: #757575 }
 input[type="checkbox"], input[type="radio"] {
   display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: 13px; height: 13px;

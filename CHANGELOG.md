@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.80.0 — Text areas
+
+- **`<textarea>`** is a text field over several lines, edited by each user apart as fields are.
+  - Its value wraps in its box, keeping line breaks and tabs, and the textarea is a scroll container: it
+    scrolls to keep the caret in view when a caret moves, and otherwise stays where the wheel or its scroll bar
+    put it.
+  - Enter types a line break. Up and Down move the caret a line, as near its x as that line has; on the first
+    line Up goes to the start, and pressed again there it moves the focus on (Down likewise), so a d-pad can
+    leave. Home and End go to the ends of the caret's line. A click lands on the line under it.
+  - A selection over several lines is drawn as up to three boxes: the first line's end, the lines between and
+    the last line's start. Each caret is as tall as its line.
+  - Its text in markup is its starting value: tags in it are text, character references are read, and a line
+    break right after `<textarea>` is left out, as in HTML. That text is kept in a hidden `sprig-default` box,
+    which a copy (`insert_clone`) starts from; text put into it later becomes the value until a user edits.
+  - `placeholder`, `maxlength`, `disabled`, `Document::value` and `set_value`, pastes (with their lines) and
+    input method compositions work as in a field. The user-agent sheet sizes it 180 by 2.4em (two lines); size
+    it with CSS, as `rows` and `cols` aren't read.
+  - Words too long for a line run past it, as Sprig doesn't break words yet.
+
 ## 0.79.0 — Editor controls in every front end
 
 - **Color pickers** (`color`, `color3`): a chip and its hex code, opening a square of saturation and value, hue and

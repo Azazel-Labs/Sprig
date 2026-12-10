@@ -170,7 +170,10 @@ pub const ELEMENTS: &[ElementSpec] = &[
         "optgroup",
         "A group of a `select`'s options under a heading (`label`); `disabled` turns them all off",
     ),
-    planned("textarea", "Multi-line text entry", "M3"),
+    el(
+        "textarea",
+        "Text entry over several lines, wrapped and scrolled: its text is the starting value (tags in it are text too), and it shows `placeholder` while empty",
+    ),
     planned("scene", "A Speedline .pvs scene (`src`)", "M5"),
     planned(
         "script",
@@ -810,8 +813,8 @@ impl<'a> Parser<'a> {
         if VOID.contains(&&*name) || self_closing {
             return;
         }
-        if name == "style" || name == "script" {
-            self.raw_text(&name, span);
+        if name == "style" || name == "script" || name == "textarea" {
+            self.raw_text(&name, node, span);
             return;
         }
         self.stack.push(Open { node, name, span });
@@ -832,9 +835,19 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The content of `<style>` or `<script>`: text up to the end tag, unparsed.
-    fn raw_text(&mut self, name: &str, span: Span) {
+    /// The content of `<style>`, `<script>` or `<textarea>` (`node`): text up to the end tag, unparsed. A
+    /// textarea's is its text node, with character references decoded and a line break right after the start tag
+    /// left out, as in HTML.
+    fn raw_text(&mut self, name: &str, node: NodeId, span: Span) {
         let close = format!("</{name}");
+        if name == "textarea" {
+            let rest = &self.text[self.pos..];
+            self.pos += if rest.starts_with("\r\n") {
+                2
+            } else {
+                usize::from(rest.starts_with('\n'))
+            };
+        }
         let start = self.pos;
         let end = self.text[start..].find(&close).map_or(self.bytes.len(), |i| start + i);
         if name == "style" {
@@ -842,6 +855,11 @@ impl<'a> Parser<'a> {
                 text: self.text[start..end].to_string(),
                 offset: start as u32,
             });
+        } else if name == "textarea" && end > start {
+            let text = self.text;
+            let decoded = self.decode(&text[start..end], start);
+            let t = self.tree.create(NodeKind::Text(decoded), Span::new(start, end));
+            self.tree.append(node, t);
         }
         self.pos = end;
         if end == self.bytes.len() {

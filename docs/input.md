@@ -89,6 +89,10 @@ libraries already have both; the bundled window maps winit's. Then send what the
   first and last; Space or Enter opens its list. Open, the arrows, Home and End move the highlighted option
   (class `active`), Enter or Space chooses it (`Edited`), and Escape closes the list. Tab closes it and moves
   the focus on.
+- In a textarea, Enter types a line break (`Edited`; with the on-screen keyboard it opens the keyboard, as in a
+  field). Up and Down move the caret a line, as near its x as that line has; on the first line Up goes to the
+  start, and from there it moves the focus as it would elsewhere (Down likewise to the end), so a d-pad can
+  leave. Home and End go to the ends of the caret's line.
 - Arrows move the focus by direction; Tab and Shift+Tab in order; Enter and Space activate. When the focus can't
   move, the arrows, Page Up and Down, Home, End and Space scroll the scroll container of the focus or the
   pointer (`Scrolled`). Otherwise they're `Ignored`, yours to scroll with.
