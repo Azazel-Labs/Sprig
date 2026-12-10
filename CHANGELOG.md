@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.85.0 — Inline boxes
+
+- **`display: inline-block`, `inline-flex` and `inline-grid`** (G10). The box sits in its line of text, and lines
+  break around it as they do around a word.
+  - It's as wide as its content, up to the room the line has, unless it has a width (shrink to fit, as in CSS).
+  - It sits on the line's baseline: an inline-block by its last line of text (however deep), an inline-flex or
+    inline-grid by its first item's (that item's bottom edge if it has no text), and one with no text, or that
+    clips, by its bottom margin edge. A box taller than the line makes the line taller.
+  - Floated, absolutely positioned, or in a flex or grid container, it's a block, as in CSS.
+  - `vertical-align` is still to come.
+- New sample: `inline.html` (keyboard keys, badges and a person chip in a paragraph).
+- `sprig_text::TextRun` has a new `inline_box` field (`Option<Box<sprig_text::InlineBox>>`), and
+  `sprig_layout::InlineText::has_boxes` says whether a text holds inline boxes. This needs Glyphux 0.9.0.
+
 ## 0.84.2 — Animation stress page 20× faster
 
 - **Thousands of animations play many times faster.** On the playground's animation stress page (4,800 tiles,
