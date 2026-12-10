@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.85.1 — Text paint back to one pass
+
+- Text with no inline boxes copies its glyphs in one pass again; since 0.85.0 every glyph of every text was
+  checked for an inline box's placeholder.
+
 ## 0.85.0 — Inline boxes
 
 - **`display: inline-block`, `inline-flex` and `inline-grid`** (G10). The box sits in its line of text, and lines
