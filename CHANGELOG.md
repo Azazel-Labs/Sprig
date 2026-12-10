@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.84.0 — Word breaking
+
+- **`overflow-wrap` and `word-break`** (G9), inherited as in CSS. `word-wrap` is read as `overflow-wrap`.
+  - `overflow-wrap: break-word` breaks a word too wide for its line where it overflows. `anywhere` does the same,
+    and also lets the word's letters count alone when the box sizes to its content (`min-content`, a shrinking flex
+    item).
+  - `word-break: break-all` breaks words anywhere to fill each line. `break-word` reads as `overflow-wrap:
+    anywhere`, and `keep-all` as `normal`.
+- **A word too wide for its line now overflows it by default, as in CSS.** Earlier versions always broke it. To
+  get that back, set `overflow-wrap: break-word` on the page (`html { overflow-wrap: break-word }`). A `textarea`
+  still breaks words, as browsers' do.
+- `sprig_text::ParagraphParams` has a new `break_words` field (`sprig_text::BreakWords`), and `sprig_text::widest_cluster`
+  gives the min-content width of text that breaks anywhere. This needs Glyphux 0.8.0.
+- Conform: 6490 cases pass (4 more: blocks in fixed grid cells whose words no longer break).
+
 ## 0.83.2 — Leaves keep no layout cache
 
 - Boxes holding only text no longer keep a layout cache of their own: their text already keeps what it measured.
