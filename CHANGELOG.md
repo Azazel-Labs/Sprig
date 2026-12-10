@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.92.1 — Text on Direct3D with FXC again
+
+- **0.92.0 drew no text on Direct3D when shaders were compiled with FXC.** FXC is the older Direct3D compiler, which
+  wgpu uses when DXC isn't there and which the Windows CI runners use. The joined-side test 0.92.0 added to the
+  image case, a comparison and a select, made FXC drop every glyph and distance-field draw from the shader. The
+  test is now steps and mixes, which FXC compiles correctly. Text parity passes on WARP with both compilers.
+  0.92.0 was never tagged.
+
 ## 0.92.0 — Border images without seams, and game and editor UI in the hero
 
 - **A border image's nine pieces meet without a seam.** Each piece was its own image, antialiased on all four
