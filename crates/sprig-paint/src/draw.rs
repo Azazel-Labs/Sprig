@@ -88,29 +88,45 @@ impl<'a> Builder<'a> {
         if let Some(index) = &mut self.index {
             index.box_units[i] = self.unit;
             index.drawn_boxes.push(i as u32);
-            index.boxes[i] = BoxCmds {
-                painted: true,
-                transform: cmd_at(transform.map(|_| transform_at)),
-                layer: cmd_at(layer.then_some(layer_at)),
-                clip_path: cmd_at(clipped.then_some(clip_path_at)),
-                filter: cmd_at(filtered.then_some(filter_at)),
-                clip: NO_CMD,
-                scroll: NO_CMD,
-                bars: NO_CMD,
-                mask: mask.map_or(NO_SPAN, Span::new),
-                decor: Span::new(start..end),
-                content: Span::default(),
-                outline: Span::default(),
-                group: cmd_at(group.then_some(group_at)),
-                space,
-                inert: false,
-                by_kind: false,
-            };
+            let flag = |on: bool, flag: u16| if on { flag } else { 0 };
+            let flags = flag(transform.is_some(), BoxCmds::TRANSFORM)
+                | flag(layer, BoxCmds::LAYER)
+                | flag(clipped, BoxCmds::CLIP_PATH)
+                | flag(masked, BoxCmds::MASK)
+                | flag(filtered, BoxCmds::FILTER)
+                | flag(group, BoxCmds::GROUP);
+            let bc = BoxCmds::painted(flags, mask.as_ref().map_or(0, |m| m.len()), start..end, space);
+            // Its places before its decor are found back from it.
+            debug_assert_eq!(
+                (
+                    bc.transform(),
+                    bc.layer(),
+                    bc.clip_path(),
+                    bc.mask(),
+                    bc.filter(),
+                    bc.group()
+                ),
+                (
+                    transform.map(|_| transform_at),
+                    layer.then_some(layer_at),
+                    clipped.then_some(clip_path_at),
+                    mask,
+                    filtered.then_some(filter_at),
+                    group.then_some(group_at)
+                )
+            );
+            index.boxes[i] = bc;
         }
         let clip = style.clips();
         if clip {
             if let Some(index) = &mut self.index {
-                index.boxes[i].clip = cmd_index(self.cmds.len());
+                let bc = &mut index.boxes[i];
+                debug_assert_eq!(
+                    bc.decor.end as usize,
+                    self.cmds.len(),
+                    "a box's clip is where its decor ends"
+                );
+                bc.set(BoxCmds::CLIP, true);
             }
             let shape = self.clip_shape(b, style);
             self.cmds.push(Cmd::PushClip(shape));
@@ -118,14 +134,26 @@ impl<'a> Builder<'a> {
         let content = self.cmds.len();
         self.content(b, style);
         if let Some(index) = &mut self.index {
-            index.boxes[i].content = Span::new(content..self.cmds.len());
+            let bc = &mut index.boxes[i];
+            debug_assert_eq!(
+                bc.content().start as usize,
+                content,
+                "a box's content is after its decor and clip"
+            );
+            bc.content_end = cmd_index(self.cmds.len());
         }
         // A scroll container's children move through a transform of their own, even unscrolled, so scrolling
         // rewrites it alone.
         let scrolled = scrolls(style);
         if scrolled {
             if let Some(index) = &mut self.index {
-                index.boxes[i].scroll = cmd_index(self.cmds.len());
+                let bc = &mut index.boxes[i];
+                debug_assert_eq!(
+                    bc.content_end as usize,
+                    self.cmds.len(),
+                    "a box scrolls where its content ends"
+                );
+                bc.set(BoxCmds::SCROLL, true);
             }
             self.cmds.push(scroll_transform(self.media.scroll_offset(b.node)));
         }
@@ -196,8 +224,8 @@ impl<'a> Builder<'a> {
             if let Some(index) = &mut self.index {
                 let bc = &mut index.boxes[i];
                 bc.outline = Span::new(outline..self.cmds.len());
-                bc.inert = !bc.opens() && draws_nothing;
-                bc.by_kind = by_kind;
+                bc.set(BoxCmds::INERT, !bc.opens() && draws_nothing);
+                bc.set(BoxCmds::BY_KIND, by_kind);
             }
         }
         if group {

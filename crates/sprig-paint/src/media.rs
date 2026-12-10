@@ -336,7 +336,7 @@ pub(crate) fn attach_tracks(
         let bc = layout
             .box_index(t.node)
             .and_then(|i| index.boxes.get(i))
-            .filter(|bc| bc.painted);
+            .filter(|bc| bc.is_painted());
         if t.property == Animatable::Opacity {
             if let Some(l) = bc.and_then(|bc| bc.layer()) {
                 tie(&mut now, l, k);

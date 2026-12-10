@@ -193,6 +193,7 @@ pub fn splice(
     let ok = diff(&mut work, &b, index, old, nodes, texts);
     if ok {
         apply(&mut work, &mut b, list, index);
+        debug_assert!(index.places_hold(&list.cmds), "a splice keeps every box's places");
     } else {
         nodes.truncate(restyled);
         texts.clear();
@@ -386,6 +387,7 @@ pub fn slide(
     index.readers = b.readers;
     index.splice = work;
     attach_tracks(list, index, tree, styles, layout, viewport, media, &mut Vec::new());
+    debug_assert!(index.places_hold(&list.cmds), "a slide keeps every box's places");
     true
 }
 
@@ -609,7 +611,7 @@ fn diff(
         }
         let (a, c) = (&ob[i], &nb[j]);
         let (ca, cc) = (old.children(a), new.children(c));
-        let scroller = index.boxes[i].scroll != NO_CMD;
+        let scroller = index.boxes[i].scroll().is_some();
         let start = ops.len();
         let (mut p, mut q, mut seamed_here) = (0, 0, false);
         loop {
@@ -837,33 +839,13 @@ fn shift(
     f: impl Fn(u32) -> u32,
     end: impl Fn(u32) -> u32,
 ) {
-    let at = |c: &mut u32| {
-        if *c != NO_CMD {
-            *c = f(*c);
-        }
-    };
     let span = |s: &mut Span| {
         if s.start != NO_CMD {
             (s.start, s.end) = (f(s.start), if s.end == s.start { f(s.end) } else { end(s.end) });
         }
     };
     for &i in &index.drawn_boxes[..boxes] {
-        let bc = &mut index.boxes[i as usize];
-        for c in [
-            &mut bc.transform,
-            &mut bc.layer,
-            &mut bc.clip_path,
-            &mut bc.filter,
-            &mut bc.clip,
-            &mut bc.scroll,
-            &mut bc.bars,
-            &mut bc.group,
-        ] {
-            at(c);
-        }
-        for s in [&mut bc.mask, &mut bc.decor, &mut bc.content, &mut bc.outline] {
-            span(s);
-        }
+        index.boxes[i as usize].shift(&f, &end);
     }
     for &t in &index.drawn_texts[..texts] {
         let r = &mut index.texts[t as usize];
@@ -1015,8 +997,8 @@ fn draw_units(
             .rev()
             .map(|u| index.units[u as usize])
             .find(|u| u.drawn)
-            .map_or(bc.scroll + 1, |u| u.cmds.end);
-        let space = if bc.group != NO_CMD { s as u32 } else { bc.space };
+            .map_or(bc.content_end + 1, |u| u.cmds.end);
+        let space = if bc.group().is_some() { s as u32 } else { bc.space };
         mark_culled(layout, index, unit.item, NO_CMD);
         places.push(Place {
             at,
@@ -1074,26 +1056,7 @@ fn draw_units(
     for p in places.iter() {
         let at = p.at;
         for &i in &index.drawn_boxes[bi..p.boxes as usize] {
-            let bc = &mut index.boxes[i as usize];
-            for c in [
-                &mut bc.transform,
-                &mut bc.layer,
-                &mut bc.clip_path,
-                &mut bc.filter,
-                &mut bc.clip,
-                &mut bc.scroll,
-                &mut bc.bars,
-                &mut bc.group,
-            ] {
-                if *c != NO_CMD {
-                    *c += at;
-                }
-            }
-            for s in [&mut bc.mask, &mut bc.decor, &mut bc.content, &mut bc.outline] {
-                if s.start != NO_CMD {
-                    (s.start, s.end) = (s.start + at, s.end + at);
-                }
-            }
+            index.boxes[i as usize].add(at);
         }
         for &t in &index.drawn_texts[ti..p.texts as usize] {
             let r = &mut index.texts[t as usize];

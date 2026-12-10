@@ -122,13 +122,13 @@ impl PaintIndex {
         let Some(bc) = self.boxes.get(i) else {
             return a.rect != b.rect;
         };
-        if bc.inert {
+        if bc.inert() {
             return false;
         }
         let local = |r: Rect, o: (f32, f32)| (r.x - o.0, r.y - o.1, r.w, r.h);
         let space = if bc.space == NO_CMD { NO_CMD } else { map(bc.space) };
         let (oa, ob) = (Self::origin(old, bc.space), Self::origin(new, space));
-        if bc.group == NO_CMD {
+        if bc.group().is_none() {
             return local(a.rect, oa) != local(b.rect, ob);
         }
         let (ga, gb) = (group_origin(a.rect), group_origin(b.rect));
@@ -450,56 +450,243 @@ pub(crate) struct Prev {
 /// A text's place in `PaintIndex::run_ranges` once a patch changed how many runs it has: recolored from its layout.
 pub(crate) const STALE_RUNS: Range<u32> = u32::MAX..u32::MAX;
 
-/// Where one box's commands are in the list. Every rebuild writes one per box, so it's kept small: positions are
-/// `u32`, [`NO_CMD`] where the box has no such command.
+/// Where one box's commands are in the list. Every rebuild writes one per box, so it's kept small (36 bytes):
+/// positions are `u32`, and those that follow from others aren't kept. A box draws, in order: its
+/// `PushTransform`, `PushLayer` or `PushOpacity`, clip path's `PushClipPath`, mask, `PushFilter` and group's
+/// `PushTransform` (each when it has one, one command each but the mask), then its decor, its `PushClip` when its
+/// overflow clips, its content, a scroll container's `PushTransform`, its children, its scrollbars and its
+/// outline. So the ones before its decor are found back from where its decor starts, its clip is where its decor
+/// ends and its content starts after that, and a scroll container's transform is where its content ends. Only
+/// [`Builder::boxed`] writes one, and a patch rewrites commands only in place, so these hold.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BoxCmds {
-    /// Whether the box was painted at all (it isn't at `opacity: 0`).
-    pub(crate) painted: bool,
-    /// Its `PushTransform`, when it has a transform.
-    pub(crate) transform: u32,
-    /// Its `PushLayer`, when its opacity made one.
-    pub(crate) layer: u32,
-    /// The clip its `clip-path` makes.
-    pub(crate) clip_path: u32,
-    /// Its `PushFilter`, when it has a filter.
-    pub(crate) filter: u32,
-    /// Its `PushClip`, when its overflow clips.
-    pub(crate) clip: u32,
-    /// The `PushTransform` its content is scrolled through, when it's a scroll container.
-    pub(crate) scroll: u32,
-    /// Where a scroll container's scrollbars start, right before its `PopClip` (see [`scrollbar_cmds`]).
-    pub(crate) bars: u32,
-    /// Its mask's commands, from the clip to its region through `MaskContent`, starting at [`NO_CMD`] without one.
-    pub(crate) mask: Span,
     /// Its shadows, background and border.
     pub(crate) decor: Span,
-    /// An svg's or a lottie's drawing, inside its clip.
-    pub(crate) content: Span,
+    /// Where an svg's or a lottie's drawing, inside its clip, ends (see [`BoxCmds::content`]).
+    pub(crate) content_end: u32,
+    /// How many commands its mask takes, from the clip to its region through `MaskContent`.
+    mask_len: u32,
+    /// Where a scroll container's scrollbars start, right before its `PopClip` (see [`scrollbar_cmds`]), or
+    /// [`NO_CMD`].
+    pub(crate) bars: u32,
     /// Its outline, after its children and outside its clip.
     pub(crate) outline: Span,
-    /// The `PushTransform` its group opens, when it's one (see [`groups`]): what it draws, and what's under it, is
-    /// in the group's coordinates.
-    pub(crate) group: u32,
     /// The box of the group it's in, or [`NO_CMD`]: its transform, or what it draws when it's no group, is in
     /// that one's coordinates.
     pub(crate) space: u32,
-    /// Whether it opens nothing and draws nothing however it's laid out ([`Builder::draws_nothing`]), as a
-    /// paragraph in a card doesn't: moving it or resizing it changes no command.
-    pub(crate) inert: bool,
-    /// Whether its element is of a kind that draws in its content box, an svg or a canvas
-    /// ([`Builder::draws_by_kind`]), kept so a restyle needn't look at the element again.
-    pub(crate) by_kind: bool,
+    /// [`BoxCmds::PAINTED`] and the rest.
+    flags: u16,
 }
 
 /// A box without one of the commands [`BoxCmds`] keeps the place of.
 pub(crate) const NO_CMD: u32 = u32::MAX;
 
-/// No mask, in [`BoxCmds::mask`].
-pub(crate) const NO_SPAN: Span = Span {
-    start: NO_CMD,
-    end: NO_CMD,
-};
+const _: () = assert!(size_of::<BoxCmds>() == 36);
+
+impl BoxCmds {
+    /// Whether the box was painted at all (it isn't at `opacity: 0`).
+    pub(crate) const PAINTED: u16 = 1;
+    /// Whether it opens nothing and draws nothing however it's laid out ([`Builder::draws_nothing`]), as a
+    /// paragraph in a card doesn't: moving it or resizing it changes no command.
+    pub(crate) const INERT: u16 = 1 << 1;
+    /// Whether its element is of a kind that draws in its content box, an svg or a canvas
+    /// ([`Builder::draws_by_kind`]), kept so a restyle needn't look at the element again.
+    pub(crate) const BY_KIND: u16 = 1 << 2;
+    /// It has a transform.
+    pub(crate) const TRANSFORM: u16 = 1 << 3;
+    /// Its opacity made a layer.
+    pub(crate) const LAYER: u16 = 1 << 4;
+    /// It has a clip path.
+    pub(crate) const CLIP_PATH: u16 = 1 << 5;
+    /// It has a mask.
+    pub(crate) const MASK: u16 = 1 << 6;
+    /// It has a filter.
+    pub(crate) const FILTER: u16 = 1 << 7;
+    /// It opens a group (see [`groups`]): what it draws, and what's under it, is in the group's coordinates.
+    pub(crate) const GROUP: u16 = 1 << 8;
+    /// Its overflow clips.
+    pub(crate) const CLIP: u16 = 1 << 9;
+    /// It's a scroll container, its content scrolled through a transform of its own.
+    pub(crate) const SCROLL: u16 = 1 << 10;
+    /// Everything that makes it open something.
+    const OPENS: u16 = Self::TRANSFORM
+        | Self::LAYER
+        | Self::CLIP_PATH
+        | Self::MASK
+        | Self::FILTER
+        | Self::GROUP
+        | Self::CLIP
+        | Self::SCROLL;
+
+    /// A painted box opening what `flags` says, its mask `mask_len` commands long, its decor at `decor`.
+    pub(crate) fn painted(flags: u16, mask_len: usize, decor: Range<usize>, space: u32) -> BoxCmds {
+        let decor = Span::new(decor);
+        BoxCmds {
+            decor,
+            content_end: decor.end,
+            mask_len: cmd_index(mask_len),
+            bars: NO_CMD,
+            outline: Span::default(),
+            space,
+            flags: flags | Self::PAINTED,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn has(&self, flag: u16) -> bool {
+        self.flags & flag != 0
+    }
+
+    #[inline]
+    pub(crate) fn set(&mut self, flag: u16, on: bool) {
+        self.flags = if on { self.flags | flag } else { self.flags & !flag };
+    }
+
+    /// Whether it opens anything: a transform, a layer, a clip, a mask, a scroll container's transform or a
+    /// group's.
+    pub(crate) fn opens(&self) -> bool {
+        self.has(Self::OPENS)
+    }
+
+    /// Whether the box was painted at all.
+    #[inline]
+    pub(crate) fn is_painted(&self) -> bool {
+        self.has(Self::PAINTED)
+    }
+
+    #[inline]
+    pub(crate) fn inert(&self) -> bool {
+        self.has(Self::INERT)
+    }
+
+    #[inline]
+    pub(crate) fn by_kind(&self) -> bool {
+        self.has(Self::BY_KIND)
+    }
+
+    /// The commands before its decor, found back from where it starts: its transform's, its layer's, its clip
+    /// path's, its mask's start, its filter's and its group's places, each [`NO_CMD`] without one.
+    fn before_decor(&self) -> [u32; 6] {
+        let mut at = self.decor.start;
+        let mut back = |flag: u16, n: u32| {
+            if self.has(flag) {
+                at -= n;
+                at
+            } else {
+                NO_CMD
+            }
+        };
+        let group = back(Self::GROUP, 1);
+        let filter = back(Self::FILTER, 1);
+        let mask = back(Self::MASK, self.mask_len);
+        let clip_path = back(Self::CLIP_PATH, 1);
+        let layer = back(Self::LAYER, 1);
+        let transform = back(Self::TRANSFORM, 1);
+        [transform, layer, clip_path, mask, filter, group]
+    }
+
+    pub(crate) fn transform(&self) -> Option<usize> {
+        self.has(Self::TRANSFORM).then(|| self.before_decor()[0] as usize)
+    }
+
+    pub(crate) fn layer(&self) -> Option<usize> {
+        self.has(Self::LAYER).then(|| self.before_decor()[1] as usize)
+    }
+
+    pub(crate) fn clip_path(&self) -> Option<usize> {
+        self.has(Self::CLIP_PATH).then(|| self.before_decor()[2] as usize)
+    }
+
+    /// Its mask's commands, from the clip to its region through `MaskContent`.
+    pub(crate) fn mask(&self) -> Option<Range<usize>> {
+        self.has(Self::MASK).then(|| {
+            let start = self.before_decor()[3] as usize;
+            start..start + self.mask_len as usize
+        })
+    }
+
+    pub(crate) fn filter(&self) -> Option<usize> {
+        self.has(Self::FILTER).then(|| self.before_decor()[4] as usize)
+    }
+
+    /// The `PushTransform` its group opens, when it's one.
+    pub(crate) fn group(&self) -> Option<usize> {
+        self.has(Self::GROUP).then(|| self.decor.start as usize - 1)
+    }
+
+    /// Its `PushClip`, when its overflow clips: where its decor ends.
+    pub(crate) fn clip(&self) -> Option<usize> {
+        self.has(Self::CLIP).then_some(self.decor.end as usize)
+    }
+
+    /// An svg's or a lottie's drawing, inside its clip.
+    #[inline]
+    pub(crate) fn content(&self) -> Span {
+        Span {
+            start: self.decor.end + u32::from(self.has(Self::CLIP)),
+            end: self.content_end,
+        }
+    }
+
+    /// The `PushTransform` its content is scrolled through, when it's a scroll container: where its content
+    /// ends.
+    pub(crate) fn scroll(&self) -> Option<usize> {
+        self.has(Self::SCROLL).then_some(self.content_end as usize)
+    }
+
+    pub(crate) fn bars(&self) -> Option<usize> {
+        some_cmd(self.bars)
+    }
+
+    /// Moves its places by `f`, and the ends of its ranges by `end` (see [`splice::shift`]).
+    pub(crate) fn shift(&mut self, f: impl Fn(u32) -> u32, end: impl Fn(u32) -> u32) {
+        let span = |s: &mut Span| {
+            (s.start, s.end) = (f(s.start), if s.end == s.start { f(s.end) } else { end(s.end) });
+        };
+        let content_empty = self.content().len() == 0;
+        span(&mut self.decor);
+        // An empty content is a place right after the decor (and the clip): it stays there.
+        self.content_end = if content_empty {
+            self.content().start
+        } else {
+            end(self.content_end)
+        };
+        if self.bars != NO_CMD {
+            self.bars = f(self.bars);
+        }
+        span(&mut self.outline);
+    }
+
+    /// Moves all its places by `at`.
+    pub(crate) fn add(&mut self, at: u32) {
+        self.decor = Span {
+            start: self.decor.start + at,
+            end: self.decor.end + at,
+        };
+        self.content_end += at;
+        if self.bars != NO_CMD {
+            self.bars += at;
+        }
+        self.outline = Span {
+            start: self.outline.start + at,
+            end: self.outline.end + at,
+        };
+    }
+}
+
+impl Default for BoxCmds {
+    fn default() -> Self {
+        BoxCmds {
+            decor: Span::default(),
+            content_end: 0,
+            mask_len: 0,
+            bars: NO_CMD,
+            outline: Span::default(),
+            space: NO_CMD,
+            flags: 0,
+        }
+    }
+}
 
 /// A text's commands' place in the list, from where [`PaintIndex::texts`] keeps it.
 #[inline]
@@ -514,90 +701,29 @@ pub(crate) fn narrow(r: Range<usize>) -> Range<u32> {
 }
 
 impl PaintIndex {
+    /// Whether every drawn box's places, found back from its decor and content (see [`BoxCmds`]), hold the
+    /// commands they're for in `cmds`: checked once a splice or a slide moved them.
+    pub(crate) fn places_hold(&self, cmds: &[Cmd]) -> bool {
+        let is = |at: Option<usize>, ok: fn(&Cmd) -> bool| at.is_none_or(|a| cmds.get(a).is_some_and(ok));
+        let transform = |c: &Cmd| matches!(c, Cmd::PushTransform(_));
+        self.drawn_boxes.iter().all(|&i| {
+            let bc = &self.boxes[i as usize];
+            is(bc.transform(), transform)
+                && is(bc.layer(), |c| {
+                    matches!(c, Cmd::PushLayer { .. } | Cmd::PushOpacity { .. })
+                })
+                && is(bc.clip_path(), |c| matches!(c, Cmd::PushClipPath(_)))
+                && is(bc.filter(), |c| matches!(c, Cmd::PushFilter(_)))
+                && is(bc.group(), transform)
+                && is(bc.clip(), |c| matches!(c, Cmd::PushClip(_)))
+                && is(bc.scroll(), transform)
+        })
+    }
+
     /// Text `t`'s commands' place in the list, if the index has it.
     #[inline]
     pub(crate) fn text_cmds(&self, t: usize) -> Option<Range<usize>> {
         self.texts.get(t).map(wide)
-    }
-}
-
-impl BoxCmds {
-    /// Whether it opens anything: a transform, a layer, a clip, a mask, a scroll container's transform or a
-    /// group's.
-    pub(crate) fn opens(&self) -> bool {
-        [
-            self.transform,
-            self.layer,
-            self.clip_path,
-            self.filter,
-            self.clip,
-            self.scroll,
-            self.group,
-        ]
-        .iter()
-        .any(|&c| c != NO_CMD)
-            || self.mask.start != NO_CMD
-    }
-}
-
-impl Default for BoxCmds {
-    fn default() -> Self {
-        BoxCmds {
-            painted: false,
-            transform: NO_CMD,
-            layer: NO_CMD,
-            clip_path: NO_CMD,
-            filter: NO_CMD,
-            clip: NO_CMD,
-            scroll: NO_CMD,
-            bars: NO_CMD,
-            mask: NO_SPAN,
-            decor: Span::default(),
-            content: Span::default(),
-            outline: Span::default(),
-            group: NO_CMD,
-            inert: false,
-            by_kind: false,
-            space: NO_CMD,
-        }
-    }
-}
-
-impl BoxCmds {
-    pub(crate) fn transform(&self) -> Option<usize> {
-        some_cmd(self.transform)
-    }
-
-    pub(crate) fn layer(&self) -> Option<usize> {
-        some_cmd(self.layer)
-    }
-
-    pub(crate) fn clip_path(&self) -> Option<usize> {
-        some_cmd(self.clip_path)
-    }
-
-    pub(crate) fn filter(&self) -> Option<usize> {
-        some_cmd(self.filter)
-    }
-
-    pub(crate) fn clip(&self) -> Option<usize> {
-        some_cmd(self.clip)
-    }
-
-    pub(crate) fn scroll(&self) -> Option<usize> {
-        some_cmd(self.scroll)
-    }
-
-    pub(crate) fn bars(&self) -> Option<usize> {
-        some_cmd(self.bars)
-    }
-
-    pub(crate) fn mask(&self) -> Option<Range<usize>> {
-        (self.mask.start != NO_CMD).then(|| self.mask.range())
-    }
-
-    pub(crate) fn group(&self) -> Option<usize> {
-        some_cmd(self.group)
     }
 }
 
@@ -664,12 +790,6 @@ pub(crate) fn group_transform(origin: (f32, f32), outer: (f32, f32)) -> Cmd {
 #[inline]
 pub(crate) fn some_cmd(at: u32) -> Option<usize> {
     (at != NO_CMD).then_some(at as usize)
-}
-
-/// A place in the list as [`BoxCmds`] keeps it, when there's a command there, or [`NO_CMD`].
-#[inline]
-pub(crate) fn cmd_at(at: Option<usize>) -> u32 {
-    at.map_or(NO_CMD, cmd_index)
 }
 
 /// A place in the list as a `u32`. A list of four billion commands (over half a terabyte) can't be built.

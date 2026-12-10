@@ -246,7 +246,7 @@ pub(crate) fn patch_with(
         let style = styles.get(node)?;
         let fades = b.media.fades(node);
         let (painted, layered) = (style.opacity > 0.0 || fades, style.opacity < 1.0 || fades);
-        if painted != bc.painted || (painted && layered != bc.layer().is_some()) {
+        if painted != bc.is_painted() || (painted && layered != bc.layer().is_some()) {
             return None;
         }
         if !painted {
@@ -342,10 +342,10 @@ pub(crate) fn patch_with(
         edits.push(Edit::new(bc.decor.range(), at));
         let at = b.cmds.len();
         b.content(&inner, style);
-        if b.cmds.len() - at != bc.content.len() {
+        if b.cmds.len() - at != bc.content().len() {
             return None;
         }
-        edits.push(Edit::new(bc.content.range(), at));
+        edits.push(Edit::new(bc.content().range(), at));
         if let Some(bars) = bc.bars() {
             let at = b.cmds.len();
             let range = b.media.scroll_range.get(&node).copied().unwrap_or_default();
@@ -370,32 +370,32 @@ pub(crate) fn patch_with(
         edits.push(Edit::new(bc.outline.range(), at));
         // Restyled, it may draw something somewhere else (a lottie that started), or nothing anywhere now. One
         // that draws something here, or opens something, isn't.
-        let drew = bc.decor.len() + bc.content.len() + bc.outline.len() > 0;
-        let inert = !drew && !bc.opens() && b.draws_nothing(node, style, bc.by_kind);
-        index.boxes[i].inert = inert;
+        let drew = bc.decor.len() + bc.content().len() + bc.outline.len() > 0;
+        let inert = !drew && !bc.opens() && b.draws_nothing(node, style, bc.by_kind());
+        index.boxes[i].set(BoxCmds::INERT, inert);
     }
     // A box that only draws something else in its content box keeps the rest of what it drew.
     for &node in redrawn {
         let Some(i) = layout.box_index(node) else { continue };
         let bc = &index.boxes[i];
-        if !bc.painted {
+        if !bc.is_painted() {
             continue;
         }
         let style = styles.get(node)?;
-        let g = if bc.group == NO_CMD { bc.space } else { i as u32 };
+        let g = if bc.group().is_none() { bc.space } else { i as u32 };
         b.origin = origins.of(layout, g);
         let at = b.cmds.len();
         let inner = b.local(&layout.boxes[i]);
         // An animation is drawn over what it drew, unchanged commands untouched (a list of spinners).
-        if b.lottie_fits(&inner, style, &list.cmds[bc.content.range()]) {
+        if b.lottie_fits(&inner, style, &list.cmds[bc.content().range()]) {
             lotties.push((i, b.origin));
             continue;
         }
         b.content(&inner, style);
-        if b.cmds.len() - at != bc.content.len() {
+        if b.cmds.len() - at != bc.content().len() {
             return None;
         }
-        edits.push(Edit::new(bc.content.range(), at));
+        edits.push(Edit::new(bc.content().range(), at));
     }
     // A text laid out again, and restyled too, is laid out again.
     texts.sort_unstable_by_key(|&(t, laid_out)| (t, !laid_out));
@@ -520,7 +520,7 @@ pub(crate) fn patch_with(
     }
     for &(i, origin) in lotties.iter() {
         let b_layout = &layout.boxes[i];
-        let range = index.boxes[i].content.range();
+        let range = index.boxes[i].content().range();
         let start = range.start;
         b.origin = origin;
         let inner = b.local(b_layout);
