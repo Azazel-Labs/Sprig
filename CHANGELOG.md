@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.89.0 — Text wraps around floats
+
+- **Text wraps around floats.** A paragraph beside a left or right float sets its lines in the room the float
+  leaves, line by line, and lines below the float's bottom get the whole width back. A word too wide for the
+  room beside a float moves down past it. `text-align` aligns each line within its room.
+- Text is now laid out in its parent's block formatting context, so floats from earlier siblings reach it, and a
+  child whose top margin collapses through its parent no longer measures floats from the wrong height.
+- Moving, resizing or removing a float, or changing the text beside it, lays the text out again, and updates
+  match a fresh frame.
+- Not yet: `float: inline-start` and `inline-end`, floats inside inline content, and inline boxes in a line
+  beside a float.
+- Glyphux 0.12.0 sets the lines (`paragraph::layout_around_into` with `Band`s).
+
 ## 0.88.0 — `::before` and `::after`
 
 - **Generated content.** `::before` and `::after` (and the one-colon `:before` and `:after`) end a selector and
