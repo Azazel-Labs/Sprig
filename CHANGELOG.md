@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.91.0 — Fills that meet borders cleanly, and presses read where they land
+
+- **A fill against its parent's border shows nothing between.** Each shape is antialiased on its own, so where a
+  child's opaque fill met its parent's solid border edge to edge (a progress bar's fill in its track, a
+  slider's), the two covered the pixels along the seam only partly between them and the track showed through, a
+  light line along a turned bar. A box whose border hides what's under it (solid, opaque, 2px or more all round)
+  now lays the border's color under the edges of each opaque child touching its padding edge, before its clip,
+  so a child its `overflow` cuts gets it too. Changing such a child patches its parent with it.
+- **Background layers end antialiased.** A layer that doesn't repeat (`linear-gradient(...) 0 0 / 52% 100%
+  no-repeat`) ended hard at its tile's edge, stair-stepped on a turned box; it now ends antialiased, on the GPU
+  and in the CPU reference alike.
+- **Presses map into boxes the way hit testing does.** A color picker in a moved window put its thumb up and to
+  the left of the pointer by the window's offset: `Document::set_translate` isn't a CSS transform, so the
+  picker's fixed popup is drawn without it, but `drawn_rect` walked the element's DOM ancestors and added it,
+  placing the popup off its swatch and mapping the press back by the same amount. `drawn_rect` and
+  `element_rect` now walk the boxes an element is drawn inside, as paint and hit testing do. New:
+  `Document::point_in(node, x, y)`, a page point (as `Press` and `Drag` carry) in the element's own border box,
+  and `Document::fraction_in(node, x, y)`, the same as fractions across and down it, held to 0..1, so a widget
+  reads its value with no pixels to get wrong (`sprig_document_fraction_in` in the C API). Sliders, the color
+  square and strips, and splitters in sprig-widgets and sprig-im use it; sprig-components drops `along`, and
+  `split_fraction` takes a fraction.
+- **A box that starts or stops clipping its overflow is drawn again.** Turning `overflow: hidden` on or off kept
+  the list as it was, clip and all; it builds again now.
+- **The hero's bars and slider** are plain fills in bordered tracks again.
+
 ## 0.90.2 — The hero held to the CPU reference
 
 0.90.1 wasn't released: its new hero failed the check that the GPU draws each example as the CPU reference does.
