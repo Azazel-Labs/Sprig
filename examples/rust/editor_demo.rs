@@ -377,7 +377,7 @@ impl Editor {
                 let hidden = if e.visible { "" } else { " hidden" };
                 let [x, y, _] = e.position;
                 markup.push_str(&format!(
-                    r#"<div class="entity{on}{hidden}" style="left: {x:.0}px; top: {y:.0}px; rotate: {:.0}deg">{} {}</div>"#,
+                    r#"<div class="entity{on}{hidden}" style="left: {x:.0}px; top: {y:.0}px; transform: rotate({:.0}deg)">{} {}</div>"#,
                     e.rotation[1],
                     e.shape.icon(),
                     escape(&e.name)
