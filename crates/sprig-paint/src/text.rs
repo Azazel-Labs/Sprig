@@ -337,7 +337,9 @@ pub(crate) struct SpanEdges {
 }
 
 /// Inline element `span`'s fragment on `line` of text `t`, which starts at `at`: around its glyphs there, as tall as its font, out to
-/// its border edge and rounded by its radii. None if it has no glyphs on that line.
+/// its border edge and rounded by its radii, and its border widths there. Broken over lines, it's sliced: its
+/// start edge (padding, border and rounded corners) is only on the line it starts on, its end edge only on the
+/// line it ends on. None if it has no glyphs on that line.
 pub(crate) fn span_fragment(
     t: &TextLayout,
     at: (f32, f32),
@@ -346,7 +348,7 @@ pub(crate) fn span_fragment(
     style: &ComputedStyle,
     ctx: &LengthCtx,
     edges: &SpanEdges,
-) -> Option<RRect> {
+) -> Option<(RRect, [f32; 4])> {
     let p = &t.paragraph;
     let shift = t.shift(line);
     let mut x0 = f32::INFINITY;
@@ -361,14 +363,33 @@ pub(crate) fn span_fragment(
     if x0 >= x1 {
         return None;
     }
-    let outer = edges.outer;
+    let (mut outer, mut border) = (edges.outer, edges.border);
+    let starts = line.range.contains(&span.range.start);
+    let ends = span.range.end > 0 && line.range.contains(&(span.range.end - 1));
+    let (left, right) = if style.direction == sprig_style::computed::TextDirection::Rtl {
+        (ends, starts)
+    } else {
+        (starts, ends)
+    };
+    for (side, kept) in [(3, left), (1, right)] {
+        if !kept {
+            (outer[side], border[side]) = (0.0, 0.0);
+        }
+    }
     let rect = Rect::new(
         at.0 + x0 - outer[3],
         at.1 + line.baseline - edges.ascent * style.font_size - outer[0],
         x1 - x0 + outer[1] + outer[3],
         (edges.ascent + edges.descent) * style.font_size + outer[0] + outer[2],
     );
-    Some(RRect::new(rect, radii(style, rect, ctx)))
+    // Top-left, top-right, bottom-right, bottom-left.
+    let mut r = radii(style, rect, ctx);
+    for (corner, kept) in [left, right, right, left].into_iter().enumerate() {
+        if !kept {
+            r[corner] = 0.0;
+        }
+    }
+    Some((RRect::new(rect, r), border))
 }
 
 /// Whether an inline element draws a background, border or outline around its text.
@@ -465,8 +486,8 @@ impl<'a> Builder<'a> {
             let ctx = self.ctx(style);
             let edges = self.span_edges(p, span, style, &ctx);
             for line in &p.lines {
-                if let Some(shape) = span_fragment(t, (ox, oy), line, span, style, &ctx, &edges) {
-                    self.decorate(span.node, style, &ctx, shape, shape.inset(edges.border), edges.border);
+                if let Some((shape, border)) = span_fragment(t, (ox, oy), line, span, style, &ctx, &edges) {
+                    self.decorate(span.node, style, &ctx, shape, shape.inset(border), border);
                 }
             }
         }
@@ -590,7 +611,7 @@ impl<'a> Builder<'a> {
             let ctx = self.ctx(style);
             let edges = self.span_edges(p, span, style, &ctx);
             for line in &p.lines {
-                if let Some(shape) = span_fragment(t, (ox, oy), line, span, style, &ctx, &edges) {
+                if let Some((shape, _)) = span_fragment(t, (ox, oy), line, span, style, &ctx, &edges) {
                     self.outline(style, &ctx, shape);
                 }
             }
@@ -737,6 +758,7 @@ impl<'a> Builder<'a> {
                 letter_spacing: 0.0,
                 inline_box: None,
                 vertical_align: sprig_text::VerticalAlign::default(),
+                edges: [0.0; 2],
             }];
             let params = ParagraphParams {
                 width: None,

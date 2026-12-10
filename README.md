@@ -246,7 +246,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
 - **Text:** the `font` shorthand, `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`,
   `overflow-wrap` and `word-break` (a word too wide for its line overflows it unless told to break), `letter-spacing` (in svg text too), `text-transform` (`uppercase`, `lowercase`, `capitalize`, in svg text too), `vertical-align` (`sub`, `super`, `middle`,
   `text-top`, `text-bottom`, `top`, `bottom`, lengths and percentages, on text and inline boxes alike; `sub` and
-  `sup` elements use it), and `text-decoration`
+  `sup` elements use it), inline elements' padding, borders and margins (room in the line before and after
+  their text, sliced where lines break), and `text-decoration`
   (`underline`, `overline`, `line-through`, in any color) with its `-line`, `-color` and `-style` (`solid`, `double`, `dotted`, `dashed`, `wavy`)
   longhands, reaching in-flow descendants as in CSS. `text-shadow`, any number, offset and blurred, each
   blurred glyph cached like any other. `text-overflow: ellipsis` ends a line that runs out of a clipping

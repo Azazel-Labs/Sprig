@@ -120,6 +120,10 @@ pub struct TextRun {
     pub inline_box: Option<Box<InlineBox>>,
     /// Where the run sits up and down in its line (CSS `vertical-align`).
     pub vertical_align: VerticalAlign,
+    /// Pixels before its first character and after its last, in logical order: the margins, borders and padding
+    /// of the inline elements it starts and ends (CSS's inline-start and inline-end edges). Lines break as if they
+    /// were glyphs.
+    pub edges: [f32; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,7 +377,7 @@ impl SharedFonts<'_> {
         line_height: Option<f32>,
         out: &mut Paragraph,
     ) -> bool {
-        if run.range != (0..text.len()) || run.vertical_align != VerticalAlign::default() {
+        if run.range != (0..text.len()) || run.vertical_align != VerticalAlign::default() || run.edges != [0.0; 2] {
             return false;
         }
         if ascii_line(self.fonts, &mut worker.shaper, text, run, line_height, out) {
@@ -394,6 +398,7 @@ impl SharedFonts<'_> {
             letter_spacing: run.letter_spacing,
             inline_box: None,
             vertical_align: run.vertical_align,
+            edges: run.edges,
         }];
         let pair = [font, builtin];
         let list = &pair[..if run.font == self.fallback { 1 } else { 2 }];
@@ -555,7 +560,7 @@ const STACK_FONTS: usize = 8;
 
 /// A paragraph shaped once, kept for laying it out again.
 ///
-/// There's one for every paragraph laid out, so it's kept small (104 bytes): its line height and min-content width
+/// There's one for every paragraph laid out, so it's kept small (120 bytes): its line height and min-content width
 /// are kept with sentinels rather than as `Option`s, and its wrapped layouts, which most paragraphs never have,
 /// behind a pointer.
 struct Shaped {
@@ -620,7 +625,7 @@ fn line_bits(line_height: Option<f32>) -> u32 {
     }
 }
 
-const _: () = assert!(size_of::<usize>() != 8 || size_of::<Shaped>() == 112);
+const _: () = assert!(size_of::<usize>() != 8 || size_of::<Shaped>() == 120);
 
 fn shaped_key(text: &str, runs: &[TextRun], line_height: u32) -> u64 {
     let mut h = FastHasher::default();
@@ -635,6 +640,7 @@ fn shaped_key(text: &str, runs: &[TextRun], line_height: u32) -> u64 {
         if let Some(b) = &r.inline_box {
             [b.width, b.ascent, b.descent].map(f32::to_bits).hash(&mut h);
         }
+        r.edges.map(f32::to_bits).hash(&mut h);
         match r.vertical_align {
             VerticalAlign::Raise(by) => by.to_bits().hash(&mut h),
             VerticalAlign::Top => 1u8.hash(&mut h),

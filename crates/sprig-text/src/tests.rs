@@ -10,6 +10,7 @@ fn run(e: &mut TextEngine, text: &str, size: f32) -> Vec<TextRun> {
         letter_spacing: 0.0,
         inline_box: None,
         vertical_align: VerticalAlign::default(),
+        edges: [0.0; 2],
     }]
 }
 
@@ -298,6 +299,7 @@ fn finds_installed_families_only_when_asked() {
         letter_spacing: 0.0,
         inline_box: None,
         vertical_align: VerticalAlign::default(),
+        edges: [0.0; 2],
     }];
     let p = e.layout(text, &runs, &unwrapped());
     assert!(p.glyphs.iter().all(|g| g.font == upright.font && g.glyph != 0));

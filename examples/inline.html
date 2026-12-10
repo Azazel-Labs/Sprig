@@ -28,6 +28,8 @@ h1 { font-size: 20px; margin: 0 0 16px }
 .mid { vertical-align: middle }
 .top { vertical-align: top }
 .math { font-family: serif; font-style: italic }
+.tag { padding: 1px 6px; margin: 0 2px; border-radius: 4px; background: #e6ecfd; color: #2c4bb8 }
+code { padding: 1px 5px; border: 1px solid #d9dce6; border-radius: 4px; background: #f6f7fa; font-size: 13px }
 </style>
 </head>
 <body>
@@ -50,6 +52,11 @@ h1 { font-size: 20px; margin: 0 0 16px }
   <div class="card narrow">
     Water is H<sub>2</sub>O, and <span class="math">E = mc<sup>2</sup></span>. The 1<sup>st</sup> and
     2<sup>nd</sup> sit above the line, x<sub>i</sub> below it.
+  </div>
+  <div class="card narrow">
+    Tagged <span class="tag">design</span><span class="tag">layout</span> and
+    <span class="tag">a longer tag that wraps onto the next line</span>; call <code>layout()</code> after
+    <code>restyle()</code>, not before.
   </div>
 </div>
 </body>

@@ -351,6 +351,7 @@ impl TextEngine {
             && params.width.is_none()
             && run.range == (0..text.len())
             && run.vertical_align == VerticalAlign::default()
+            && run.edges == [0.0; 2]
             && self.ascii_line(text, run, params.line_height, out)
         {
             return false;
@@ -372,6 +373,7 @@ impl TextEngine {
                 letter_spacing: r.letter_spacing,
                 inline_box: r.inline_box.as_deref().copied(),
                 vertical_align: r.vertical_align,
+                edges: r.edges,
             });
         }
         let fallback = self.instance(self.builtin, 400);

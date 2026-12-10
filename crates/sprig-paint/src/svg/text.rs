@@ -331,6 +331,7 @@ impl Builder<'_> {
                             letter_spacing: style.letter_spacing,
                             inline_box: None,
                             vertical_align: sprig_text::VerticalAlign::default(),
+                            edges: [0.0; 2],
                         }),
                     }
                 }

@@ -617,8 +617,15 @@ impl Builder<'_> {
                     let parent_style = self.styles.get(parent).expect("parent style");
                     b.align = outer.within(self.own_align(style, parent_style, false));
                 }
+                let [before, after] = self.inline_edges(style);
+                if before != 0.0 {
+                    b.edge(false, before);
+                }
                 for child in self.tree.children(node) {
                     self.inline(child, node, b);
+                }
+                if after != 0.0 {
+                    b.edge(true, after);
                 }
                 b.align = outer;
                 b.spans.push(InlineSpan {
@@ -644,6 +651,26 @@ impl Builder<'_> {
             align: RunAlign::default(),
         };
         (run, style.font_size)
+    }
+
+    /// What an inline element (`style`) puts before and after its text, in logical order: its margin, border and
+    /// padding at its inline start and end. Percentages are of nothing, as the text is built before its width is
+    /// known.
+    fn inline_edges(&self, style: &ComputedStyle) -> [f32; 2] {
+        let ctx = style.length_ctx(self.styles.root, (self.viewport.width, self.viewport.height));
+        let side = |i: usize| {
+            let margin = match style.margin[i] {
+                LengthAuto::Length(l) => l.resolve(0.0, &ctx),
+                LengthAuto::Auto => 0.0,
+            };
+            margin + style.border_px(i, &ctx) + style.padding[i].resolve(0.0, &ctx)
+        };
+        let (left, right) = (side(3), side(1));
+        if style.direction == TextDirection::Rtl {
+            [right, left]
+        } else {
+            [left, right]
+        }
     }
 
     /// An element's own `vertical-align` (`style`), against its parent's baseline and font (`parent`): for an
@@ -717,6 +744,8 @@ pub(crate) struct InlineBuilder {
     pub(crate) in_word: bool,
     /// Where the inline elements it's in put its text up and down (`vertical-align`), added up.
     pub(crate) align: RunAlign,
+    /// The inline elements' edges ([`TextRun::edges`]): at which byte, whether it's an end edge, and how wide.
+    pub(crate) edges: Vec<(usize, bool, f32)>,
 }
 
 impl InlineBuilder {
@@ -783,6 +812,14 @@ impl InlineBuilder {
     pub(crate) fn line_break(&mut self, style: (RunStyle, f32)) {
         if self.text.ends_with(' ') {
             self.text.pop();
+            // What was marked after the space is where it was.
+            let len = self.text.len();
+            for s in &mut self.starts {
+                s.0 = s.0.min(len);
+            }
+            for e in &mut self.edges {
+                e.0 = e.0.min(len);
+            }
         }
         self.begin(style);
         self.text.push('\n');
@@ -798,6 +835,18 @@ impl InlineBuilder {
         self.spans.clear();
         self.boxes.clear();
         self.objects.clear();
+        self.edges.clear();
+    }
+
+    /// An inline element's start (or `end`) edge, `width` wide, where the text is: a run starts (or ends) there.
+    pub(crate) fn edge(&mut self, end: bool, width: f32) {
+        let at = self.text.len();
+        self.edges.push((at, end, width));
+        if let Some(&last) = self.starts.last()
+            && last.0 < at
+        {
+            self.starts.push((at, last.1, last.2));
+        }
     }
 
     /// Ends the text (trailing spaces collapse away) and writes its runs into `runs`.
@@ -808,12 +857,24 @@ impl InlineBuilder {
         let len = self.text.len();
         runs.clear();
         let mut boxes = self.boxes.iter().copied().peekable();
+        let edges = &self.edges;
+        // The edges a run of bytes `range` starts and ends with.
+        let edged = |range: &Range<usize>| {
+            let mut e = [0.0; 2];
+            for &(at, end, width) in edges {
+                if (!end && at == range.start) || (end && at.min(len) == range.end) {
+                    e[end as usize] += width;
+                }
+            }
+            e
+        };
         for (k, &(start, style, size)) in self.starts.iter().enumerate() {
             let start = start.min(len);
             let end = self.starts.get(k + 1).map_or(len, |n| n.0.min(len));
             if start < end {
                 let s = &self.styles[style as usize];
-                let run = |range, inline_box| TextRun {
+                let run = |range: Range<usize>, inline_box| TextRun {
+                    edges: if edges.is_empty() { [0.0; 2] } else { edged(&range) },
                     range,
                     font: s.font,
                     size,
