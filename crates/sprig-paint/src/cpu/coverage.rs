@@ -306,7 +306,8 @@ pub(crate) fn rounded_box_shadow(lower: [f32; 2], upper: [f32; 2], point: [f32; 
     value
 }
 
-/// The color of a gradient paint at (x, y), premultiplied.
+/// The color of a gradient paint at (x, y), premultiplied, as if its tile went on (where it ends is
+/// [`Tile::cut`]'s).
 pub(crate) fn paint_at(paint: &Paint, x: f32, y: f32) -> [f32; 4] {
     match paint {
         Paint::Solid(c) => premul(*c),
@@ -317,9 +318,7 @@ pub(crate) fn paint_at(paint: &Paint, x: f32, y: f32) -> [f32; 4] {
             repeat,
             tile,
         } => {
-            let Some([x, y]) = tile.map_or(Some([x, y]), |t| t.place([x, y])) else {
-                return [0.0; 4];
-            };
+            let [x, y] = tile.map_or([x, y], |t| t.place([x, y]));
             let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
             let len2 = dx * dx + dy * dy;
             let t = if len2 > 0.0 {
@@ -336,9 +335,7 @@ pub(crate) fn paint_at(paint: &Paint, x: f32, y: f32) -> [f32; 4] {
             repeat,
             tile,
         } => {
-            let Some([x, y]) = tile.map_or(Some([x, y]), |t| t.place([x, y])) else {
-                return [0.0; 4];
-            };
+            let [x, y] = tile.map_or([x, y], |t| t.place([x, y]));
             let t = ((x - center[0]) / radius[0]).hypot((y - center[1]) / radius[1]);
             sample(stops, if *repeat { wrap(stops, t) } else { t })
         }
@@ -349,9 +346,7 @@ pub(crate) fn paint_at(paint: &Paint, x: f32, y: f32) -> [f32; 4] {
             repeat,
             tile,
         } => {
-            let Some([x, y]) = tile.map_or(Some([x, y]), |t| t.place([x, y])) else {
-                return [0.0; 4];
-            };
+            let [x, y] = tile.map_or([x, y], |t| t.place([x, y]));
             // Clockwise from up, in turns from `from`.
             let a = (x - center[0]).atan2(center[1] - y);
             let t = (a - from) / std::f32::consts::TAU;

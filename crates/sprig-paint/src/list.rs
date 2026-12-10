@@ -245,19 +245,42 @@ pub struct Tile {
 }
 
 impl Tile {
-    /// Point `p` brought into the first tile on each axis that repeats, or `None` when it's past the tile on an
-    /// axis that doesn't (paint.wgsl `tiled`).
-    pub fn place(&self, p: [f32; 2]) -> Option<[f32; 2]> {
+    /// Point `p` brought into the first tile on each axis that repeats (paint.wgsl `tiled`). Where the paint
+    /// ends, past the tile on an axis that doesn't, is [`Tile::cut`]'s.
+    pub fn place(&self, p: [f32; 2]) -> [f32; 2] {
         let mut q = p;
         for k in 0..2 {
-            let d = p[k] - self.origin[k];
             if self.repeat[k] {
+                let d = p[k] - self.origin[k];
                 q[k] = self.origin[k] + d - self.size[k] * (d / self.size[k]).floor();
-            } else if !(d >= 0.0 && d < self.size[k]) {
-                return None;
             }
         }
-        Some(q)
+        q
+    }
+
+    /// The rectangle the paint ends at, antialiased as a shape's edges are, in a fill of `shape`: the tile's
+    /// sides on the axes it doesn't repeat on, those that end inside `shape`; the others reach past it, so the
+    /// shape's own edge is the only one there (two edges on one line would each half cover its pixels).
+    /// `None` when nothing ends inside it (paint.wgsl `tile_cut`).
+    pub fn cut(&self, shape: Rect) -> Option<Rect> {
+        const PAST: f32 = 2.0;
+        const ON: f32 = 1e-3;
+        let (lo, hi) = ([shape.x, shape.y], [shape.right(), shape.bottom()]);
+        let (mut a, mut b) = ([lo[0] - PAST, lo[1] - PAST], [hi[0] + PAST, hi[1] + PAST]);
+        let mut cuts = false;
+        for k in 0..2 {
+            if self.repeat[k] {
+                continue;
+            }
+            let (start, end) = (self.origin[k], self.origin[k] + self.size[k]);
+            if start > lo[k] + ON {
+                (a[k], cuts) = (start, true);
+            }
+            if end < hi[k] - ON {
+                (b[k], cuts) = (end, true);
+            }
+        }
+        cuts.then(|| Rect::new(a[0], a[1], (b[0] - a[0]).max(0.0), (b[1] - a[1]).max(0.0)))
     }
 }
 

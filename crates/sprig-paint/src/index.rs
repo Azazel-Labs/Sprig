@@ -30,6 +30,9 @@ pub struct PaintIndex {
     /// Which texts' runs or inline spans take their style from which element, as (element, text) pairs in order:
     /// one list, searched, rather than a list per element.
     pub(crate) node_texts: Vec<(NodeId, u32)>,
+    /// The elements whose border lays its color under their children's edges ([`Builder::seam_underlays`]),
+    /// so a patch of a child patches them too: maybe out of order, repeated, or stale since a patch.
+    pub(crate) seamed: Vec<NodeId>,
     /// Parallel to `texts`: where each text's runs are in `text_runs`, or `STALE_RUNS` when a patch changed how
     /// many it has.
     pub(crate) run_ranges: Vec<Range<u32>>,

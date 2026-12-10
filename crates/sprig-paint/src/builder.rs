@@ -196,6 +196,7 @@ pub fn rebuild(
     }
     index_now.drawn_boxes.clear();
     index_now.node_texts.clear();
+    index_now.seamed.clear();
     std::mem::swap(&mut prev.windows, &mut index_now.windows);
     std::mem::swap(&mut prev.units, &mut index_now.units);
     // Built again only because a scroll container scrolled into another chunk: the layout is the one the units

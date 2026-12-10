@@ -638,19 +638,36 @@ fn path_paint(v: Varyings, c: vec2<f32>) -> vec4<f32> {
 }
 
 // A gradient's point lc brought into the first tile on each axis that repeats, its origin in aux1.yz and its
-// size in aux1.w and param (lib.rs `Tile::place`); z is 0 when it's past the tile on an axis that doesn't.
-fn tiled(aux1: vec4<u32>, param: f32, lc: vec2<f32>) -> vec3<f32> {
+// size in aux1.w and param (list.rs `Tile::place`).
+fn tiled(aux1: vec4<u32>, param: f32, lc: vec2<f32>) -> vec2<f32> {
     if (aux1.x & TILED) == 0u {
-        return vec3(lc, 1.0);
+        return lc;
     }
     let o = bitcast<vec2<f32>>(aux1.yz);
     let s = vec2(bitcast<f32>(aux1.w), param);
     let d = lc - o;
-    let rx = (aux1.x & TILE_X) != 0u;
-    let ry = (aux1.x & TILE_Y) != 0u;
-    let inside = (rx || (d.x >= 0.0 && d.x < s.x)) && (ry || (d.y >= 0.0 && d.y < s.y));
     let w = o + d - s * floor(d / s);
-    return vec3(select(lc.x, w.x, rx), select(lc.y, w.y, ry), select(0.0, 1.0, inside));
+    return vec2(select(lc.x, w.x, (aux1.x & TILE_X) != 0u), select(lc.y, w.y, (aux1.x & TILE_Y) != 0u));
+}
+
+// How much of pixel p a gradient's tile covers in a fill of rect, through transform x: its sides on the axes it
+// doesn't repeat on that end inside rect, antialiased as a shape's edges are; the others reach past rect, whose
+// own edge is the only one there (list.rs `Tile::cut`).
+fn tile_cut(aux1: vec4<u32>, param: f32, rect: vec4<f32>, x: u32, p: vec2<f32>) -> f32 {
+    if (aux1.x & TILED) == 0u {
+        return 1.0;
+    }
+    let o = bitcast<vec2<f32>>(aux1.yz);
+    let e = o + vec2(bitcast<f32>(aux1.w), param);
+    let lo = rect.xy;
+    let hi = rect.xy + rect.zw;
+    let keep = vec2((aux1.x & TILE_X) != 0u, (aux1.x & TILE_Y) != 0u);
+    let a = select(lo - 2.0, o, !keep & (o > lo + 1e-3));
+    let b = select(hi + 2.0, e, !keep & (e < hi - 1e-3));
+    if all(a == lo - 2.0) && all(b == hi + 2.0) {
+        return 1.0;
+    }
+    return coverage_x(vec4(a, max(b - a, vec2(0.0))), vec4(0.0), x, p);
 }
 
 // How much of a pixel centered `along` a dotted side of width w and length len, and `across` from its outer edge,
@@ -753,26 +770,29 @@ fn shade(v: Varyings) -> vec4<f32> {
         case LINEAR: {
             cov = coverage_x(v.rect, v.radii, x, p);
             let q = tiled(v.aux1, param, lc);
+            let cut = tile_cut(v.aux1, param, v.rect, x, p);
             let d = v.aux0.zw - v.aux0.xy;
             let len2 = dot(d, d);
-            var t = select(0.0, dot(q.xy - v.aux0.xy, d) / len2, len2 > 0.0);
+            var t = select(0.0, dot(q - v.aux0.xy, d) / len2, len2 > 0.0);
             if (v.aux1.x & REPEATING) != 0u {
                 t = wrap(v.tail.y, v.tail.w, t);
             }
-            src = sample(v.tail.y, v.tail.w, t) * q.z;
+            src = sample(v.tail.y, v.tail.w, t) * cut;
         }
         case RADIAL: {
             cov = coverage_x(v.rect, v.radii, x, p);
             let q = tiled(v.aux1, param, lc);
-            var t = length((q.xy - v.aux0.xy) / v.aux0.zw);
+            let cut = tile_cut(v.aux1, param, v.rect, x, p);
+            var t = length((q - v.aux0.xy) / v.aux0.zw);
             if (v.aux1.x & REPEATING) != 0u {
                 t = wrap(v.tail.y, v.tail.w, t);
             }
-            src = sample(v.tail.y, v.tail.w, t) * q.z;
+            src = sample(v.tail.y, v.tail.w, t) * cut;
         }
         case CONIC: {
             cov = coverage_x(v.rect, v.radii, x, p);
             let q = tiled(v.aux1, param, lc);
+            let cut = tile_cut(v.aux1, param, v.rect, x, p);
             // Clockwise from up, in turns from aux0.z (cpu.rs `paint_at`).
             let a = atan2(q.x - v.aux0.x, v.aux0.y - q.y);
             var t = (a - v.aux0.z) / TAU;
@@ -780,7 +800,7 @@ fn shade(v: Varyings) -> vec4<f32> {
             if (v.aux1.x & REPEATING) != 0u {
                 t = wrap(v.tail.y, v.tail.w, t);
             }
-            src = sample(v.tail.y, v.tail.w, t) * q.z;
+            src = sample(v.tail.y, v.tail.w, t) * cut;
         }
         case BORDER: {
             let w = v.aux0;

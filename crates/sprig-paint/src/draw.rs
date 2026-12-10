@@ -83,9 +83,12 @@ impl<'a> Builder<'a> {
             b
         };
         let start = self.cmds.len();
-        self.box_decor(b, style);
+        let seamed = self.box_decor(b, style);
         let end = self.cmds.len();
         if let Some(index) = &mut self.index {
+            if seamed {
+                index.seamed.push(b.node);
+            }
             index.box_units[i] = self.unit;
             index.drawn_boxes.push(i as u32);
             let flag = |on: bool, flag: u16| if on { flag } else { 0 };
@@ -429,12 +432,14 @@ impl<'a> Builder<'a> {
         RRect::new(b.rect, radii(style, b.rect, &ctx)).inset(b.border)
     }
 
-    /// A box's shadows, background and border, if it's visible, and a canvas's host slot.
-    pub(crate) fn box_decor(&mut self, b: &BoxLayout, style: &ComputedStyle) {
+    /// A box's shadows, background and border, if it's visible, and a canvas's host slot. Returns whether its
+    /// border lays its color under the edges of children that touch it ([`Builder::seam_underlays`]).
+    pub(crate) fn box_decor(&mut self, b: &BoxLayout, style: &ComputedStyle) -> bool {
+        let mut seamed = false;
         if style.visibility == Visibility::Visible {
             // Most boxes (a paragraph, a row) draw none of it: told apart before their shape is worked out.
             if self.bare(b, style) {
-                return;
+                return false;
             }
             let ctx = self.ctx(style);
             let shape = RRect::new(b.rect, radii(style, b.rect, &ctx));
@@ -443,6 +448,7 @@ impl<'a> Builder<'a> {
                 self.cmds.extend([Cmd::PushClip(shape), backdrop, Cmd::PopClip]);
             }
             self.decorate(b.node, style, &ctx, shape, shape.inset(b.border), b.border);
+            seamed = self.seam_underlays(b, style, shape);
             if self.canvas_tag.is_some() && self.tree.element(b.node).map(|e| e.tag) == self.canvas_tag {
                 // The host draws in the content box, rounded as the padding edge's corners continue inward.
                 let content = shape.inset(b.border).inset(b.padding);
@@ -454,6 +460,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        seamed
     }
 
     /// Whether a visible box draws no decor at all: [`plain`], with no transition that may draw it, and not a
@@ -987,6 +994,8 @@ impl<'a> Builder<'a> {
         // The image layers, the last at the bottom, each in its tile.
         if let Some(layers) = &style.background_image {
             let area = padding_shape.rect;
+            // Under a border that hides what's under it, the fill stops inside it ([`Self::edge_shapes`]).
+            let ring = fill.rect != shape.rect;
             for (k, layer) in layers.iter().enumerate().rev() {
                 match layer {
                     BgImage::Gradient(g) => {
@@ -994,10 +1003,13 @@ impl<'a> Builder<'a> {
                             continue;
                         };
                         // A gradient that fills the area is drawn without a tile.
-                        let tile = (rect != area).then_some(Tile {
-                            origin: [rect.x, rect.y],
-                            size: [rect.w, rect.h],
-                            repeat,
+                        let tile = (rect != area).then(|| {
+                            let tile = Tile {
+                                origin: [rect.x, rect.y],
+                                size: [rect.w, rect.h],
+                                repeat,
+                            };
+                            if ring { under_ring(tile, area, shape.rect) } else { tile }
                         });
                         self.cmds.push(Cmd::Fill {
                             shape: fill,
@@ -1098,4 +1110,27 @@ pub(crate) fn plain(style: &ComputedStyle, border: [f32; 4]) -> bool {
         && style.backdrop_filter.is_empty()
         && !border.iter().any(|&w| w > 0.0)
         && style.background_color.resolve(style.color).is_transparent()
+}
+
+/// Tile `tile` of a layer positioned in `area` (the padding box), taken on under an opaque border out to `outer`
+/// (the border box) on the axes it doesn't repeat on, where it ends at the area's edge: the border hides what's
+/// there, and the tile's own edge, on the border's inner edge, would each half cover the pixels there with it
+/// (what's under both showing through between).
+fn under_ring(mut tile: Tile, area: Rect, outer: Rect) -> Tile {
+    const ON: f32 = 1e-3;
+    let (lo, hi) = ([area.x, area.y], [area.right(), area.bottom()]);
+    let (out_lo, out_hi) = ([outer.x, outer.y], [outer.right(), outer.bottom()]);
+    for k in 0..2 {
+        if tile.repeat[k] {
+            continue;
+        }
+        if (tile.origin[k] + tile.size[k] - hi[k]).abs() < ON {
+            tile.size[k] += out_hi[k] - hi[k];
+        }
+        if (tile.origin[k] - lo[k]).abs() < ON {
+            tile.size[k] += lo[k] - out_lo[k];
+            tile.origin[k] = out_lo[k];
+        }
+    }
+    tile
 }

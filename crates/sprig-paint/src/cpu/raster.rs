@@ -622,9 +622,19 @@ impl Raster {
             Paint::Solid(c) => Some(premul(*c)),
             _ => None,
         };
+        // A gradient's tile, where it ends inside the shape: an edge of its own (paint.wgsl `tile_cut`).
+        let cut = match paint {
+            Paint::Linear { tile, .. } | Paint::Radial { tile, .. } | Paint::Conic { tile, .. } => {
+                tile.and_then(|t| t.cut(r)).map(|c| RRect::new(c, [0.0; 4]))
+            }
+            Paint::Solid(_) => None,
+        };
         for y in reg.y0..reg.y1 {
             for x in reg.x0..reg.x1 {
-                let cov = coverage(shape, &xf, x, y);
+                let mut cov = coverage(shape, &xf, x, y);
+                if let Some(c) = &cut {
+                    cov *= coverage(c, &xf, x, y);
+                }
                 if cov <= 0.0 {
                     continue;
                 }

@@ -22,6 +22,7 @@ pub mod lottie;
 mod media;
 mod recolor;
 mod repaint;
+mod seam;
 mod splice;
 mod svg;
 mod text;

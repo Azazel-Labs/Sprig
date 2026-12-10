@@ -65,6 +65,9 @@ pub fn patch(
         unit: NO_CMD,
     };
     let mut work = std::mem::take(&mut index.work);
+    // A child's change may change what its parent's border lays under its edges: the parent is patched too.
+    let seam_nodes = seamed_parents(index, tree, nodes);
+    let nodes = seam_nodes.as_deref().unwrap_or(nodes);
     // A change that would draw other children of a scroll container than it does is a rebuild.
     let mut result = if b.windows_hold(index, nodes, texts) {
         patch_with(&mut b, &mut work, list, index, nodes, recolored, redrawn, texts, canvas)
@@ -96,6 +99,33 @@ pub fn patch(
     index.readers = b.readers;
     index.svg_text = b.svg_text;
     result
+}
+
+/// `nodes` and the parents of them whose border lays its color under their children's edges, in order, if any
+/// are: `None` when it's just `nodes`.
+fn seamed_parents(index: &mut PaintIndex, tree: &Tree, nodes: &[NodeId]) -> Option<Vec<NodeId>> {
+    if index.seamed.is_empty() {
+        return None;
+    }
+    index.seamed.sort_unstable();
+    index.seamed.dedup();
+    let seamed = &index.seamed;
+    let parent = |n: NodeId| {
+        tree.get(n)
+            .and_then(|n| n.parent())
+            .filter(|p| seamed.binary_search(p).is_ok())
+    };
+    if !nodes.iter().any(|&n| parent(n).is_some()) {
+        return None;
+    }
+    let mut all: Vec<NodeId> = nodes
+        .iter()
+        .copied()
+        .chain(nodes.iter().filter_map(|&n| parent(n)))
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    Some(all)
 }
 
 /// Moves the content of the scroll containers `nodes` to their offsets in `media`, rewriting each one's scroll
@@ -297,6 +327,9 @@ pub(crate) fn patch_with(
                 _ => return None,
             }
         }
+        if bc.clip().is_some() != style.clips() {
+            return None;
+        }
         if let Some(c) = bc.clip()
             && list.cmds.get(c) != Some(&Cmd::PushClip(b.clip_shape(&outer, style)))
         {
@@ -348,7 +381,10 @@ pub(crate) fn patch_with(
         }
         let inner = b.local(&layout.boxes[i]);
         let at = b.cmds.len();
-        b.box_decor(&inner, style);
+        if b.box_decor(&inner, style) {
+            index.seamed.push(node);
+        }
+        let bc = &index.boxes[i];
         if b.cmds.len() - at != bc.decor.len() {
             return None;
         }

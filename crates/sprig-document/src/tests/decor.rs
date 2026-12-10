@@ -941,3 +941,70 @@ fn backdrop_filters_restyled_draw_as_fresh_frames_do() {
     step(&mut doc, |doc| assert!(doc.set_class(g, "blur", false)));
     assert_eq!(pixel(&mut doc, 20, 15), [255, 255, 255, 255]);
 }
+
+/// A fill against its track's border, its edge between pixels: the track's background doesn't show along the
+/// seam. Changing the fill, the track and how it clips, each frame is a fresh frame's.
+#[test]
+fn fills_against_a_border_show_nothing_between_and_follow_changes() {
+    let html = r#"<html><head><style>
+        body { margin: 0; background: #fff }
+        #t { position: relative; left: 10px; top: 10.4px; width: 100px; height: 20px;
+             border: 3px solid #000; border-radius: 10px; background: #0f0 }
+        #t.red { border-color: #f00 }
+        #t.thin { border-width: 1px }
+        #t.clip { overflow: hidden }
+        #f { position: absolute; left: 0; top: 0; bottom: 0; width: 50%; background: #00f }
+        #f.wide { width: 80% }
+        #f.glass { background: rgba(0, 0, 255, 0.5) }
+        #f.in { left: 4px }
+        #f.past { left: -10px; width: 60px }
+        #f.ramp { background: linear-gradient(90deg, #00f, #008) }
+    </style></head><body><div id="t"><div id="f"></div></div></body></html>"#;
+    let mut doc = Document::from_html("seams.html", html);
+    doc.update(viewport());
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let (t, f) = (doc.element_by_id("t").unwrap(), doc.element_by_id("f").unwrap());
+    // Row 13 is two fifths border and three fifths fill: black and blue, no green.
+    let seam = |doc: &mut Document| {
+        let frame = doc.frame(viewport());
+        doc.render_on_white(&frame, 1.0).pixel(40, 13)
+    };
+    let p = seam(&mut doc);
+    assert!(p[1] < 8 && p[2] > 64 && p[2] < 224, "{p:?}");
+    step(&mut doc, |doc| assert!(doc.set_class(f, "wide", true)));
+    step(&mut doc, |doc| assert!(doc.set_class(t, "red", true)));
+    let p = seam(&mut doc);
+    assert!(p[1] < 8 && p[0] > 32, "{p:?}");
+    step(&mut doc, |doc| assert!(doc.set_class(f, "glass", true)));
+    step(&mut doc, |doc| assert!(doc.set_class(f, "glass", false)));
+    step(&mut doc, |doc| assert!(doc.set_class(f, "ramp", true)));
+    assert!(seam(&mut doc)[1] < 8);
+    step(&mut doc, |doc| assert!(doc.set_class(f, "in", true)));
+    step(&mut doc, |doc| assert!(doc.set_class(f, "in", false)));
+    step(&mut doc, |doc| assert!(doc.set_class(t, "thin", true)));
+    step(&mut doc, |doc| assert!(doc.set_class(t, "thin", false)));
+    step(&mut doc, |doc| assert!(doc.set_class(t, "clip", true)));
+    step(&mut doc, |doc| assert!(doc.set_class(f, "past", true)));
+    let p = seam(&mut doc);
+    assert!(p[1] < 8, "cut by the overflow: {p:?}");
+    step(&mut doc, |doc| assert!(doc.set_class(t, "red", false)));
+}
+
+/// A background layer that doesn't repeat ends antialiased where its tile does, not cut at a pixel's edge.
+#[test]
+fn layers_that_dont_repeat_end_antialiased() {
+    let html = r#"<html><head><style>
+        body { margin: 0; background: #fff }
+        #g { width: 100px; height: 10px; background: linear-gradient(#00f, #00f) 0 0 / 50.5px 100% no-repeat }
+    </style></head><body><div id="g"></div></body></html>"#;
+    let mut doc = Document::from_html("tiles.html", html);
+    let frame = doc.frame(viewport());
+    let image = doc.render_on_white(&frame, 1.0);
+    assert_eq!(image.pixel(49, 5), [0, 0, 255, 255]);
+    let edge = image.pixel(50, 5);
+    assert!(
+        edge[0] > 96 && edge[0] < 160 && edge[2] == 255,
+        "half covered: {edge:?}"
+    );
+    assert_eq!(image.pixel(51, 5), [255, 255, 255, 255]);
+}
