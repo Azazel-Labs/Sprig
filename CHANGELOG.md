@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.82.0 — Live reload keeps what users did
+
+- **`Document::keep_state_from(old)`** carries what users did in an earlier version of a page over to a new one,
+  before its first update: scroll offsets, each user's focus (shown as keyboard focus if it was), the text
+  selection, and what's been typed, checked and picked. Elements are matched by `id`, or by their place under the
+  nearest element with one, so an edit elsewhere in the page doesn't lose them. A control whose markup changed
+  (its `value`, its text, its options) takes the new markup's value.
+- `sprig view` reloads this way, and the C API has it as `sprig_document_keep_state_from`.
+
 ## 0.81.0 — Data binding in markup
 
 0.80.0 wasn't released, as its checks failed: its text areas come out in this release.
