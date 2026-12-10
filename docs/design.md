@@ -887,8 +887,9 @@ from a browser today:
 - **Text shadows shadow the glyphs only**, not decoration lines, and a text's shadows all go under all of its
   text in one block of text, run by run, rather than under each element's text. Svg text doesn't draw them;
   declaring one on an svg element is a warning.
-- **A canvas is a block, 300 by 150 pixels unless styled,** not an inline replaced element, and has no `width`
-  and `height` attributes: size it with CSS.
+- **A canvas is a block, 300 by 150 pixels unless styled,** and has no `width` and `height` attributes: size it
+  with CSS. Like an `img`, `svg` or `lottie`, it joins its line of text only when styled `display: inline`; a
+  browser makes them inline by default.
 - **A canvas under a transform that turns or stretches it fills its box's bounds** there, unrotated; the host
   draws into a rectangle. A transformed glyph is filtered from its upright mask, so large scales look soft.
   Changing a transform with a clip, layer or canvas inside it uploads everything again.

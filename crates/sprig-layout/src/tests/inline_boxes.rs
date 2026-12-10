@@ -255,3 +255,17 @@ fn restyled_inline_boxes_lay_out_as_fresh() {
         assert_same_layout(&last, &fresh, &format!("step {f}"));
     }
 }
+
+#[test]
+fn replaced_elements_can_be_inline_boxes() {
+    let p = page(
+        r#"<div id="p">ab <svg id="s" width="20" height="10"></svg> <img id="i" width="12" height="14"> cd</div>"#,
+        &format!("{CSS} #s {{ display: inline-block }} #i {{ display: inline }}"),
+        fixed(400.0, 300.0),
+    );
+    let (_, places) = p.box_places();
+    let (s, i) = (p.by_id("s").rect, p.by_id("i").rect);
+    assert_eq!((s.w, s.h, i.w, i.h), (20.0, 10.0, 12.0, 14.0));
+    assert!(close(s.bottom(), places[0].1) && close(i.bottom(), places[1].1));
+    assert!(close(s.x, places[0].0) && close(i.x, places[1].0));
+}

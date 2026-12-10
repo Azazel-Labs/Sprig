@@ -241,7 +241,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   image, a background image or a border image by a color (`currentColor` works). `border-image` and its longhands
   draw nine-slice frames: the image is cut into corners, sides and a middle, and the sides and middle are
   stretched, repeated, rounded or spaced.
-  An `img` is a block for now, not inline.
+  An `img`, `svg`, `canvas` or `lottie` is a block unless styled `display: inline` (or `inline-block`), when it
+  sits in its line of text like an inline block, its bottom edge on the baseline.
 - **Text:** the `font` shorthand, `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`,
   `overflow-wrap` and `word-break` (a word too wide for its line overflows it unless told to break), `letter-spacing` (in svg text too), `text-transform` (`uppercase`, `lowercase`, `capitalize`, in svg text too), and `text-decoration`
   (`underline`, `overline`, `line-through`, in any color) with its `-line`, `-color` and `-style` (`solid`, `double`, `dotted`, `dashed`, `wavy`)

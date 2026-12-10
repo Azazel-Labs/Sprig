@@ -239,8 +239,9 @@ impl Builder<'_> {
             }
             let child_style = self.styles.get(child);
             let is_text = matches!(&self.tree.node(child).kind, NodeKind::Text(_));
-            // A canvas or an svg is never part of a text run, nor is a float: floating makes a box block-level.
-            let is_inline = child_style.is_some_and(joins_runs) && !self.replaced.is(self.tree, child);
+            // A float is never part of a text run: floating makes a box block-level. A replaced element made
+            // inline is, as an inline box.
+            let is_inline = child_style.is_some_and(joins_runs);
             if is_text || (is_inline && inline_runs) {
                 run = Some((run.map_or(child, |r| r.0), child));
                 continue;
@@ -568,8 +569,12 @@ impl Builder<'_> {
             info.display = Some(style.display);
             info.floated = style.float != Float::None;
         }
-        // What's in an inline box is its own, not the text's.
-        if style.display == Display::None || style.display.is_inline_box() || Some(e.tag) == self.br {
+        // What's in an inline box is its own, not the text's, as is a replaced element's.
+        if style.display == Display::None
+            || style.display.is_inline_box()
+            || Some(e.tag) == self.br
+            || self.replaced.is(self.tree, node)
+        {
             return;
         }
         for child in self.tree.children(node) {
@@ -596,8 +601,9 @@ impl Builder<'_> {
                     b.line_break(s);
                     return;
                 }
-                // An inline box is one object in the text, a box of its own laid out where the text puts it.
-                if style.display.is_inline_box() {
+                // An inline box is one object in the text, a box of its own laid out where the text puts it. So is
+                // an inline replaced element (an `img`, `svg`, `canvas` or `lottie` made `inline`).
+                if style.display.is_inline_box() || self.replaced.is(self.tree, node) {
                     let parent_style = self.styles.get(parent).expect("parent style");
                     let s = self.run_style(parent, parent_style);
                     b.inline_box(node, s);

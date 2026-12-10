@@ -241,7 +241,7 @@ impl Built {
                     continue;
                 }
                 let child_style = styles.get(child);
-                if inline_runs && child_style.is_some_and(joins_runs) && !replaced.is(tree, child) {
+                if inline_runs && child_style.is_some_and(joins_runs) {
                     ok = false;
                     break 'parents;
                 }
