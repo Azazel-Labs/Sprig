@@ -406,6 +406,7 @@ impl Raster {
                 }
             }
             Cmd::PushFilter(steps) => self.push_filter(steps),
+            Cmd::Backdrop { rect, steps } => self.backdrop(rect, steps),
             Cmd::PopFilter => self.pop_filter(),
             Cmd::PushTransform(t) => {
                 let outer = self.xf();

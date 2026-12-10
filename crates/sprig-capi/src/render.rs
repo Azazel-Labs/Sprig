@@ -12,8 +12,8 @@ use sprig::{Damage, DisplayList};
 use crate::document::{SprigDocument, SprigNode, handle_of};
 use crate::ffi::{Fail, Handle, SPRIG_ERROR_STATE, SprigStatus, free, guard, handle, put, with, with_status};
 use crate::records::{
-    SPRIG_GLOBALS_STRIDE, SPRIG_ITEM_EFFECT, SPRIG_ITEM_HOST, SPRIG_ITEM_INSTANCES, SPRIG_ITEM_LAYER,
-    SPRIG_ITEM_MASKED, SPRIG_NO_PASS, SprigBuffer, SprigPassItem, buffer_number, buffer_of,
+    SPRIG_GLOBALS_STRIDE, SPRIG_ITEM_BACKDROP, SPRIG_ITEM_EFFECT, SPRIG_ITEM_HOST, SPRIG_ITEM_INSTANCES,
+    SPRIG_ITEM_LAYER, SPRIG_ITEM_MASKED, SPRIG_NO_PASS, SprigBuffer, SprigPassItem, buffer_number, buffer_of,
 };
 
 /// The render core: the draw data of a document's frames, kept up to date by [`sprig_core_update`]. It owns no GPU
@@ -99,7 +99,9 @@ pub struct SprigPass {
     /// The target it draws into: 0 for the backend's own, else the layer texture of `sprig_core_targets()[target -
     /// 1]`'s size.
     pub target: u32,
-    /// 1 when something draws this pass; 0 for a layer that turned out empty, which has no texture and isn't drawn.
+    /// 1 when something draws this pass; 0 for a layer that turned out empty, which has no texture and isn't drawn;
+    /// 2 for a backdrop filter's pass, which has a texture but is drawn by its [`SPRIG_ITEM_BACKDROP`] item, not
+    /// with its target's other passes.
     pub composited: u32,
     /// How many items it draws ([`sprig_core_pass_items`]).
     pub item_count: u32,
@@ -147,6 +149,24 @@ pub struct SprigEffectPlace {
     pub globals_offset: u32,
     /// The target pixels it may change: x, y, width, height. Set it as the scissor.
     pub scissor: [u32; 4],
+}
+
+/// What a [`SPRIG_ITEM_BACKDROP`] item copies, and the passes it draws then.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SprigBackdropCopy {
+    /// The rectangle of the item's pass's target texture to copy: x, y, width, height. Empty (width 0) when none
+    /// of it is in the target, and nothing is copied.
+    pub src: [u32; 4],
+    /// The pass to copy into: the copy lands in its texture with its top-left corner at `dst`, in texels.
+    pub pass: u32,
+    pub dst: [u32; 2],
+    /// 1 when the copy covers that pass's whole rectangle; 0 when its texture is to be cleared to transparent
+    /// first.
+    pub covers: u32,
+    /// The passes to draw after the copy, in order, from `first_pass` to one before `end_pass`.
+    pub first_pass: u32,
+    pub end_pass: u32,
 }
 
 /// A color, premultiplied, each channel from 0 to 1.
@@ -520,7 +540,11 @@ pub unsafe extern "C" fn sprig_core_pass(core: *mut SprigCore, pass: u32, out: *
                     frame_origin: [origin.0, origin.1],
                     frame_size: [frame.0, frame.1],
                     target: if i == 0 { 0 } else { p.target as u32 },
-                    composited: u32::from(i == 0 || p.composited),
+                    composited: if i > 0 && p.late {
+                        2
+                    } else {
+                        u32::from(i == 0 || p.composited)
+                    },
                     item_count: p.items.len() as u32,
                     globals_offset: pass * SPRIG_GLOBALS_STRIDE,
                 },
@@ -584,6 +608,12 @@ pub unsafe extern "C" fn sprig_core_pass_items(
                     PassItem::Effect(e) => SprigPassItem {
                         kind: SPRIG_ITEM_EFFECT,
                         index: e as u32,
+                        ..none
+                    },
+                    PassItem::Backdrop(k) => SprigPassItem {
+                        kind: SPRIG_ITEM_BACKDROP,
+                        pass: core.backdrop_passes(k).start.saturating_sub(1) as u32,
+                        index: k as u32,
                         ..none
                     },
                 }
@@ -662,6 +692,55 @@ pub unsafe extern "C" fn sprig_core_effect_place(
                 None => SprigEffectPlace::default(),
             };
             put(out, place);
+            Ok(())
+        })
+    }
+}
+
+/// Writes what backdrop `backdrop` of pass `pass` (a [`SPRIG_ITEM_BACKDROP`] item's `index`) copies, and the
+/// passes it draws then, to `out`.
+///
+/// # Safety
+///
+/// `core` is null or a live core; `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_core_backdrop_copy(
+    core: *mut SprigCore,
+    pass: u32,
+    backdrop: u32,
+    out: *mut SprigBackdropCopy,
+) -> SprigStatus {
+    // SAFETY: the caller promises `core` is null or live, and `out` null or writable.
+    unsafe {
+        with_status(core, |c| {
+            let i = pass_index(c, pass)?;
+            let k = backdrop as usize;
+            if !c.core.passes()[i].items.contains(&PassItem::Backdrop(k)) {
+                return Err(Fail::range(format!("pass {pass} has no backdrop {backdrop}")));
+            }
+            let passes = c.core.backdrop_passes(k);
+            let into = passes.start.saturating_sub(1);
+            let p = &c.core.passes()[into];
+            let (offset, (w, h)) = (p.offset, p.size());
+            let copy = c.core.backdrop_copy(i, k);
+            let ([x, y, cw, ch], [dx, dy]) = copy.map_or(([0; 4], [0; 2]), |b| (b.src, b.dst));
+            put(
+                out,
+                SprigBackdropCopy {
+                    src: [x, y, cw, ch],
+                    pass: into as u32,
+                    dst: [dx, dy],
+                    covers: u32::from(
+                        cw > 0
+                            && dx <= offset[0]
+                            && dy <= offset[1]
+                            && dx + cw >= offset[0] + w
+                            && dy + ch >= offset[1] + h,
+                    ),
+                    first_pass: passes.start as u32,
+                    end_pass: passes.end as u32,
+                },
+            );
             Ok(())
         })
     }

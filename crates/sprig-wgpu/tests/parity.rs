@@ -774,6 +774,38 @@ fn host_canvases_match_the_cpu_reference() {
     check("canvases-moved", &cpu_with_host(&mut doc, scale), &gpu_image, scale);
 }
 
+/// A backdrop filter blurs what the host drew under it, in a rectangular canvas and a rounded one, as it does
+/// the page.
+#[test]
+fn backdrop_filters_blur_host_canvases() {
+    const GLASS: &str = r#"<html><head><style>
+    body { margin: 0; padding: 10px; background: white }
+    .stage { position: relative; display: flex; gap: 12px }
+    canvas { width: 120px; height: 80px; display: block }
+    .round { border-radius: 18px }
+    .glass { position: absolute; left: 60px; top: 20px; width: 150px; height: 40px; border-radius: 8px;
+             backdrop-filter: blur(4px) saturate(1.5); background: rgba(255, 255, 255, 0.2) }
+    </style></head><body><div class="stage"><canvas></canvas><canvas class="round"></canvas>
+    <div class="glass"></div></div></body></html>"#;
+    let Some(mut gpu) = gpu() else { return };
+    let mut doc = Document::from_html("glass.html", GLASS);
+    let viewport = Viewport {
+        width: 300.0,
+        height: 120.0,
+        auto_height: true,
+    };
+    for scale in [1.0, 1.5] {
+        doc.update(viewport);
+        let list = doc.current().unwrap().display_list.scaled(scale);
+        gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let mut canvases = 0;
+        let gpu_image = gpu_with_host(&mut gpu, size, &mut canvases);
+        assert_eq!(canvases, 2);
+        check("glass-canvases", &cpu_with_host(&mut doc, scale), &gpu_image, scale);
+    }
+}
+
 /// A Lottie animation (trims, parenting, gradient fills and strokes, dashes, stars) at several moments.
 #[test]
 fn lottie_frames_match_the_cpu_reference() {

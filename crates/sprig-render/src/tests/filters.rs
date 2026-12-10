@@ -1,4 +1,5 @@
-//! `filter` as passes: a blur's two, a drop shadow's, the matrix its last composite carries, and patching inside.
+//! `filter` as passes: a blur's two, a drop shadow's, the matrix its last composite carries, and patching inside;
+//! and `backdrop-filter`'s pass, which draws again what was drawn under it.
 
 use super::*;
 
@@ -127,6 +128,75 @@ fn patched_inside_a_filter_is_what_a_fresh_core_draws() {
         }
         let fresh = core_for(&mut doc, &list);
         assert_eq!(drawn(&core), drawn(&fresh), "{filter}");
+        check_order(&core);
+    }
+}
+
+fn glass(filter: &str) -> String {
+    format!(
+        r##"<html><head><style>
+        body {{ margin: 0; background: white }}
+        i {{ display: block; height: 20px; background: #36c }}
+        i:hover {{ background: #c63 }}
+        #g {{ position: absolute; left: 40px; top: 10px; width: 60px; height: 30px; border-radius: 8px; backdrop-filter: {filter} }}
+    </style></head><body><i id="a"></i><i></i><div id="g"></div></body></html>"##
+    )
+}
+
+#[test]
+fn a_backdrop_copies_what_its_pass_holds_and_filters_that() {
+    let mut doc = Document::from_html("glass.html", &glass("blur(2px)"));
+    doc.update(VIEW);
+    let list = doc.current().unwrap().display_list.clone();
+    let core = core_for(&mut doc, &list);
+    let c = composites(&core);
+    let kinds: Vec<_> = c.iter().map(|&(p, r, k, cold)| (p, r, k, cold.flags)).collect();
+    assert_eq!(
+        kinds,
+        [(0, 3, LAYER, 0), (2, 1, BLUR, 0), (3, 2, BLUR, BLUR_DOWN)],
+        "{c:?}"
+    );
+    // The pass under it is a copy of what the root holds then, over the box as far as the blur reaches (6
+    // pixels): it draws nothing itself. It and the blur's passes draw when the root gets to the backdrop, which
+    // comes before the blur's composite.
+    let copy = &core.passes[1];
+    assert_eq!(copy.bounds, [34, 4, 106, 46]);
+    assert!(copy.items.is_empty());
+    assert!(core.passes[1..4].iter().all(|p| p.late));
+    let at = core.passes[0]
+        .items
+        .iter()
+        .position(|item| matches!(item, PassItem::Backdrop(0)));
+    let layer = core.passes[0]
+        .items
+        .iter()
+        .position(|item| matches!(item, PassItem::Layer(3, _)));
+    assert!(at.is_some() && at < layer, "{:?}", core.passes[0].items);
+    let b = core.backdrop_copy(0, 0).expect("a copy");
+    assert_eq!((b.src, b.pass, b.passes), ([34, 4, 72, 42], 1, 2..4));
+    check_order(&core);
+}
+
+/// Restyling what's under a backdrop patches what a fresh core builds: its pass draws the same instances.
+#[test]
+fn patched_under_a_backdrop_is_what_a_fresh_core_draws() {
+    for filter in ["blur(3px)", "invert(1)", "drop-shadow(2px 2px 4px #0008) grayscale(1)"] {
+        let mut doc = Document::from_html("patch.html", &glass(filter));
+        doc.update(VIEW);
+        let mut list = doc.current().unwrap().display_list.clone();
+        let mut core = core_for(&mut doc, &list);
+        let node = doc.element_by_id("a").unwrap();
+        doc.set_hovered(User::FIRST, Some(node));
+        let Damage::Paint(ranges) = doc.update(VIEW) else {
+            panic!("{filter}: hovering repaints");
+        };
+        list.patch_scaled(&doc.current().unwrap().display_list, &ranges, 1.0);
+        if !core.patch(&list, &ranges, doc.engine_mut()) {
+            core.prepare(&list, doc.engine_mut());
+        }
+        let fresh = core_for(&mut doc, &list);
+        assert_eq!(drawn(&core), drawn(&fresh), "{filter}");
+        assert_eq!(core.passes.len(), fresh.passes.len(), "{filter}");
         check_order(&core);
     }
 }

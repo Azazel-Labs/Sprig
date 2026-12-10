@@ -231,12 +231,15 @@ impl Renderer {
                 // Where what changed was and is now: what changed is drawn where nothing shows, to see where it
                 // reaches. Only clips and transforms are opened, as only they move or cut what's drawn. What
                 // changed inside filters reaches as far again as they do, and what's that far from where it
-                // reaches shows there through them.
+                // reaches shows there through them. A backdrop that reads where something changed under it
+                // changes where it draws.
                 r.start(w, h, base, Region::NONE);
                 self.open.clear();
                 let mut inside = 0;
                 let mut dirty: Option<Region> = None;
                 let (mut filters, mut spread, mut reach) = (Vec::new(), 0.0f32, 0.0f32);
+                // With backdrops, which read what filters drew and filters read, all they reach adds up.
+                let (mut backdrops, mut total) = (false, 0.0f32);
                 for_each_drawn(list, |i, cmd| {
                     let changed = self.changed[i] || inside > 0;
                     match cmd {
@@ -249,11 +252,22 @@ impl Renderer {
                             filters.push(by);
                             spread += by;
                             reach = reach.max(spread);
+                            total += by;
                         }
                         Cmd::PopFilter => spread -= filters.pop().unwrap_or(0.0),
                         _ => {}
                     }
                     let grow = |b: Option<Region>| b.map(|b| if spread > 0.0 { b.grown(spread, w, h) } else { b });
+                    if let Cmd::Backdrop { steps, .. } = cmd {
+                        let by = crate::filter_reach(steps) * r.xf().scale;
+                        (backdrops, total) = (true, total + spread + by);
+                        if !changed
+                            && let (Some(d), Some(b)) = (dirty, self.bounds[i])
+                            && b.grown(by, w, h).meets(d)
+                        {
+                            dirty = Region::union(dirty, grow(Some(b)));
+                        }
+                    }
                     if opens(cmd) {
                         self.open.push(changed);
                         inside += usize::from(changed);
@@ -270,6 +284,9 @@ impl Renderer {
                     }
                 });
                 r.finish();
+                if backdrops {
+                    reach = reach.max(total);
+                }
                 // Then all that reaches there, drawn there (and as far around as filters reach, which they
                 // read).
                 if let Some(dirty) = dirty {

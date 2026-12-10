@@ -113,3 +113,89 @@ fn redrawing_inside_a_filter_matches_a_fresh_drawing() {
         assert!(redrawn.pixels != cpu::render(&list, &mut engine).pixels, "{filter}");
     }
 }
+
+/// Half black, half white, under a box at 10..50 by 10..50 that filters what's under it.
+fn backdrop(filter: &str, extra: &str) -> (DisplayList, cpu::Image) {
+    let css = format!(
+        "{BASE} html {{ background: #fff }} #l {{ width: 30px; height: 60px; background: #000 }} #g {{ position: absolute; left: 10px; top: 10px; width: 40px; height: 40px; backdrop-filter: {filter} }} {extra}"
+    );
+    draw("<div id=\"l\"></div><div id=\"g\"></div>", &css, 60.0, 60.0)
+}
+
+#[test]
+fn a_backdrop_filter_blurs_what_is_under_the_box_only() {
+    let (list, img) = backdrop("blur(3px)", "");
+    assert!(list.cmds.iter().any(|c| matches!(c, Cmd::Backdrop { .. })));
+    // The edge between black and white is gray inside the box, and sharp outside it.
+    let inside = img.pixel(30, 30)[0];
+    assert!(near(inside, 128, 24), "inside {inside}");
+    assert!(img.pixel(28, 30)[0] < inside && img.pixel(32, 30)[0] > inside);
+    assert_eq!(img.pixel(29, 5), [0, 0, 0, 255]);
+    assert_eq!(img.pixel(30, 5), [255, 255, 255, 255]);
+    // Far from the edge, it's what it was.
+    assert_eq!(img.pixel(15, 30), [0, 0, 0, 255]);
+    assert_eq!(img.pixel(45, 30), [255, 255, 255, 255]);
+}
+
+#[test]
+fn a_backdrop_filter_is_cut_to_the_rounded_box_and_under_its_background() {
+    let (_, img) = backdrop(
+        "invert(1)",
+        "#g { border-radius: 20px; background: rgba(255, 0, 0, 0.5) } #l { background: #00f }",
+    );
+    // Inverted blue is yellow, under half red: orange; white inverted is black, under half red.
+    let p = img.pixel(20, 30);
+    assert!(near(p[0], 255, 2) && near(p[1], 128, 2) && p[2] < 2, "{p:?}");
+    let p = img.pixel(40, 30);
+    assert!(near(p[0], 128, 2) && p[1] < 2 && p[2] < 2, "{p:?}");
+    // Past the rounded corner, nothing changed.
+    assert_eq!(img.pixel(11, 11), [0, 0, 255, 255]);
+}
+
+#[test]
+fn what_draws_after_a_backdrop_is_not_in_it() {
+    let (_, img) = backdrop(
+        "invert(1)",
+        "#t { position: absolute; left: 35px; top: 35px; width: 10px; height: 10px; background: #f00 }",
+    );
+    assert_eq!(img.pixel(40, 20), [0, 0, 0, 255]);
+    let css = format!(
+        "{BASE} html {{ background: #fff }} #g {{ position: absolute; left: 10px; top: 10px; width: 40px; height: 40px; backdrop-filter: invert(1) }} #t {{ position: absolute; left: 35px; top: 35px; width: 10px; height: 10px; background: #f00 }}"
+    );
+    let (_, img) = draw("<div id=\"g\"></div><div id=\"t\"></div>", &css, 60.0, 60.0);
+    assert_eq!(img.pixel(40, 40), [255, 0, 0, 255]);
+    assert_eq!(img.pixel(20, 20), [0, 0, 0, 255]);
+}
+
+/// Changing what's under a backdrop redraws it as far as it carries the change: the same as drawing anew.
+#[test]
+fn redrawing_under_a_backdrop_matches_a_fresh_drawing() {
+    for filter in ["blur(4px)", "invert(1) blur(1px)", "drop-shadow(3px 3px 2px #00f)"] {
+        let css = format!(
+            "{BASE} html {{ background: #fff }} i {{ display: block; height: 10px; background: #f00 }} #b {{ background: #0a0 }} #g {{ position: absolute; left: 6px; top: 4px; width: 30px; height: 20px; backdrop-filter: {filter} }}"
+        );
+        let (list, _) = draw(
+            "<i id=\"a\"></i><i id=\"b\"></i><i></i><div id=\"g\"></div>",
+            &css,
+            64.0,
+            64.0,
+        );
+        let mut engine = TextEngine::new();
+        let mut live = cpu::Renderer::new();
+        live.render(&list, &mut engine, None);
+        let mut changed = list.clone();
+        let at = changed
+            .cmds
+            .iter()
+            .position(|c| matches!(c, Cmd::Fill { paint: Paint::Solid(c), .. } if c.to_hex() == "#00aa00"))
+            .expect("the green stripe");
+        if let Cmd::Fill { paint, .. } = &mut changed.cmds[at] {
+            *paint = Paint::Solid(Color::rgba(0.0, 0.0, 1.0, 1.0));
+        }
+        let redrawn = live
+            .render(&changed, &mut engine, Some(std::slice::from_ref(&(at..at + 1))))
+            .clone();
+        let fresh = cpu::render(&changed, &mut engine);
+        assert!(redrawn.pixels == fresh.pixels, "{filter}: redrawn differs from fresh");
+    }
+}

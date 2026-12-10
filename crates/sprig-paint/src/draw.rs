@@ -402,6 +402,10 @@ impl<'a> Builder<'a> {
         if style.visibility == Visibility::Visible {
             let ctx = self.ctx(style);
             let shape = RRect::new(b.rect, radii(style, b.rect, &ctx));
+            if let Some(backdrop) = self.box_backdrop(style, b.rect) {
+                // What's under the border box, filtered, cut to its rounded shape, under all it draws.
+                self.cmds.extend([Cmd::PushClip(shape), backdrop, Cmd::PopClip]);
+            }
             self.decorate(b.node, style, &ctx, shape, shape.inset(b.border), b.border);
             if self.canvas_tag.is_some() && self.tree.element(b.node).map(|e| e.tag) == self.canvas_tag {
                 // The host draws in the content box, rounded as the padding edge's corners continue inward.
@@ -425,12 +429,22 @@ impl<'a> Builder<'a> {
         (!steps.is_empty()).then_some(Cmd::PushFilter(steps))
     }
 
+    /// A box's `Backdrop` over `rect`, when its `backdrop-filter` changes anything.
+    pub(crate) fn box_backdrop(&self, style: &ComputedStyle, rect: Rect) -> Option<Cmd> {
+        if style.backdrop_filter.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 {
+            return None;
+        }
+        let steps = filter_steps(&style.backdrop_filter, &self.ctx(style), style.color);
+        (!steps.is_empty()).then_some(Cmd::Backdrop { rect, steps })
+    }
+
     /// Whether box `node` draws nothing of its own however it's laid out: no background, border, shadow or
     /// outline, no clip path or mask, and no drawing (an svg's, a lottie's, a canvas) in its content box.
     /// `by_kind` is [`Builder::draws_by_kind`]'s answer for it.
     pub(crate) fn draws_nothing(&self, node: NodeId, style: &ComputedStyle, by_kind: bool) -> bool {
         if span_decorated(style)
             || style.effect.is_some()
+            || !style.backdrop_filter.is_empty()
             || !matches!(style.clip_path, ClipPathValue::None)
             || !matches!(style.mask, MaskValue::None)
         {

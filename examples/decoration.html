@@ -1,7 +1,7 @@
 <!doctype html>
 <html>
 <head>
-<title>Gradients, shadows, radii and filters</title>
+<title>Gradients, shadows, radii, filters and glass</title>
 <style>
 body { margin: 0; padding: 24px; background: #f2f3f7; font-family: inter; color: #1f2430 }
 h1 { font-size: 22px; margin: 0 0 18px }
@@ -33,10 +33,18 @@ h2 { font-size: 13px; font-weight: 600; color: #687086; margin: 18px 0 10px; tex
 .cutout { width: 72px; height: 72px; margin: 6px 24px; border-radius: 50% 50% 8px 50%; background: #47e891;
           filter: drop-shadow(6px 8px 6px rgba(30, 40, 80, 0.35)) }
 .photo:hover { filter: none }
+.under { position: relative; width: 120px; height: 84px; border-radius: 10px; overflow: hidden;
+         background: repeating-linear-gradient(45deg, #ff5f6d 0 8px, #fff 8px 16px, #2fb4ff 16px 24px) }
+.glass { position: absolute; left: 16px; top: 14px; width: 88px; height: 56px; border-radius: 12px;
+         background: rgba(255, 255, 255, 0.2); border: 1px solid rgba(255, 255, 255, 0.7) }
+.frost { backdrop-filter: blur(6px) }
+.tint { backdrop-filter: blur(3px) grayscale(1) brightness(1.2) }
+.flip { backdrop-filter: invert(1) }
+.glass:hover { backdrop-filter: none }
 </style>
 </head>
 <body>
-<h1>Gradients, shadows, radii and filters</h1>
+<h1>Gradients, shadows, radii, filters and glass</h1>
 <h2>Gradients</h2>
 <div class="row"><div class="swatch linear"></div><div class="swatch stops"></div><div class="swatch radial"></div><div class="swatch conic"></div></div>
 <h2>Shadows</h2>
@@ -45,5 +53,7 @@ h2 { font-size: 13px; font-weight: 600; color: #687086; margin: 18px 0 10px; tex
 <div class="row"><div class="shape pill"></div><div class="shape leaf"></div><div class="shape blob"></div><div class="shape ticket"></div><div class="shape ring"></div></div>
 <h2>Filters</h2>
 <div class="row"><div class="photo blurred"></div><div class="photo gray"></div><div class="photo warm"></div><div class="photo turned"></div><div class="cutout"></div></div>
+<h2>Backdrop filters</h2>
+<div class="row"><div class="under"><div class="glass frost"></div></div><div class="under"><div class="glass tint"></div></div><div class="under"><div class="glass flip"></div></div></div>
 </body>
 </html>

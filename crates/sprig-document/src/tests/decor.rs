@@ -906,3 +906,38 @@ fn filters_restyled_draw_as_fresh_frames_do() {
     step(&mut doc, |doc| assert!(doc.set_class(f, "blur", false)));
     assert_eq!(pixel(&mut doc, 20, 10), [255, 255, 255, 255]);
 }
+
+/// A backdrop filter turned on, changed, and off again, and what's under it restyled: each frame is a fresh
+/// frame's, and filters what's under the box.
+#[test]
+fn backdrop_filters_restyled_draw_as_fresh_frames_do() {
+    let html = r#"<html><head><style>
+        body { margin: 0; background: #fff }
+        #u { width: 20px; height: 40px; background: #f00 }
+        #u.blue { background: #00f }
+        #g { position: absolute; left: 10px; top: 10px; width: 20px; height: 20px }
+        #g.inv { backdrop-filter: invert(1) }
+        #g.blur { backdrop-filter: blur(2px) }
+    </style></head><body><div id="u"></div><div id="g"></div></body></html>"#;
+    let mut doc = Document::from_html("backdrops.html", html);
+    doc.update(viewport());
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let (u, g) = (doc.element_by_id("u").unwrap(), doc.element_by_id("g").unwrap());
+    let pixel = |doc: &mut Document, x, y| {
+        let frame = doc.frame(viewport());
+        doc.render_on_white(&frame, 1.0).pixel(x, y)
+    };
+    assert_eq!(pixel(&mut doc, 15, 15), [255, 0, 0, 255]);
+    step(&mut doc, |doc| assert!(doc.set_class(g, "inv", true)));
+    assert_eq!(pixel(&mut doc, 15, 15), [0, 255, 255, 255]);
+    assert_eq!(pixel(&mut doc, 25, 15), [0, 0, 0, 255]);
+    assert_eq!(pixel(&mut doc, 5, 15), [255, 0, 0, 255]);
+    step(&mut doc, |doc| assert!(doc.set_class(u, "blue", true)));
+    assert_eq!(pixel(&mut doc, 15, 15), [255, 255, 0, 255]);
+    step(&mut doc, |doc| assert!(doc.set_class(g, "inv", false)));
+    step(&mut doc, |doc| assert!(doc.set_class(g, "blur", true)));
+    let edge = pixel(&mut doc, 20, 15);
+    assert!(edge[0] > 64 && edge[0] < 200, "blurred across the edge: {edge:?}");
+    step(&mut doc, |doc| assert!(doc.set_class(g, "blur", false)));
+    assert_eq!(pixel(&mut doc, 20, 15), [255, 255, 255, 255]);
+}

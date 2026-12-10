@@ -59,7 +59,7 @@ extern "C" {
 
 // The version of the C API: it changes whenever a function, a struct or a constant does in a way that breaks a
 // program built against an older header. Compare it with `sprig_abi_version`.
-#define SPRIG_ABI_VERSION 2u
+#define SPRIG_ABI_VERSION 3u
 
 // ffi -----------------------------------------------------------------------------------------------------------------
 //
@@ -145,7 +145,8 @@ SprigStatus sprig_last_status(void);
 //    top-left corner. A layer target is cleared to transparent (a backend that opens a target at its first draw
 //    must still clear it). Target 0 is loaded, so the page draws over what the engine drew there, or cleared to a
 //    backdrop of the host's own (white, as a browser's) when nothing is: the page's canvas color, when it has
-//    one, is pass 0's first instance, not a clear. In each, it draws the passes whose `target` it is,
+//    one, is pass 0's first instance, not a clear. In each, it draws the passes whose `target` it is (but not
+//    those whose `composited` is 2: a backdrop item draws those),
 //    from the last pass to the first (pass 0 is target 0's only pass), each with its globals at
 //    `globals_offset`, and, for layer targets, the scissor its rectangle (`offset`, `size`). A pass draws its
 //    items in order:
@@ -160,7 +161,14 @@ SprigStatus sprig_last_status(void);
 //    - `SPRIG_ITEM_HOST`: the host's own drawing for canvas `index`, placed by `sprig_core_host_place`: the
 //      render pass is ended for it and begun again after, keeping what's drawn (load, not clear);
 //    - `SPRIG_ITEM_EFFECT`: effect `index`'s shapes with the effect pipeline (below), placed
-//      by `sprig_core_effect_place`, then back to the paint pipeline and the pass's bindings and scissor.
+//      by `sprig_core_effect_place`, then back to the paint pipeline and the pass's bindings and scissor;
+//    - `SPRIG_ITEM_BACKDROP`: a backdrop filter, over all that's drawn in the target by then (the engine's
+//      drawing too). The render pass is ended (begun first if it wasn't, so a target that clears is cleared);
+//      the rectangle `sprig_core_backdrop_copy` gives for backdrop `index` is copied from this pass's target
+//      texture into pass `pass`'s texture (cleared to transparent first, unless the copy covers its rectangle);
+//      then passes `first_pass` to `end_pass` are drawn in order, each as a layer target is, a render pass of
+//      its own into its own texture; and the render pass is begun again, keeping what's drawn. A target that
+//      can't be copied from leaves the copy transparent: the glass shows nothing under it.
 //
 // The paint pipeline draws four vertices per instance, as a triangle strip, blended with premultiplied alpha (src
 // factor one, dst factor one minus src alpha, for color and alpha) into a non-sRGB RGBA target: Sprig blends in
@@ -640,6 +648,9 @@ SPRIG_STATIC_ASSERT(sizeof(SprigFxGlobals) == 32, SprigFxGlobals_is_32_bytes);
 // An effect's shapes.
 #define SPRIG_ITEM_EFFECT 4u
 
+// A backdrop filter: a copy of the target under it, filtered.
+#define SPRIG_ITEM_BACKDROP 5u
+
 // No pass: a masked composite whose mask drew nothing.
 #define SPRIG_NO_PASS 0xffffffffu
 
@@ -647,14 +658,14 @@ SPRIG_STATIC_ASSERT(sizeof(SprigFxGlobals) == 32, SprigFxGlobals_is_32_bytes);
 typedef struct SprigPassItem {
     // `SPRIG_ITEM_INSTANCES` and the rest.
     uint32_t kind;
-    // For `SPRIG_ITEM_LAYER` and `SPRIG_ITEM_MASKED`, the pass whose texture it composites; else
-    // `SPRIG_NO_PASS`.
+    // For `SPRIG_ITEM_LAYER` and `SPRIG_ITEM_MASKED`, the pass whose texture it composites; for
+    // `SPRIG_ITEM_BACKDROP`, the pass to copy into; else `SPRIG_NO_PASS`.
     uint32_t pass;
     // For `SPRIG_ITEM_MASKED`, the mask's pass, or `SPRIG_NO_PASS` when the mask drew nothing; else
     // `SPRIG_NO_PASS`.
     uint32_t mask_pass;
     // For `SPRIG_ITEM_HOST`, the canvas, for `sprig_core_host_place`; for `SPRIG_ITEM_EFFECT`, the effect, for
-    // `sprig_core_effect_place`; else 0.
+    // `sprig_core_effect_place`; for `SPRIG_ITEM_BACKDROP`, the backdrop, for `sprig_core_backdrop_copy`; else 0.
     uint32_t index;
     // The first instance it draws (for a composite, its one instance).
     uint32_t first;
@@ -1720,7 +1731,9 @@ typedef struct SprigPass {
     // The target it draws into: 0 for the backend's own, else the layer texture of `sprig_core_targets()[target -
     // 1]`'s size.
     uint32_t target;
-    // 1 when something draws this pass; 0 for a layer that turned out empty, which has no texture and isn't drawn.
+    // 1 when something draws this pass; 0 for a layer that turned out empty, which has no texture and isn't drawn;
+    // 2 for a backdrop filter's pass, which has a texture but is drawn by its `SPRIG_ITEM_BACKDROP` item, not
+    // with its target's other passes.
     uint32_t composited;
     // How many items it draws (`sprig_core_pass_items`).
     uint32_t item_count;
@@ -1765,6 +1778,22 @@ typedef struct SprigEffectPlace {
     // The target pixels it may change: x, y, width, height. Set it as the scissor.
     uint32_t scissor[4];
 } SprigEffectPlace;
+
+// What a `SPRIG_ITEM_BACKDROP` item copies, and the passes it draws then.
+typedef struct SprigBackdropCopy {
+    // The rectangle of the item's pass's target texture to copy: x, y, width, height. Empty (width 0) when none
+    // of it is in the target, and nothing is copied.
+    uint32_t src[4];
+    // The pass to copy into: the copy lands in its texture with its top-left corner at `dst`, in texels.
+    uint32_t pass;
+    uint32_t dst[2];
+    // 1 when the copy covers that pass's whole rectangle; 0 when its texture is to be cleared to transparent
+    // first.
+    uint32_t covers;
+    // The passes to draw after the copy, in order, from `first_pass` to one before `end_pass`.
+    uint32_t first_pass;
+    uint32_t end_pass;
+} SprigBackdropCopy;
 
 // A color, premultiplied, each channel from 0 to 1.
 typedef struct SprigColor {
@@ -1920,6 +1949,13 @@ SprigStatus sprig_core_host_place(SprigCore *core, uint32_t pass, uint32_t host,
 // Safety:
 // `core` is null or a live core; `out` is null or writable.
 SprigStatus sprig_core_effect_place(SprigCore *core, uint32_t pass, uint32_t effect, SprigEffectPlace *out);
+
+// Writes what backdrop `backdrop` of pass `pass` (a `SPRIG_ITEM_BACKDROP` item's `index`) copies, and the
+// passes it draws then, to `out`.
+//
+// Safety:
+// `core` is null or a live core; `out` is null or writable.
+SprigStatus sprig_core_backdrop_copy(SprigCore *core, uint32_t pass, uint32_t backdrop, SprigBackdropCopy *out);
 
 // The page's canvas color, premultiplied: its root's background, or its body's, or else transparent. It's drawn
 // as pass 0's first instance, over what the backend's own target held, so a backend needn't clear to it.

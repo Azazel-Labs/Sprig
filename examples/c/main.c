@@ -38,8 +38,8 @@
 #include "sprig.h"
 
 /* The page: a panel with a button, a text field, a scrolling list, a faded note, an isolated layer, a rounded
- * clip, a tilted badge and two canvases the host draws in, one rounded. It uses nothing this backend doesn't
- * draw: no shadows, gradients, masks or effects. */
+ * clip, a tilted badge, two canvases the host draws in, one rounded, and frosted glass over the note and the layer. It
+ * uses nothing this backend doesn't draw: no shadows, gradients, masks or effects. */
 static const char PAGE[] =
     "<!doctype html><html><head><style>"
     "body { margin: 0; background: #1d2129; color: #e8e8e8; font: 15px sans-serif; }"
@@ -64,6 +64,8 @@ static const char PAGE[] =
     "canvas { position: absolute; top: 236px; width: 120px; height: 36px; }"
     "#flat { left: 16px; }"
     "#round { left: 150px; border-radius: 12px; }"
+    ".glass { position: absolute; left: 196px; top: 118px; width: 130px; height: 44px; border-radius: 8px;"
+    "         backdrop-filter: blur(3px) saturate(1.6); background: rgba(255, 255, 255, 0.15); }"
     "</style></head><body>"
     "<h1>Sprig from C</h1><span class=\"badge\">new</span>"
     "<button id=\"go\">Press me</button><span id=\"status\">Not pressed</span>"
@@ -76,7 +78,7 @@ static const char PAGE[] =
     "<div class=\"note\">Faded by opacity, with no layer</div>"
     "<div class=\"layer\"><span>An isolated layer</span></div>"
     "<span class=\"moved\">Moved by a transform</span>"
-    "<canvas id=\"flat\"></canvas><canvas id=\"round\"></canvas>"
+    "<canvas id=\"flat\"></canvas><canvas id=\"round\"></canvas><div class=\"glass\"></div>"
     "</body></html>";
 
 enum { WIDTH = 400, HEIGHT = 284 };
@@ -743,7 +745,51 @@ static void shade(const Varyings *v, const Texture *layer, float px, float py, f
         /* The layer's top-left corner is at rect.xy on the page, and at radii.xy in its texture. */
         texture_load(layer, (int)(px - v->rect[0] + c->radii[0]), (int)(py - v->rect[1] + c->radii[1]), src);
         cov = c->param;
+        if (c->flags & SPRIG_LAYER_MATRIX) {
+            /* A filter's color matrix: its rows in the matrix record's radii, aux0, aux1 and its last four words
+             * (f32 bits), clamped to a premultiplied color. */
+            SprigCold m = cold_at(c->stops);
+            float a4[4] = {m.param, float_of(m.stops), float_of(m.tracks), float_of(m.flags)};
+            float b4[4] = {float_of(m.aux1[0]), float_of(m.aux1[1]), float_of(m.aux1[2]), float_of(m.aux1[3])};
+            const float *rows[4] = {m.radii, m.aux0, b4, a4};
+            float t[4];
+            for (int r = 0; r < 4; r++) {
+                t[r] = rows[r][0] * src[0] + rows[r][1] * src[1] + rows[r][2] * src[2] + rows[r][3] * src[3];
+            }
+            float alpha = clamp01(t[3]);
+            for (int r = 0; r < 3; r++) {
+                src[r] = t[r] < 0.0f ? 0.0f : t[r] > alpha ? alpha : t[r];
+            }
+            src[3] = alpha;
+        }
         break;
+    case SPRIG_KIND_BLUR: {
+        /* One pass of a Gaussian blur: the layer, whose page rectangle is aux0 and whose corner is at radii.xy
+         * in its texture, summed along x (or y) as far as its reach each way, over the sum of the weights. */
+        float sigma = c->param;
+        int reach = (int)ceilf(3.0f * sigma);
+        reach = reach > 512 ? 512 : reach;
+        int down = (c->flags & SPRIG_BLUR_DOWN) != 0;
+        float total = 0.0f;
+        for (int i = -reach; i <= reach; i++) {
+            float w = expf(-(float)(i * i) / (2.0f * sigma * sigma));
+            total += w;
+            float qx = px + 0.5f + (down ? 0.0f : (float)i) - c->aux0[0];
+            float qy = py + 0.5f + (down ? (float)i : 0.0f) - c->aux0[1];
+            if (qx >= 0.0f && qy >= 0.0f && qx < c->aux0[2] && qy < c->aux0[3]) {
+                float t[4];
+                texture_load(layer, (int)(qx + c->radii[0]), (int)(qy + c->radii[1]), t);
+                for (int k = 0; k < 4; k++) {
+                    src[k] += w * t[k];
+                }
+            }
+        }
+        for (int k = 0; k < 4; k++) {
+            src[k] /= total;
+        }
+        cov = 1.0f;
+        break;
+    }
     case SPRIG_KIND_HOST:
         /* A canvas the host drew into a texture of its own, whose top-left corner is page pixel aux0.xy, shown
          * inside its rounded corners. */
@@ -862,76 +908,120 @@ static Texture *target_texture(uint32_t target) {
     return target <= target_count ? &layers[target - 1] : NULL;
 }
 
+static unsigned draw_pass(SprigCore *core, uint32_t p, long target);
+
+static void clear_texture(Texture *t) {
+    memset(t->rgba, 0, (size_t)t->width * t->height * 4);
+}
+
+/* A SPRIG_ITEM_BACKDROP: a GPU backend ends the render pass here, copies the rectangle out of the target texture
+ * (copy_texture_to_texture, CopySubresourceRegion and the like: the target needs to allow copies out), draws the
+ * backdrop's passes, each a render pass of its own into its own cleared texture, and begins its pass again,
+ * loading. */
+static unsigned draw_backdrop(SprigCore *core, uint32_t p, const SprigPassItem *item, const Texture *src) {
+    SprigBackdropCopy copy;
+    check_status(sprig_core_backdrop_copy(core, p, item->index, &copy), "read a backdrop's copy");
+    check(copy.pass == item->pass, "a backdrop copies into its item's pass");
+    SprigPass into;
+    check_status(sprig_core_pass(core, copy.pass, &into), "read a backdrop's pass");
+    check(into.composited == 2, "a backdrop's passes are its own to draw");
+    Texture *dst = target_texture(into.target);
+    if (!copy.covers) {
+        clear_texture(dst);
+    }
+    for (uint32_t y = 0; y < copy.src[3]; y++) {
+        memcpy(dst->rgba + (((size_t)copy.dst[1] + y) * dst->width + copy.dst[0]) * 4,
+               src->rgba + (((size_t)copy.src[1] + y) * src->width + copy.src[0]) * 4, (size_t)copy.src[2] * 4);
+    }
+    unsigned drawn = 0;
+    for (uint32_t q = copy.first_pass; q < copy.end_pass; q++) {
+        SprigPass pass;
+        check_status(sprig_core_pass(core, q, &pass), "read a backdrop's pass");
+        clear_texture(target_texture(pass.target));
+        drawn += draw_pass(core, q, (long)pass.target);
+    }
+    return drawn;
+}
+
+/* Draws pass p into target texture `target`: with its uniforms, its items in order. A GPU backend binds group 0
+ * at dynamic offset globals_offset and sets the scissor; instances are a draw of four vertices per instance,
+ * first..end, as a triangle strip. Returns the items drawn. */
+static unsigned draw_pass(SprigCore *core, uint32_t p, long target) {
+    Texture *dst = target_texture((uint32_t)target);
+    unsigned drawn = 0;
+    SprigPass pass;
+    check_status(sprig_core_pass(core, p, &pass), "read a pass");
+    /* The uniforms as the shader reads them: from the globals buffer, at the pass' dynamic offset. */
+    SprigGlobals g;
+    check(pass.globals_offset + sizeof g <= buffers[SPRIG_BUFFER_GLOBALS].size, "the globals fit");
+    memcpy(&g, buffers[SPRIG_BUFFER_GLOBALS].data + pass.globals_offset, sizeof g);
+    tracks = g.tracks;
+    check(g.size[0] == (float)pass.frame_size[0] && g.origin[0] == pass.frame_origin[0],
+          "a pass' uniforms are what sprig_core_pass says");
+    uint32_t scissor[4] = {0, 0, dst->width, dst->height};
+    if (target != 0) {
+        scissor[0] = pass.offset[0];
+        scissor[1] = pass.offset[1];
+        scissor[2] = pass.offset[0] + pass.size[0];
+        scissor[3] = pass.offset[1] + pass.size[1];
+    }
+    size_t count = 0;
+    const SprigPassItem *items = sprig_core_pass_items(core, p, &count);
+    for (size_t i = 0; i < count; i++) {
+        /* A backdrop's passes read items too, which reuses the list: keep this one's item by value. */
+        SprigPassItem item = items[i];
+        if (item.kind == SPRIG_ITEM_INSTANCES) {
+            for (uint32_t k = item.first; k < item.end; k++) {
+                draw_instance(dst, &g, scissor, k, NULL);
+            }
+        } else if (item.kind == SPRIG_ITEM_LAYER) {
+            /* A composite: bind the child pass' target texture at group 1, draw its one instance. */
+            SprigPass child;
+            check_status(sprig_core_pass(core, item.pass, &child), "read a layer's pass");
+            if (child.composited) {
+                draw_instance(dst, &g, scissor, item.first, target_texture(child.target));
+            }
+        } else if (item.kind == SPRIG_ITEM_HOST) {
+            /* A GPU backend ends the render pass here, and the host records its own (loading what's drawn), in
+             * the target the place names; then the backend begins its pass again, loading. A rounded canvas is
+             * drawn into a layer, which a SPRIG_KIND_HOST instance composites. */
+            SprigHostPlace place;
+            check_status(sprig_core_host_place(core, p, item.index, &place), "place a canvas");
+            check(place.target == (uint32_t)target, "a canvas is drawn in its pass' target");
+            if (place.visible) {
+                host_draw(dst, &place);
+                canvases++;
+            }
+        } else if (item.kind == SPRIG_ITEM_BACKDROP) {
+            drawn += draw_backdrop(core, p, &item, dst);
+            items = sprig_core_pass_items(core, p, &count);
+        } else {
+            /* SPRIG_ITEM_MASKED binds a mask's texture too; SPRIG_ITEM_EFFECT switches to the effect pipeline
+             * (sprig_core_effect_place). This page has neither. */
+            skip("a masked composite or effect item");
+        }
+        drawn++;
+    }
+    return drawn;
+}
+
 /* Step 4: draw. Targets from the last to the first, then the backend's own; in each, the passes that draw into
- * it from the last to the first, each with its uniforms; in each pass, its items in order. A GPU backend begins
- * one render pass per target here (a layer's cleared, its own loaded or cleared to a backdrop), sets the
- * viewport to the target's size and, per pass, binds group 0 at dynamic offset globals_offset and sets the
- * scissor; instances are a draw of four vertices per instance, first..end, as a triangle strip. Returns the
- * items drawn. */
+ * it from the last to the first (but not a backdrop's, which its item draws). A GPU backend begins one render
+ * pass per target here (a layer's cleared, its own loaded or cleared to a backdrop) and sets the viewport to
+ * the target's size. Returns the items drawn. */
 static unsigned backend_draw(SprigCore *core) {
     uint32_t passes = sprig_core_pass_count(core);
     unsigned drawn = 0;
     for (long target = (long)target_count; target >= 0; target--) {
-        Texture *dst = target_texture((uint32_t)target);
         /* Layers start transparent. The backend's own would be loaded, to draw over an engine's frame, or cleared
          * to a backdrop of the host's; here nothing is under the page, so it starts transparent too. The page's
          * canvas color, when it has one, is pass 0's first instance. */
-        uint8_t clear[4] = {0, 0, 0, 0};
-        for (size_t i = 0; i < (size_t)dst->width * dst->height; i++) {
-            memcpy(dst->rgba + i * 4, clear, 4);
-        }
+        clear_texture(target_texture((uint32_t)target));
         for (long p = (long)passes - 1; p >= 0; p--) {
             SprigPass pass;
             check_status(sprig_core_pass(core, (uint32_t)p, &pass), "read a pass");
-            if (pass.target != (uint32_t)target || !pass.composited) {
-                continue;
-            }
-            /* The uniforms as the shader reads them: from the globals buffer, at the pass' dynamic offset. */
-            SprigGlobals g;
-            check(pass.globals_offset + sizeof g <= buffers[SPRIG_BUFFER_GLOBALS].size, "the globals fit");
-            memcpy(&g, buffers[SPRIG_BUFFER_GLOBALS].data + pass.globals_offset, sizeof g);
-            tracks = g.tracks;
-            check(g.size[0] == (float)pass.frame_size[0] && g.origin[0] == pass.frame_origin[0],
-                  "a pass' uniforms are what sprig_core_pass says");
-            uint32_t scissor[4] = {0, 0, dst->width, dst->height};
-            if (target != 0) {
-                scissor[0] = pass.offset[0];
-                scissor[1] = pass.offset[1];
-                scissor[2] = pass.offset[0] + pass.size[0];
-                scissor[3] = pass.offset[1] + pass.size[1];
-            }
-            size_t count = 0;
-            const SprigPassItem *items = sprig_core_pass_items(core, (uint32_t)p, &count);
-            for (size_t i = 0; i < count; i++) {
-                const SprigPassItem *item = &items[i];
-                if (item->kind == SPRIG_ITEM_INSTANCES) {
-                    for (uint32_t k = item->first; k < item->end; k++) {
-                        draw_instance(dst, &g, scissor, k, NULL);
-                    }
-                } else if (item->kind == SPRIG_ITEM_LAYER) {
-                    /* A composite: bind the child pass' target texture at group 1, draw its one instance. */
-                    SprigPass child;
-                    check_status(sprig_core_pass(core, item->pass, &child), "read a layer's pass");
-                    if (child.composited) {
-                        draw_instance(dst, &g, scissor, item->first, target_texture(child.target));
-                    }
-                } else if (item->kind == SPRIG_ITEM_HOST) {
-                    /* A GPU backend ends the render pass here, and the host records its own (loading what's
-                     * drawn), in the target the place names; then the backend begins its pass again, loading. A
-                     * rounded canvas is drawn into a layer, which a SPRIG_KIND_HOST instance composites. */
-                    SprigHostPlace place;
-                    check_status(sprig_core_host_place(core, (uint32_t)p, item->index, &place), "place a canvas");
-                    check(place.target == (uint32_t)target, "a canvas is drawn in its pass' target");
-                    if (place.visible) {
-                        host_draw(dst, &place);
-                        canvases++;
-                    }
-                } else {
-                    /* SPRIG_ITEM_MASKED binds a mask's texture too; SPRIG_ITEM_EFFECT switches to the effect
-                     * pipeline (sprig_core_effect_place). This page has neither. */
-                    skip("a masked composite or effect item");
-                }
-                drawn++;
+            if (pass.target == (uint32_t)target && pass.composited == 1) {
+                drawn += draw_pass(core, (uint32_t)p, target);
             }
         }
     }

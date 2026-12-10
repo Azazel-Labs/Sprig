@@ -111,6 +111,7 @@ pub enum Decl {
     Opacity(f32),
     Isolation(Isolation),
     Filter(Arc<[FilterFn]>),
+    BackdropFilter(Arc<[FilterFn]>),
     Effect(Option<Arc<[Arc<str>]>>),
     TransitionProperty(Arc<[TransitionProperty]>),
     TransitionDuration(Arc<[f32]>),

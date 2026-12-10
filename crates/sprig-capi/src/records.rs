@@ -19,7 +19,8 @@
 //!    top-left corner. A layer target is cleared to transparent (a backend that opens a target at its first draw
 //!    must still clear it). Target 0 is loaded, so the page draws over what the engine drew there, or cleared to a
 //!    backdrop of the host's own (white, as a browser's) when nothing is: the page's canvas color, when it has
-//!    one, is pass 0's first instance, not a clear. In each, it draws the passes whose `target` it is,
+//!    one, is pass 0's first instance, not a clear. In each, it draws the passes whose `target` it is (but not
+//!    those whose `composited` is 2: a backdrop item draws those),
 //!    from the last pass to the first (pass 0 is target 0's only pass), each with its globals at
 //!    `globals_offset`, and, for layer targets, the scissor its rectangle (`offset`, `size`). A pass draws its
 //!    items in order:
@@ -34,7 +35,14 @@
 //!    - [`SPRIG_ITEM_HOST`]: the host's own drawing for canvas `index`, placed by `sprig_core_host_place`: the
 //!      render pass is ended for it and begun again after, keeping what's drawn (load, not clear);
 //!    - [`SPRIG_ITEM_EFFECT`]: effect `index`'s shapes with the effect pipeline (below), placed
-//!      by `sprig_core_effect_place`, then back to the paint pipeline and the pass's bindings and scissor.
+//!      by `sprig_core_effect_place`, then back to the paint pipeline and the pass's bindings and scissor;
+//!    - [`SPRIG_ITEM_BACKDROP`]: a backdrop filter, over all that's drawn in the target by then (the engine's
+//!      drawing too). The render pass is ended (begun first if it wasn't, so a target that clears is cleared);
+//!      the rectangle `sprig_core_backdrop_copy` gives for backdrop `index` is copied from this pass's target
+//!      texture into pass `pass`'s texture (cleared to transparent first, unless the copy covers its rectangle);
+//!      then passes `first_pass` to `end_pass` are drawn in order, each as a layer target is, a render pass of
+//!      its own into its own texture; and the render pass is begun again, keeping what's drawn. A target that
+//!      can't be copied from leaves the copy transparent: the glass shows nothing under it.
 //!
 //! The paint pipeline draws four vertices per instance, as a triangle strip, blended with premultiplied alpha (src
 //! factor one, dst factor one minus src alpha, for color and alpha) into a non-sRGB RGBA target: Sprig blends in
@@ -491,6 +499,8 @@ pub const SPRIG_ITEM_MASKED: u32 = 2;
 pub const SPRIG_ITEM_HOST: u32 = 3;
 /// An effect's shapes.
 pub const SPRIG_ITEM_EFFECT: u32 = 4;
+/// A backdrop filter: a copy of the target under it, filtered.
+pub const SPRIG_ITEM_BACKDROP: u32 = 5;
 /// No pass: a masked composite whose mask drew nothing.
 pub const SPRIG_NO_PASS: u32 = u32::MAX;
 
@@ -500,14 +510,14 @@ pub const SPRIG_NO_PASS: u32 = u32::MAX;
 pub struct SprigPassItem {
     /// [`SPRIG_ITEM_INSTANCES`] and the rest.
     pub kind: u32,
-    /// For [`SPRIG_ITEM_LAYER`] and [`SPRIG_ITEM_MASKED`], the pass whose texture it composites; else
-    /// [`SPRIG_NO_PASS`].
+    /// For [`SPRIG_ITEM_LAYER`] and [`SPRIG_ITEM_MASKED`], the pass whose texture it composites; for
+    /// [`SPRIG_ITEM_BACKDROP`], the pass to copy into; else [`SPRIG_NO_PASS`].
     pub pass: u32,
     /// For [`SPRIG_ITEM_MASKED`], the mask's pass, or [`SPRIG_NO_PASS`] when the mask drew nothing; else
     /// [`SPRIG_NO_PASS`].
     pub mask_pass: u32,
     /// For [`SPRIG_ITEM_HOST`], the canvas, for `sprig_core_host_place`; for [`SPRIG_ITEM_EFFECT`], the effect, for
-    /// `sprig_core_effect_place`; else 0.
+    /// `sprig_core_effect_place`; for [`SPRIG_ITEM_BACKDROP`], the backdrop, for `sprig_core_backdrop_copy`; else 0.
     pub index: u32,
     /// The first instance it draws (for a composite, its one instance).
     pub first: u32,

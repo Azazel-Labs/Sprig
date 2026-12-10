@@ -22,6 +22,8 @@
 
 use std::ops::Range;
 
+mod backdrop;
+
 use sprig_paint::cpu::Image;
 use sprig_paint::{DisplayList, NodeId, Splice};
 use sprig_render::{Buffer, GLOBALS_SIZE, GLOBALS_STRIDE, INSTANCE_STRIDE, PassItem, RenderCore, SHADER};
@@ -58,6 +60,7 @@ pub struct HostDraw<'a> {
 /// A layer texture, reused across frames by any pass it's big enough for: a pass draws into its top-left corner.
 struct PoolTexture {
     size: (u32, u32),
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     in_use: bool,
@@ -1021,10 +1024,11 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
-            // Copies too, so a host can fill a canvas with a copy.
+            // Copies too, so a host can fill a canvas with a copy, and a backdrop filter copy what's under it.
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1032,6 +1036,7 @@ impl Renderer {
         self.pool_ids += 1;
         self.pool.push(PoolTexture {
             size,
+            texture,
             view,
             bind_group,
             in_use: true,
@@ -1137,7 +1142,8 @@ impl Renderer {
                 let drawn = if i == 0 {
                     t == 0
                 } else {
-                    t > 0 && pass.composited && pass.target == t
+                    // A backdrop's passes draw when the pass under it gets there.
+                    t > 0 && pass.composited && !pass.late && pass.target == t
                 };
                 if !drawn {
                     continue;
@@ -1221,6 +1227,17 @@ impl Renderer {
                                 rp.set_scissor_rect(0, 0, root_size.width, root_size.height);
                             }
                             enter(rp);
+                        }
+                        PassItem::Backdrop(k) => {
+                            // What's under it is drawn: the target is open (cleared, if it clears) and closed for
+                            // the copy, and opens again over what it holds.
+                            open(&mut rp, encoder);
+                            drop(rp.take());
+                            let source = match t.checked_sub(1) {
+                                Some(k) => &self.pool[self.target_textures[k]].texture,
+                                None => target.texture(),
+                            };
+                            self.draw_backdrop(encoder, bind0, source, i, *k);
                         }
                         PassItem::Host(h) => {
                             let Some(host) = host.as_mut() else { continue };

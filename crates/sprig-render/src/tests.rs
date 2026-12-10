@@ -394,6 +394,7 @@ fn layers_at_one_depth_share_a_texture_without_overlapping() {
         composited: true,
         target: 0,
         offset: [0; 2],
+        late: false,
     };
     // The root composites two layers and a masked pair; the first layer composites another, which has a canvas.
     let mut passes = vec![
@@ -614,7 +615,7 @@ fn drawn_with(core: &RenderCore, atlas: Option<&AtlasReplay>) -> Vec<Vec<u32>> {
     };
     let mut out = Vec::new();
     for (p, pass) in core.passes.iter().enumerate() {
-        out.push(vec![u32::MAX, p as u32, pass.composited as u32]);
+        out.push(vec![u32::MAX, p as u32, pass.composited as u32, pass.late as u32]);
         out.push(pass.bounds.map(|v| v as u32).to_vec());
         for item in &pass.items {
             match *item {
@@ -632,6 +633,10 @@ fn drawn_with(core: &RenderCore, atlas: Option<&AtlasReplay>) -> Vec<Vec<u32>> {
                 }
                 PassItem::Host(h) => out.push(vec![u32::MAX - 3, core.hosts[h].cmd as u32]),
                 PassItem::Effect(h) => out.push(vec![u32::MAX - 4, core.hosts[h].cmd as u32]),
+                PassItem::Backdrop(k) => {
+                    let b = core.backdrops[k];
+                    out.push(vec![u32::MAX - 5, b.copy as u32, b.end as u32]);
+                }
             }
         }
     }

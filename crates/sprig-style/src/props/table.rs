@@ -218,6 +218,7 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("opacity", "paint", "<number> | <percentage>"),
     p("isolation", "paint", "auto | isolate"),
     p("filter", "paint", "none | <filter-function>+"),
+    p("backdrop-filter", "paint", "none | <filter-function>+"),
     p("effect", "paint", "none | <custom-ident>#"),
     p(
         "transform",
@@ -378,7 +379,6 @@ pub const PROPERTIES: &[PropSpec] = &[
         "M6",
     ),
     later("content", "text", "normal | none | <string>+", "M6"),
-    later("backdrop-filter", "paint", "none | <filter-function>+", "M6"),
     later("perspective", "paint", "none | <length>", "M6"),
     later("perspective-origin", "paint", "<position>", "M6"),
     later("transform-style", "paint", "flat | preserve-3d", "M6"),

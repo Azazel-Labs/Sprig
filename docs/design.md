@@ -166,7 +166,7 @@ resolving it is a multiply-add; any other names an entry in a per-element list t
 Viewport units are pixels in layout's styles, so a resize converts again the styles of the elements that have
 them, and nothing else.
 
-Not in v0: `backdrop-filter`, 3D transforms, text wrapping around floats, `display: inline-block`, `@media` (except a later
+Not in v0: 3D transforms, text wrapping around floats, `display: inline-block`, `@media` (except a later
 `width` query), `!important`. `display: table`
 isn't planned. The Milestones list where the rest land.
 
@@ -306,6 +306,17 @@ Values are clamped once per run, where browsers clamp after each function: a dif
 a channel past its range and back. The CPU reference draws the same steps with the same taps. A filter's
 function list changing redraws its pass's commands; one turned on or off builds the list again. Its value
 doesn't transition yet (it changes at once).
+
+`backdrop-filter` runs the same steps over what's under the element, in the border box, under its background
+and cut to its rounded shape. What's under it is everything in its pass's target by then: the page, the host's
+drawing in canvases, effects, and what was in the target before the page (the engine's frame, or the backdrop
+the host clears to); a layer's insides when the element is in one. Its pass covers the box's clip grown by as
+far as the steps reach, and is late: it and the steps' passes are drawn when the pass under it reaches a
+`PassItem::Backdrop`, which ends the render pass, copies that rectangle of the target into the backdrop's pass,
+draws the steps' passes, and goes on drawing over what the target holds. The result composites into the pass,
+inside the box's clip and fades. The target has to allow copies out (`COPY_SRC`); a host's that doesn't shows
+nothing under the glass. The CPU reference reads its own drawing, the backdrop color and the host's canvas
+images in it.
 
 **Vector drawing.** An `svg` is a box like a `canvas`: a block whose children aren't laid out. It's sized by
 CSS, then by its `width` and `height` attributes, with its `viewBox`'s aspect ratio filling in a missing side,
@@ -584,7 +595,7 @@ one container are reported with the line that built the second, and kept apart.
 | **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (single-line fields, the on-screen keyboard and IME composition came early, see Status; `textarea` left). |
 | **M4** | Hosts: C ABI, Godot and Unreal plugins sharing the engine's GPU device, wasm/WebGPU. Mobile hosts with their screen-density helpers: Android's measured `xdpi`/`ydpi` through JNI, iOS from a table of models, both as `ScreenDensity` (the desktop window measures it already). |
 | **M5** | `<scene>`: Speedline scenes as elements. |
-| **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` came in 0.73.0, as GPU passes the size of the element (blur as two separable passes, color filters as one matrix on the composite); `backdrop-filter` the same way. `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
+| **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` came in 0.73.0, as GPU passes the size of the element (blur as two separable passes, color filters as one matrix on the composite); `backdrop-filter` came in 0.74.0, a copy of the target under the element, filtered. `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
 
 ### First: one core, equal front ends
 
@@ -639,7 +650,7 @@ each.
 | **G1** | Done in 0.69.0. Positioning as CSS does it: an absolute box against its nearest positioned ancestor, `position: fixed` against the viewport, `z-index` with stacking contexts. |
 | **G2** | Done in 0.70.0. The C API catches up: build, walk and remove trees, templates, the event log and animation events, fonts from memory, IME composition, the field being typed into, the mouse cursor. Node handles are generational, so a removed node's handle names nothing. Engine textures sampled as images wait for L2; an engine draws into a `<canvas>` slot today. |
 | **G3** | Done in 0.72.1. A paint shader any engine can use: the WGSL as Slang/HLSL from the C API, kept equal to it by a test, a binding-agnostic core, and the contract fixes the Lumina port found ([engines.md](engines.md)). The shader and the contract's wording are done in 0.71.0: naga translates the math to HLSL, and an engine writes only its bindings. Key names, wheel lines, density from a native window and the canvas' target came in 0.71.1, see-through by default (S4) in 0.72.0, and a C example that draws canvases, flat and rounded, in 0.72.1. |
-| **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). `filter` is done in 0.73.0 (see Filters): a blur is two passes, color functions one matrix on the composite, and a drop shadow one pass more. |
+| **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). Done: `filter` in 0.73.0 (see Filters): a blur is two passes, color functions one matrix on the composite, and a drop shadow one pass more. `backdrop-filter` in 0.74.0, a copy of all that's in the target under the element, filtered. |
 | **G5** | Game art: `border-image` nine-slice, sprite-sheet regions as images, image tinting. |
 | **G6** | Form controls: checkbox, radio, range, `select`, `textarea`. |
 | **G7** | Data binding in markup, and a localization hook for text. |

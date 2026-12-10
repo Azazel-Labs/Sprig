@@ -1,5 +1,6 @@
 //! `filter` on the CPU ([`Cmd::PushFilter`]): what's inside draws into a layer, which the steps run over and the
-//! result composites through the clips and fades around it. The GPU renderer runs the same steps as passes; this
+//! result composites through the clips and fades around it. `backdrop-filter` ([`Cmd::Backdrop`]) runs them over
+//! a copy of what's under it. The GPU renderer runs the same steps as passes; this
 //! is what they're held to.
 
 use std::sync::Arc;
@@ -62,38 +63,91 @@ impl Raster {
         let f = top.filter.take().expect("a filter");
         self.clips = f.clips;
         self.alpha = f.alpha;
-        let (w, h) = (self.w, self.h);
         // Where what the steps so far made isn't transparent, inside the limit: they run only there, growing it as
         // far as they reach, and read transparent pixels everywhere else, as they would running everywhere.
-        let Some(mut area) = self.drawn.replace(f.drawn) else {
+        let Some(area) = self.drawn.replace(f.drawn) else {
             self.keep(top);
             return;
         };
-        let l = self.limit;
+        let (cur, area, m) = self.run_steps(std::mem::take(&mut top.px), area, &f.steps, f.scale);
+        self.drawn.set(Region::union(self.drawn.get(), Some(area)));
+        self.composite(&cur, area, m);
+        top.px = cur;
+        self.keep(top);
+    }
+
+    /// Draws what's under `rect` so far in this layer, run through `steps`, over itself in `rect` through the
+    /// clips and fade ([`Cmd::Backdrop`]). The steps read as far around it as they reach, inside the limit.
+    pub(crate) fn backdrop(&mut self, rect: &crate::Rect, steps: &[FilterStep]) {
+        let Some(out) = self.region([rect.x, rect.y, rect.right(), rect.bottom()]) else {
+            return;
+        };
+        let scale = self.xf().scale;
+        let (w, h, l) = (self.w, self.h, self.limit);
+        let read = out.grown(filter_reach(steps) * scale, w, h);
+        let read = Region {
+            x0: read.x0.max(l.x0),
+            y0: read.y0.max(l.y0),
+            x1: read.x1.min(l.x1),
+            y1: read.y1.min(l.y1),
+        };
+        let src = self.new_layer();
+        let src = copy_region(src, &self.layers.last().expect("base layer").px, w, read);
+        let (cur, _, m) = self.run_steps(src, read, steps, scale);
+        self.composite(&cur, out, m);
+        self.spare.push(cur);
+    }
+
+    /// `px`, run through `color` steps first and `m` last, over the layer below in `area`, through the clips
+    /// and fade.
+    fn composite(&mut self, px: &[[f32; 4]], area: Region, m: Option<[f32; 16]>) {
+        let (w, alpha) = (self.w, self.alpha);
+        for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
+                let c = px[y * w + x];
+                let c = m.map_or(c, |m| apply_matrix(&m, c));
+                if c[3] > 0.0 {
+                    let cov = alpha * self.clip_coverage(x, y);
+                    if cov > 0.0 {
+                        blend(&mut self.layers.last_mut().expect("base layer").px[y * w + x], c, cov);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs `steps` (their lengths times `scale`) over `cur`, transparent outside `area`: what they made, where
+    /// it isn't transparent, and the matrix still to apply to it (as the GPU's composite does).
+    fn run_steps(
+        &mut self,
+        mut cur: Vec<[f32; 4]>,
+        mut area: Region,
+        steps: &[FilterStep],
+        scale: f32,
+    ) -> (Vec<[f32; 4]>, Region, Option<[f32; 16]>) {
+        let (w, h, l) = (self.w, self.h, self.limit);
         let within = |r: Region| Region {
             x0: r.x0.max(l.x0),
             y0: r.y0.max(l.y0),
             x1: r.x1.min(l.x1),
             y1: r.y1.min(l.y1),
         };
-        // What the steps so far made, and the matrix still to apply to it (as the GPU's composite does).
-        let mut cur = std::mem::take(&mut top.px);
         let mut m: Option<[f32; 16]> = None;
-        for step in f.steps.iter() {
+        for step in steps {
             match *step {
                 FilterStep::Blur(sigma) => {
-                    area = within(area.grown(blur_reach(sigma * f.scale) as f32, w, h));
-                    cur = self.blurred(cur, sigma * f.scale, area);
+                    area = within(area.grown(blur_reach(sigma * scale) as f32, w, h));
+                    cur = self.blurred(cur, sigma * scale, area);
                 }
                 FilterStep::Matrix(n) => m = Some(m.map_or(n, |m| mul_matrix(&n, &m))),
                 FilterStep::Shadow { offset, sigma, color } => {
                     let source = self.new_layer();
                     let mut source = copy_region(source, &cur, w, area);
-                    let reach = blur_reach(sigma * f.scale) as f32;
-                    source = self.blurred(source, sigma * f.scale, within(area.grown(reach, w, h)));
+                    let reach = blur_reach(sigma * scale) as f32;
+                    source = self.blurred(source, sigma * scale, within(area.grown(reach, w, h)));
                     let shadow = mul_matrix(&shadow_matrix(color), &m.unwrap_or(crate::filter::IDENTITY_MATRIX));
                     // Moved by whole pixels, as the GPU moves it.
-                    let [dx, dy] = offset.map(|v| (v * f.scale).round());
+                    let [dx, dy] = offset.map(|v| (v * scale).round());
                     area = within(area.grown(dx.abs().max(dy.abs()) + reach, w, h));
                     let mut out = self.new_layer();
                     for y in area.y0..area.y1 {
@@ -119,22 +173,7 @@ impl Raster {
                 }
             }
         }
-        let alpha = self.alpha;
-        self.drawn.set(Region::union(self.drawn.get(), Some(area)));
-        for y in area.y0..area.y1 {
-            for x in area.x0..area.x1 {
-                let c = cur[y * w + x];
-                let c = m.map_or(c, |m| apply_matrix(&m, c));
-                if c[3] > 0.0 {
-                    let cov = alpha * self.clip_coverage(x, y);
-                    if cov > 0.0 {
-                        blend(&mut self.layers.last_mut().expect("base layer").px[y * w + x], c, cov);
-                    }
-                }
-            }
-        }
-        top.px = cur;
-        self.keep(top);
+        (cur, area, m)
     }
 
     /// `px` blurred by `sigma` inside the limit, along x then y, reading transparent outside it (as the GPU's two

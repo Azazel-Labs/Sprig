@@ -662,6 +662,9 @@ pub struct ComputedStyle {
     pub isolation: Isolation,
     /// `filter`: what the element and what it holds pass through as a whole, in order; empty for `none`.
     pub filter: Arc<[FilterFn]>,
+    /// `backdrop-filter`: what's drawn under the element (in its stacking context's layer, so far) passes
+    /// through, in order, inside its border box; empty for `none`.
+    pub backdrop_filter: Arc<[FilterFn]>,
     /// `effect`: the registered effects drawn over the element, in order; `None` for none.
     pub effect: Option<Arc<[Arc<str>]>>,
     /// Empty for `none`.
@@ -801,6 +804,7 @@ impl ComputedStyle {
             opacity: 1.0,
             isolation: Isolation::Auto,
             filter: Arc::from([]),
+            backdrop_filter: Arc::from([]),
             effect: None,
             transform: Arc::from([]),
             transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),
@@ -957,6 +961,7 @@ pub fn stacks(s: &ComputedStyle) -> bool {
     s.opacity < 1.0
         || s.isolation == Isolation::Isolate
         || !s.filter.is_empty()
+        || !s.backdrop_filter.is_empty()
         || !s.transform.is_empty()
         || s.effect.is_some()
         || s.clip_path != ClipPathValue::None

@@ -353,11 +353,13 @@ impl Build {
                     composited: false,
                     target: 0,
                     offset: [0; 2],
+                    late: false,
                 });
                 self.open.push((index, *opacity, [0.0; 4], self.records.len()));
             }
             Cmd::PushFilter(steps) => self.push_filter(steps),
             Cmd::PopFilter => self.pop_filter(),
+            Cmd::Backdrop { steps, .. } => self.backdrop(steps),
             Cmd::PushOpacity { opacity } => {
                 // A record of its own, that the shader multiplies the alpha of what's inside by (`fade_of` in
                 // paint.wgsl): no pass. Its transition is the one tied to it, which `build` gives it.
@@ -516,6 +518,7 @@ impl Build {
             composited: true,
             target: 0,
             offset: [0; 2],
+            late: false,
         });
         self.hosts.push(HostSlot {
             node,

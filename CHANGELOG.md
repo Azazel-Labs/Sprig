@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.74.0 — Backdrop filters
+
+- `backdrop-filter` works, with the same functions as `filter`: what's under an element is filtered in its border
+  box, cut to its rounded corners, under its background. Frosted glass is `backdrop-filter: blur(8px)` with a
+  half see-through background.
+- It blurs everything under it: the page, the host's drawing in canvases, effects, and the engine's frame or
+  backdrop color under the page.
+- On the GPU, the target is copied at the moment the glass is drawn. A new pass item, `PassItem::Backdrop`, ends
+  the render pass, copies the box's clip (grown by the filter's reach) out of the target into a pass of its own,
+  draws the filter's passes after it, and goes on drawing over what the target holds. Those passes are `late`:
+  backends draw them at the item, not with their target's other passes. The result composites inside the box's
+  clip and fades.
+- **Hosts:** the target needs to allow copies out (`COPY_SRC` in wgpu, transfer source elsewhere); one that
+  doesn't shows nothing under the glass. sprig-wgpu's layer textures allow copies out now.
+- **C API, ABI 3:** `SPRIG_ITEM_BACKDROP`, `sprig_core_backdrop_copy` (`SprigBackdropCopy`: the rectangle, where
+  it lands, whether to clear first, and the passes to draw), and `SprigPass::composited` 2 for the late passes.
+  The C example does it on the CPU (and draws blur passes and color matrices now); the Lumina host with a
+  texture copy.
+- The CPU renderer copies what's under the box, as far as the filter reaches, and runs the same steps (one step
+  runner for `filter` and `backdrop-filter` now). Redrawing only what changed, a change under a backdrop redraws
+  the backdrop where it reads it.
+- The GPU matches the CPU on every backdrop, under transforms, opacity and clips, at 1x, 1.5x and 2x, patched,
+  and over host canvases. The decoration example has a row of glass.
+- G4 is done.
+
 ## 0.73.0 — Filters
 
 - `filter` works: `blur()`, `drop-shadow()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`,

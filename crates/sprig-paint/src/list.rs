@@ -429,6 +429,14 @@ pub enum Cmd {
     /// as the steps reach ([`filter_reach`]).
     PushFilter(Arc<[FilterStep]>),
     PopFilter,
+    /// Draws what's been drawn under `rect` so far (in the same layer), run through these steps
+    /// (`backdrop-filter`), over itself in `rect`, inside the clips around: an element's frosted glass. Its
+    /// element clips it to its rounded border box. The steps read as far around `rect` as they reach
+    /// ([`filter_reach`]).
+    Backdrop {
+        rect: Rect,
+        steps: Arc<[FilterStep]>,
+    },
     /// Masks what comes between the matching [`Cmd::MaskContent`] and [`Cmd::PopMask`] by what comes before
     /// `MaskContent`: each pixel shows as much as the mask's alpha there, or its luminance (times its alpha),
     /// or one minus that when inverted. Both are drawn in layers, composited with the page's clips at the time
@@ -853,6 +861,7 @@ impl Cmd {
             Cmd::PushClipPath(c) => c.transform = xf(&c.transform),
             Cmd::Path { transform, .. } => *transform = xf(transform),
             Cmd::Host { shape, .. } | Cmd::Effect { shape, .. } => *shape = rr(*shape),
+            Cmd::Backdrop { rect, .. } => *rect = r(*rect),
             Cmd::Image { tile, shape, .. } => {
                 (*shape, tile.origin) = (rr(*shape), p(tile.origin));
             }
@@ -1040,6 +1049,10 @@ impl Cmd {
                 call: call.clone(),
             },
             Cmd::PushFilter(steps) => Cmd::PushFilter(steps.iter().map(|f| f.scaled(s)).collect()),
+            Cmd::Backdrop { rect, steps } => Cmd::Backdrop {
+                rect: r(*rect),
+                steps: steps.iter().map(|f| f.scaled(s)).collect(),
+            },
             other => other.clone(),
         }
     }

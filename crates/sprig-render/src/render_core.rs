@@ -28,6 +28,8 @@ pub struct RenderCore {
     /// Each slot's effect uniforms, [`GLOBALS_STRIDE`] bytes apart.
     pub(crate) effect_globals: Vec<u8>,
     pub(crate) canvas: Color,
+    /// The last build's backdrops (see [`PassItem::Backdrop`]).
+    pub(crate) backdrops: Vec<BackdropPasses>,
     /// The page size of the display list uploaded last.
     pub(crate) page: (f32, f32),
     /// What was uploaded last, kept to patch.
@@ -134,6 +136,7 @@ impl RenderCore {
             effects_time: f64::NAN,
             effect_globals: Vec::new(),
             canvas: Color::WHITE,
+            backdrops: Vec::new(),
             page: (0.0, 0.0),
             cpu_hot: Vec::new(),
             cpu_colors: Vec::new(),
@@ -464,8 +467,10 @@ impl RenderCore {
             masks,
             item_pool,
             faded,
+            backdrops,
             ..
         } = built;
+        self.backdrops = backdrops;
         (self.back_hot, self.back_records) = (prev.hot, prev.records);
         self.build_scratch = Scratch {
             colds_written,
@@ -494,7 +499,9 @@ impl RenderCore {
                 let (instance, content, mask) = match *item {
                     PassItem::Layer(c, i) => (i, c, None),
                     PassItem::Masked(c, m, i) => (i, c, m),
-                    PassItem::Host(_) | PassItem::Effect(_) | PassItem::Instances(_) => continue,
+                    PassItem::Host(_) | PassItem::Effect(_) | PassItem::Instances(_) | PassItem::Backdrop(_) => {
+                        continue;
+                    }
                 };
                 // A canvas's composite keeps its corners' radii there: its texture is its own, at no offset.
                 if hot[instance as usize].kind & KIND == HOST {
@@ -742,6 +749,35 @@ impl RenderCore {
 
     /// The page pixel at the top-left corner of pass `i`'s target, and the target's size: the view for the root
     /// pass, if one was set.
+    /// What [`PassItem::Backdrop`] `backdrop` of pass `pass` copies, and the passes it draws then: `None` when
+    /// it copies nothing (they still draw, over nothing).
+    pub fn backdrop_copy(&self, pass: usize, backdrop: usize) -> Option<BackdropCopy> {
+        let b = *self.backdrops.get(backdrop)?;
+        let (origin, size) = self.pass_frame(pass);
+        let to = |x: i32, o: f32, max: u32| ((x as f32 - o).max(0.0) as u32).min(max);
+        let [x0, y0, x1, y1] = self.passes[b.copy].bounds;
+        let (sx0, sy0) = (to(x0, origin.0, size.0), to(y0, origin.1, size.1));
+        let (sx1, sy1) = (to(x1, origin.0, size.0), to(y1, origin.1, size.1));
+        if sx1 <= sx0 || sy1 <= sy0 {
+            return None;
+        }
+        // Where that lands in the copy's texture: it may start past the copy's top-left corner, when the target
+        // doesn't reach there.
+        let (corigin, _) = self.pass_frame(b.copy);
+        let dst = |s: u32, o: f32, c: f32| (s as f32 + o - c).max(0.0) as u32;
+        Some(BackdropCopy {
+            src: [sx0, sy0, sx1 - sx0, sy1 - sy0],
+            pass: b.copy,
+            dst: [dst(sx0, origin.0, corigin.0), dst(sy0, origin.1, corigin.1)],
+            passes: b.copy + 1..b.end,
+        })
+    }
+
+    /// The late passes [`PassItem::Backdrop`] `backdrop` draws after its copy, in order.
+    pub fn backdrop_passes(&self, backdrop: usize) -> Range<usize> {
+        self.backdrops.get(backdrop).map_or(0..0, |b| b.copy + 1..b.end)
+    }
+
     pub fn pass_frame(&self, i: usize) -> ((f32, f32), (u32, u32)) {
         let [_, _, x1, y1] = self.passes[i].bounds;
         if i > 0 {

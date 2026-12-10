@@ -3,6 +3,7 @@
 //! composites into the pass the filter is in, through the clips and fades around it. Color matrices aren't passes:
 //! the composite that reads a pass applies the matrix still to come ([`LAYER_MATRIX`]), as linear steps commute.
 //! Each pass covers what it draws, and no more than what can still reach the clips the result shows in.
+//! `backdrop-filter` ([`Cmd::Backdrop`]) runs the steps over a copy of what its pass's target holds under it.
 
 use super::*;
 use sprig_paint::{FilterStep, blur_reach, filter_reach, mul_matrix, shadow_matrix};
@@ -23,6 +24,14 @@ fn grow(b: [i32; 4], by: i32) -> [i32; 4] {
         b[2].saturating_add(by),
         b[3].saturating_add(by),
     ]
+}
+
+/// How far `steps` reach, in whole pixels, their lengths times `scale`: the sum of each one's.
+fn steps_reach(steps: &[FilterStep], scale: f32) -> i32 {
+    steps
+        .iter()
+        .map(|step| (filter_reach(std::slice::from_ref(step)) * scale).ceil() as i32)
+        .sum()
 }
 
 fn rect_of(b: [i32; 4]) -> [f32; 4] {
@@ -78,6 +87,7 @@ impl Build {
             composited: false,
             target: 0,
             offset: [0; 2],
+            late: false,
         });
         self.open.push((index, 1.0, [0.0; 4], self.records.len()));
         self.filters.push(FilterOpen {
@@ -95,45 +105,96 @@ impl Build {
         if is_empty(drawn) {
             return;
         }
-        // Where the result can show, and how far each step and those after it reach.
+        // Where the result can show.
         let Some(view) = self.clip_pass_bounds() else { return };
-        let s = f.scale;
-        let reaches: Vec<i32> = f
-            .steps
-            .iter()
-            .map(|step| (filter_reach(std::slice::from_ref(step)) * s).ceil() as i32)
-            .collect();
-        let after = |k: usize| reaches[k..].iter().sum::<i32>();
         let content = [
             drawn[0].floor() as i32,
             drawn[1].floor() as i32,
             drawn[2].ceil() as i32,
             drawn[3].ceil() as i32,
         ];
-        let b = intersect_px(content, grow(view, after(0)));
+        let b = intersect_px(content, grow(view, steps_reach(&f.steps, f.scale)));
         if empty_px(b) {
             return;
         }
         self.passes[index].bounds = b;
         self.passes[index].composited = true;
         self.layer_texels += texels(b);
-        let (mut cur, mut cur_b) = (index, b);
+        if let Some((cur, cur_b, m)) = self.run_steps(index, b, &f.steps, f.scale, view) {
+            self.layer_composite(cur, rect_of(cur_b), m);
+        }
+    }
+
+    /// Draws what's under it, run through `steps`, over itself in the current clip ([`Cmd::Backdrop`]): what the
+    /// current pass's target holds over the clip, as far as the steps reach, is copied into a pass of its own
+    /// when it's drawn ([`PassItem::Backdrop`]), the steps run over that as late passes, and the result
+    /// composites into the pass. So it's everything drawn under it: the page, canvases, effects, and in the root
+    /// pass what was in the target before the page (an engine's frame, or the backdrop it was cleared to).
+    pub(crate) fn backdrop(&mut self, steps: &Arc<[FilterStep]>) {
+        if self.patch.is_some() {
+            return;
+        }
+        // Its passes are where it is now.
+        self.pin_motions();
+        self.bounds_through_transforms();
+        let Some(view) = self.clip_pass_bounds() else { return };
+        let scale = self.xf().scale;
+        let (parent, ..) = *self.open.last().expect("the root pass is open");
+        let b = intersect_px(grow(view, steps_reach(steps, scale)), self.passes[parent].bounds);
+        if empty_px(b) {
+            return;
+        }
+        let copy = self.passes.len();
+        let items = self.item_pool.pop().unwrap_or_default();
+        self.passes.push(Pass {
+            bounds: b,
+            items,
+            composited: true,
+            target: 0,
+            offset: [0; 2],
+            late: true,
+        });
+        self.layer_texels += texels(b);
+        let result = self.run_steps(copy, b, steps, scale, view);
+        let end = self.passes.len();
+        for p in &mut self.passes[copy..end] {
+            p.late = true;
+        }
+        self.passes[parent].items.push(PassItem::Backdrop(self.backdrops.len()));
+        self.backdrops.push(BackdropPasses { copy, end });
+        if let Some((cur, cur_b, m)) = result {
+            self.layer_composite(cur, rect_of(cur_b), m);
+        }
+    }
+
+    /// Runs `steps` (their lengths times `scale`) as passes over pass `src`, whose whole page pixels are
+    /// `src_b`, for a result that shows in `view`: the last pass, its pixels, and the matrix still to apply to
+    /// it, or `None` when it's nothing.
+    fn run_steps(
+        &mut self,
+        src: usize,
+        src_b: [i32; 4],
+        steps: &[FilterStep],
+        s: f32,
+        view: [i32; 4],
+    ) -> Option<(usize, [i32; 4], Option<[f32; 16]>)> {
+        // How far each step and those after it reach.
+        let reaches: Vec<i32> = steps
+            .iter()
+            .map(|step| (filter_reach(std::slice::from_ref(step)) * s).ceil() as i32)
+            .collect();
+        let after = |k: usize| reaches[k..].iter().sum::<i32>();
+        let (mut cur, mut cur_b) = (src, src_b);
         let mut m: Option<[f32; 16]> = None;
-        for (k, step) in f.steps.iter().enumerate() {
+        for (k, step) in steps.iter().enumerate() {
             match *step {
                 FilterStep::Blur(sigma) => {
-                    let Some(out) = self.blur(cur, cur_b, sigma * s, grow(view, after(k)), grow(view, after(k + 1)))
-                    else {
-                        return;
-                    };
-                    (cur, cur_b) = out;
+                    (cur, cur_b) = self.blur(cur, cur_b, sigma * s, grow(view, after(k)), grow(view, after(k + 1)))?;
                 }
                 FilterStep::Matrix(n) => m = Some(m.map_or(n, |m| mul_matrix(&n, &m))),
                 FilterStep::Shadow { offset, sigma, color } => {
                     let limit = grow(view, after(k));
-                    let Some((src, src_b)) = self.blur(cur, cur_b, sigma * s, limit, limit) else {
-                        return;
-                    };
+                    let (src, src_b) = self.blur(cur, cur_b, sigma * s, limit, limit)?;
                     // Moved by whole pixels, so it reads its pass texel for texel (as cpu.rs does).
                     let [dx, dy] = offset.map(|v| (v * s).round());
                     let r = rect_of(src_b);
@@ -152,7 +213,7 @@ impl Build {
                     ];
                     let d_b = intersect_px(both, grow(view, after(k + 1)));
                     if empty_px(d_b) {
-                        return;
+                        return None;
                     }
                     let d = self.open_pass(Some(d_b));
                     self.passes[d].composited = true;
@@ -168,7 +229,7 @@ impl Build {
                 }
             }
         }
-        self.layer_composite(cur, rect_of(cur_b), m);
+        Some((cur, cur_b, m))
     }
 
     /// Pass `src`, whose whole page pixels are `src_b`, blurred by `sigma`: along x into a pass inside `across`,

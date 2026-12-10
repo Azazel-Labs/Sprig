@@ -56,6 +56,8 @@ pub(crate) struct Build {
     pub(crate) faded: Vec<bool>,
     /// The filters open, innermost last.
     pub(crate) filters: Vec<FilterOpen>,
+    /// The backdrops drawn, for [`PassItem::Backdrop`].
+    pub(crate) backdrops: Vec<BackdropPasses>,
 }
 
 /// The instances and records last uploaded, and the atlas epoch their glyphs are from, if all are: a full build
@@ -274,6 +276,7 @@ impl Build {
             composited: true,
             target: 0,
             offset: [0; 2],
+            late: false,
         });
         hosts.clear();
         records.clear();
@@ -310,6 +313,7 @@ impl Build {
             layer_texels: 0,
             faded,
             filters: Vec::new(),
+            backdrops: Vec::new(),
         };
         if b.prev.epoch != Some(atlas.epoch) {
             b.prev.records.clear();

@@ -159,6 +159,12 @@ input {
 .fade { opacity: 0.55; isolation: isolate; }
 .d { background: #ffd166; color: #1a1020; filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.8)); }
 .e { background: linear-gradient(90deg, #ff5fa2, #6be3c7); color: #1a1020; filter: blur(1px) hue-rotate(120deg); }
+.chips { position: relative; }
+.glass {
+  position: absolute; right: 0; top: -6px; width: 96px; height: 34px; border-radius: 12px;
+  background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.35);
+  backdrop-filter: blur(3px) saturate(1.6);
+}
 .list {
   height: 84px; overflow: auto; margin-top: 12px; border-radius: 10px; background-color: #0b0f17;
   mask-image: linear-gradient(to bottom, black 65%, transparent);
@@ -177,13 +183,14 @@ input {
     <input id="name" value="Type here">
     <div class="spinner"></div>
   </div>
-  <div class="row">
+  <div class="row chips">
     <span class="chip a">linear</span>
     <span class="chip b">radial</span>
     <span class="chip c">dashed</span>
     <span class="chip a fade">layer</span>
     <span class="chip d">shadow</span>
     <span class="chip e">filter</span>
+    <div class="glass"></div>
   </div>
   <div class="list">
     <div>Scroll this list with the wheel</div>
@@ -606,8 +613,10 @@ input {
                 if (Targets[T].Width != W || Targets[T].Height != H)
                 {
                     FreeTexture(Targets[T]);
+                    // Copies in and out too, for backdrop filters.
                     Targets[T] = MakeTexture(W, H, EFormat::RGBA8_UNORM,
-                                             RHI::EImageUsageFlags::Sampled | RHI::EImageUsageFlags::ColorAttachment,
+                                             RHI::EImageUsageFlags::Sampled | RHI::EImageUsageFlags::ColorAttachment |
+                                                 RHI::EImageUsageFlags::TransferSrc | RHI::EImageUsageFlags::TransferDst,
                                              "Sprig layer");
                 }
             }
@@ -696,6 +705,43 @@ input {
                     return true;
                 };
 
+                // A backdrop's passes: each a render pass of its own into its own texture, cleared, drawing the
+                // passes before it (the copy first).
+                auto DrawLate = [&](uint32 Q)
+                {
+                    SprigPass Late;
+                    CheckStatus(sprig_core_pass(Core, Q, &Late), "read a backdrop's pass");
+                    if (Late.target == 0 || Late.target > Targets.size())
+                    {
+                        return;
+                    }
+                    const FTexture& Into = Targets[Late.target - 1];
+                    BeginPass(CL, Into.Texture, Into.Width, Into.Height, RHI::ELoadOp::Clear, nullptr);
+                    RHI::CmdSetScissor(CL, RHI::FRect{ (int)Late.offset[0], (int)(Late.offset[0] + Late.size[0]),
+                                                       (int)Late.offset[1], (int)(Late.offset[1] + Late.size[1]) });
+                    RHI::CmdSetPipeline(CL, Paint.For(EFormat::RGBA8_UNORM));
+                    const GPUPtr Was = Globals;
+                    Globals = Buffers[SPRIG_BUFFER_GLOBALS].Gpu + Late.globals_offset;
+                    size_t LateCount = 0;
+                    const SprigPassItem* LateItems = sprig_core_pass_items(Core, Q, &LateCount);
+                    for (size_t I = 0; I < LateCount; ++I)
+                    {
+                        const SprigPassItem& Item = LateItems[I];
+                        uint32 Layer = 0;
+                        if (Item.kind == SPRIG_ITEM_INSTANCES && Item.end > Item.first)
+                        {
+                            RHI::CmdDraw(CL, Args(Empty.Slot, Empty.Slot), 4, Item.end - Item.first, 0, Item.first);
+                        }
+                        else if (Item.kind == SPRIG_ITEM_LAYER && PassTexture(Item.pass, Layer))
+                        {
+                            RHI::CmdDraw(CL, Args(Layer, Empty.Slot), 4, 1, 0, Item.first);
+                        }
+                    }
+                    Globals = Was;
+                    RHI::CmdEndRenderPass(CL);
+                    RHI::Barriers::RasterToRead(CL);
+                };
+
                 // The root is cleared even with nothing on it.
                 if (bRoot)
                 {
@@ -706,7 +752,8 @@ input {
                 {
                     SprigPass Pass;
                     CheckStatus(sprig_core_pass(Core, P, &Pass), "read a pass");
-                    const bool bDrawn = P == 0 ? bRoot : (!bRoot && Pass.composited && Pass.target == T);
+                    // A backdrop's passes (composited 2) are drawn by its item.
+                    const bool bDrawn = P == 0 ? bRoot : (!bRoot && Pass.composited == 1 && Pass.target == T);
                     if (!bDrawn)
                     {
                         continue;
@@ -726,7 +773,8 @@ input {
                     const SprigPassItem* Items = sprig_core_pass_items(Core, P, &ItemCount);
                     for (size_t I = 0; I < ItemCount; ++I)
                     {
-                        const SprigPassItem& Item = Items[I];
+                        // By value: a backdrop's passes read their items, which reuses the list.
+                        const SprigPassItem Item = Items[I];
                         switch (Item.kind)
                         {
                         case SPRIG_ITEM_INSTANCES:
@@ -769,6 +817,46 @@ input {
                                 // The host's render pass goes between Sprig's.
                                 Close();
                                 Host(User, CL, Target, Format, Place);
+                            }
+                            break;
+                        }
+                        case SPRIG_ITEM_BACKDROP:
+                        {
+                            // All that's drawn under it so far (the engine's frame too) is copied out of the target,
+                            // filtered by the backdrop's passes, and the target opened again over what it holds.
+                            Open();
+                            Close();
+                            SprigBackdropCopy Copy;
+                            CheckStatus(sprig_core_backdrop_copy(Core, P, Item.index, &Copy), "read a backdrop's copy");
+                            SprigPass Into;
+                            CheckStatus(sprig_core_pass(Core, Copy.pass, &Into), "read a backdrop's pass");
+                            if (Into.target != 0 && Into.target <= Targets.size())
+                            {
+                                const FTexture& Dest = Targets[Into.target - 1];
+                                RHI::Barriers::SceneToTransfer(CL);
+                                if (!Copy.covers)
+                                {
+                                    const float Zero[4] = { 0, 0, 0, 0 };
+                                    RHI::CmdClearTexture(CL, Dest.Texture, Zero);
+                                    RHI::Barriers::TransferToTransfer(CL);
+                                }
+                                // A target that can't be copied from shows nothing under the glass.
+                                const bool bCopies = EnumHasAnyFlags(RHI::GetTextureDesc(Target).Usage,
+                                                                     RHI::EImageUsageFlags::TransferSrc);
+                                if (bCopies && Copy.src[2] > 0 && Copy.src[3] > 0)
+                                {
+                                    RHI::FTextureSlice From, To;
+                                    From.Offset = FUIntVector3(Copy.src[0], Copy.src[1], 0);
+                                    From.Extent = FUIntVector3(Copy.src[2], Copy.src[3], 1);
+                                    To.Offset = FUIntVector3(Copy.dst[0], Copy.dst[1], 0);
+                                    To.Extent = From.Extent;
+                                    RHI::CmdCopyTexture(CL, Target, From, Dest.Texture, To);
+                                }
+                                RHI::Barriers::TransferToShaders(CL);
+                                for (uint32 Q = Copy.first_pass; Q < Copy.end_pass; ++Q)
+                                {
+                                    DrawLate(Q);
+                                }
                             }
                             break;
                         }

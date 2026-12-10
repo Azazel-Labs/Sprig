@@ -19,6 +19,9 @@ pub struct Pass {
     /// Where its top-left corner is in its target, in pixels: the layers that share a texture each draw in a
     /// rectangle of their own, of [`Pass::size`].
     pub offset: [u32; 2],
+    /// Whether it's drawn at a [`PassItem::Backdrop`], in a texture of its own, rather than before the passes
+    /// that read it: a backdrop's copy, and the filter passes after it.
+    pub late: bool,
 }
 
 impl Pass {
@@ -44,6 +47,30 @@ pub enum PassItem {
     /// An effect's shapes, drawn with the [`sprig_fx::SHADER`] pipeline: an index for
     /// [`RenderCore::effect_place`].
     Effect(usize),
+    /// A backdrop (`backdrop-filter`): an index for [`RenderCore::backdrop_copy`]. End the render pass, copy
+    /// what the pass's target holds there into the backdrop's pass, draw the late passes after it in order, and
+    /// go on drawing this pass over what it holds.
+    Backdrop(usize),
+}
+
+/// What a [`PassItem::Backdrop`] does, from [`RenderCore::backdrop_copy`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackdropCopy {
+    /// The rectangle of the target to copy, in its texels: x, y, width, height.
+    pub src: [u32; 4],
+    /// The pass to copy it into.
+    pub pass: usize,
+    /// Where in that pass's texture the copy's top-left corner goes, in its texels.
+    pub dst: [u32; 2],
+    /// The late passes to draw then, in order, each into its own texture.
+    pub passes: Range<usize>,
+}
+
+/// A backdrop's passes: its copy, and the filter passes after it, up to `end`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackdropPasses {
+    pub(crate) copy: usize,
+    pub(crate) end: usize,
 }
 
 /// A `canvas` element's slot, where the host draws, or an effect's.
@@ -118,6 +145,7 @@ impl Build {
             composited: false,
             target: 0,
             offset: [0; 2],
+            late: false,
         });
         self.open.push((index, 1.0, [0.0; 4], self.records.len()));
         index
@@ -262,7 +290,8 @@ pub(crate) fn frame_of(pass: &Pass, targets: &[(u32, u32)]) -> ((f32, f32), (u32
 
 /// Gives every composited pass but the root a texture and a place in it (see [`RenderCore::targets`]): those at
 /// one depth share textures, packed a shelf at a time, tallest first, into no more than `max` pixels each way.
-/// One with a canvas in it gets a texture of its own, as the host drawing in it may assume.
+/// One with a canvas in it gets a texture of its own, as the host drawing in it may assume, and so does a late one
+/// (drawn in the middle of another's drawing, it can't share a texture that's cleared when it's first drawn).
 pub(crate) fn place_passes(
     passes: &mut [Pass],
     max: u32,
@@ -282,7 +311,7 @@ pub(crate) fn place_passes(
             let (c, m) = match *item {
                 PassItem::Layer(c, _) => (c, None),
                 PassItem::Masked(c, m, _) => (c, m),
-                PassItem::Host(_) | PassItem::Effect(_) | PassItem::Instances(_) => continue,
+                PassItem::Host(_) | PassItem::Effect(_) | PassItem::Instances(_) | PassItem::Backdrop(_) => continue,
             };
             for c in std::iter::once(c).chain(m) {
                 if depths[c] < d {
@@ -298,7 +327,7 @@ pub(crate) fn place_passes(
     order.clear();
     order.extend((1..passes.len()).filter(|&i| passes[i].composited));
     order.sort_unstable_by_key(|&i| (depths[i], std::cmp::Reverse(passes[i].size().1), i));
-    let own = |p: &Pass| p.items.iter().any(|item| matches!(item, PassItem::Host(_)));
+    let own = |p: &Pass| p.late || p.items.iter().any(|item| matches!(item, PassItem::Host(_)));
     let mut at = 0;
     while at < order.len() {
         let depth = depths[order[at]];

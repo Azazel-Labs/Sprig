@@ -149,6 +149,7 @@ impl RenderCore {
                 composited: true,
                 target: 0,
                 offset: [0; 2],
+                late: false,
             });
         }
         passes[0].items.clear();
@@ -187,6 +188,7 @@ impl RenderCore {
             layer_texels: 0,
             faded: Vec::new(),
             filters: Vec::new(),
+            backdrops: Vec::new(),
         };
         work.records.clear();
         work.items.clear();
@@ -427,6 +429,7 @@ impl RenderCore {
             layer_texels: 0,
             faded: Vec::new(),
             filters: Vec::new(),
+            backdrops: Vec::new(),
         };
         let mut writes = std::mem::take(&mut self.patch_writes);
         writes.clear();
@@ -478,6 +481,7 @@ impl RenderCore {
                                 | Cmd::PushOpacity { .. }
                                 | Cmd::PushMask { .. }
                                 | Cmd::PushFilter(_)
+                                | Cmd::Backdrop { .. }
                                 | Cmd::PushTransform(_)
                                 | Cmd::Host { .. }
                                 | Cmd::Effect { .. }
@@ -587,7 +591,8 @@ impl RenderCore {
                 | Cmd::MaskContent
                 | Cmd::PopMask
                 | Cmd::PushFilter(_)
-                | Cmd::PopFilter => {
+                | Cmd::PopFilter
+                | Cmd::Backdrop { .. } => {
                     ok = false;
                     break;
                 }
