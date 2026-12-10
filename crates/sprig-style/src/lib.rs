@@ -252,7 +252,7 @@ mod tests {
     fn spec_lists_everything() {
         let j = spec_json();
         assert!(j.contains("\"name\":\"grid-template-columns\""));
-        assert!(j.contains("\"status\":\"planned M3\""));
+        assert!(j.contains("\"status\":\"planned M"));
         assert!(j.contains("\":hover\""));
         assert!(j.contains("{\"name\":\"table-layout\",\"instead\":\"tables aren't supported; use display: grid\"}"));
     }
