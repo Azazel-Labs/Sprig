@@ -141,7 +141,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   like, each tiled by its own `background-size`, `-position` and `-repeat` (grids, stripes and dots), borders per side
   (solid, dashed, dotted, double, groove, ridge, inset, outset), radii per corner, outer and inset `box-shadow`, `outline` and `outline-offset`, `opacity`,
   `visibility`. `opacity` multiplies the alpha of what an element draws, with no offscreen pass; `isolation: isolate`
-  composites it as one layer instead, as a browser does.
+  composites it as one layer instead, as a browser does. `filter` (blur, drop shadows, and the color functions, run
+  together as one matrix) draws into a pass the size of the element, a blur in two more.
 - **Transforms:** `transform` with `translate`, `scale`, `rotate`, `skew` (and their X and Y forms) and `matrix()`,
   and `transform-origin`. Edges stay antialiased at any angle, hit testing follows them, and changing one moves
   everything inside by rewriting one GPU record. `Document::set_translate` moves a box from the host, before its

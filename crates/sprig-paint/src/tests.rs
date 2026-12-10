@@ -2,6 +2,8 @@ use super::*;
 use sprig_dom::{SourceId, parse};
 use sprig_layout::Viewport;
 
+mod filter;
+
 /// A blurred mask keeps its coverage, spread three sigmas further each way, and is unchanged unblurred.
 #[test]
 fn blurred_masks_keep_their_coverage() {

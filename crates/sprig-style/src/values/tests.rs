@@ -215,3 +215,48 @@ fn grid_template_shorthand() {
         assert!(with(v, grid_template).is_none(), "{v}");
     }
 }
+
+#[test]
+fn filter_lists() {
+    let f = |s| with(s, filters).map(|v| v.to_vec());
+    assert_eq!(f("none"), Some(vec![]));
+    assert_eq!(
+        f("blur(2px) grayscale(50%) hue-rotate(0.5turn)"),
+        Some(vec![
+            FilterFn::Blur(Length::Px(2.0)),
+            FilterFn::Grayscale(0.5),
+            FilterFn::HueRotate(180.0)
+        ])
+    );
+    // Amounts default to 1 and some cap there; a blur and a turn default to none.
+    assert_eq!(
+        f("invert() opacity(3) brightness(150%) blur() hue-rotate()"),
+        Some(vec![
+            FilterFn::Invert(1.0),
+            FilterFn::Opacity(1.0),
+            FilterFn::Brightness(1.5),
+            FilterFn::Blur(Length::Px(0.0)),
+            FilterFn::HueRotate(0.0),
+        ])
+    );
+    let shadow = |s| match f(s)?.as_slice() {
+        [FilterFn::DropShadow(s)] => Some(*s),
+        _ => None,
+    };
+    let s = shadow("drop-shadow(1px 2px 3px red)").unwrap();
+    assert_eq!((s.x, s.y, s.blur), (Length::Px(1.0), Length::Px(2.0), Length::Px(3.0)));
+    assert_eq!(s.color, ColorValue::Color(Color::rgba(1.0, 0.0, 0.0, 1.0)));
+    let s = shadow("drop-shadow(1px 2px)").unwrap();
+    assert_eq!((s.blur, s.color), (Length::Px(0.0), ColorValue::CurrentColor));
+    for bad in [
+        "blur(-1px)",
+        "blur(10%)",
+        "saturate(-1)",
+        "none blur(1px)",
+        "glow(1)",
+        "drop-shadow(1px)",
+        "",
+    ] {
+        assert_eq!(f(bad), None, "{bad}");
+    }
+}

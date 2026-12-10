@@ -63,8 +63,13 @@ impl<'a> Builder<'a> {
         let mask_at = self.cmds.len();
         let masked = self.box_mask(b, style);
         let mask = masked.then_some(mask_at..self.cmds.len());
+        // A filter runs over what the box and what it holds draw, inside its clip path and mask.
+        let filter_at = self.cmds.len();
+        let filter = self.box_filter(style);
+        let filtered = filter.is_some();
+        self.cmds.extend(filter);
         // A group draws itself and what it holds in its own coordinates.
-        let group = transform.is_none() && !layer && !clipped && !masked && groups(layout, b, style);
+        let group = transform.is_none() && !layer && !clipped && !masked && !filtered && groups(layout, b, style);
         let (origin, space) = (self.origin, self.space);
         let group_at = self.cmds.len();
         let inner;
@@ -88,6 +93,7 @@ impl<'a> Builder<'a> {
                 transform: cmd_at(transform.map(|_| transform_at)),
                 layer: cmd_at(layer.then_some(layer_at)),
                 clip_path: cmd_at(clipped.then_some(clip_path_at)),
+                filter: cmd_at(filtered.then_some(filter_at)),
                 clip: NO_CMD,
                 scroll: NO_CMD,
                 bars: NO_CMD,
@@ -197,6 +203,9 @@ impl<'a> Builder<'a> {
         if group {
             self.cmds.push(Cmd::PopTransform);
             (self.origin, self.space) = (origin, space);
+        }
+        if filtered {
+            self.cmds.push(Cmd::PopFilter);
         }
         if masked {
             self.cmds.push(Cmd::PopMask);
@@ -407,6 +416,15 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A box's `PushFilter`, when its filter changes anything.
+    pub(crate) fn box_filter(&self, style: &ComputedStyle) -> Option<Cmd> {
+        if style.filter.is_empty() {
+            return None;
+        }
+        let steps = filter_steps(&style.filter, &self.ctx(style), style.color);
+        (!steps.is_empty()).then_some(Cmd::PushFilter(steps))
+    }
+
     /// Whether box `node` draws nothing of its own however it's laid out: no background, border, shadow or
     /// outline, no clip path or mask, and no drawing (an svg's, a lottie's, a canvas) in its content box.
     /// `by_kind` is [`Builder::draws_by_kind`]'s answer for it.
@@ -486,7 +504,12 @@ impl<'a> Builder<'a> {
                 let Some(style) = self.styles.get(b.node) else {
                     return Some(out);
                 };
-                if !style.transform.is_empty() || self.media.translated(b.node) || self.media.animates(b.node) {
+                // A filter's reach is the sum of its steps' (see `filter_reach`): told apart, not here.
+                if !style.transform.is_empty()
+                    || !style.filter.is_empty()
+                    || self.media.translated(b.node)
+                    || self.media.animates(b.node)
+                {
                     return None;
                 }
                 let clips = style.clips();

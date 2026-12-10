@@ -191,7 +191,8 @@ pub const SPRIG_KIND_SHADOW: u32 = 4;
 pub const SPRIG_KIND_INSET: u32 = 5;
 /// A glyph or path mask from the atlas, with a cold record (it has a transform's filtering or a gradient).
 pub const SPRIG_KIND_GLYPH: u32 = 6;
-/// A layer's composite: its texture, faded by [`SprigCold::param`].
+/// A layer's composite: its texture, faded by [`SprigCold::param`], and with [`SPRIG_LAYER_MATRIX`] in
+/// [`SprigCold::flags`] run through the color matrix in cold record [`SprigCold::stops`].
 pub const SPRIG_KIND_LAYER: u32 = 7;
 /// A canvas the host drew into a texture of its own, composited with its rounded shape.
 pub const SPRIG_KIND_HOST: u32 = 8;
@@ -207,6 +208,12 @@ pub const SPRIG_KIND_CONIC: u32 = 10;
 /// bilinear between the four around `(p - origin) * texels - 0.5`; clamped to the level, or wrapped on an axis that
 /// repeats.
 pub const SPRIG_KIND_IMAGE: u32 = 11;
+/// One pass of a filter's Gaussian blur over the layer texture, along x, or along y with [`SPRIG_BLUR_DOWN`] in
+/// [`SprigCold::flags`]: sigma in [`SprigCold::param`] (in device pixels), the blurred pass' rectangle on the page
+/// in [`SprigCold::aux0`] (x, y, width, height; reads outside it are transparent) and its top-left texel in
+/// [`SprigCold::radii`] x, y. Taps run from `-r` to `r`, `r = min(ceil(3 * sigma), 512)`, weighted
+/// `exp(-i * i / (2 * sigma * sigma))` and divided by their sum.
+pub const SPRIG_KIND_BLUR: u32 = 12;
 /// A glyph with nothing but its atlas corner, in [`SprigInstance::more`], and no cold record: most of what a page
 /// draws.
 pub const SPRIG_KIND_BARE_GLYPH: u32 = 16;
@@ -231,6 +238,13 @@ pub const SPRIG_GRADIENT_TILED: u32 = 2;
 pub const SPRIG_GRADIENT_TILE_X: u32 = 4;
 /// A gradient's flag in `aux1[0]`: its tile repeats down.
 pub const SPRIG_GRADIENT_TILE_Y: u32 = 8;
+/// A blur's [`SprigCold::flags`]: it blurs along y, not x.
+pub const SPRIG_BLUR_DOWN: u32 = 1;
+/// A layer composite's [`SprigCold::flags`]: its texel (premultiplied) is multiplied by the 4x4 color matrix in
+/// cold record [`SprigCold::stops`], whose rows are that record's `radii`, `aux0`, `aux1` (f32 bits) and its last
+/// four words (`param` and the f32 bits of `stops`, `tracks`, `flags`), then clamped (alpha to 0..1, color to
+/// 0..alpha).
+pub const SPRIG_LAYER_MATRIX: u32 = 1;
 /// A masked composite's [`SprigCold::flags`]: the mask shows by its luminance, not its alpha.
 pub const SPRIG_MASKED_LUMINANCE: u32 = 1;
 /// A masked composite's [`SprigCold::flags`]: the mask is inverted.
@@ -279,7 +293,7 @@ pub struct SprigInstance {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SprigCold {
     /// The corner radii: top left, top right, bottom right, bottom left (each corner circular, at most half the
-    /// rectangle's shorter side). A layer's or a masked composite's are where its texture's rectangle starts: the
+    /// rectangle's shorter side). A layer's, a blur's or a masked composite's are where its texture's rectangle starts: the
     /// layer's top-left texel in x, y and, for a masked composite, the mask's in z, w. A glyph painted with a
     /// path gradient has the matrix to the gradient's unit space here, its translation in `aux0` z, w.
     pub radii: [f32; 4],
@@ -292,15 +306,17 @@ pub struct SprigCold {
     /// border's side colors (top, right, bottom, left); a shadow's box radii (f32 bits); a path gradient's focal
     /// point in x, y (f32 bits), whether it's radial in z and its spread in w (0 pad, 1 reflect, 2 repeat).
     pub aux1: [u32; 4],
-    /// By kind: a shadow's blur sigma; a layer's or masked composite's opacity; a tiled gradient's tile height.
+    /// By kind: a shadow's or a blur's sigma; a layer's or masked composite's opacity; a tiled gradient's tile
+    /// height.
     pub param: f32,
-    /// A gradient's first stop in [`SPRIG_BUFFER_STOPS`].
+    /// A gradient's first stop in [`SPRIG_BUFFER_STOPS`]; a [`SPRIG_LAYER_MATRIX`] composite's matrix record.
     pub stops: u32,
     /// Reserved: 0.
     pub tracks: u32,
     /// By kind: a gradient's stop count; a border's [`SPRIG_BORDER_DASHED`], [`SPRIG_BORDER_ONE_COLOR`] and
     /// [`SPRIG_BORDER_DOTTED`] bits; a glyph's path gradient stop count (0 for a solid glyph); a masked
-    /// composite's [`SPRIG_MASKED_LUMINANCE`] and [`SPRIG_MASKED_INVERTED`].
+    /// composite's [`SPRIG_MASKED_LUMINANCE`] and [`SPRIG_MASKED_INVERTED`]; a layer composite's
+    /// [`SPRIG_LAYER_MATRIX`]; a blur's [`SPRIG_BLUR_DOWN`].
     pub flags: u32,
 }
 

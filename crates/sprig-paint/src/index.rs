@@ -461,6 +461,8 @@ pub(crate) struct BoxCmds {
     pub(crate) layer: u32,
     /// The clip its `clip-path` makes.
     pub(crate) clip_path: u32,
+    /// Its `PushFilter`, when it has a filter.
+    pub(crate) filter: u32,
     /// Its `PushClip`, when its overflow clips.
     pub(crate) clip: u32,
     /// The `PushTransform` its content is scrolled through, when it's a scroll container.
@@ -506,6 +508,7 @@ impl BoxCmds {
             self.transform,
             self.layer,
             self.clip_path,
+            self.filter,
             self.clip,
             self.scroll,
             self.group,
@@ -523,6 +526,7 @@ impl Default for BoxCmds {
             transform: NO_CMD,
             layer: NO_CMD,
             clip_path: NO_CMD,
+            filter: NO_CMD,
             clip: NO_CMD,
             scroll: NO_CMD,
             bars: NO_CMD,
@@ -549,6 +553,10 @@ impl BoxCmds {
 
     pub(crate) fn clip_path(&self) -> Option<usize> {
         some_cmd(self.clip_path)
+    }
+
+    pub(crate) fn filter(&self) -> Option<usize> {
+        some_cmd(self.filter)
     }
 
     pub(crate) fn clip(&self) -> Option<usize> {

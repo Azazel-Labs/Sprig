@@ -1,7 +1,7 @@
 <!doctype html>
 <html>
 <head>
-<title>Gradients, shadows and radii</title>
+<title>Gradients, shadows, radii and filters</title>
 <style>
 body { margin: 0; padding: 24px; background: #f2f3f7; font-family: inter; color: #1f2430 }
 h1 { font-size: 22px; margin: 0 0 18px }
@@ -25,15 +25,25 @@ h2 { font-size: 13px; font-weight: 600; color: #687086; margin: 18px 0 10px; tex
 .blob { border-radius: 40% 60% 30% 70% }
 .ticket { border-radius: 4px 20px; border: 2px dashed #4b5bd6; background: #fff }
 .ring { border-radius: 50%; width: 64px; height: 64px; border: 10px solid #ffb457; background: transparent }
+.photo { width: 120px; height: 84px; border-radius: 10px; background: linear-gradient(135deg, #ffb457, #ff5f6d 50%, #2fb4ff) }
+.blurred { filter: blur(4px) }
+.gray { filter: grayscale(1) }
+.warm { filter: sepia(0.7) saturate(1.4) }
+.turned { filter: hue-rotate(120deg) }
+.cutout { width: 72px; height: 72px; margin: 6px 24px; border-radius: 50% 50% 8px 50%; background: #47e891;
+          filter: drop-shadow(6px 8px 6px rgba(30, 40, 80, 0.35)) }
+.photo:hover { filter: none }
 </style>
 </head>
 <body>
-<h1>Gradients, shadows and radii</h1>
+<h1>Gradients, shadows, radii and filters</h1>
 <h2>Gradients</h2>
 <div class="row"><div class="swatch linear"></div><div class="swatch stops"></div><div class="swatch radial"></div><div class="swatch conic"></div></div>
 <h2>Shadows</h2>
 <div class="row"><div class="box soft"></div><div class="box hard"></div><div class="box layers"></div><div class="box inset"></div><div class="box glow"></div></div>
 <h2>Radii and borders</h2>
 <div class="row"><div class="shape pill"></div><div class="shape leaf"></div><div class="shape blob"></div><div class="shape ticket"></div><div class="shape ring"></div></div>
+<h2>Filters</h2>
+<div class="row"><div class="photo blurred"></div><div class="photo gray"></div><div class="photo warm"></div><div class="photo turned"></div><div class="cutout"></div></div>
 </body>
 </html>

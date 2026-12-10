@@ -47,7 +47,7 @@ pub fn element_transform(
 }
 
 /// Whether the commands inside the transform opened at `at` hold something a renderer can't move by rewriting
-/// the transform alone (a mask, a clip path or a canvas, whose textures are where they're drawn): a transition of
+/// the transform alone (a mask, a clip path, a filter or a canvas, whose textures are where they're drawn): a transition of
 /// it then isn't tied to the command, which is painted again each frame instead.
 pub(crate) fn pins_transform(cmds: &[Cmd], at: usize) -> bool {
     let mut depth = 0u32;
@@ -60,7 +60,11 @@ pub(crate) fn pins_transform(cmds: &[Cmd], at: usize) -> bool {
                     return false;
                 }
             }
-            Cmd::PushMask { .. } | Cmd::PushClipPath(_) | Cmd::Host { .. } | Cmd::Effect { .. } => return true,
+            Cmd::PushMask { .. }
+            | Cmd::PushClipPath(_)
+            | Cmd::PushFilter(_)
+            | Cmd::Host { .. }
+            | Cmd::Effect { .. } => return true,
             _ => {}
         }
     }

@@ -3,8 +3,8 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::values::{
-    BgImage, BgRepeat, BgSize, Color, ColorValue, Gradient, GridAreas, GridLine, Length, LengthAuto, LengthCtx, Root,
-    Shadow, Size, Track, TrackSize, TransformFn,
+    BgImage, BgRepeat, BgSize, Color, ColorValue, FilterFn, Gradient, GridAreas, GridLine, Length, LengthAuto,
+    LengthCtx, Root, Shadow, Size, Track, TrackSize, TransformFn,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -660,6 +660,8 @@ pub struct ComputedStyle {
     pub outline_offset: Length,
     pub opacity: f32,
     pub isolation: Isolation,
+    /// `filter`: what the element and what it holds pass through as a whole, in order; empty for `none`.
+    pub filter: Arc<[FilterFn]>,
     /// `effect`: the registered effects drawn over the element, in order; `None` for none.
     pub effect: Option<Arc<[Arc<str>]>>,
     /// Empty for `none`.
@@ -798,6 +800,7 @@ impl ComputedStyle {
             outline_offset: zero,
             opacity: 1.0,
             isolation: Isolation::Auto,
+            filter: Arc::from([]),
             effect: None,
             transform: Arc::from([]),
             transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),
@@ -953,6 +956,7 @@ impl ComputedStyle {
 pub fn stacks(s: &ComputedStyle) -> bool {
     s.opacity < 1.0
         || s.isolation == Isolation::Isolate
+        || !s.filter.is_empty()
         || !s.transform.is_empty()
         || s.effect.is_some()
         || s.clip_path != ClipPathValue::None

@@ -3,6 +3,8 @@
 use super::*;
 use sprig_document::{Damage, Document, User, Viewport};
 
+mod filters;
+
 /// A backend's buffers, in memory.
 #[derive(Default)]
 struct Replay {

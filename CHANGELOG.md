@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.73.0 — Filters
+
+- `filter` works: `blur()`, `drop-shadow()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`,
+  `invert()`, `opacity()`, `saturate()` and `sepia()`, in any number and order.
+- The element draws into a pass the size of what it draws, grown by the filter's reach and cut to what can show.
+  What clips the element cuts the filtered result, not what goes into it. The color functions in a row become one
+  4x4 matrix, applied by the composite that reads the pass, so `filter: grayscale(1)` costs one layer.
+- A blur is two more passes, along x then y (taps to three sigmas, 512 pixels at most). A drop shadow is one pass
+  more: the content blurred, moved and colored, with the content over it. The color functions next to a blur fold
+  into it, as linear steps commute with a Gaussian blur.
+- The CPU renderer draws filters with the same taps and matrices, including when it redraws only what changed: a
+  change inside a filter redraws as far as the filter carries it. Its steps run only over what the filter's
+  contents drew, grown by each step's reach, not the whole page.
+- The GPU matches the CPU on every filter, under clips, transforms and opacity, nested, at 1x, 1.5x and 2x, and
+  patched (new `sprig-wgpu` parity tests; the shared helpers moved to `tests/common`). The decoration example has a
+  row of filters.
+- Changing a filter's functions redraws its pass in place. Turning one on or off builds the list again. Filters
+  don't transition yet.
+- C contract: `SPRIG_KIND_BLUR` (12) with its flag `SPRIG_BLUR_DOWN`, and `SPRIG_LAYER_MATRIX` on a layer
+  composite, whose matrix is the cold record its `stops` names. Both reuse the layer texture binding, so a backend
+  binds nothing new. The HLSL is regenerated.
+- A pass that two others read (a drop shadow's content, read by its blur and by the composite over it) is placed
+  deeper than both, so it's drawn before either.
+
 ## 0.72.1 — A C host that draws canvases
 
 - The C example draws two canvases: stripes of its own, in a flat canvas straight in its target (the render pass

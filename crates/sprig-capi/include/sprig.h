@@ -361,7 +361,8 @@ typedef uint32_t SprigBuffer;
 // A glyph or path mask from the atlas, with a cold record (it has a transform's filtering or a gradient).
 #define SPRIG_KIND_GLYPH 6u
 
-// A layer's composite: its texture, faded by `SprigCold::param`.
+// A layer's composite: its texture, faded by `SprigCold::param`, and with `SPRIG_LAYER_MATRIX` in
+// `SprigCold::flags` run through the color matrix in cold record `SprigCold::stops`.
 #define SPRIG_KIND_LAYER 7u
 
 // A canvas the host drew into a texture of its own, composited with its rounded shape.
@@ -381,6 +382,13 @@ typedef uint32_t SprigBuffer;
 // bilinear between the four around `(p - origin) * texels - 0.5`; clamped to the level, or wrapped on an axis that
 // repeats.
 #define SPRIG_KIND_IMAGE 11u
+
+// One pass of a filter's Gaussian blur over the layer texture, along x, or along y with `SPRIG_BLUR_DOWN` in
+// `SprigCold::flags`: sigma in `SprigCold::param` (in device pixels), the blurred pass' rectangle on the page
+// in `SprigCold::aux0` (x, y, width, height; reads outside it are transparent) and its top-left texel in
+// `SprigCold::radii` x, y. Taps run from `-r` to `r`, `r = min(ceil(3 * sigma), 512)`, weighted
+// `exp(-i * i / (2 * sigma * sigma))` and divided by their sum.
+#define SPRIG_KIND_BLUR 12u
 
 // A glyph with nothing but its atlas corner, in `SprigInstance::more`, and no cold record: most of what a page
 // draws.
@@ -414,6 +422,15 @@ typedef uint32_t SprigBuffer;
 
 // A gradient's flag in `aux1[0]`: its tile repeats down.
 #define SPRIG_GRADIENT_TILE_Y 8u
+
+// A blur's `SprigCold::flags`: it blurs along y, not x.
+#define SPRIG_BLUR_DOWN 1u
+
+// A layer composite's `SprigCold::flags`: its texel (premultiplied) is multiplied by the 4x4 color matrix in
+// cold record `SprigCold::stops`, whose rows are that record's `radii`, `aux0`, `aux1` (f32 bits) and its last
+// four words (`param` and the f32 bits of `stops`, `tracks`, `flags`), then clamped (alpha to 0..1, color to
+// 0..alpha).
+#define SPRIG_LAYER_MATRIX 1u
 
 // A masked composite's `SprigCold::flags`: the mask shows by its luminance, not its alpha.
 #define SPRIG_MASKED_LUMINANCE 1u
@@ -465,7 +482,7 @@ typedef struct SprigInstance {
 // depends on the instance's kind.
 typedef struct SprigCold {
     // The corner radii: top left, top right, bottom right, bottom left (each corner circular, at most half the
-    // rectangle's shorter side). A layer's or a masked composite's are where its texture's rectangle starts: the
+    // rectangle's shorter side). A layer's, a blur's or a masked composite's are where its texture's rectangle starts: the
     // layer's top-left texel in x, y and, for a masked composite, the mask's in z, w. A glyph painted with a
     // path gradient has the matrix to the gradient's unit space here, its translation in `aux0` z, w.
     float radii[4];
@@ -478,15 +495,17 @@ typedef struct SprigCold {
     // border's side colors (top, right, bottom, left); a shadow's box radii (f32 bits); a path gradient's focal
     // point in x, y (f32 bits), whether it's radial in z and its spread in w (0 pad, 1 reflect, 2 repeat).
     uint32_t aux1[4];
-    // By kind: a shadow's blur sigma; a layer's or masked composite's opacity; a tiled gradient's tile height.
+    // By kind: a shadow's or a blur's sigma; a layer's or masked composite's opacity; a tiled gradient's tile
+    // height.
     float param;
-    // A gradient's first stop in `SPRIG_BUFFER_STOPS`.
+    // A gradient's first stop in `SPRIG_BUFFER_STOPS`; a `SPRIG_LAYER_MATRIX` composite's matrix record.
     uint32_t stops;
     // Reserved: 0.
     uint32_t tracks;
     // By kind: a gradient's stop count; a border's `SPRIG_BORDER_DASHED`, `SPRIG_BORDER_ONE_COLOR` and
     // `SPRIG_BORDER_DOTTED` bits; a glyph's path gradient stop count (0 for a solid glyph); a masked
-    // composite's `SPRIG_MASKED_LUMINANCE` and `SPRIG_MASKED_INVERTED`.
+    // composite's `SPRIG_MASKED_LUMINANCE` and `SPRIG_MASKED_INVERTED`; a layer composite's
+    // `SPRIG_LAYER_MATRIX`; a blur's `SPRIG_BLUR_DOWN`.
     uint32_t flags;
 } SprigCold;
 

@@ -48,11 +48,13 @@
 //! - Group 1: two 2D float textures read unfiltered, a layer's and a mask's: what [`PassItem::Layer`] and
 //!   [`PassItem::Masked`] composite, and a 1 by 1 texture for each otherwise.
 //!
-//! The root pass is cleared to [`RenderCore::canvas`] (premultiplied); the others to transparent.
+//! The root pass is loaded, or cleared to a backdrop of the host's own (its canvas color, [`RenderCore::canvas`],
+//! is its first instance); the others are cleared to transparent.
 mod atlas;
 mod buffers;
 mod build;
 mod cmd;
+mod filter;
 mod passes;
 mod patch;
 mod records;
@@ -62,6 +64,7 @@ mod tracks;
 pub use atlas::*;
 pub use buffers::*;
 use build::*;
+use filter::*;
 pub use passes::*;
 use records::*;
 pub use render_core::*;
@@ -111,6 +114,14 @@ const HOST: u32 = 8;
 const MASKED: u32 = 9;
 const CONIC: u32 = 10;
 const IMAGE: u32 = 11;
+/// One pass of a filter's blur, of the layer it's drawn with: along x, or along y with flag [`BLUR_DOWN`]
+/// (`BLUR` in `paint.wgsl`).
+const BLUR: u32 = 12;
+/// A [`BLUR`]'s flag: it blurs along y.
+const BLUR_DOWN: u32 = 1;
+/// A [`LAYER`] composite's flag: its color goes through the matrix in the cold record its `stops` names (a
+/// filter's; `LAYER_MATRIX` in `paint.wgsl`).
+const LAYER_MATRIX: u32 = 1;
 /// A glyph with nothing but its atlas corner (a text glyph, or a solid path's mask), in the instance buffer only:
 /// the shader draws it as a [`GLYPH`] (`BARE_GLYPH` in `paint.wgsl`).
 const BARE_GLYPH: u32 = 16;

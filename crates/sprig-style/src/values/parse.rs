@@ -324,6 +324,90 @@ pub(crate) fn shadow_list(input: &mut Input<'_, '_>, text: bool) -> Option<Arc<[
     Some(out.into())
 }
 
+/// A `filter` list: empty for `none`.
+pub fn filters(input: &mut Input<'_, '_>) -> Option<Arc<[FilterFn]>> {
+    if input.eat_ident("none") {
+        return input.at_end().then(|| Arc::from([]));
+    }
+    let mut out = Vec::new();
+    while !input.at_end() {
+        let Tok::Function(name) = input.peek()? else {
+            return None;
+        };
+        let name = lowercase(name);
+        input.next();
+        let mut a = input.args()?;
+        // A number or percentage, 1 when left out; negative is invalid, and some cap at 1.
+        let mut amount = |cap: bool| -> Option<f32> {
+            if a.at_end() {
+                return Some(1.0);
+            }
+            let v = match a.peek()? {
+                Tok::Percentage(p) => {
+                    a.next();
+                    p / 100.0
+                }
+                _ => a.number()?,
+            };
+            (v >= 0.0 && a.at_end()).then_some(if cap { v.min(1.0) } else { v })
+        };
+        let f = match name.as_str() {
+            "blur" => FilterFn::Blur(match a.at_end() {
+                true => Length::ZERO,
+                false => {
+                    let l = a.length_no_percent()?;
+                    if !a.at_end() || matches!(l, Length::Px(v) if v < 0.0) {
+                        return None;
+                    }
+                    l
+                }
+            }),
+            "brightness" => FilterFn::Brightness(amount(false)?),
+            "contrast" => FilterFn::Contrast(amount(false)?),
+            "grayscale" => FilterFn::Grayscale(amount(true)?),
+            "invert" => FilterFn::Invert(amount(true)?),
+            "opacity" => FilterFn::Opacity(amount(true)?),
+            "saturate" => FilterFn::Saturate(amount(false)?),
+            "sepia" => FilterFn::Sepia(amount(true)?),
+            "hue-rotate" => FilterFn::HueRotate(match a.at_end() {
+                true => 0.0,
+                false => {
+                    let d = a.angle()?;
+                    a.at_end().then_some(d)?
+                }
+            }),
+            "drop-shadow" => {
+                let mut color = None;
+                let mut lengths = Vec::new();
+                while !a.at_end() {
+                    if let Some(l) = a.length_no_percent() {
+                        lengths.push(l);
+                    } else if color.is_none() {
+                        color = Some(a.color()?);
+                    } else {
+                        return None;
+                    }
+                }
+                if !(2..=3).contains(&lengths.len()) {
+                    return None;
+                }
+                let get = |i: usize| lengths.get(i).copied().unwrap_or(Length::ZERO);
+                FilterFn::DropShadow(Shadow {
+                    inset: false,
+                    x: get(0),
+                    y: get(1),
+                    blur: get(2),
+                    spread: Length::ZERO,
+                    color: color.unwrap_or(ColorValue::CurrentColor),
+                })
+            }
+            _ => return None,
+        };
+        out.push(f);
+    }
+    (!out.is_empty()).then(|| out.into())
+}
+
 pub(crate) fn breadth(input: &mut Input<'_, '_>) -> Option<Breadth> {
     if let Some(l) = input.length() {
         return Some(Breadth::Length(l));

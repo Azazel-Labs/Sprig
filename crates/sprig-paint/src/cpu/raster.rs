@@ -98,6 +98,8 @@ pub(crate) struct Raster {
     pub(crate) limit: Region,
     /// The pixels what's drawn reaches, inside the page and the clips, whatever the limit: set as it's drawn.
     pub(crate) touched: std::cell::Cell<Option<Region>>,
+    /// The pixels drawn inside the limit since the innermost filter opened, which its steps run over.
+    pub(crate) drawn: std::cell::Cell<Option<Region>>,
     /// Layers' memory, to open more in.
     pub(crate) spare: Vec<Vec<[f32; 4]>>,
     /// What the alpha of what's drawn is multiplied by: the `PushOpacity`s open (a mask's source starts again
@@ -153,12 +155,24 @@ impl Region {
     pub(crate) fn meets(self, o: Region) -> bool {
         self.x0 < o.x1 && o.x0 < self.x1 && self.y0 < o.y1 && o.y0 < self.y1
     }
+
+    /// It grown by `by` pixels each way, inside a `w` by `h` page.
+    pub(crate) fn grown(self, by: f32, w: usize, h: usize) -> Region {
+        let by = by.max(0.0).ceil() as usize;
+        Region {
+            x0: self.x0.saturating_sub(by),
+            y0: self.y0.saturating_sub(by),
+            x1: (self.x1 + by).min(w),
+            y1: (self.y1 + by).min(h),
+        }
+    }
 }
 
 impl Raster {
     /// Starts drawing a `w` by `h` page within `limit`, which starts as `canvas` there; what was drawn outside it
     /// is kept, when the page is the size it was.
     pub(crate) fn start(&mut self, w: usize, h: usize, canvas: Color, limit: Region) {
+        self.drawn.set(None);
         while self.layers.len() > 1 {
             let top = self.layers.pop().expect("layer");
             self.keep(top);
@@ -168,6 +182,7 @@ impl Raster {
                 px: Vec::new(),
                 opacity: 1.0,
                 mask: LayerMask::None,
+                filter: None,
             });
         }
         let c = premul(canvas);
@@ -256,7 +271,9 @@ impl Raster {
                 | Cmd::PopOpacity
                 | Cmd::PushMask { .. }
                 | Cmd::MaskContent
-                | Cmd::PopMask => {}
+                | Cmd::PopMask
+                | Cmd::PushFilter(_)
+                | Cmd::PopFilter => {}
                 _ => return,
             }
         }
@@ -330,6 +347,7 @@ impl Raster {
                     px,
                     opacity: *opacity,
                     mask: LayerMask::None,
+                    filter: None,
                 });
             }
             Cmd::PushOpacity { opacity } => {
@@ -351,6 +369,7 @@ impl Raster {
                         luminance: *luminance,
                         inverted: *inverted,
                     },
+                    filter: None,
                 });
             }
             Cmd::MaskContent => {
@@ -371,6 +390,7 @@ impl Raster {
                             luminance,
                             inverted,
                         },
+                        filter: None,
                     });
                 }
             }
@@ -381,10 +401,12 @@ impl Raster {
                 }
             }
             Cmd::PopLayer => {
-                if self.layers.len() > 1 {
+                if self.layers.len() > 1 && matches!(self.layers.last(), Some(l) if l.filter.is_none()) {
                     self.pop_layer();
                 }
             }
+            Cmd::PushFilter(steps) => self.push_filter(steps),
+            Cmd::PopFilter => self.pop_filter(),
             Cmd::PushTransform(t) => {
                 let outer = self.xf();
                 self.xfs.push(Xf::new(vector::concat(&outer.fwd, t)));
@@ -552,7 +574,11 @@ impl Raster {
             x1: r.x1.min(l.x1),
             y1: r.y1.min(l.y1),
         };
-        (r.x0 < r.x1 && r.y0 < r.y1).then_some(r)
+        if r.x0 >= r.x1 || r.y0 >= r.y1 {
+            return None;
+        }
+        self.drawn.set(Region::union(self.drawn.get(), Some(r)));
+        Some(r)
     }
 
     pub(crate) fn clip_coverage(&self, x: usize, y: usize) -> f32 {

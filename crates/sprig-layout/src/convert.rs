@@ -415,8 +415,8 @@ pub(crate) fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &m
             if s.contain.paint {
                 c |= sprig_flow::Contain::PAINT;
             }
-            // A transform or an effect holds out-of-flow descendants, as in CSS a transform or a filter does.
-            if !s.transform.is_empty() || s.effect.is_some() {
+            // A transform, a filter or an effect holds out-of-flow descendants, as in CSS a transform or a filter does.
+            if !s.transform.is_empty() || !s.filter.is_empty() || s.effect.is_some() {
                 c |= sprig_flow::Contain::POSITIONED;
             }
             c

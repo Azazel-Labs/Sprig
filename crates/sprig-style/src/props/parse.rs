@@ -589,6 +589,7 @@ pub(crate) fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>)
             }
         }
         "box-shadow" => push(out, Decl::BoxShadow(shadows(i).ok_or(None)?)),
+        "filter" => push(out, Decl::Filter(filters(i).ok_or(None)?)),
         "text-shadow" => push(out, Decl::TextShadow(text_shadows(i).ok_or(None)?)),
         "opacity" => {
             let v = match i.next() {

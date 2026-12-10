@@ -149,7 +149,7 @@ while some rule uses one.
 | Spacing | `margin`, `padding`, and their sides; `gap`, `row-gap`, `column-gap` |
 | Flex | `flex`, `flex-direction`, `flex-wrap` (with `balance`, which shares items out so the longest line is as short as it can be), `flex-line-count`, `flex-flow`, `flex-grow`, `flex-shrink`, `flex-basis` (with `content`), `justify-content`, `align-items`, `align-self` (`self-start` and `self-end` follow the item's own `direction`), `align-content`, each with `safe` or `unsafe` before a positional keyword |
 | Grid | `grid-template-columns`, `grid-template-rows` (with `[line names]`), `grid-template-areas`, `grid-template`, `grid-auto-columns`, `grid-auto-rows`, `grid-area`, `grid-column`, `grid-row` (by number, name or span), `grid-auto-flow` |
-| Paint | `background` / `background-image` (any number of layers) / `background-color`, `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values), `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `conic-gradient()` (`from`, `at`, stops at angles or percentages), `repeating-conic-gradient()`, `url()` images (loaded as an `img`'s `src` is; `image-rendering` applies), `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `dotted`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `isolation` (`auto`, `isolate`; see Opacity), `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
+| Paint | `background` / `background-image` (any number of layers) / `background-color`, `background-size` (lengths, `auto`, `cover`, `contain`), `background-position` (one or two values), `background-repeat` (`repeat`, `no-repeat`, `round`, `repeat-x`, `repeat-y`), `linear-gradient()`, `radial-gradient()`, `repeating-linear-gradient()`, `repeating-radial-gradient()`, `conic-gradient()` (`from`, `at`, stops at angles or percentages), `repeating-conic-gradient()`, `url()` images (loaded as an `img`'s `src` is; `image-rendering` applies), `border`, `border-width`/`-color`/`-style` (`solid`, `dashed`, `dotted`, `double`, `groove`, `ridge`, `inset`, `outset`) per side, `border-radius` per corner, `box-shadow` (outer and inset), `outline`, `outline-width`/`-style`/`-color`/`-offset`, `opacity`, `isolation` (`auto`, `isolate`; see Opacity), `filter` (`blur()`, `brightness()`, `contrast()`, `drop-shadow()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`; see Filters), `color`, `clip-path` (`url()`, `inset()`, `circle()`, `ellipse()`, `polygon()`, `path()`) |
 | Text | `font` (style, weight, size, line height and family), `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align` (with `-webkit-left`, `-webkit-right`, `-webkit-center`), `direction` (`ltr`, `rtl`, and the `dir` attribute; boxes and start/end alignment mirror, but there is no bidi reordering within a line), `letter-spacing`, `white-space` (`normal`, `nowrap`, `pre`), `text-overflow: ellipsis`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`-line`, `-color`, `-style`: `solid`, `double`, `dotted`, `dashed`, `wavy`), `text-shadow` |
 | Motion | `transform` (2D: `translate`, `scale`, `rotate`, `skew`, `matrix`, with their X and Y forms), `transform-origin`, `transition` (`-property`, `-duration`, `-delay`, `-timing-function`, `-behavior`) on `color`, `background-color`, `border-color`, `opacity` and `transform`; later on the other properties that don't change layout: `box-shadow`, gradient stops, `border-radius` (see Animation) |
 | Misc | `cursor`, `pointer-events`, `touch-action` (`auto`, `none`, `pan-x`, `pan-y`, `pinch-zoom`, `manipulation`), `user-select` (`auto`, `none`, `text`), `visibility` |
@@ -166,7 +166,7 @@ resolving it is a multiply-add; any other names an entry in a per-element list t
 Viewport units are pixels in layout's styles, so a resize converts again the styles of the elements that have
 them, and nothing else.
 
-Not in v0: `filter`, `backdrop-filter`, 3D transforms, text wrapping around floats, `display: inline-block`, `@media` (except a later
+Not in v0: `backdrop-filter`, 3D transforms, text wrapping around floats, `display: inline-block`, `@media` (except a later
 `width` query), `!important`. `display: table`
 isn't planned. The Milestones list where the rest land.
 
@@ -293,6 +293,19 @@ drawing there may assume. Their memory is capped: once a frame's layers and mask
 `RenderCore::set_layer_budget`'s texels (32 million to begin with, 128 MiB), an isolated layer opened after that is
 drawn as a plain fade instead, overlaps showing through, so a page of many isolated layers in motion, each covering
 its clip, costs at most that much and doesn't run the GPU out of memory.
+
+**Filters are passes the size of the element.** `filter` draws the element into a layer of its own, covering what
+it draws, grown by as far as the filter carries it and cut to what can show. The element isn't clipped or faded
+there by what clips it: the result is, when it's composited. Each function is a 4x4 matrix over premultiplied
+color, as CSS defines them, except `blur()` and `drop-shadow()`. Linear steps commute with a Gaussian blur, so a
+run of them between drop shadows folds into one blur (sigmas add as squares) and one matrix. The matrix rides on
+the composite that reads the run's last pass, so `filter: grayscale(1)` is one layer and one composite. A blur
+is two more passes, along x then y, each reading the one before (taps out to three sigmas, 512 pixels at most),
+and a drop shadow is a pass that composites the content blurred and moved, in its color, and the content over it.
+Values are clamped once per run, where browsers clamp after each function: a difference only where a run pushes
+a channel past its range and back. The CPU reference draws the same steps with the same taps. A filter's
+function list changing redraws its pass's commands; one turned on or off builds the list again. Its value
+doesn't transition yet (it changes at once).
 
 **Vector drawing.** An `svg` is a box like a `canvas`: a block whose children aren't laid out. It's sized by
 CSS, then by its `width` and `height` attributes, with its `viewBox`'s aspect ratio filling in a missing side,
@@ -571,7 +584,7 @@ one container are reported with the line that built the second, and kept apart.
 | **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (single-line fields, the on-screen keyboard and IME composition came early, see Status; `textarea` left). |
 | **M4** | Hosts: C ABI, Godot and Unreal plugins sharing the engine's GPU device, wasm/WebGPU. Mobile hosts with their screen-density helpers: Android's measured `xdpi`/`ydpi` through JNI, iOS from a table of models, both as `ScreenDensity` (the desktop window measures it already). |
 | **M5** | `<scene>`: Speedline scenes as elements. |
-| **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` and `backdrop-filter` as GPU passes the size of the element (blur as two separable passes, color filters as one matrix folded into the instance's color where nothing else needs a pass). `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
+| **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` came in 0.73.0, as GPU passes the size of the element (blur as two separable passes, color filters as one matrix on the composite); `backdrop-filter` the same way. `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
 
 ### First: one core, equal front ends
 
@@ -626,7 +639,7 @@ each.
 | **G1** | Done in 0.69.0. Positioning as CSS does it: an absolute box against its nearest positioned ancestor, `position: fixed` against the viewport, `z-index` with stacking contexts. |
 | **G2** | Done in 0.70.0. The C API catches up: build, walk and remove trees, templates, the event log and animation events, fonts from memory, IME composition, the field being typed into, the mouse cursor. Node handles are generational, so a removed node's handle names nothing. Engine textures sampled as images wait for L2; an engine draws into a `<canvas>` slot today. |
 | **G3** | Done in 0.72.1. A paint shader any engine can use: the WGSL as Slang/HLSL from the C API, kept equal to it by a test, a binding-agnostic core, and the contract fixes the Lumina port found ([engines.md](engines.md)). The shader and the contract's wording are done in 0.71.0: naga translates the math to HLSL, and an engine writes only its bindings. Key names, wheel lines, density from a native window and the canvas' target came in 0.71.1, see-through by default (S4) in 0.72.0, and a C example that draws canvases, flat and rounded, in 0.72.1. |
-| **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). |
+| **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). `filter` is done in 0.73.0 (see Filters): a blur is two passes, color functions one matrix on the composite, and a drop shadow one pass more. |
 | **G5** | Game art: `border-image` nine-slice, sprite-sheet regions as images, image tinting. |
 | **G6** | Form controls: checkbox, radio, range, `select`, `textarea`. |
 | **G7** | Data binding in markup, and a localization hook for text. |

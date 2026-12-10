@@ -186,6 +186,7 @@ impl RenderCore {
             layer_budget: self.layer_budget,
             layer_texels: 0,
             faded: Vec::new(),
+            filters: Vec::new(),
         };
         work.records.clear();
         work.items.clear();
@@ -425,6 +426,7 @@ impl RenderCore {
             layer_budget: self.layer_budget,
             layer_texels: 0,
             faded: Vec::new(),
+            filters: Vec::new(),
         };
         let mut writes = std::mem::take(&mut self.patch_writes);
         writes.clear();
@@ -475,6 +477,7 @@ impl RenderCore {
                                 | Cmd::PushLayer { .. }
                                 | Cmd::PushOpacity { .. }
                                 | Cmd::PushMask { .. }
+                                | Cmd::PushFilter(_)
                                 | Cmd::PushTransform(_)
                                 | Cmd::Host { .. }
                                 | Cmd::Effect { .. }
@@ -582,7 +585,9 @@ impl RenderCore {
                 | Cmd::PopLayer
                 | Cmd::PushMask { .. }
                 | Cmd::MaskContent
-                | Cmd::PopMask => {
+                | Cmd::PopMask
+                | Cmd::PushFilter(_)
+                | Cmd::PopFilter => {
                     ok = false;
                     break;
                 }

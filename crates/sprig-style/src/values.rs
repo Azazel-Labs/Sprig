@@ -403,6 +403,25 @@ pub struct Shadow {
     pub color: ColorValue,
 }
 
+/// One `filter` function. Amounts are as written, percentages as fractions; those the syntax caps at 1 are
+/// capped when parsed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FilterFn {
+    /// A Gaussian blur, of this standard deviation.
+    Blur(Length),
+    Brightness(f32),
+    Contrast(f32),
+    Grayscale(f32),
+    /// Degrees.
+    HueRotate(f32),
+    Invert(f32),
+    Opacity(f32),
+    Saturate(f32),
+    Sepia(f32),
+    /// A shadow of the element's shape (`inset` and spread unused), drawn under it.
+    DropShadow(Shadow),
+}
+
 /// One end of a grid track's size range.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Breadth {

@@ -273,19 +273,22 @@ pub(crate) fn place_passes(
     targets.clear();
     depths.clear();
     depths.resize(passes.len(), 0);
-    // Children come after their parents.
-    for p in 0..passes.len() {
+    // Each pass is deeper than every pass that reads it (a filter's can be read by two), so it's drawn first.
+    order.clear();
+    order.push(0);
+    while let Some(p) = order.pop() {
         let d = depths[p] + 1;
         for item in &passes[p].items {
-            match *item {
-                PassItem::Layer(c, _) => depths[c] = d,
-                PassItem::Masked(c, m, _) => {
+            let (c, m) = match *item {
+                PassItem::Layer(c, _) => (c, None),
+                PassItem::Masked(c, m, _) => (c, m),
+                PassItem::Host(_) | PassItem::Effect(_) | PassItem::Instances(_) => continue,
+            };
+            for c in std::iter::once(c).chain(m) {
+                if depths[c] < d {
                     depths[c] = d;
-                    if let Some(m) = m {
-                        depths[m] = d;
-                    }
+                    order.push(c);
                 }
-                PassItem::Host(_) | PassItem::Effect(_) | PassItem::Instances(_) => {}
             }
         }
     }

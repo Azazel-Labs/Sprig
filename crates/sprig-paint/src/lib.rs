@@ -14,6 +14,7 @@ pub mod cpu;
 mod decor;
 mod delta;
 mod draw;
+mod filter;
 mod index;
 mod list;
 pub mod lottie;
@@ -51,6 +52,7 @@ use sprig_text::{FontId, Line, Paragraph, ParagraphParams, TextAlign, TextEngine
 
 pub use builder::*;
 pub use decor::*;
+pub use filter::*;
 pub use index::*;
 pub use list::*;
 pub use media::*;

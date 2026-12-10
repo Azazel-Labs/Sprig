@@ -54,6 +54,8 @@ pub(crate) struct Build {
     pub(crate) layer_budget: u64,
     pub(crate) layer_texels: u64,
     pub(crate) faded: Vec<bool>,
+    /// The filters open, innermost last.
+    pub(crate) filters: Vec<FilterOpen>,
 }
 
 /// The instances and records last uploaded, and the atlas epoch their glyphs are from, if all are: a full build
@@ -307,6 +309,7 @@ impl Build {
             layer_budget,
             layer_texels: 0,
             faded,
+            filters: Vec::new(),
         };
         if b.prev.epoch != Some(atlas.epoch) {
             b.prev.records.clear();
@@ -551,7 +554,7 @@ impl Build {
     /// transform's coordinates) are outside its clips. Layer and canvas composites are in page pixels. Under a
     /// transform, nothing is left out, so changing the transform alone can bring it into view.
     pub(crate) fn push(&mut self, inst: Instance, bounds: Bounds) {
-        let xform = if inst.kind == LAYER || inst.kind == HOST || inst.kind == MASKED {
+        let xform = if matches!(inst.kind, LAYER | HOST | MASKED | BLUR) {
             0
         } else {
             self.xform

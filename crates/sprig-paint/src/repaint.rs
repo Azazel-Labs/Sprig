@@ -307,8 +307,19 @@ pub(crate) fn patch_with(
             }
             _ => return None,
         }
+        // A filter that came or went is a pass more or less: a rebuild. One that changed is rewritten.
+        match (bc.filter(), b.box_filter(style)) {
+            (None, None) => {}
+            (Some(at), Some(f)) => {
+                if list.cmds.get(at) != Some(&f) {
+                    edits.push(Edit::new(at..at + 1, b.cmds.len()));
+                    b.cmds.push(f);
+                }
+            }
+            _ => return None,
+        }
         // A group moves to where it is now, and draws in its own coordinates.
-        let group = transform.is_none() && !layered && bc.clip_path().is_none() && !masked;
+        let group = transform.is_none() && !layered && bc.clip_path().is_none() && !masked && bc.filter().is_none();
         if (group && groups(layout, &outer, style)) != bc.group().is_some() {
             return None;
         }

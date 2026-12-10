@@ -110,6 +110,7 @@ pub enum Decl {
     TextShadow(Arc<[Shadow]>),
     Opacity(f32),
     Isolation(Isolation),
+    Filter(Arc<[FilterFn]>),
     Effect(Option<Arc<[Arc<str>]>>),
     TransitionProperty(Arc<[TransitionProperty]>),
     TransitionDuration(Arc<[f32]>),

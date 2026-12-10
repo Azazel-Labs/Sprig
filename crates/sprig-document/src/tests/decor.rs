@@ -876,3 +876,33 @@ fn text_shadows_draw_and_update() {
     let d = &doc.current().unwrap().diagnostics;
     assert!(d.iter().any(|d| d.message.contains("text shadows")), "{d:?}");
 }
+
+/// A filter turned on, changed, and off again: each frame is a fresh frame's, and draws what it should.
+#[test]
+fn filters_restyled_draw_as_fresh_frames_do() {
+    let html = r#"<html><head><style>
+        body { margin: 0 }
+        #f { width: 20px; height: 20px; background: #f00 }
+        #f.gray { filter: grayscale(1) }
+        #f.blur { filter: blur(2px) }
+        #f.blur.gray { filter: blur(2px) grayscale(1) }
+    </style></head><body><div id="f"></div></body></html>"#;
+    let mut doc = Document::from_html("filters.html", html);
+    doc.update(viewport());
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let f = doc.element_by_id("f").unwrap();
+    let pixel = |doc: &mut Document, x, y| {
+        let frame = doc.frame(viewport());
+        doc.render_on_white(&frame, 1.0).pixel(x, y)
+    };
+    assert_eq!(pixel(&mut doc, 10, 10), [255, 0, 0, 255]);
+    step(&mut doc, |doc| assert!(doc.set_class(f, "gray", true)));
+    let g = pixel(&mut doc, 10, 10);
+    assert!(g[0] == g[1] && g[0] < 64, "{g:?}");
+    step(&mut doc, |doc| assert!(doc.set_class(f, "blur", true)));
+    step(&mut doc, |doc| assert!(doc.set_class(f, "gray", false)));
+    let edge = pixel(&mut doc, 20, 10);
+    assert!(edge[1] > 64 && edge[1] < 200, "blurred across its edge: {edge:?}");
+    step(&mut doc, |doc| assert!(doc.set_class(f, "blur", false)));
+    assert_eq!(pixel(&mut doc, 20, 10), [255, 255, 255, 255]);
+}

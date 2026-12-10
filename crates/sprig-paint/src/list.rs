@@ -424,6 +424,11 @@ pub enum Cmd {
         opacity: f32,
     },
     PopOpacity,
+    /// Draws what comes until the matching [`Cmd::PopFilter`] into a layer of its own, run through these steps
+    /// (`filter`) and composited: offscreen passes, a blur's two more, each the size of what it draws and as far
+    /// as the steps reach ([`filter_reach`]).
+    PushFilter(Arc<[FilterStep]>),
+    PopFilter,
     /// Masks what comes between the matching [`Cmd::MaskContent`] and [`Cmd::PopMask`] by what comes before
     /// `MaskContent`: each pixel shows as much as the mask's alpha there, or its luminance (times its alpha),
     /// or one minus that when inverted. Both are drawn in layers, composited with the page's clips at the time
@@ -859,6 +864,8 @@ impl Cmd {
             | Cmd::PushMask { .. }
             | Cmd::MaskContent
             | Cmd::PopMask
+            | Cmd::PushFilter(_)
+            | Cmd::PopFilter
             | Cmd::PushTransform(_)
             | Cmd::PopTransform => {}
         }
@@ -1032,6 +1039,7 @@ impl Cmd {
                 scale: scale * s,
                 call: call.clone(),
             },
+            Cmd::PushFilter(steps) => Cmd::PushFilter(steps.iter().map(|f| f.scaled(s)).collect()),
             other => other.clone(),
         }
     }

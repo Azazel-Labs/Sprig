@@ -5,6 +5,7 @@
 //! Evan Wallace's closed-form gaussian for rounded boxes. Glyph outlines are filled with a signed-area
 //! accumulation rasterizer and cached per glyph, size and quarter-pixel offset.
 mod coverage;
+mod filter;
 mod masks;
 mod raster;
 
@@ -228,11 +229,14 @@ impl Renderer {
                     }
                 }
                 // Where what changed was and is now: what changed is drawn where nothing shows, to see where it
-                // reaches. Only clips and transforms are opened, as only they move or cut what's drawn.
+                // reaches. Only clips and transforms are opened, as only they move or cut what's drawn. What
+                // changed inside filters reaches as far again as they do, and what's that far from where it
+                // reaches shows there through them.
                 r.start(w, h, base, Region::NONE);
                 self.open.clear();
                 let mut inside = 0;
                 let mut dirty: Option<Region> = None;
+                let (mut filters, mut spread, mut reach) = (Vec::new(), 0.0f32, 0.0f32);
                 for_each_drawn(list, |i, cmd| {
                     let changed = self.changed[i] || inside > 0;
                     match cmd {
@@ -240,8 +244,16 @@ impl Renderer {
                             r.cmd(cmd, &list.glyphs, engine);
                         }
                         Cmd::PopClip | Cmd::PopTransform => r.cmd(cmd, &list.glyphs, engine),
+                        Cmd::PushFilter(steps) => {
+                            let by = crate::filter_reach(steps) * r.xf().scale;
+                            filters.push(by);
+                            spread += by;
+                            reach = reach.max(spread);
+                        }
+                        Cmd::PopFilter => spread -= filters.pop().unwrap_or(0.0),
                         _ => {}
                     }
+                    let grow = |b: Option<Region>| b.map(|b| if spread > 0.0 { b.grown(spread, w, h) } else { b });
                     if opens(cmd) {
                         self.open.push(changed);
                         inside += usize::from(changed);
@@ -250,19 +262,21 @@ impl Renderer {
                             inside -= 1;
                         }
                     } else if changed && draws(cmd) {
-                        dirty = Region::union(dirty, self.bounds[i]);
+                        dirty = Region::union(dirty, grow(self.bounds[i]));
                         r.touched.set(None);
                         r.cmd(cmd, &list.glyphs, engine);
                         self.bounds[i] = r.touched.get();
-                        dirty = Region::union(dirty, self.bounds[i]);
+                        dirty = Region::union(dirty, grow(self.bounds[i]));
                     }
                 });
                 r.finish();
-                // Then all that reaches there, drawn there.
+                // Then all that reaches there, drawn there (and as far around as filters reach, which they
+                // read).
                 if let Some(dirty) = dirty {
-                    r.start(w, h, base, dirty);
+                    let around = if reach > 0.0 { dirty.grown(reach, w, h) } else { dirty };
+                    r.start(w, h, base, around);
                     for_each_drawn(list, |i, cmd| {
-                        if !draws(cmd) || self.bounds[i].is_some_and(|b| b.meets(dirty)) {
+                        if !draws(cmd) || self.bounds[i].is_some_and(|b| b.meets(around)) {
                             r.cmd(cmd, &list.glyphs, engine);
                         }
                     });
@@ -301,6 +315,7 @@ fn opens(cmd: &Cmd) -> bool {
             | Cmd::PushLayer { .. }
             | Cmd::PushOpacity { .. }
             | Cmd::PushMask { .. }
+            | Cmd::PushFilter(_)
             | Cmd::PushTransform(_)
     )
 }
@@ -308,7 +323,7 @@ fn opens(cmd: &Cmd) -> bool {
 fn closes(cmd: &Cmd) -> bool {
     matches!(
         cmd,
-        Cmd::PopClip | Cmd::PopLayer | Cmd::PopOpacity | Cmd::PopMask | Cmd::PopTransform
+        Cmd::PopClip | Cmd::PopLayer | Cmd::PopOpacity | Cmd::PopMask | Cmd::PopFilter | Cmd::PopTransform
     )
 }
 
@@ -324,6 +339,8 @@ pub(crate) struct Layer {
     px: Vec<[f32; 4]>,
     opacity: f32,
     mask: LayerMask,
+    /// A filter's, when it's one ([`Cmd::PushFilter`]).
+    filter: Option<Box<filter::FilterLayer>>,
 }
 
 /// What a layer is to a mask ([`Cmd::PushMask`]).

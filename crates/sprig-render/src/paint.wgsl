@@ -33,6 +33,14 @@ const HOST: u32 = 8u;
 const MASKED: u32 = 9u;
 const CONIC: u32 = 10u;
 const IMAGE: u32 = 11u;
+// One pass of a filter's blur (lib.rs `BLUR`), along y with flag BLUR_DOWN, as far each way as MAX_BLUR_REACH at
+// most (paint `blur_reach`).
+const BLUR: u32 = 12u;
+const BLUR_DOWN: u32 = 1u;
+const MAX_BLUR_REACH: i32 = 512;
+// A layer composite's flag: its color goes through the matrix in the cold record tail.y names (lib.rs
+// `LAYER_MATRIX`).
+const LAYER_MATRIX: u32 = 1u;
 // An image's flags (lib.rs `IMAGE_NEAREST`, `IMAGE_REPEAT_X`, `IMAGE_REPEAT_Y`).
 const IMAGE_NEAREST: u32 = 1u;
 const IMAGE_REPEAT_X: u32 = 2u;
@@ -570,6 +578,14 @@ fn image_texel(base: vec2<i32>, size: vec2<i32>, flags: u32, i: vec2<i32>) -> ve
     return sprig_image(base + vec2(x, y));
 }
 
+// Premultiplied color c through a filter's matrix, its rows in m's radii, aux0, aux1 and tail (f32 bits), clamped
+// to a premultiplied color (paint `apply_matrix`).
+fn color_matrix(m: Cold, c: vec4<f32>) -> vec4<f32> {
+    let a = clamp(dot(bitcast<vec4<f32>>(m.tail), c), 0.0, 1.0);
+    let rgb = vec3(dot(m.radii, c), dot(m.aux0, c), dot(bitcast<vec4<f32>>(m.aux1), c));
+    return vec4(clamp(rgb, vec3(0.0), vec3(a)), a);
+}
+
 // An image's color at local point c: its tile's origin in aux0.xy and the level's texels to a unit of it in
 // aux0.zw, the level's atlas corner in aux1.x and its size in aux1.y (16 bits each), its flags in aux1.z
 // (cpu.rs `image_color`).
@@ -855,6 +871,30 @@ fn shade(v: Varyings) -> vec4<f32> {
             let texel = vec2<i32>(p - v.rect.xy + v.radii.xy);
             cov = param;
             src = sprig_layer(texel);
+            if (v.tail.w & LAYER_MATRIX) != 0u {
+                src = color_matrix(sprig_cold(v.tail.y), src);
+            }
+        }
+        case BLUR: {
+            // One pass of a Gaussian blur of standard deviation param (paint `blur_weight`): the layer, whose page
+            // rectangle is aux0 (x, y, width, height) and whose corner is at radii.xy in its texture, summed along
+            // x (or y) as far as its reach each way, transparent outside it, over the sum of the weights.
+            let sigma = param;
+            let reach = min(i32(ceil(3.0 * sigma)), MAX_BLUR_REACH);
+            let step = select(vec2(1.0, 0.0), vec2(0.0, 1.0), (v.tail.w & BLUR_DOWN) != 0u);
+            var sum = vec4(0.0);
+            var total = 0.0;
+            for (var i = -reach; i <= reach; i++) {
+                let x = f32(i);
+                let w = exp(-(x * x) / (2.0 * sigma * sigma));
+                total += w;
+                let q = p + step * x - v.aux0.xy;
+                if q.x >= 0.0 && q.y >= 0.0 && q.x < v.aux0.z && q.y < v.aux0.w {
+                    sum += w * sprig_layer(vec2<i32>(q + v.radii.xy));
+                }
+            }
+            src = sum / total;
+            cov = 1.0;
         }
         case MASKED: {
             // What a mask masks, its layer's top-left corner at rect.xy, shown as much as the mask's layer (at
