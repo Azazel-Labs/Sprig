@@ -194,9 +194,20 @@ impl RenderCore {
 
     /// Queues a write of `range` of `src`. An empty one writes nothing.
     pub(crate) fn write(&mut self, src: Src, range: Range<usize>) {
-        if !range.is_empty() {
-            self.writes.push(Write { src, range });
+        if range.is_empty() {
+            return;
         }
+        // One that starts where the last of the same records ends, or inside it, makes it longer instead: a page
+        // of thousands of turning boxes writes each box's transform after the one before, and a backend copies
+        // each write on its own. Writes copy the records as they are when flushed, so it copies the same bytes.
+        if let Some(last) = self.writes.last_mut()
+            && last.src == src
+            && (last.range.start..=last.range.end).contains(&range.start)
+        {
+            last.range.end = last.range.end.max(range.end);
+            return;
+        }
+        self.writes.push(Write { src, range });
     }
 
     /// The buffer writes waiting, in order: a later one may write over an earlier.

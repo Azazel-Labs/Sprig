@@ -55,7 +55,7 @@ impl Buffer {
 }
 
 /// What a write copies: one of the core's own records, by element (bytes for the uniforms).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Src {
     Hot,
     Colors,

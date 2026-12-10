@@ -1275,3 +1275,43 @@ fn a_canvas_color_recolored_gone_and_back_draws_what_a_fresh_core_does() {
         "no canvas instance"
     );
 }
+
+#[test]
+fn turning_boxes_write_their_transforms_in_one_run() {
+    // A grid of boxes turning from the clock alone: each frame writes every box's transform, one after the
+    // other, which goes to the backend as one write. The buffers hold what the core's records say, and the
+    // records are what a fresh core makes at that time.
+    let html = format!(
+        r#"<html><head><style>
+        body {{ margin: 0; display: grid; grid-template-columns: repeat(10, 10px); gap: 3px }}
+        @keyframes turn {{ to {{ transform: rotate(360deg) scale(0.5) }} }}
+        i {{ display: block; height: 10px; background: #08f; animation: turn 2s linear infinite }}
+        i:nth-child(odd) {{ animation-delay: -0.5s }}
+    </style></head><body>{}</body></html>"#,
+        "<i></i>".repeat(60)
+    );
+    let viewport = Viewport {
+        width: 200.0,
+        height: 200.0,
+        auto_height: true,
+    };
+    let mut doc = Document::from_html("turning.html", &html);
+    doc.update(viewport);
+    let mut core = RenderCore::new(8192);
+    let mut replay = Replay::default();
+    let list = doc.current().unwrap().display_list.clone();
+    core.prepare(&list, doc.engine_mut());
+    replay.apply(&mut core, "first");
+    for frame in 1..=20 {
+        doc.set_time(f64::from(frame) / 60.0);
+        assert_eq!(doc.update(viewport), Damage::None, "frame {frame}");
+        let list = doc.current().unwrap().display_list.clone();
+        core.set_time(list.time);
+        let xforms = core.writes.iter().filter(|w| w.src == Src::Xforms).count();
+        assert_eq!(xforms, 1, "frame {frame}: the transforms in {xforms} writes");
+        replay.apply(&mut core, &format!("frame {frame}"));
+        let mut fresh = RenderCore::new(8192);
+        fresh.prepare(&list, doc.engine_mut());
+        assert!(core.cpu_xforms == fresh.cpu_xforms, "frame {frame}: other transforms");
+    }
+}
