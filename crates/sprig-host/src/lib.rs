@@ -145,7 +145,7 @@ impl Clipboard for WindowClipboard {
 /// How often the page's files are checked for changes.
 const POLL: Duration = Duration::from_millis(100);
 /// CSS pixels per mouse-wheel line, and per arrow key.
-const LINE: f32 = 40.0;
+const LINE: f32 = sprig_document::WHEEL_LINE;
 /// How much of the window's height Page Up and Page Down scroll by: what's left shows what came before.
 const PAGE: f32 = 0.875;
 /// Frame deltas in flight between the page's thread and the render thread: the page's thread records the next

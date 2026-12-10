@@ -1014,6 +1014,18 @@ SprigResponse sprig_document_pointer_event(SprigDocument *doc, const SprigPointe
 // `doc` is null or a live document.
 SprigResponse sprig_document_wheel(SprigDocument *doc, float dx, float dy);
 
+// CSS pixels a wheel's line scrolls, as `sprig_document_wheel_lines` takes them: what sprig-host's window and
+// browsers scroll for a notch of a mouse wheel.
+#define SPRIG_WHEEL_LINE 40.0f
+
+// A wheel scrolled by `dx`, `dy` lines (notches) at the mouse, `SPRIG_WHEEL_LINE` CSS pixels each: positive
+// `dy` scrolls down, as `sprig_document_wheel`'s does. A system that counts a notch up as positive (GLFW, SDL,
+// Win32's `WHEEL_DELTA` units divided by 120) sends its negation.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigResponse sprig_document_wheel_lines(SprigDocument *doc, float dx, float dy);
+
 // A key went down or up. `key` is what it means on the user's layout, as the UI Events spec names it (`"a"`,
 // `"Enter"`, `"ArrowLeft"`); `code` is which key it is whatever the layout (`"KeyA"`), or empty. `mods` is
 // `SPRIG_MOD_SHIFT` and the rest, or'd. Send what it types after it, with `sprig_document_text`.
@@ -1591,6 +1603,43 @@ SprigResponse sprig_document_commit_text(SprigDocument *doc, const char *value, 
 // `doc` is null or a live document.
 SprigStr sprig_document_cursor(SprigDocument *doc);
 
+// window --------------------------------------------------------------------------------------------------------------
+//
+// ## A host's window
+//
+// Help for a host that has a window of its own. The UI Events name of a key from GLFW's, SDL's or Win32's codes,
+// for `sprig_document_key`; and the density of the screen a native window
+// is on, for `sprig_document_set_screen_density`.
+//
+// A key's name is what it means on a US layout: GLFW and Win32 name keys by where they are, so `;` on a layout
+// that puts another character there comes back as `";"`. Shortcuts care about letters, which come back lower
+// case. What a key types is sent as text, from the system's character events, with
+// `sprig_document_text`. Every name is valid for as long as the library
+// is loaded, and NUL-terminated; a code with no name gives an empty string.
+
+// The UI Events name of GLFW key `key` (`GLFW_KEY_ESCAPE` gives `"Escape"`, `GLFW_KEY_A` gives `"a"`), or an
+// empty string. The keypad's keys name what they type with Num Lock on.
+SprigStr sprig_key_name_glfw(int32_t key);
+
+// The UI Events name of SDL keycode `key` (an `SDL_Keycode`, SDL 2's or SDL 3's: `SDLK_ESCAPE` gives
+// `"Escape"`, `SDLK_A` gives `"a"`), or an empty string. SDL's keycodes follow the layout, so the name does too.
+SprigStr sprig_key_name_sdl(uint32_t key);
+
+// The UI Events name of Win32 virtual key `vk` (`VK_ESCAPE` gives `"Escape"`, `'A'` gives `"a"`), or an empty
+// string. The punctuation keys (`VK_OEM_1` and the rest) name what they type on a US layout.
+SprigStr sprig_key_name_win32(uint32_t vk);
+
+// The density of the screen native window `window` is mostly on, measured from the screen's report of its size
+// (its EDID), in CSS pixels an inch at the window's scale, with `SPRIG_DENSITY_MEASURED` in `source` if it isn't
+// null. On Windows `window` is an `HWND`. Where it can't be told (another system, a handle that names no window,
+// a screen that doesn't say its size) it gives 0 and `SPRIG_DENSITY_UNKNOWN`. Ask again when the window moves
+// to another screen or its scale changes, and pass what it gives to
+// `sprig_document_set_screen_density`.
+//
+// Safety:
+// `source` is null or writable.
+float sprig_screen_density_for_window(void *window, uint32_t *source);
+
 // render --------------------------------------------------------------------------------------------------------------
 //
 // The render core: a document's draw data, for a backend to upload and draw (see `records` for
@@ -1676,6 +1725,9 @@ typedef struct SprigHostPlace {
     float radii[4];
     // The target pixels it may draw: x, y, width, height. Set it as the scissor.
     uint32_t scissor[4];
+    // The target it's drawn in, as its pass's `SprigPass::target` has it: 0 for the backend's own, else a layer
+    // texture. A backend whose layers have another format than its own target picks its pipeline by it.
+    uint32_t target;
 } SprigHostPlace;
 
 // Where an effect draws, for `SPRIG_ITEM_EFFECT`.

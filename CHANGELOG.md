@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.71.1 — Less for a C host to write
+
+- `sprig_key_name_glfw`, `sprig_key_name_sdl` and `sprig_key_name_win32` give the UI Events name of a key from
+  GLFW's, SDL's (2 or 3) and Win32's codes, for `sprig_document_key`. Letters come back lower case, and
+  punctuation as it is on a US layout.
+- `sprig_document_wheel_lines` takes a wheel's notches: `SPRIG_WHEEL_LINE` (40) CSS pixels each, what Sprig's own
+  window and browsers scroll. In Rust, `sprig_document::WHEEL_LINE`.
+- `sprig_screen_density_for_window` measures the screen a native window is on from its EDID, as Sprig's own
+  window does. It takes an `HWND` on Windows. On other systems it says the density is unknown for now.
+- `SprigHostPlace::target` names the target a canvas is drawn in: 0 for the backend's own, else a layer. A backend
+  whose layers have another format than its own target picks its pipeline by it. It fills the struct's padding,
+  so the struct's size and the ABI are the same.
+- The OS code that asks a screen for its size moved from `sprig-host` into a crate of its own, `sprig-screen`,
+  which needs no window library. Both `sprig-host` and `sprig-capi` use it.
+- The header generator writes `f32` constants.
+- The Lumina example uses all four.
+
 ## 0.71.0 — Shaders an engine can take
 
 - The paint and effect shaders come apart into the math and its bindings. `paint.wgsl` and `fx.wgsl` read the

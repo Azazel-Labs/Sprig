@@ -12,6 +12,7 @@ members = [
     "crates/sprig-paint",
     "crates/sprig-render",
     "crates/sprig-wgpu",
+    "crates/sprig-screen",
     "crates/sprig-host",
     "crates/sprig-document",
     "crates/sprig-im",
@@ -61,6 +62,7 @@ sprig-fx = { path = "crates/sprig-fx", version = "0.71.0" }
 sprig-ui = { path = "crates/sprig-ui", version = "0.71.0", default-features = false }
 sprig-render = { path = "crates/sprig-render", version = "0.71.0" }
 sprig-wgpu = { path = "crates/sprig-wgpu", version = "0.71.0" }
+sprig-screen = { path = "crates/sprig-screen", version = "0.71.0" }
 # Without its default features, so sprig-ui decides whether the system clipboard (arboard) comes along.
 sprig-host = { path = "crates/sprig-host", version = "0.71.0", default-features = false }
 smallvec = { version = "1.13", default-features = false }

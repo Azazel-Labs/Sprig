@@ -45,7 +45,7 @@ pub use field::{KeyboardMode, Selection};
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use input::{
     Button, Clipboard, FieldKind, Gesture, Input, KeyEvent, Modifiers, PadAxis, PadButton, Pointer, PointerKind,
-    Response, TextInput,
+    Response, TextInput, WHEEL_LINE,
 };
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
 pub use sprig_jobs::{Jobs, Pool, Serial};

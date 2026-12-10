@@ -127,6 +127,9 @@ pub struct SprigHostPlace {
     pub radii: [f32; 4],
     /// The target pixels it may draw: x, y, width, height. Set it as the scissor.
     pub scissor: [u32; 4],
+    /// The target it's drawn in, as its pass's [`SprigPass::target`] has it: 0 for the backend's own, else a layer
+    /// texture. A backend whose layers have another format than its own target picks its pipeline by it.
+    pub target: u32,
 }
 
 /// Where an effect draws, for [`SPRIG_ITEM_EFFECT`].
@@ -619,6 +622,7 @@ pub unsafe extern "C" fn sprig_core_host_place(
                     rect: p.rect,
                     radii: p.radii,
                     scissor: p.scissor,
+                    target: if i == 0 { 0 } else { c.core.passes()[i].target as u32 },
                 },
                 None => SprigHostPlace::default(),
             };

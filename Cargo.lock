@@ -1807,6 +1807,7 @@ name = "sprig-capi"
 version = "0.71.0"
 dependencies = [
  "sprig-capi-gen",
+ "sprig-screen",
  "sprig-ui",
 ]
 
@@ -1894,8 +1895,8 @@ dependencies = [
  "arboard",
  "sprig-document",
  "sprig-fx",
+ "sprig-screen",
  "sprig-wgpu",
- "windows-sys 0.52.0",
  "winit",
 ]
 
@@ -1967,6 +1968,14 @@ dependencies = [
  "sprig-paint",
  "sprig-style",
  "sprig-text",
+]
+
+[[package]]
+name = "sprig-screen"
+version = "0.71.0"
+dependencies = [
+ "sprig-document",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

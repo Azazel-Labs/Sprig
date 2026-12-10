@@ -846,6 +846,24 @@ pub unsafe extern "C" fn sprig_document_wheel(doc: *mut SprigDocument, dx: f32, 
     unsafe { with(doc, FAILED, |d| Ok(d.send(Input::Wheel { dx, dy }))) }
 }
 
+/// CSS pixels a wheel's line scrolls, as [`sprig_document_wheel_lines`] takes them: what sprig-host's window and
+/// browsers scroll for a notch of a mouse wheel.
+pub const SPRIG_WHEEL_LINE: f32 = 40.0;
+const _: () = assert!(SPRIG_WHEEL_LINE == sprig::WHEEL_LINE);
+
+/// A wheel scrolled by `dx`, `dy` lines (notches) at the mouse, [`SPRIG_WHEEL_LINE`] CSS pixels each: positive
+/// `dy` scrolls down, as [`sprig_document_wheel`]'s does. A system that counts a notch up as positive (GLFW, SDL,
+/// Win32's `WHEEL_DELTA` units divided by 120) sends its negation.
+///
+/// # Safety
+///
+/// `doc` is null or a live document.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_document_wheel_lines(doc: *mut SprigDocument, dx: f32, dy: f32) -> SprigResponse {
+    // SAFETY: the caller promises `doc` is null or live.
+    unsafe { sprig_document_wheel(doc, dx * SPRIG_WHEEL_LINE, dy * SPRIG_WHEEL_LINE) }
+}
+
 /// A key went down or up. `key` is what it means on the user's layout, as the UI Events spec names it (`"a"`,
 /// `"Enter"`, `"ArrowLeft"`); `code` is which key it is whatever the layout (`"KeyA"`), or empty. `mods` is
 /// [`SPRIG_MOD_SHIFT`] and the rest, or'd. Send what it types after it, with [`sprig_document_text`].

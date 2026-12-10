@@ -1,0 +1,32 @@
+[package]
+name = "sprig-screen"
+description = "How dense a screen is, from its own report of its size: a monitor's EDID on Windows and Linux, the display's size on macOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+sprig-document.workspace = true
+
+# The screen's size on the glass: the monitor's EDID from the registry, and which monitor a window is on.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
+    "Win32_UI_HiDpi",
+] }
+
+# The workspace's, but for `unsafe`: this crate asks the system, which takes raw pointers. Every unsafe block says
+# why it's sound.
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unused_qualifications = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

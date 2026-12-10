@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -810,29 +811,6 @@ input {
         RHI::CmdEndRenderPass(CL);
     }
 
-    // Sprig's names for the keys a text field and focus need.
-    const char* KeyName(int Key)
-    {
-        switch (Key)
-        {
-        case 256: return "Escape";
-        case 257: return "Enter";
-        case 335: return "Enter";
-        case 258: return "Tab";
-        case 259: return "Backspace";
-        case 261: return "Delete";
-        case 262: return "ArrowRight";
-        case 263: return "ArrowLeft";
-        case 264: return "ArrowDown";
-        case 265: return "ArrowUp";
-        case 266: return "PageUp";
-        case 267: return "PageDown";
-        case 268: return "Home";
-        case 269: return "End";
-        default: return nullptr;
-        }
-    }
-
     size_t EncodeUtf8(uint32 C, char Out[4])
     {
         if (C < 0x80) { Out[0] = (char)C; return 1; }
@@ -847,21 +825,32 @@ input {
         return 4;
     }
 
-    // The screen's density from the OS: millimeters and pixels of the primary display (from its EDID on Windows).
-    void SetScreenDensity(SprigDocument* Doc, float Scale)
+    // This thread's GLFW window: GLFW lives inside Lumina's runtime DLL, so the host finds the HWND itself.
+    HWND ThreadWindow()
     {
-        HDC Screen = GetDC(nullptr);
-        const int Millimeters = GetDeviceCaps(Screen, HORZSIZE);
-        const int Pixels = GetDeviceCaps(Screen, HORZRES);
-        ReleaseDC(nullptr, Screen);
-        if (Millimeters > 0 && Pixels > 0)
+        HWND Found = nullptr;
+        EnumThreadWindows(GetCurrentThreadId(), [](HWND Window, LPARAM Out) -> BOOL
         {
-            const float PixelsPerInch = float(Pixels) / (float(Millimeters) / 25.4f);
-            const SprigStatus Status = sprig_document_set_screen_density(Doc, PixelsPerInch / Scale, SPRIG_DENSITY_MEASURED);
-            if (Status != SPRIG_OK)
+            wchar_t Class[16] = {};
+            GetClassNameW(Window, Class, 16);
+            if (std::wcscmp(Class, L"GLFW30") != 0)
             {
-                CheckStatus(sprig_document_set_screen_density(Doc, 0.0f, SPRIG_DENSITY_UNKNOWN), "set the density");
+                return TRUE;
             }
+            *reinterpret_cast<HWND*>(Out) = Window;
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(&Found));
+        return Found;
+    }
+
+    // The screen's density from the monitor the window is on (its EDID), as Sprig's own window measures it.
+    void SetScreenDensity(SprigDocument* Doc)
+    {
+        uint32 Measured = SPRIG_DENSITY_UNKNOWN;
+        const float PerInch = sprig_screen_density_for_window(ThreadWindow(), &Measured);
+        if (Measured == SPRIG_DENSITY_MEASURED)
+        {
+            CheckStatus(sprig_document_set_screen_density(Doc, PerInch, SPRIG_DENSITY_MEASURED), "set the density");
         }
         uint32 Source = 0;
         const float Density = sprig_document_screen_density(Doc, &Source);
@@ -946,7 +935,7 @@ input {
         (void)Window.OnScroll.AddLambda([Doc](FWindow*, const FMouseScrollInput& In)
         {
             // A wheel notch up is positive here and scrolls up; Sprig's dy is a browser's deltaY.
-            sprig_document_wheel(Doc, 0.0f, -In.Delta * 40.0f);
+            sprig_document_wheel_lines(Doc, 0.0f, -In.Delta);
         });
         (void)Window.OnChar.AddLambda([Doc](FWindow*, uint32 Codepoint)
         {
@@ -956,22 +945,15 @@ input {
         });
         (void)Window.OnKey.AddLambda([Doc](FWindow*, const FKeyInput& In)
         {
-            const int Key = (int)In.Key;
-            char Letter[2] = { 0, 0 };
-            const char* Name = KeyName(Key);
-            if (!Name && Key >= 65 && Key <= 90)
-            {
-                // Letters matter for shortcuts (select all, copy, paste); typing comes through OnChar.
-                Letter[0] = (char)('a' + (Key - 65));
-                Name = Letter;
-            }
-            if (!Name)
+            // Lumina's key codes are GLFW's. What a key types comes through OnChar.
+            const SprigStr Name = sprig_key_name_glfw((int32_t)In.Key);
+            if (!Name.len)
             {
                 return;
             }
             const uint32 Mods = (In.bShift ? SPRIG_MOD_SHIFT : 0u) | (In.bCtrl ? SPRIG_MOD_CTRL : 0u) |
                                 (In.bAlt ? SPRIG_MOD_ALT : 0u) | (In.bSuper ? SPRIG_MOD_META : 0u);
-            sprig_document_key(Doc, Name, std::strlen(Name), "", 0, In.bPressed, In.bRepeat, Mods);
+            sprig_document_key(Doc, Name.ptr, Name.len, "", 0, In.bPressed, In.bRepeat, Mods);
         });
     }
 
@@ -1053,7 +1035,7 @@ input {
         ConnectInput(Window, Doc, Go, Status, Presses);
 
         const float Scale = std::max(Window.GetContentScale(), 1.0f);
-        SetScreenDensity(Doc, Scale);
+        SetScreenDensity(Doc);
 
         FHostContext Host { &Scene, 0.0f };
         FReadback Compare;

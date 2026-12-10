@@ -389,6 +389,10 @@ impl Gesture {
     }
 }
 
+/// CSS pixels a mouse wheel's line (a notch) scrolls, for a host turning lines into [`Input::Wheel`]'s pixels: what
+/// browsers scroll.
+pub const WHEEL_LINE: f32 = 40.0;
+
 /// One input event for a user, as [`Document::input`] takes it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -405,8 +409,8 @@ pub enum Input<'a> {
     /// clicked.
     PointerCancel(Pointer),
     /// A wheel or a touchpad scrolled, in CSS pixels: positive `dy` scrolls down (the content moves up), as a
-    /// browser's wheel event's `deltaY` does. A host turns lines and pages into pixels, and Shift+wheel into
-    /// `dx`, as its platform does.
+    /// browser's wheel event's `deltaY` does. A host turns lines ([`WHEEL_LINE`]) and pages into pixels, and
+    /// Shift+wheel into `dx`, as its platform does.
     Wheel { dx: f32, dy: f32 },
     /// A gesture the host recognized: its pan scrolls like a wheel, and its scale and turn come back in
     /// [`Response::gesture`].

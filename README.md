@@ -611,6 +611,7 @@ on `sprig-ui`, which re-exports each as a module (`sprig::style`, `sprig::paint`
 | `sprig-reflector` | The inspector: a page's outline, element details and problems, as data and as a panel (`sprig::reflector`, feature `reflector`) |
 | `sprig-fx` | Vector effects: lines, arcs, discs and rectangles as GPU instances, with glow and light, lightning, and the effects pages name in CSS (`sprig::fx`) |
 | `sprig-host` | A window for a page: drawn on the GPU, reloaded live |
+| `sprig-screen` | How dense a screen is, from its own report of its size (a monitor's EDID, the display's size): for `sprig-host` and the C API |
 | `sprig-cli` | The `sprig` command |
 | `sprig-web` | The playground's renderer for the browser, a WASI command (not published) |
 | `sprig-capi` | Sprig's C API: documents, input and the render core behind a C ABI, with the generated `include/sprig.h` |

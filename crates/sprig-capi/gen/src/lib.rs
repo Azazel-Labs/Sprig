@@ -184,8 +184,13 @@ impl Header {
             Item::Const(c) if c.ident == "_" => self.assertion(&c.expr),
             Item::Const(c) if public(&c.vis) => {
                 let name = c.ident.to_string();
-                let ty = self.integer_type(&c.ty)?;
-                let value = self.c_expr(&c.expr, &ty)?;
+                let value = match float_literal(&c.ty, &c.expr) {
+                    Some(f) => f,
+                    None => {
+                        let ty = self.integer_type(&c.ty)?;
+                        self.c_expr(&c.expr, &ty)?
+                    }
+                };
                 self.gap();
                 comment(&mut self.out, "", &docs(&c.attrs));
                 let _ = writeln!(self.out, "#define {name} {value}");
@@ -638,6 +643,17 @@ pub fn functions(header: &str) -> Vec<String> {
         }
     }
     names
+}
+
+/// An `f32` constant's C value, when it's a float literal: `40.0` is `40.0f`.
+fn float_literal(ty: &Type, expr: &Expr) -> Option<String> {
+    if path_ident(ty)? != "f32" {
+        return None;
+    }
+    match expr {
+        Expr::Lit(ExprLit { lit: Lit::Float(f), .. }) => Some(format!("{}f", f.base10_digits())),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

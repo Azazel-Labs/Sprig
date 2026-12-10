@@ -49,6 +49,8 @@ pub mod events;
 
 pub mod text;
 
+pub mod window;
+
 pub mod render;
 
 pub mod shaders;
