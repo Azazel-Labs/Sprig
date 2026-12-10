@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.90.2 — The hero held to the CPU reference
+
+0.90.1 wasn't released: its new hero failed the check that the GPU draws each example as the CPU reference does.
+A blurred card crossed the page's top edge, and the CPU reference blurs only what's inside the target (reading
+transparent past it) where the GPU blurs what's drawn up to the blur's reach; the card stays on the page now, and
+the difference is on the roadmap. This release carries 0.90.1 and 0.90.0.
+
+- **The hero's bars and slider** draw their fills as background layers under a ring drawn over them, out of the
+  way of the edge where a child's fill meets its parent's border.
+
 ## 0.90.1 — Linked sheets in page order, seamless hard shadows, more HTML elements, a new hero
 
 0.90.0 wasn't released (its CI failed a format check); this release carries it.
