@@ -214,6 +214,21 @@ impl Document {
         self.insert_clone(parent, before, template.0)
     }
 
+    /// Takes `node` and its subtree out of the page as a template, as [`Document::remove`] would, and returns it
+    /// to copy back in with [`Document::insert_template`]: the template has its markup as it is now, without
+    /// any user's interaction state. (What data binding does with a list's item.)
+    pub fn take_template(&mut self, node: NodeId) -> Result<Template, EditError> {
+        if self.tree.get(node).is_none() {
+            return Err(EditError::Stale);
+        }
+        if node == self.tree.root() {
+            return Err(EditError::Root);
+        }
+        let template = self.tree.clone_subtree(node);
+        self.remove(node)?;
+        Ok(Template(template))
+    }
+
     /// Frees `template`'s nodes. Copies of it already in the page stay.
     pub fn drop_template(&mut self, template: Template) {
         if self.tree.get(template.0).is_some() && self.tree.node(template.0).parent().is_none() {

@@ -35,6 +35,9 @@
 //! fields bind both ways with [`Bindings::input`]: what's typed is written to the value, given the document's
 //! events with [`Bindings::take_events`].
 //!
+//! Markup can name what it binds itself, with `{{expr}}` in text and `data-*` attributes, and have its text
+//! translated: see [`Model`].
+//!
 //! Bindings live with the document on the page's thread: [`Var`] is an `Rc`, cheap to clone into closures (the
 //! [`bind!`] macro clones them for you), and not `Send`.
 
@@ -42,6 +45,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt::{self, Display, Write as _};
 use std::rc::Rc;
 
+pub use model::{BindError, Bound, Model, Record, ToValue, Value};
 /// The document bindings change: re-exported for [`bind!`].
 pub use sprig_document::Document;
 use sprig_document::{Event, EventKind, NodeId};
@@ -85,12 +89,20 @@ pub struct Bindings {
     buf: String,
     /// The bindings being run by a flush: the runtime's queue, swapped out.
     running: Vec<u32>,
-    /// Text fields bound both ways: the field, its binding, and what writes its value.
-    inputs: Vec<(NodeId, u32, WriteText)>,
+    /// Controls bound both ways.
+    inputs: Vec<Writer>,
 }
 
-/// What writes a text field's edits to the value it's bound to.
-type WriteText = Box<dyn FnMut(&str)>;
+/// A control bound both ways: what writes its edits to the value it's bound to.
+struct Writer {
+    node: NodeId,
+    binding: u32,
+    /// Run for every edit, not only the control's own: a radio button, which is unchecked by checking another.
+    any: bool,
+    write: Box<Write>,
+}
+
+type Write = dyn FnMut(&Document, NodeId);
 
 /// One binding: what it does with the document each time it runs.
 type Run = Box<dyn FnMut(&mut Document, &mut String)>;
@@ -427,9 +439,28 @@ impl Bindings {
         let read = var.clone();
         let binding = self.value(doc, field, move || read.get());
         let write = var.clone();
-        self.inputs
-            .push((field, binding.0, Box::new(move |text: &str| write.set(text.to_owned()))));
+        self.add_writer(field, binding, false, move |doc, field| {
+            if let Some(text) = doc.value(field) {
+                write.set(text.to_owned());
+            }
+        });
         binding
+    }
+
+    /// Writes `node`'s edits with `write`, until `binding` is removed.
+    fn add_writer(
+        &mut self,
+        node: NodeId,
+        binding: Binding,
+        any: bool,
+        write: impl FnMut(&Document, NodeId) + 'static,
+    ) {
+        self.inputs.push(Writer {
+            node,
+            binding: binding.0,
+            any,
+            write: Box::new(write),
+        });
     }
 
     /// Runs `effect` now and again whenever a value it read changes: for anything the other bindings don't
@@ -445,7 +476,7 @@ impl Bindings {
             return;
         };
         let Some(entry) = slot.take() else { return };
-        self.inputs.retain(|(_, of, _)| *of != b);
+        self.inputs.retain(|w| w.binding != b);
         {
             let mut s = self.rt.state.borrow_mut();
             Runtime::forget(&mut s, b);
@@ -458,8 +489,8 @@ impl Bindings {
         drop(entry);
     }
 
-    /// Takes the document's events for the text fields bound both ways, writing what was typed to their
-    /// values. Give it the frame's [`Document::events`] (with the event log on: see
+    /// Takes the document's events for the controls bound both ways (by [`Bindings::input`], or markup's
+    /// `data-value` and `data-checked`: see [`Model`]), writing what was typed or picked to their values. Give it the frame's [`Document::events`] (with the event log on: see
     /// [`Document::set_event_log`]) before [`Bindings::flush`]; other events are passed over.
     pub fn take_events(&mut self, doc: &Document, events: &[Event]) {
         if self.inputs.is_empty() {
@@ -469,10 +500,10 @@ impl Bindings {
             if e.kind != EventKind::Edited {
                 continue;
             }
-            if let Some((_, _, write)) = self.inputs.iter_mut().find(|(f, _, _)| *f == e.node)
-                && let Some(text) = doc.value(e.node)
-            {
-                write(text);
+            for w in &mut self.inputs {
+                if w.any || w.node == e.node {
+                    (w.write)(doc, w.node);
+                }
             }
         }
     }
@@ -556,6 +587,8 @@ fn text_node(doc: &mut Document, node: NodeId) -> Option<NodeId> {
     made.into_iter()
         .find(|&c| doc.tree().get(c).is_some_and(|c| c.text().is_some()))
 }
+
+mod model;
 
 #[cfg(test)]
 mod tests;

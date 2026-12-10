@@ -451,6 +451,28 @@ binds.flush(&mut doc); // once a frame, before update: only the score's text cha
 `binds.attr` and `binds.value` bind attributes and fields, `binds.input` binds a text field both ways, and
 `binds.effect` runs any code of yours when what it read changes.
 
+Markup can say what it binds itself: a `Model` names values, lists and a translator, and `Model::bind` reads
+`{{expr}}` in text and `data-if`, `data-class-NAME`, `data-attr-NAME`, `data-value`, `data-checked`, `data-t` and
+`data-for` on elements:
+
+```html
+<p>{{name}}: {{score}} points</p>
+<li data-for="task, i in tasks" data-class-done="task.done">{{i + 1}}. {{task.title}}</li>
+<input data-value=name>                       <!-- both ways -->
+<h1 data-t=title>Settings</h1>                <!-- translated -->
+<p>{{t('greeting', name)}}</p>                <!-- "Hello, {0}!" filled in -->
+```
+
+```rust
+use sprig::bind::{Bindings, Model};
+
+let model = Model::new(&binds);
+model.value("name", &name).value("score", &score).list("tasks", &tasks);
+model.translate(|key, out| out.push_str(strings.get(key).unwrap_or(&"")));
+let bound = model.bind(&mut binds, &mut doc, doc.tree().root()); // bound.errors: what didn't parse or isn't named
+model.locale_changed(); // when the language changes: translated text runs again
+```
+
 Retained widgets (feature `widgets`) build the tree once and keep it in step with values: text, state and
 structure follow `Var`s through data binding, events bubble up the tree until a handler handles them, and the
 `ui!` macro writes it as markup-like Rust, with mistakes (an unknown widget, the wrong arguments, children for an

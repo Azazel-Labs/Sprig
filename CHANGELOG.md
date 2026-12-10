@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.81.0 — Data binding in markup
+
+- **`sprig_bind::Model`** lets a page's markup say what it binds. Name values (`Model::value`), records whose fields
+  markup reads (`Model::record`) and lists (`Model::list`, of any `Record`), then `Model::bind` a subtree:
+  - `{{expr}}` in text shows the expression.
+  - `data-if="expr"` hides the element (`hidden`) unless the expression is true.
+  - `data-class-NAME="expr"` keeps a class on while it's true; `data-attr-NAME="expr"` sets an attribute (`false`
+    leaves it off, `true` sets it empty).
+  - `data-value` and `data-checked` bind a text field's, slider's, select's or text area's value, or a checkbox's
+    or radio button's check. When the expression is a bare name, they bind both ways through
+    `Bindings::take_events`, made from the control's value by `ToValue::from_value` (so a slider writes an `f32`).
+  - `data-for="item, i in items"` copies the element once per record where it was, adding and taking away copies
+    at the end as the list grows and shrinks. Lists next to each other keep their order. A list inside another
+    isn't bound yet, and controls inside a list bind one way.
+- **Expressions** have names and fields (`item.name`), numbers, quoted text, `true` and `false`, arithmetic (`+`
+  joins text), comparisons, `&&`, `||`, `!`, `?:`, parentheses, and `t(key, ...)`, `fixed(x, digits)` and
+  `round(x)`. A list's name alone is its length.
+- **Localization hook:** `Model::translate` takes a function that writes a key's text; `data-t="key"` and
+  `t('key', args)` show it, with `{0}`, `{1}` filled from the arguments (the key itself when there's no text).
+  `Model::locale_changed` runs every translation again at the next flush.
+- What can't be bound (an expression that doesn't parse, a name the model doesn't have, a field read from a plain
+  value) comes back in `Bound::errors` with its node, and the rest of the page is bound.
+- Each binding is an ordinary binding: it runs only when what it read changes, and the document's setters skip
+  what's unchanged.
+- `Document::take_template` takes an element out of the page as a template.
+
 ## 0.80.0 — Text areas
 
 - **`<textarea>`** is a text field over several lines, edited by each user apart as fields are.
