@@ -1,15 +1,31 @@
 //! Interned names: tags, classes, ids and attribute names compare as integers.
 
+use std::num::NonZeroU32;
+
 use sprig_hash::FastMap;
 
 /// An interned string; compare atoms from the same [`Atoms`] only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Atom(u32);
+///
+/// Its index plus one, never zero, so that an `Option<Atom>` (an element's id) takes no more room than an atom.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Atom(NonZeroU32);
 
 impl Atom {
+    fn at(index: usize) -> Atom {
+        Atom(NonZeroU32::new(index as u32 + 1).expect("fewer than u32::MAX names"))
+    }
+
     /// Its place in its [`Atoms`], counting from 0 in the order names were first interned.
+    #[inline]
     pub(crate) fn index(self) -> usize {
-        self.0 as usize
+        (self.0.get() - 1) as usize
+    }
+}
+
+/// As the index it is, `Atom(0)` for the first name.
+impl std::fmt::Debug for Atom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Atom").field(&self.index()).finish()
     }
 }
 
@@ -27,7 +43,7 @@ impl Atoms {
         if let Some(&a) = self.map.get(s) {
             return a;
         }
-        let a = Atom(self.names.len() as u32);
+        let a = Atom::at(self.names.len());
         self.names.push(s.into());
         self.map.insert(s.into(), a);
         if s == "svg" {
@@ -52,6 +68,6 @@ impl Atoms {
     }
 
     pub fn name(&self, a: Atom) -> &str {
-        &self.names[a.0 as usize]
+        &self.names[a.index()]
     }
 }
