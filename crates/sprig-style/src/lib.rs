@@ -31,6 +31,7 @@ pub const USER_AGENT_CSS: &str = r#"
 head, title, meta, link, style, script, [hidden] { display: none }
 [dir="rtl"] { direction: rtl }
 [dir="ltr"] { direction: ltr }
+:dragging { position: relative; z-index: 2147483647 }
 html, body, div, section, header, footer, nav, main, aside, article, form,
 ul, ol, li, p, h1, h2, h3, h4, h5, h6, hr { display: block }
 body { margin: 8px }

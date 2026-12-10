@@ -768,6 +768,10 @@ mod tests {
         assert_ne!(background(&doc, "cards"), idle, ":drop(active) restyles");
         assert_eq!(background(&doc, "images"), idle);
         assert_ne!(background(&doc, "card"), card_idle, ":dragging restyles");
+        // It's drawn over the page it moves across, as the user agent's style sheet has it.
+        let raised = doc.current().unwrap().styles.get(card).unwrap();
+        assert_eq!(raised.z_index, Some(i32::MAX));
+        assert_eq!(raised.position, sprig_style::computed::Position::Relative);
         let r = mouse(&mut doc, up, to);
         assert_eq!(r.outcome, KeyOutcome::Dropped(cards));
         assert!(doc.drag(User::FIRST).is_none());

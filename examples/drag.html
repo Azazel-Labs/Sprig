@@ -16,9 +16,13 @@
   .column:drop { border-color: #9db4f8; border-style: dashed }
   .column:drop(active) { background: #e8eefe; border-color: #3b6cf6; border-style: solid }
   .task {
-    margin-bottom: 8px; padding: 10px 12px; border-radius: 8px; background: #eef1f8; border: 1px solid #cfd5e3;
+    display: flex; align-items: center; gap: 8px;
+    margin-bottom: 8px; padding: 10px 12px 10px 8px; border-radius: 8px; background: #eef1f8; border: 1px solid #cfd5e3;
     cursor: grab; transition: background-color 120ms;
   }
+  /* The grip: six dots that say the card can be picked up. */
+  .grip { flex: none; width: 10px; height: 16px; fill: #9aa2b6 }
+  .task:hover .grip, .task:dragging .grip { fill: #3b6cf6 }
   .task:hover { background: #dfe6fb }
   /* The element being dragged follows the pointer. */
   .task:dragging { cursor: grabbing; background: #ffffff; box-shadow: 0 8px 20px rgba(29, 34, 48, 0.25) }
@@ -38,16 +42,16 @@
   <div class="board">
     <div class="column" id="todo" dropzone="task urgent">
       <h2>To do</h2>
-      <div class="task" draggable="true" drag-type="task" id="docs">Write the docs</div>
-      <div class="task urgent" draggable="true" drag-type="urgent" id="crash">Fix the crash</div>
+      <div class="task" draggable="true" drag-type="task" id="docs"><svg class="grip" viewBox="0 0 10 16"><circle cx="2.5" cy="3" r="1.5"/><circle cx="7.5" cy="3" r="1.5"/><circle cx="2.5" cy="8" r="1.5"/><circle cx="7.5" cy="8" r="1.5"/><circle cx="2.5" cy="13" r="1.5"/><circle cx="7.5" cy="13" r="1.5"/></svg><span>Write the docs</span></div>
+      <div class="task urgent" draggable="true" drag-type="urgent" id="crash"><svg class="grip" viewBox="0 0 10 16"><circle cx="2.5" cy="3" r="1.5"/><circle cx="7.5" cy="3" r="1.5"/><circle cx="2.5" cy="8" r="1.5"/><circle cx="7.5" cy="8" r="1.5"/><circle cx="2.5" cy="13" r="1.5"/><circle cx="7.5" cy="13" r="1.5"/></svg><span>Fix the crash</span></div>
     </div>
     <div class="column" id="doing" dropzone="task urgent">
       <h2>Doing</h2>
-      <div class="task" draggable="true" drag-type="task" id="tests">Add tests</div>
+      <div class="task" draggable="true" drag-type="task" id="tests"><svg class="grip" viewBox="0 0 10 16"><circle cx="2.5" cy="3" r="1.5"/><circle cx="7.5" cy="3" r="1.5"/><circle cx="2.5" cy="8" r="1.5"/><circle cx="7.5" cy="8" r="1.5"/><circle cx="2.5" cy="13" r="1.5"/><circle cx="7.5" cy="13" r="1.5"/></svg><span>Add tests</span></div>
     </div>
     <div class="column" id="done" dropzone="task">
       <h2>Done</h2>
-      <div class="task" draggable="true" drag-type="task" id="design">Sketch the design</div>
+      <div class="task" draggable="true" drag-type="task" id="design"><svg class="grip" viewBox="0 0 10 16"><circle cx="2.5" cy="3" r="1.5"/><circle cx="7.5" cy="3" r="1.5"/><circle cx="2.5" cy="8" r="1.5"/><circle cx="7.5" cy="8" r="1.5"/><circle cx="2.5" cy="13" r="1.5"/><circle cx="7.5" cy="13" r="1.5"/></svg><span>Sketch the design</span></div>
     </div>
   </div>
   <div class="files" id="images" dropzone="files image/*">Drop images here: PNG, JPEG, GIF, WebP</div>
