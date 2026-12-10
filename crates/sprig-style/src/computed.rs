@@ -295,6 +295,24 @@ pub enum WhiteSpace {
     PreWrap,
 }
 
+/// Where a word too wide for its line may break (CSS `overflow-wrap`): only between words (`Normal`), anywhere in it
+/// when it overflows (`BreakWord`), or that too and its clusters count for min-content sizing (`Anywhere`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverflowWrap {
+    Normal,
+    BreakWord,
+    Anywhere,
+}
+
+/// Where words break (CSS `word-break`): between them (`Normal`), at any cluster to fill each line (`BreakAll`), or
+/// as `overflow-wrap: anywhere` has it (`BreakWord`). `keep-all` reads as `Normal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordBreak {
+    Normal,
+    BreakAll,
+    BreakWord,
+}
+
 /// What a line that overflows its clipping container shows at the end: nothing more (`Clip`), or `…`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextOverflow {
@@ -693,6 +711,8 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub direction: TextDirection,
     pub white_space: WhiteSpace,
+    pub overflow_wrap: OverflowWrap,
+    pub word_break: WordBreak,
     pub text_transform: TextTransform,
     /// Shadows under the text, the first on top, their lengths in pixels (inherited as computed).
     pub text_shadow: Arc<[Shadow]>,
@@ -829,6 +849,8 @@ impl ComputedStyle {
             text_align: TextAlign::Start,
             direction: TextDirection::Ltr,
             white_space: WhiteSpace::Normal,
+            overflow_wrap: OverflowWrap::Normal,
+            word_break: WordBreak::Normal,
             text_transform: TextTransform::None,
             text_shadow: Arc::from([]),
             letter_spacing: 0.0,
@@ -864,6 +886,8 @@ impl ComputedStyle {
             text_align: parent.text_align,
             direction: parent.direction,
             white_space: parent.white_space,
+            overflow_wrap: parent.overflow_wrap,
+            word_break: parent.word_break,
             text_transform: parent.text_transform,
             text_shadow: parent.text_shadow.clone(),
             letter_spacing: parent.letter_spacing,
@@ -1035,6 +1059,8 @@ pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         || a.text_align != b.text_align
         || a.direction != b.direction
         || a.white_space != b.white_space
+        || a.overflow_wrap != b.overflow_wrap
+        || a.word_break != b.word_break
         || a.text_transform != b.text_transform
         || a.letter_spacing != b.letter_spacing
 }

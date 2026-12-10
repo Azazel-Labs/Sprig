@@ -146,6 +146,30 @@ fn letter_spacing_parses() {
 }
 
 #[test]
+fn word_breaking_parses() {
+    assert_eq!(
+        parse_str("overflow-wrap", "anywhere").unwrap(),
+        [Decl::OverflowWrap(OverflowWrap::Anywhere)]
+    );
+    assert_eq!(
+        parse_str("word-wrap", "break-word").unwrap(),
+        [Decl::OverflowWrap(OverflowWrap::BreakWord)]
+    );
+    assert_eq!(
+        parse_str("word-break", "break-all").unwrap(),
+        [Decl::WordBreak(WordBreak::BreakAll)]
+    );
+    assert_eq!(
+        parse_str("word-break", "keep-all").unwrap(),
+        [Decl::WordBreak(WordBreak::Normal)]
+    );
+    assert!(matches!(
+        parse_str("word-break", "loose"),
+        Err(DeclError::Invalid { .. })
+    ));
+}
+
+#[test]
 fn alignment_safety_parses() {
     fn a<T>(keyword: T, safety: AlignSafety) -> Option<Aligned<T>> {
         Some(Aligned { keyword, safety })

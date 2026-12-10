@@ -69,11 +69,13 @@ impl TextEngine {
             // It fits unbroken.
             _ => return self.at(key).unwrapped.as_ref(),
         };
-        let bits = width.to_bits();
+        // Its width and how its words break.
+        let bits = width.to_bits() as u64 | (params.break_words as u64) << 32;
         if !entry.wrapped().iter().any(|(b, _)| *b == bits) {
             let start = ParagraphParams {
                 width: Some(width),
                 wrap: true,
+                break_words: params.break_words,
                 align: TextAlign::Start,
                 line_height: params.line_height,
             };
@@ -155,6 +157,7 @@ impl TextEngine {
         let params = ParagraphParams {
             width: None,
             wrap: false,
+            break_words: BreakWords::Overflowing,
             align: TextAlign::Start,
             line_height,
         };
@@ -239,6 +242,7 @@ impl TextEngine {
         let params = ParagraphParams {
             width: None,
             wrap: false,
+            break_words: BreakWords::Overflowing,
             align: TextAlign::Start,
             line_height,
         };
@@ -373,6 +377,7 @@ impl TextEngine {
         let style = ParagraphStyle {
             width: params.width,
             wrap: params.wrap,
+            break_words: params.break_words,
             align: match params.align {
                 TextAlign::Start => Align::Start,
                 TextAlign::End => Align::End,
@@ -495,6 +500,7 @@ impl TextEngine {
         let params = ParagraphParams {
             width: None,
             wrap: false,
+            break_words: BreakWords::Overflowing,
             align: TextAlign::Start,
             line_height,
         };

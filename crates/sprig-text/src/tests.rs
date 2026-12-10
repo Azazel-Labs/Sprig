@@ -15,6 +15,7 @@ fn unwrapped() -> ParagraphParams {
     ParagraphParams {
         width: None,
         wrap: false,
+        break_words: BreakWords::Overflowing,
         align: TextAlign::Start,
         line_height: None,
     }
@@ -35,6 +36,7 @@ fn lays_out_and_wraps() {
     let narrow = ParagraphParams {
         width: Some(one.content_width * 0.6),
         wrap: true,
+        break_words: BreakWords::Overflowing,
         align: TextAlign::Start,
         line_height: Some(20.0),
     };
@@ -104,6 +106,7 @@ fn min_content_is_the_narrowest_without_breaking_words() {
             let params = ParagraphParams {
                 width: Some(width),
                 wrap: true,
+                break_words: BreakWords::Overflowing,
                 align: TextAlign::Start,
                 line_height: Some(18.0),
             };
@@ -143,6 +146,7 @@ fn cached_layouts_match_fresh_ones() {
                     let params = ParagraphParams {
                         width,
                         wrap,
+                        break_words: BreakWords::Overflowing,
                         align,
                         line_height: Some(18.0),
                     };
@@ -177,6 +181,7 @@ fn forgotten_wrapped_layouts_are_laid_out_into_again() {
     let wrapped = ParagraphParams {
         width: Some(20.0),
         wrap: true,
+        break_words: BreakWords::Overflowing,
         align: TextAlign::Start,
         line_height: None,
     };

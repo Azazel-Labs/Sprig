@@ -74,7 +74,7 @@ textarea {
 textarea:disabled { color: #6d6d6d; background-color: #f6f6f6; border-color: #c4c4c4 }
 textarea:focus { outline: 2px solid #2f6fdf; outline-offset: 0 }
 textarea:placeholder-shown sprig-text { color: #757575 }
-textarea > sprig-text { white-space: pre-wrap }
+textarea > sprig-text { white-space: pre-wrap; overflow-wrap: break-word }
 textarea sprig-caret, textarea sprig-selection { bottom: auto; height: 1.2em }
 sprig-default { display: none }
 input:placeholder-shown sprig-text { color: #757575 }

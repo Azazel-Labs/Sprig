@@ -178,6 +178,7 @@ impl Builder<'_> {
         let params = ParagraphParams {
             width: None,
             wrap: false,
+            break_words: sprig_text::BreakWords::Overflowing,
             align: TextAlign::Start,
             line_height: None,
         };

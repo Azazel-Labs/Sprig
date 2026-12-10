@@ -1043,6 +1043,18 @@ pub(crate) fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>)
             "pre" => WhiteSpace::Pre, "pre-wrap" => WhiteSpace::PreWrap, "pre-line" => WhiteSpace::PreWrap,
             "break-spaces" => WhiteSpace::PreWrap)),
         ),
+        "overflow-wrap" | "word-wrap" => push(
+            out,
+            Decl::OverflowWrap(
+                kw!("normal" => OverflowWrap::Normal, "break-word" => OverflowWrap::BreakWord,
+            "anywhere" => OverflowWrap::Anywhere),
+            ),
+        ),
+        "word-break" => push(
+            out,
+            Decl::WordBreak(kw!("normal" => WordBreak::Normal, "keep-all" => WordBreak::Normal,
+            "break-all" => WordBreak::BreakAll, "break-word" => WordBreak::BreakWord)),
+        ),
         "object-fit" => push(
             out,
             Decl::ObjectFit(kw!("fill" => ObjectFit::Fill, "contain" => ObjectFit::Contain,

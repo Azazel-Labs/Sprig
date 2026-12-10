@@ -71,6 +71,7 @@ pub(crate) struct Leaf {
     /// Whether the lane left it without its content, which is in its layout (see [`Lane`]).
     pub(crate) stale: bool,
     pub(crate) wrap: bool,
+    pub(crate) words: Words,
     pub(crate) align: sprig_text::TextAlign,
     pub(crate) line_height: f32,
     pub(crate) min_content: Option<f32>,
@@ -179,10 +180,34 @@ pub(crate) const NO_TEXT: u32 = u32::MAX;
 /// How many replaced leaf contents a layout keeps to fill again.
 pub(crate) const SPARE_TEXTS: usize = 4096;
 
+/// How a text's words break, from its `overflow-wrap` and `word-break`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Words {
+    /// Where a word too wide for its line breaks, as the lines are broken.
+    pub(crate) breaks: sprig_text::BreakWords,
+    /// Whether its min-content width is its widest cluster rather than its widest word: when its words may break
+    /// anywhere (`overflow-wrap: anywhere`, `word-break: break-all` or `break-word`).
+    pub(crate) clusters: bool,
+}
+
+impl Words {
+    pub(crate) fn of(style: &ComputedStyle) -> Words {
+        use sprig_text::BreakWords;
+        let (breaks, clusters) = match (style.word_break, style.overflow_wrap) {
+            (WordBreak::BreakAll, _) => (BreakWords::Anywhere, true),
+            (WordBreak::BreakWord, _) | (_, OverflowWrap::Anywhere) => (BreakWords::Overflowing, true),
+            (_, OverflowWrap::BreakWord) => (BreakWords::Overflowing, false),
+            _ => (BreakWords::Never, false),
+        };
+        Words { breaks, clusters }
+    }
+}
+
 /// A text leaf's settings, before it has a sprig-flow node.
 pub(crate) struct LeafContent {
     pub(crate) content: Arc<InlineText>,
     pub(crate) wrap: bool,
+    pub(crate) words: Words,
     pub(crate) align: sprig_text::TextAlign,
     pub(crate) line_height: f32,
 }
@@ -192,6 +217,7 @@ impl Leaf {
         ParagraphParams {
             width,
             wrap: self.wrap && width.is_some(),
+            break_words: self.words.breaks,
             align,
             line_height: Some(self.line_height),
         }
@@ -251,6 +277,7 @@ impl Leaf {
             spare.push_back(old);
         }
         self.wrap = c.wrap;
+        self.words = c.words;
         self.align = c.align;
         self.line_height = c.line_height;
         self.min_content = None;
@@ -350,7 +377,9 @@ impl Leaf {
             && let Some(Some((_, p))) = &self.unwrapped
         {
             let text = &self.content.text;
-            let w = if text.contains(sprig_text::WORD_BREAKS) {
+            let w = if self.words.clusters {
+                sprig_text::widest_cluster(text, p)
+            } else if text.contains(sprig_text::WORD_BREAKS) {
                 sprig_text::widest_word(text, p)
             } else {
                 p.content_width
@@ -359,8 +388,24 @@ impl Leaf {
             return w;
         }
         self.cached = true;
-        let w = engine.min_content_width(&self.content.text, &self.content.runs, Some(self.line_height));
+        let w = min_content_width(engine, &self.content, self.line_height, self.words);
         self.min_content = Some(w);
         w
     }
+}
+
+/// The min-content width of `content`, worked out afresh: its widest word, or with `words.clusters` its widest
+/// cluster, which is as wide as its lines are at no width when they break anywhere.
+pub(crate) fn min_content_width(engine: &mut TextEngine, content: &InlineText, line_height: f32, words: Words) -> f32 {
+    if !words.clusters {
+        return engine.min_content_width(&content.text, &content.runs, Some(line_height));
+    }
+    let params = ParagraphParams {
+        width: Some(0.0),
+        wrap: true,
+        break_words: sprig_text::BreakWords::Anywhere,
+        align: sprig_text::TextAlign::Start,
+        line_height: Some(line_height),
+    };
+    engine.measure(&content.text, &content.runs, &params).0
 }

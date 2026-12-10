@@ -259,3 +259,122 @@ fn measures_keep_the_last_four() {
     assert_eq!(m.get(Some(0.0)), Some((3.0, 4.0)));
     assert_eq!(m.get(Some(30.0)), Some((30.0, 30.0)));
 }
+
+#[test]
+fn words_break_as_overflow_wrap_and_word_break_have_them() {
+    let long = "Supercalifragilisticexpialidocious";
+    let lay = |css: &str| {
+        page(
+            &format!(r#"<div id="t">a {long} b</div>"#),
+            &format!("body {{ margin: 0 }} #t {{ width: 60px; font-size: 16px; line-height: 20px; {css} }}"),
+            fixed(400.0, 300.0),
+        )
+    };
+    // As CSS has it by default: a word too wide for its line overflows it, whole.
+    let p = lay("");
+    let lines = &p.result.texts[0].paragraph.lines;
+    assert_eq!(lines.len(), 3);
+    assert!(lines[1].width > 60.0, "{}", lines[1].width);
+    // Broken where it overflows, onto lines of its own.
+    for css in [
+        "overflow-wrap: break-word",
+        "word-wrap: break-word",
+        "overflow-wrap: anywhere",
+        "word-break: break-word",
+    ] {
+        let p = lay(css);
+        let lines = &p.result.texts[0].paragraph.lines;
+        assert!(lines.len() > 3, "{css}: {} lines", lines.len());
+        assert!(lines.iter().all(|l| l.width <= 60.0 + 0.01), "{css}");
+        assert_eq!(lines[0].glyphs.len(), 2, "{css}: `a ` keeps its line");
+    }
+    // Broken anywhere, filling each line: the long word starts on the first.
+    let p = lay("word-break: break-all");
+    let lines = &p.result.texts[0].paragraph.lines;
+    assert!(lines.iter().all(|l| l.width <= 60.0 + 0.01));
+    assert!(lines[0].glyphs.len() > 2, "{} glyphs", lines[0].glyphs.len());
+    // The box is as tall as the lines however they break.
+    assert_eq!(p.by_id("t").rect.h, 20.0 * lines.len() as f32);
+}
+
+#[test]
+fn words_that_break_anywhere_are_as_narrow_as_a_letter() {
+    let width = |css: &str| {
+        let p = page(
+            r#"<div id="t">ab Supercalifragilistic</div>"#,
+            &format!("body {{ margin: 0 }} #t {{ width: min-content; font-size: 16px; {css} }}"),
+            fixed(400.0, 300.0),
+        );
+        p.by_id("t").rect.w
+    };
+    let word = width("");
+    assert!(word > 100.0, "{word}");
+    // Breaking a word only where it overflows leaves its min-content width alone, as CSS has it.
+    assert_eq!(width("overflow-wrap: break-word"), word);
+    for css in [
+        "overflow-wrap: anywhere",
+        "word-break: break-all",
+        "word-break: break-word",
+    ] {
+        let w = width(css);
+        assert!(w > 4.0 && w < 20.0, "{css}: {w}");
+    }
+}
+
+/// A text restyled in how its words break, and its text changed after, lays out as a fresh layout does.
+#[test]
+fn restyled_word_breaking_lays_out_as_fresh() {
+    let html = r#"<div class="row"><div id="t">a Supercalifragilistic b</div><div>next</div></div>"#;
+    let css = "body { margin: 0 } .row { display: flex; width: 90px } #t { font-size: 16px; line-height: 20px }";
+    let vp = fixed(400.0, 300.0);
+    let (mut tree, atoms, normal) = styled(html, css, vp);
+    let (_, _, anywhere) = styled(html, &format!("{css} #t {{ overflow-wrap: anywhere }}"), vp);
+    let (_, _, all) = styled(html, &format!("{css} #t {{ word-break: break-all }}"), vp);
+    let a = atoms.get("t").unwrap();
+    let el = tree
+        .descendants(tree.root())
+        .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+        .unwrap();
+    let text = tree.children(el).next().unwrap();
+    let mut engine = TextEngine::new();
+    let mut live = Layouter::default();
+    let mut last = live.layout(&tree, &atoms, &normal, &mut engine, vp, None);
+    let (mut texts, mut moved) = (Vec::new(), Vec::new());
+    let steps: [(&Styles, Option<&str>); 6] = [
+        (&anywhere, None),
+        (&anywhere, Some("a Pneumonoultramicroscopic b")),
+        (&all, None),
+        (&normal, None),
+        (&normal, Some("a Supercalifragilistic b")),
+        (&anywhere, None),
+    ];
+    for (f, (styles, new_text)) in steps.into_iter().enumerate() {
+        let changed = match new_text {
+            Some(s) => {
+                let NodeKind::Text(t) = &mut tree.get_mut(text).unwrap().kind else {
+                    panic!("text")
+                };
+                t.set(s);
+                vec![text]
+            }
+            None => vec![el],
+        };
+        texts.clear();
+        if let Some(new) = live.update(
+            &tree,
+            &atoms,
+            styles,
+            &mut engine,
+            vp,
+            &changed,
+            &mut last,
+            &mut moved,
+            &mut texts,
+        ) {
+            live.recycle(std::mem::replace(&mut last, new));
+        }
+        moved.clear();
+        let fresh = layout(&tree, &atoms, styles, &mut TextEngine::new(), vp);
+        assert_same_layout(&last, &fresh, &format!("step {f}"));
+    }
+}

@@ -136,6 +136,8 @@ pub enum Decl {
     TextAlign(TextAlign),
     Direction(TextDirection),
     WhiteSpace(WhiteSpace),
+    OverflowWrap(OverflowWrap),
+    WordBreak(WordBreak),
     TextOverflow(TextOverflow),
     TextTransform(TextTransform),
     /// `normal` is 0.

@@ -87,6 +87,8 @@ pub fn only_colors_differ(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         text_align,
         direction,
         white_space,
+        overflow_wrap,
+        word_break,
         text_transform,
         text_shadow,
         letter_spacing,
@@ -182,6 +184,8 @@ pub fn only_colors_differ(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && *text_align == b.text_align
         && *direction == b.direction
         && *white_space == b.white_space
+        && *overflow_wrap == b.overflow_wrap
+        && *word_break == b.word_break
         && *text_transform == b.text_transform
         && *text_shadow == b.text_shadow
         && *letter_spacing == b.letter_spacing

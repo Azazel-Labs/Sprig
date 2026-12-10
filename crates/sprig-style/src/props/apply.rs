@@ -191,6 +191,8 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::TextAlign(v) => s.text_align = *v,
         Decl::Direction(v) => s.direction = *v,
         Decl::WhiteSpace(v) => s.white_space = *v,
+        Decl::OverflowWrap(v) => s.overflow_wrap = *v,
+        Decl::WordBreak(v) => s.word_break = *v,
         Decl::TextOverflow(v) => s.text_overflow = *v,
         Decl::TextTransform(v) => s.text_transform = *v,
         // Computed to pixels where it's declared, so descendants with another font size inherit those pixels;

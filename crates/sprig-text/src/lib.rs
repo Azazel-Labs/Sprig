@@ -33,6 +33,7 @@ pub use field::{
     FIELD_EM, FIELD_FROM, FIELD_RANGE, GlyphField, draws_from_fields, field_coverage, glyph_field, median,
 };
 pub use glyphs::{GlyphFont, GlyphSource, Glyphs};
+pub use glyphux_gpu::paragraph::BreakWords;
 
 /// Inter 4.1, the built-in font: variable weight 100 to 900, optical size pinned at text size, subset to Latin,
 /// Greek, punctuation, currency, arrows, math, box drawing, shapes and symbols. SIL Open Font License
@@ -129,6 +130,8 @@ pub struct ParagraphParams {
     /// Width to wrap and align in; `None` for the widest line's.
     pub width: Option<f32>,
     pub wrap: bool,
+    /// Where a word too wide for its line may break when wrapping (CSS `overflow-wrap` and `word-break`).
+    pub break_words: BreakWords,
     pub align: TextAlign,
     /// Line height in pixels; `None` for the font's own.
     pub line_height: Option<f32>,
@@ -390,6 +393,7 @@ impl SharedFonts<'_> {
         let style = ParagraphStyle {
             width: None,
             wrap: false,
+            break_words: BreakWords::Overflowing,
             align: Align::Start,
             line_spacing: line_spacing(font, run.size, line_height),
             base_rtl: None,
@@ -583,7 +587,7 @@ impl Shaped {
     }
 
     /// Its wrapped layouts.
-    fn wrapped(&self) -> &[(u32, Arc<Paragraph>)] {
+    fn wrapped(&self) -> &[(u64, Arc<Paragraph>)] {
         self.wrapped.as_deref().map_or(&[], Vec::as_slice)
     }
 
@@ -594,7 +598,7 @@ impl Shaped {
 }
 
 /// A paragraph's start-aligned layouts at widths it wraps at (as bits), the most recent last.
-type Wrapped = Vec<(u32, Arc<Paragraph>)>;
+type Wrapped = Vec<(u64, Arc<Paragraph>)>;
 
 /// [`Shaped::line_height`] for no line height.
 const NO_LINE_HEIGHT: u32 = u32::MAX;
@@ -681,6 +685,27 @@ pub fn widest_word(text: &str, p: &Paragraph) -> f32 {
             }
         }
         widest = widest.max(word);
+    }
+    widest
+}
+
+/// The widest cluster (a character with its marks, or a ligature) on any line of `p`, laid out unwrapped from
+/// `text`, spaces aside: the min-content width of text whose words may break anywhere.
+pub fn widest_cluster(text: &str, p: &Paragraph) -> f32 {
+    let bytes = text.as_bytes();
+    let mut widest = 0.0f32;
+    for line in &p.lines {
+        let (mut at, mut width) = (u32::MAX, 0.0f32);
+        for g in &p.glyphs[line.glyphs.clone()] {
+            if g.cluster != at {
+                widest = widest.max(width);
+                (at, width) = (g.cluster, 0.0);
+            }
+            if !matches!(bytes.get(g.cluster as usize), Some(b' ' | b'\t')) {
+                width += g.advance;
+            }
+        }
+        widest = widest.max(width);
     }
     widest
 }

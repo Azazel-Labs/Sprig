@@ -357,7 +357,7 @@ impl Walk<'_> {
         let (w, h) = if leaf.wrap && c.w < max {
             let min = match leaf.min_content {
                 Some(m) => m,
-                None => self.engine.min_content_width(text, runs, Some(leaf.line_height)),
+                None => min_content_width(self.engine, &leaf.content, leaf.line_height, leaf.words),
             };
             let w = c.w.max(min).min(max);
             (w, self.engine.measure(text, runs, &leaf.params(Some(w), start)).1)

@@ -373,6 +373,7 @@ impl Builder<'_> {
             content: c.content,
             stale: false,
             wrap: c.wrap,
+            words: c.words,
             align: c.align,
             line_height: c.line_height,
             min_content: None,
@@ -442,6 +443,7 @@ impl Builder<'_> {
         Some(LeafContent {
             content,
             wrap: matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreWrap),
+            words: Words::of(style),
             // Lines are set left to right: a right-to-left line starts at the right.
             align: match (style.text_align, style.direction) {
                 (TextAlign::Left | TextAlign::LegacyLeft, _)
@@ -500,7 +502,7 @@ impl Builder<'_> {
         {
             return None;
         }
-        let (wrap, align, line_height) = (leaf.wrap, leaf.align, leaf.line_height);
+        let (wrap, words, align, line_height) = (leaf.wrap, leaf.words, leaf.align, leaf.line_height);
         let mut content = self.spare_content();
         let c = Arc::get_mut(&mut content).expect("not shared");
         c.text.clear();
@@ -520,6 +522,7 @@ impl Builder<'_> {
         Some(LeafContent {
             content,
             wrap,
+            words,
             align,
             line_height,
         })

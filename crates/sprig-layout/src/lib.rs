@@ -23,8 +23,8 @@ use sprig_jobs::{Jobs, Pool};
 use sprig_style::Styles;
 use sprig_style::computed::{
     AlignSafety, Aligned, BoxSizing, Clear, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, Float,
-    FontStyle, GridAutoFlow, ItemAlign, Overflow, Position, TextAlign, TextDirection, TextTransform, WhiteSpace,
-    stacks,
+    FontStyle, GridAutoFlow, ItemAlign, Overflow, OverflowWrap, Position, TextAlign, TextDirection, TextTransform,
+    WhiteSpace, WordBreak, stacks,
 };
 use sprig_style::values::{
     Breadth, Calc, GridAreas, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
