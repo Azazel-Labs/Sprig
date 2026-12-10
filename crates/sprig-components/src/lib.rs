@@ -38,7 +38,10 @@ pub use behavior::{
     DRAG_THRESHOLD, DragSpec, Level, MIN_PANE, SEARCH_FROM, TOOLTIP_FRAMES, TreeMove, TreeRow, contains_folded,
     split_fraction, split_percent, tree_key,
 };
-pub use color::{along, hsv_kept, hsv_of, parse_hex, rgb_of, write_css, write_hex};
+pub use color::{
+    along, hsv_kept, hsv_of, parse_hex, rgb_of, write_alpha_fill, write_chip, write_css, write_hex, write_square_style,
+    write_square_thumb, write_strip_thumb,
+};
 pub use controls::*;
 pub use flavor::{FLAVOR_NAME, Flavor, set_flavor};
 pub use lists::{

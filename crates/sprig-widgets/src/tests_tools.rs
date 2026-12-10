@@ -12,7 +12,7 @@ use crate::basic::drawn_rect;
 
 const PAGE: &str = r#"<html><head><style>body { margin: 0 }</style></head><body><div id="ui"></div></body></html>"#;
 
-fn viewport() -> Viewport {
+pub(super) fn viewport() -> Viewport {
     Viewport {
         width: 900.0,
         height: 600.0,
@@ -20,7 +20,7 @@ fn viewport() -> Viewport {
     }
 }
 
-fn mounted() -> (Document, Ui) {
+pub(super) fn mounted() -> (Document, Ui) {
     let mut doc = Document::from_html("tools.html", PAGE);
     let root = doc.element_by_id("ui").unwrap();
     let ui = Ui::mount(&mut doc, root).unwrap();
@@ -33,14 +33,14 @@ fn mounted() -> (Document, Ui) {
 }
 
 /// Handles the input, updates the page, and checks the live frame draws as one of the same page from scratch.
-fn run(ui: &mut Ui, doc: &mut Document) {
+pub(super) fn run(ui: &mut Ui, doc: &mut Document) {
     ui.update(doc);
     doc.update(viewport());
     let live = doc.current().unwrap().display_list.clone();
     same(&live, &doc.frame(viewport()).display_list);
 }
 
-fn same(a: &DisplayList, b: &DisplayList) {
+pub(super) fn same(a: &DisplayList, b: &DisplayList) {
     if a == b {
         return;
     }
@@ -60,39 +60,39 @@ fn same(a: &DisplayList, b: &DisplayList) {
     );
 }
 
-fn center(doc: &Document, n: NodeId) -> (f32, f32) {
+pub(super) fn center(doc: &Document, n: NodeId) -> (f32, f32) {
     let r = drawn_rect(doc, n).unwrap();
     (r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
-fn down(doc: &mut Document, (x, y): (f32, f32), button: Button) {
+pub(super) fn down(doc: &mut Document, (x, y): (f32, f32), button: Button) {
     let p = Pointer::mouse(x, y);
     doc.input(User::FIRST, Input::PointerMove(p));
     doc.input(User::FIRST, Input::PointerDown { pointer: p, button });
 }
 
-fn up(doc: &mut Document, (x, y): (f32, f32), button: Button) {
+pub(super) fn up(doc: &mut Document, (x, y): (f32, f32), button: Button) {
     let p = Pointer::mouse(x, y);
     doc.input(User::FIRST, Input::PointerMove(p));
     doc.input(User::FIRST, Input::PointerUp { pointer: p, button });
 }
 
-fn click(doc: &mut Document, at: (f32, f32)) {
+pub(super) fn click(doc: &mut Document, at: (f32, f32)) {
     down(doc, at, Button::Primary);
     up(doc, at, Button::Primary);
 }
 
-fn click_on(doc: &mut Document, n: NodeId) {
+pub(super) fn click_on(doc: &mut Document, n: NodeId) {
     let at = center(doc, n);
     click(doc, at);
 }
 
-fn hover_on(doc: &mut Document, n: NodeId) {
+pub(super) fn hover_on(doc: &mut Document, n: NodeId) {
     let (x, y) = center(doc, n);
     doc.input(User::FIRST, Input::PointerMove(Pointer::mouse(x, y)));
 }
 
-fn key(doc: &mut Document, key: Key) {
+pub(super) fn key(doc: &mut Document, key: Key) {
     for down in [true, false] {
         doc.input(
             User::FIRST,
@@ -105,7 +105,7 @@ fn key(doc: &mut Document, key: Key) {
     }
 }
 
-fn has_class(doc: &Document, n: NodeId, class: &str) -> bool {
+pub(super) fn has_class(doc: &Document, n: NodeId, class: &str) -> bool {
     menus::has_class(doc, n, class)
 }
 

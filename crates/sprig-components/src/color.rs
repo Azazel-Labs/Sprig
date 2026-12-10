@@ -110,6 +110,46 @@ pub fn write_css(rgba: [f32; 4], buf: &mut String) {
     _ = write!(buf, "rgba({r}, {g}, {b}, {a:.3})");
 }
 
+/// `t` (0 to 1) as a percent, to a tenth.
+fn percent(t: f32) -> f32 {
+    (t.clamp(0.0, 1.0) * 1000.0).round() / 10.0
+}
+
+/// Writes the style of a color picker's square ([`COLOR_SQUARE`](crate::COLOR_SQUARE)) for hue `h`: its
+/// background, the hue at full saturation and value, which its gradients shade.
+pub fn write_square_style(h: f32, buf: &mut String) {
+    buf.push_str("background-color: ");
+    let [r, g, b] = rgb_of([h, 1.0, 1.0]);
+    write_css([r, g, b, 1.0], buf);
+}
+
+/// Writes the style of a color picker square's thumb for saturation `s` (across) and value `v` (up).
+pub fn write_square_thumb(s: f32, v: f32, buf: &mut String) {
+    _ = write!(buf, "left: {}%; top: {}%", percent(s), percent(1.0 - v));
+}
+
+/// Writes the style of a color strip's ([`COLOR_STRIP`](crate::COLOR_STRIP)) thumb, `t` (0 to 1) of the way
+/// along.
+pub fn write_strip_thumb(t: f32, buf: &mut String) {
+    _ = write!(buf, "left: {}%", percent(t));
+}
+
+/// Writes the style of an opacity strip's fill for `rgba`: the color from clear to opaque.
+pub fn write_alpha_fill(rgba: [f32; 4], buf: &mut String) {
+    let [r, g, b, _] = rgba;
+    buf.push_str("background: linear-gradient(to right, ");
+    write_css([r, g, b, 0.0], buf);
+    buf.push_str(", ");
+    write_css([r, g, b, 1.0], buf);
+    buf.push(')');
+}
+
+/// Writes the style of a color's chip for `rgba`: its background.
+pub fn write_chip(rgba: [f32; 4], buf: &mut String) {
+    buf.push_str("background: ");
+    write_css(rgba, buf);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

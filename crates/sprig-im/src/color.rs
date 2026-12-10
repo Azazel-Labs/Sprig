@@ -1,7 +1,10 @@
 //! Color pickers: a chip and a hex code, opening a square of saturation and value, strips of hue and opacity, the
 //! channels as numbers and the hex code to type.
 
-use sprig_components::{DragSpec, along, hsv_kept, parse_hex, rgb_of, write_css, write_hex};
+use sprig_components::{
+    DragSpec, along, hsv_kept, parse_hex, rgb_of, write_alpha_fill, write_chip, write_hex, write_square_style,
+    write_square_thumb, write_strip_thumb,
+};
 
 use crate::{Kind, Response, Ui, mix, shown_part};
 
@@ -99,31 +102,19 @@ impl Ui<'_> {
             // What they show.
             let mut buf = std::mem::take(&mut ui.cx.scratch);
             buf.clear();
-            buf.push_str("background-color: ");
-            let [r, g, b] = rgb_of([h, 1.0, 1.0]);
-            write_css([r, g, b, 1.0], &mut buf);
+            write_square_style(h, &mut buf);
             ui.doc.set_attr(sq_node, "style", Some(&buf));
             if let Some(t) = thumb {
                 buf.clear();
-                _ = std::fmt::Write::write_fmt(
-                    &mut buf,
-                    format_args!("left: {}%; top: {}%", percent(sat), percent(1.0 - v)),
-                );
+                write_square_thumb(sat, v, &mut buf);
                 ui.doc.set_attr(t, "style", Some(&buf));
             }
             ui.set_strip(hue, h, &mut buf);
             if let Some(o) = opacity {
                 ui.set_strip(o, value[3], &mut buf);
                 if let Some(fill) = ui.slot(o).fill {
-                    let mut c = *value;
                     buf.clear();
-                    buf.push_str("background: linear-gradient(to right, ");
-                    c[3] = 0.0;
-                    write_css(c, &mut buf);
-                    buf.push_str(", ");
-                    c[3] = 1.0;
-                    write_css(c, &mut buf);
-                    buf.push(')');
+                    write_alpha_fill(*value, &mut buf);
                     ui.doc.set_attr(fill, "style", Some(&buf));
                 }
             }
@@ -147,8 +138,7 @@ impl Ui<'_> {
         }
         if let Some(chip) = chip {
             hex.clear();
-            hex.push_str("background: ");
-            write_css(*value, &mut hex);
+            write_chip(*value, &mut hex);
             self.doc.set_attr(chip, "style", Some(&hex));
         }
         self.cx.scratch = hex;
@@ -170,7 +160,7 @@ impl Ui<'_> {
     fn set_strip(&mut self, s: u32, t: f32, buf: &mut String) {
         if let Some(thumb) = self.slot(s).rail {
             buf.clear();
-            _ = std::fmt::Write::write_fmt(buf, format_args!("left: {}%", percent(t)));
+            write_strip_thumb(t, buf);
             self.doc.set_attr(thumb, "style", Some(buf));
         }
     }
@@ -202,9 +192,4 @@ impl Ui<'_> {
         self.cx.filters.insert(key, text);
         typed
     }
-}
-
-/// `t` (0 to 1) as a percent, to a tenth.
-fn percent(t: f32) -> f32 {
-    (t.clamp(0.0, 1.0) * 1000.0).round() / 10.0
 }

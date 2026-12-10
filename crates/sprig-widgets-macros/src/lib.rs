@@ -307,6 +307,34 @@ const WIDGETS: &[Spec] = &[
         handler: false,
     },
     Spec {
+        name: "color",
+        args: &["label", "value"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "color3",
+        args: &["label", "value"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "list_box",
+        args: &["label", "value", "items"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
+        name: "list_box_multi",
+        args: &["label", "value", "items"],
+        more: false,
+        body: false,
+        handler: false,
+    },
+    Spec {
         name: "search",
         args: &["hint", "value"],
         more: false,
@@ -986,7 +1014,8 @@ impl Cx {
                 let h = handler.map_or_else(|| quote! { |_| {} }, |h| self.handler(h));
                 quote! { #ui.button(#doc, #parent, #t, #h) }
             }
-            "checkbox" | "field" | "plot" | "collapse" | "tree" | "toggle" | "search" | "prop_group" => {
+            "checkbox" | "field" | "plot" | "collapse" | "tree" | "toggle" | "search" | "prop_group" | "color"
+            | "color3" => {
                 let (t, v) = (text(&args[0]), &args[1]);
                 quote! { #ui.#name(#doc, #parent, #t, &(#v)) }
             }
@@ -1014,9 +1043,9 @@ impl Cx {
                 let (t, v, spec) = (text(&args[0]), &args[1], &args[2]);
                 quote! { #ui.#name(#doc, #parent, #t, &(#v), #spec) }
             }
-            "combo" => {
+            "combo" | "list_box" | "list_box_multi" => {
                 let (t, v, items) = (text(&args[0]), &args[1], &args[2]);
-                quote! { #ui.combo(#doc, #parent, #t, &(#v), &(#items)) }
+                quote! { #ui.#name(#doc, #parent, #t, &(#v), &(#items)) }
             }
             "tabs" => {
                 let (labels, v) = (&args[0], &args[1]);

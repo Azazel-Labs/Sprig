@@ -583,33 +583,33 @@ yet. The rows marked next are the roadmap, roughly in order.
 
 | Control | Dear ImGui | Slate | Sprig im | Sprig widgets | Next |
 |---|---|---|---|---|---|
-| Drag field (min, max, step, format) | `DragFloat` | `SSpinBox` | `drag`, `drag_int` with `DragSpec`: Shift ×10, Alt ×0.1, click or Enter to type, Escape cancels | — | widgets |
-| Vector fields, colored axes | `DragFloat3` | `SVectorInputBox` | `vec2`, `vec3`, `vec4` | — | widgets |
+| Drag field (min, max, step, format) | `DragFloat` | `SSpinBox` | `drag`, `drag_int` with `DragSpec`: Shift ×10, Alt ×0.1, click or Enter to type, Escape cancels | `drag`, `drag_int` | |
+| Vector fields, colored axes | `DragFloat3` | `SVectorInputBox` | `vec2`, `vec3`, `vec4` | `vec2`, `vec3`, `vec4` | |
 | Slider | `SliderFloat` | `SSlider` | `slider` | `slider` | |
 | Spin box (arrows) | `InputInt` | `SSpinBox` | — | — | next |
-| Checkbox, toggle, radio group | yes | `SCheckBox` styles | `checkbox`, `toggle`, `radio` | `checkbox`, `radio` | widgets toggle |
-| Combo, searchable | `Combo` (no search) | `SComboBox`, `SSearchableComboBox` | `combo` (search box past 9 items), `combo_enum`, `combo_with` | — | widgets |
-| Color swatch and picker (HSV, alpha, hex) | `ColorEdit4`, `ColorPicker4` | `SColorPicker` | — | — | next |
-| Text input, placeholder, search box | `InputTextWithHint` | `SEditableTextBox`, `SSearchBox` | `input_text`, `search` | `field` | |
+| Checkbox, toggle, radio group | yes | `SCheckBox` styles | `checkbox`, `toggle`, `radio` | `checkbox`, `toggle`, `radio` | |
+| Combo, searchable | `Combo` (no search) | `SComboBox`, `SSearchableComboBox` | `combo` (search box past 9 items), `combo_enum`, `combo_with` | `combo`, `combo_enum`, `combo_with` | |
+| Color swatch and picker (HSV, alpha, hex) | `ColorEdit4`, `ColorPicker4` | `SColorPicker` | `color`, `color3`: a chip and its hex code, opening a square of saturation and value, hue and opacity strips, the channels as drag fields and the hex code to type | `color`, `color3` | eyedropper, saved colors |
+| Text input, placeholder, search box | `InputTextWithHint` | `SEditableTextBox`, `SSearchBox` | `input_text`, `search` | `field`, `search` | |
 | Multiline text | `InputTextMultiline` | `SMultiLineEditableTextBox` | — | — | core `textarea` (M3) |
 | Collapsing header | `CollapsingHeader` | `SExpandableArea` | `collapsing` | `collapse` | |
-| Tree view (selection, keys, lazy children) | `TreeNode` | `STreeView` | `tree_view`, `tree_item`: arrows, Home, End; children built only while open | — | widgets, multi-selection |
-| List box (single, multiple) | `Selectable`, `BeginMultiSelect` | `SListView` | — | — | next |
-| Table (resizable, sortable, virtual rows) | `BeginTable` | `SListView` + `SHeaderRow` | — | — | next, on `VirtualList` |
-| Tabs | `BeginTabBar` | `SDockTab` | `tabs` | — | widgets |
-| Splitters | (none; tables or child windows) | `SSplitter` | `split_h`, `split_v`, `pane` | — | widgets |
+| Tree view (selection, keys, lazy children) | `TreeNode` | `STreeView` | `tree_view`, `tree_item`: arrows, Home, End; children built only while open | `tree_view`, `tree_item` | multi-selection |
+| List box (single, multiple) | `Selectable`, `BeginMultiSelect` | `SListView` | `list_box`, `list_box_multi`: a click, Ctrl and Shift clicks, arrows, Home and End (Shift extends) | `list_box`, `list_box_multi` | virtual rows for long lists |
+| Table (resizable, sortable, virtual rows) | `BeginTable` | `SListView` + `SHeaderRow` | `table`: a heading's click sorts, its edge sizes its column, a press selects a row; only the rows in view built, and a cell holds any widgets | `table` with `TableVars`, on `VirtualList`: text cells, the rows shown in the order a compare function puts them | keys through rows; widgets' cells holding widgets |
+| Tabs | `BeginTabBar` | `SDockTab` | `tabs` | `tabs` | |
+| Splitters | (none; tables or child windows) | `SSplitter` | `split_h`, `split_v`, `pane` | `split_h`, `split_v`, `pane` | |
 | Docking | docking branch | tab manager | splits and tabs only | — | later: panels dragged between splits |
-| Menu bar, menus, submenus | `BeginMenuBar`, `BeginMenu` | `FMenuBarBuilder` | `menu_bar`, `menu`, `menu_item`, `menu_check` | — | widgets, keyboard through menus |
-| Context menu | `BeginPopupContextItem` | `FMenuBuilder` | `context_menu` | — | widgets |
-| Toolbar, icon buttons | (buttons) | `FToolBarBuilder` | `toolbar`, `tool` with `icon`, `tool_separator` | — | widgets |
-| Status bar | (none) | status bar subsystem | `status_bar` | — | widgets |
-| Tooltip | `SetItemTooltip` | `SToolTip` | `tooltip` (after half a second of hover) | — | the core's `title` |
+| Menu bar, menus, submenus | `BeginMenuBar`, `BeginMenu` | `FMenuBarBuilder` | `menu_bar`, `menu`, `menu_item`, `menu_check` | `menu_bar`, `menu`, `menu_item`, `menu_check` | keyboard through menus |
+| Context menu | `BeginPopupContextItem` | `FMenuBuilder` | `context_menu` | `context_menu` | |
+| Toolbar, icon buttons | (buttons) | `FToolBarBuilder` | `toolbar`, `tool` with `icon` (inline SVG), `tool_separator` | `toolbar`, `tool` with `icon`, `tool_separator` | |
+| Status bar | (none) | status bar subsystem | `status_bar` | `status_bar` | |
+| Tooltip | `SetItemTooltip` | `SToolTip` | `tooltip` (after half a second of hover) | `tooltip` | the core's `title` |
 | Modal, popup | `BeginPopupModal` | modal `SWindow` | popups inside pickers and menus | — | next: modal |
 | Toasts | (none) | `SNotificationList` | — | — | next |
 | Progress bar | `ProgressBar` | `SProgressBar` | `progress` | `progress` | |
 | Breadcrumbs | (none) | `SBreadcrumbTrail` | — | — | next |
-| Property grid, inspector | (tables) | `IDetailsView` | `props`, `prop`, `prop_group`, `inspect` with the `Inspect` trait | — | widgets, reflection through `sprig-reflector` |
-| Log, console | (demo code) | `SOutputLog` | `log`: only the lines in view built, keeps to the end | — | widgets, filter by level |
+| Property grid, inspector | (tables) | `IDetailsView` | `props`, `prop`, `prop_group`, `inspect` with the `Inspect` trait | `props`, `prop`, `prop_group` | widgets' `inspect`, reflection through `sprig-reflector` |
+| Log, console | (demo code) | `SOutputLog` | `log`: only the lines in view built, keeps to the end | `log`, the same | filter by level |
 | Asset browser grid | (demo code) | content browser | — | — | later |
 | Curve, gradient editor | (none) | `SCurveEditor` | — | — | later |
 | Keyboard focus and navigation | nav | navigation config | Tab, arrows, Enter; trees and pickers move their own focus | same | menus by keys |

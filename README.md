@@ -417,14 +417,17 @@ the page (`#ui .sp-button { .. }`, `--sp-accent`), or put classes of your own on
 `ui.class("danger")`. Markup written by hand with the same classes (`<button class="sp-button">`) looks the same,
 and `components::Kit` puts copies of any component into a page and finds its parts.
 
-For editors and tools, `sprig::im` also has drag fields (`drag`, `drag_int`, and `vec2`/`vec3`/`vec4` with
-colored axes; drag to scrub, click to type), toggles, searchable pickers (`combo`, `combo_enum`), a menu bar with
-menus, submenus and check items, context menus, tabs, splitters (`split_h`, `split_v` with `pane`), panels, a
-toolbar with icon buttons, a status bar, tooltips, tree views that follow the arrow keys, logs that build only the
-lines in view, and property grids (`props`, `prop`, `prop_group`, and `inspect` for any value that implements
-`Inspect`). `components::set_flavor` restyles every control at once: `Editor` (dark and dense), `EditorLight`,
-`App` (light and roomy), `AppDark`, `Hud` (for game overlays) and `Base`. `sprig view editor.rs` opens an editor
-built this way, and `sprig view gallery.rs` shows every control.
+For editors and tools, `sprig::im` also has drag fields (`drag`, `drag_int`, and `vec2`/`vec3`/`vec4` with colored
+axes; drag to scrub, click to type), toggles, searchable pickers (`combo`, `combo_enum`), a menu bar with menus,
+submenus and check items, context menus, tabs, splitters (`split_h`, `split_v` with `pane`), panels, a toolbar with
+icon buttons, a status bar, tooltips, tree views that follow the arrow keys, logs that build only the lines in view,
+property grids (`props`, `prop`, `prop_group`, and `inspect` for any value that implements `Inspect`), color pickers
+(`color`, `color3`: a square of saturation and value, hue and opacity strips, the channels and the hex code), list
+boxes with one or many chosen (`list_box`, `list_box_multi`), and tables whose headings sort and size their columns
+and which build only the rows in view (`table`). The retained widgets (`sprig::widgets`) have the same controls, their
+tables on `VirtualList`. `components::set_flavor` restyles every control at once: `Editor` (dark and dense),
+`EditorLight`, `App` (light and roomy), `AppDark`, `Hud` (for game overlays) and `Base`. `sprig view editor.rs` opens
+an editor built this way, and `sprig view gallery.rs` shows every control.
 
 Data binding (feature `bind`) keeps any page's text, classes and attributes in step with values in Rust, markup
 written by hand included. A binding runs again only when a value it read changes, and a frame where nothing was

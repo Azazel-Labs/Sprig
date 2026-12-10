@@ -5,7 +5,9 @@ use std::fmt::Display;
 use std::rc::Rc;
 
 use sprig_bind::Var;
-use sprig_components::{self as c, DRAG_THRESHOLD, DragSpec, SEARCH_FROM, contains_folded, place_popup};
+use sprig_components::{
+    self as c, Component, DRAG_THRESHOLD, DragSpec, Made, SEARCH_FROM, contains_folded, place_popup,
+};
 use sprig_document::{Document, EventKind, FocusFrom, Key, NodeId, User};
 
 use crate::basic::{drawn_rect, set_label};
@@ -110,7 +112,7 @@ impl Ui {
         self.vector(doc, parent, label, value, spec)
     }
 
-    fn vector<const N: usize>(
+    pub(crate) fn vector<const N: usize>(
         &mut self,
         doc: &mut Document,
         parent: NodeId,
@@ -311,9 +313,10 @@ impl Ui {
     ) -> NodeId {
         let n = names.clone();
         let ch = chosen.clone();
-        let (node, popup, open) = self.combo_inner(doc, parent, label, move || {
+        let (made, open) = self.popup_inner(doc, parent, &c::COMBO, label, move || {
             n.get(ch()).map_or("", |s| s.as_str()).to_owned()
         });
+        let (node, popup) = (made.node, made.body.expect("a picker has a popup"));
         let filter = self.var(String::new());
         if names.len() >= SEARCH_FROM {
             let search = self.component(doc, popup, &c::SEARCH);
@@ -355,18 +358,21 @@ impl Ui {
         label: &str,
         mut preview: impl FnMut() -> D + 'static,
     ) -> NodeId {
-        self.combo_inner(doc, parent, label, move || preview().to_string()).1
+        let (made, _) = self.popup_inner(doc, parent, &c::COMBO, label, move || preview().to_string());
+        made.body.expect("a picker has a popup")
     }
 
-    /// A picker: its node, its popup and whether it's open.
-    fn combo_inner(
+    /// A button showing what `preview` returns, opening a popup under it (`component`'s body) when clicked: what
+    /// it made, and whether it's open.
+    pub(crate) fn popup_inner(
         &mut self,
         doc: &mut Document,
         parent: NodeId,
+        component: &Component,
         label: &str,
         mut preview: impl FnMut() -> String + 'static,
-    ) -> (NodeId, NodeId, Var<bool>) {
-        let made = self.component(doc, parent, &c::COMBO);
+    ) -> (Made, Var<bool>) {
+        let made = self.component(doc, parent, component);
         set_label(doc, &made, label);
         let popup = made.body.expect("a picker has a popup");
         let handle = made.handle.expect("a picker has a button");
@@ -400,7 +406,7 @@ impl Ui {
             }),
             was: false,
         });
-        (made.node, popup, open)
+        (made, open)
     }
 
     /// A choice in a picker's popup or a list, shown chosen while `selected` returns true. Clicking it runs

@@ -76,6 +76,7 @@ use popups::Popups;
 ///   `grid() { .. }`, `window("Title") { .. }`, `collapse("More", open) { .. }`, `tree("Node", open) { .. }`.
 /// - Tool widgets: `toggle("Snap", on)`, `drag("Speed", speed, DragSpec::default())`, `drag_int(..)`,
 ///   `vec2`/`vec3`/`vec4("Position", pos, spec)`, `combo("Mode", mode, names)`, `search("Find", text)`,
+///   `color("Tint", tint)`, `color3(..)`, `list_box("Layer", layer, names)`, `list_box_multi("Tags", tags, names)`,
 ///   `tabs(names, current)`, `tool("Move", mode.get() == 0) => mode.set(0)`, `tool_separator()`,
 ///   `menu_item("Open", "Ctrl+O") => open()`, `menu_check("Grid", "", grid)`, and the containers `app()`,
 ///   `menu_bar()`, `menu("File")`, `toolbar()`, `panel("Title")`, `props()`, `prop("Name")`,
@@ -168,18 +169,23 @@ macro_rules! ui {
 
 mod basic;
 mod blocks;
+mod color;
 mod frame;
+mod lists;
 mod log;
 mod menus;
 mod popups;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_lists;
+#[cfg(test)]
 mod tests_tools;
 mod tools;
 mod tree;
 
-pub use sprig_components::{DragSpec, Level, icons};
+pub use lists::TableVars;
+pub use sprig_components::{Column, DragSpec, Level, Sort, icons};
 pub use tree::TreeView;
 
 /// What a handler did with an event: [`Reply::Handled`] stops it going further up the tree.
