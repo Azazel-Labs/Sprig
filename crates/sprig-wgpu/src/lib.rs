@@ -365,14 +365,27 @@ impl Uploads {
     /// Stages the core's buffer writes, all in one piece of staging memory: one staging buffer for a frame
     /// whose writes outgrow a chunk (a first frame's, say), not one for each.
     fn write_all(&mut self, core: &RenderCore) {
-        self.scratch.clear();
-        for w in core.writes() {
-            self.scratch.extend_from_slice(w.data);
-        }
-        if self.scratch.is_empty() {
+        let total: usize = core.writes().map(|w| w.data.len()).sum();
+        if total == 0 {
             return;
         }
-        let (from, start) = self.stage(wgpu::MAP_ALIGNMENT);
+        // Natively, written straight into the staging memory rather than gathered first and copied again.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (from, start) = self.stage_with(total, wgpu::MAP_ALIGNMENT, |out| {
+            let mut at = 0;
+            for w in core.writes() {
+                out.slice(at..at + w.data.len()).copy_from_slice(w.data);
+                at += w.data.len();
+            }
+        });
+        #[cfg(target_arch = "wasm32")]
+        let (from, start) = {
+            self.scratch.clear();
+            for w in core.writes() {
+                self.scratch.extend_from_slice(w.data);
+            }
+            self.stage(wgpu::MAP_ALIGNMENT)
+        };
         let mut at = 0;
         for w in core.writes() {
             self.copies.push(Copy {
@@ -408,6 +421,27 @@ impl Uploads {
             .expect("staging is mapped")
             .slice(..len)
             .copy_from_slice(&self.scratch);
+        (from, start)
+    }
+
+    /// Stages `len` bytes that `fill` writes, padded with zeros to a multiple of 4, straight into staging
+    /// memory at an offset aligned to `align`: returns the buffer they're in and the offset.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn stage_with(
+        &mut self,
+        len: usize,
+        align: u64,
+        fill: impl FnOnce(&mut wgpu::WriteOnly<'_, [u8]>),
+    ) -> (wgpu::Buffer, u64) {
+        let padded = len.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as usize);
+        let size = wgpu::BufferSize::new(padded as u64).expect("nothing empty is staged");
+        let slice = self
+            .belt
+            .allocate(size, wgpu::BufferSize::new(align).unwrap_or(wgpu::BufferSize::MIN));
+        let (from, start) = (slice.buffer().clone(), slice.offset());
+        let mut mapped = slice.get_mapped_range_mut().expect("staging is mapped");
+        fill(&mut mapped.slice(..len));
+        mapped.slice(len..padded).fill(0);
         (from, start)
     }
 
