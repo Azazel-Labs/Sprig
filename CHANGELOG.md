@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.85.2 — Inline images and icons
+
+- **An `img`, `svg`, `canvas` or `lottie` styled `display: inline` or `inline-block`** sits in its line of text
+  as an inline box, its bottom edge on the baseline, and lines break around it. They stay blocks by default
+  (a browser makes them inline), so existing pages don't change.
+
 ## 0.85.1 — Text paint back to one pass
 
 - Text with no inline boxes copies its glyphs in one pass again; since 0.85.0 every glyph of every text was
