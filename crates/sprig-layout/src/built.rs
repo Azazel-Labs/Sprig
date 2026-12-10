@@ -226,7 +226,10 @@ impl Built {
                 break;
             }
             // Only children that are boxes of their own: inline content would join or leave a leaf.
-            let inline_runs = matches!(style.display, Display::Block | Display::FlowRoot | Display::Inline);
+            let inline_runs = matches!(
+                style.display.inner(),
+                Display::Block | Display::FlowRoot | Display::Inline
+            );
             let collapses = matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap);
             kids.clear();
             for child in tree.children(p) {
@@ -403,6 +406,10 @@ impl Built {
             boxes, leaves, replay, ..
         } = self;
         let node = leaves[l].node;
+        // Text around inline boxes places them: it's laid out again with them.
+        if !boxes.kids_of(node).is_empty() {
+            return false;
+        }
         // Text within what its records answer, as they did for the text before, answers them alike: they're
         // left as they are, rather than asked again one by one.
         if let Some(e) = boxes.envelope(node) {
@@ -508,15 +515,11 @@ impl Built {
                 AvailableSpace::Definite(viewport.height)
             },
         };
-        let leaves = &mut self.leaves;
-        self.boxes.compute(self.doc, avail, |inputs, kind, style| {
-            let output = measure_box(leaves, engine, inputs, kind, style);
-            let from = match inputs.run_mode {
-                sprig_flow::RunMode::PerformLayout => stretch_from(leaves, engine, &inputs, kind, style),
-                _ => f32::INFINITY,
-            };
-            (output, from)
-        });
+        let measure = Measurer {
+            leaves: &mut self.leaves,
+            engine,
+        };
+        self.boxes.compute(self.doc, avail, measure);
     }
 
     /// Computes the layout and reads it out.
@@ -581,5 +584,71 @@ impl Built {
             },
         );
         out
+    }
+}
+
+/// Lays out the leaves' text for [`Boxes::compute`].
+struct Measurer<'a> {
+    leaves: &'a mut [Leaf],
+    engine: &'a mut TextEngine,
+}
+
+impl Measurer<'_> {
+    /// Leaf `kind`'s text, and the engine to lay it out with.
+    fn of(&mut self, kind: Kind) -> Option<(&mut Leaf, &mut TextEngine)> {
+        match kind {
+            Kind::Text(l) | Kind::TextBox(_, l) => Some((self.leaves.get_mut(l as usize)?, &mut *self.engine)),
+            _ => None,
+        }
+    }
+}
+
+impl boxes::Measure for Measurer<'_> {
+    fn leaf(
+        &mut self,
+        inputs: sprig_flow::LayoutInput,
+        kind: Kind,
+        style: &sprig_flow::Style,
+    ) -> (sprig_flow::LayoutOutput, f32) {
+        let output = measure_box(self.leaves, self.engine, inputs, kind, style);
+        let from = match inputs.run_mode {
+            sprig_flow::RunMode::PerformLayout => stretch_from(self.leaves, self.engine, &inputs, kind, style),
+            _ => f32::INFINITY,
+        };
+        (output, from)
+    }
+
+    fn text(
+        &mut self,
+        kind: Kind,
+        boxes: &[sprig_text::InlineBox],
+        known: sprig_flow::Size<Option<f32>>,
+        avail: sprig_flow::Size<AvailableSpace>,
+        width_only: bool,
+    ) -> sprig_flow::Size<f32> {
+        let Some((leaf, engine)) = self.of(kind) else {
+            return sprig_flow::Size::ZERO;
+        };
+        leaf.set_boxes(boxes);
+        leaf.measure(engine, known, avail, width_only)
+    }
+
+    fn places(
+        &mut self,
+        kind: Kind,
+        boxes: &[sprig_text::InlineBox],
+        width: f32,
+        out: &mut Vec<sprig_flow::Point<f32>>,
+    ) {
+        out.clear();
+        if let Some((leaf, engine)) = self.of(kind) {
+            leaf.set_boxes(boxes);
+            leaf.places(engine, width, out);
+        }
+    }
+
+    fn baselines(&mut self, kind: Kind, width: f32) -> Option<(f32, f32)> {
+        let (leaf, engine) = self.of(kind)?;
+        leaf.baselines(engine, width)
     }
 }

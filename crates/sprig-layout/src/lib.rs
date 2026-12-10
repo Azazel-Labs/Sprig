@@ -356,6 +356,14 @@ pub struct InlineText {
     pub spans: Vec<InlineSpan>,
 }
 
+impl InlineText {
+    /// Whether it holds inline boxes (`inline-block`, `inline-flex`, `inline-grid`), each an
+    /// [`INLINE_BOX`](sprig_text::INLINE_BOX) glyph that isn't drawn.
+    pub fn has_boxes(&self) -> bool {
+        self.runs.iter().any(|r| r.inline_box.is_some())
+    }
+}
+
 /// A laid-out document.
 #[derive(Clone, Debug, Default)]
 pub struct LayoutResult {

@@ -22,6 +22,7 @@ pub(crate) fn moved_text_in_place(
         return false;
     };
     if key.paragraph == 0
+        || text.content.has_boxes()
         || index.keys.get(t) != Some(&key)
         || runs == STALE_RUNS
         || runs.end as usize > index.text_runs.len()
@@ -732,6 +733,7 @@ impl<'a> Builder<'a> {
                 size: over.size,
                 style: over.style,
                 letter_spacing: 0.0,
+                inline_box: None,
             }];
             let params = ParagraphParams {
                 width: None,
@@ -908,6 +910,7 @@ impl<'a> Builder<'a> {
         let runs = prev.run_ranges.get(i).cloned().unwrap_or(STALE_RUNS);
         let key = TextKey::of(t);
         let same = key.paragraph != 0
+            && !t.content.has_boxes()
             && prev.keys.get(i) == Some(&key)
             && runs != STALE_RUNS
             && (runs.end as usize) <= prev.text_runs.len()
@@ -1065,7 +1068,9 @@ impl<'a> Builder<'a> {
         // many at once, not growing a few at a time.
         let (fewest, most) = positions.size_hint();
         self.glyphs.reserve(most.unwrap_or(fewest));
-        self.glyphs.extend(positions);
+        // An inline box's glyph holds its place in the text; the box draws itself.
+        self.glyphs
+            .extend(positions.filter(|g| g.glyph != sprig_text::INLINE_BOX));
         let glyphs = GlyphRun {
             start,
             end: self.glyphs.len() as u32,

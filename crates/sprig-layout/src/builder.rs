@@ -25,6 +25,9 @@ pub(crate) struct Builder<'a> {
 /// How many computed styles [`Builder::like`] remembers boxes for.
 pub(crate) const LIKE: usize = 8;
 
+/// The character an inline box takes in its text: U+FFFC OBJECT REPLACEMENT CHARACTER.
+pub(crate) const OBJECT: char = '\u{fffc}';
+
 /// A new box's sprig-flow style: its own, or the one another box has. (Made and moved once per box: boxing the
 /// style would allocate for every one.)
 #[allow(clippy::large_enum_variant)]
@@ -222,7 +225,10 @@ impl Builder<'_> {
             return None;
         }
         let first_leaf = self.built.leaves.len() as u32;
-        let inline_runs = matches!(style.display, Display::Block | Display::FlowRoot | Display::Inline);
+        let inline_runs = matches!(
+            style.display.inner(),
+            Display::Block | Display::FlowRoot | Display::Inline
+        );
         let place = flex_place(style).filter(|_| !self.built.plain_flex);
         let base = self.kids.len();
         let mut run: Option<(NodeId, NodeId)> = None;
@@ -271,6 +277,7 @@ impl Builder<'_> {
                 }
             };
             let n = self.new_leaf(node, run, c, styled, |leaf| Kind::TextBox(node, leaf));
+            self.objects(n);
             if let Some(style) = key {
                 self.remember(style, n);
             }
@@ -329,8 +336,27 @@ impl Builder<'_> {
             None => Styled::Own(sprig_flow::Style::default()),
         };
         let n = self.new_leaf(owner, run, c, styled, Kind::Text);
+        self.objects(n);
         self.anonymous.get_or_insert(n);
         self.kids.push(n);
+    }
+
+    /// Makes the boxes of the inline boxes in the text of leaf `n`, just made, its children.
+    pub(crate) fn objects(&mut self, n: sprig_flow::NodeId) {
+        if self.scratch.objects.is_empty() {
+            return;
+        }
+        let mut objects = std::mem::take(&mut self.scratch.objects);
+        let base = self.kids.len();
+        for &o in &objects {
+            if let Some(k) = self.element(o) {
+                self.kids.push(k);
+            }
+        }
+        self.built.boxes.set_children(n, &self.kids[base..]);
+        self.kids.truncate(base);
+        objects.clear();
+        self.scratch.objects = objects;
     }
 
     /// A box styled from computed style `style` before, when its lengths were all absolute.
@@ -399,7 +425,7 @@ impl Builder<'_> {
                 let inline_runs = self
                     .styles
                     .get(owner)
-                    .is_some_and(|s| matches!(s.display, Display::Block | Display::FlowRoot | Display::Inline));
+                    .is_some_and(|s| matches!(s.display.inner(), Display::Block | Display::FlowRoot | Display::Inline));
                 inline_runs && self.styles.get(node).is_some_and(joins_runs)
             }
             NodeKind::Document => false,
@@ -542,7 +568,8 @@ impl Builder<'_> {
             info.display = Some(style.display);
             info.floated = style.float != Float::None;
         }
-        if style.display == Display::None || Some(e.tag) == self.br {
+        // What's in an inline box is its own, not the text's.
+        if style.display == Display::None || style.display.is_inline_box() || Some(e.tag) == self.br {
             return;
         }
         for child in self.tree.children(node) {
@@ -567,6 +594,13 @@ impl Builder<'_> {
                     let parent_style = self.styles.get(parent).expect("parent style");
                     let s = self.run_style(parent, parent_style);
                     b.line_break(s);
+                    return;
+                }
+                // An inline box is one object in the text, a box of its own laid out where the text puts it.
+                if style.display.is_inline_box() {
+                    let parent_style = self.styles.get(parent).expect("parent style");
+                    let s = self.run_style(parent, parent_style);
+                    b.inline_box(node, s);
                     return;
                 }
                 let start = b.text.len();
@@ -616,6 +650,10 @@ pub(crate) struct InlineBuilder {
     pub(crate) starts: Vec<(usize, u32, f32)>,
     pub(crate) styles: Vec<RunStyle>,
     pub(crate) spans: Vec<InlineSpan>,
+    /// Where its inline boxes are: the byte offset of each one's U+FFFC, in order.
+    pub(crate) boxes: Vec<usize>,
+    /// Its inline boxes' elements, in order, for the builder to make their boxes.
+    pub(crate) objects: Vec<NodeId>,
     /// Whether a letter or digit came since the last whitespace, for `text-transform: capitalize`.
     pub(crate) in_word: bool,
 }
@@ -671,6 +709,16 @@ impl InlineBuilder {
         }
     }
 
+    /// An inline box, in the font and size of the text it's in (its line is at least as tall as that text's): a
+    /// U+FFFC that is a run of its own.
+    pub(crate) fn inline_box(&mut self, node: NodeId, style: (RunStyle, f32)) {
+        self.begin(style);
+        self.objects.push(node);
+        self.boxes.push(self.text.len());
+        self.text.push(OBJECT);
+        self.in_word = false;
+    }
+
     pub(crate) fn line_break(&mut self, style: (RunStyle, f32)) {
         if self.text.ends_with(' ') {
             self.text.pop();
@@ -686,6 +734,8 @@ impl InlineBuilder {
         self.starts.clear();
         self.styles.clear();
         self.spans.clear();
+        self.boxes.clear();
+        self.objects.clear();
     }
 
     /// Ends the text (trailing spaces collapse away) and writes its runs into `runs`.
@@ -695,18 +745,32 @@ impl InlineBuilder {
         }
         let len = self.text.len();
         runs.clear();
+        let mut boxes = self.boxes.iter().copied().peekable();
         for (k, &(start, style, size)) in self.starts.iter().enumerate() {
             let start = start.min(len);
             let end = self.starts.get(k + 1).map_or(len, |n| n.0.min(len));
             if start < end {
                 let s = &self.styles[style as usize];
-                runs.push(TextRun {
-                    range: start..end,
+                let run = |range, inline_box| TextRun {
+                    range,
                     font: s.font,
                     size,
                     style,
                     letter_spacing: s.letter_spacing,
-                });
+                    inline_box,
+                };
+                // Each inline box is a run of its own, sized when it's laid out.
+                let mut at = start;
+                while let Some(b) = boxes.next_if(|&b| b < end) {
+                    if at < b {
+                        runs.push(run(at..b, None));
+                    }
+                    at = b + OBJECT.len_utf8();
+                    runs.push(run(b..at, Some(Box::default())));
+                }
+                if at < end {
+                    runs.push(run(at..end, None));
+                }
             }
         }
         for s in &mut self.spans {

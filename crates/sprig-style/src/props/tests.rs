@@ -1010,8 +1010,20 @@ fn explains_what_it_refuses() {
         parse_str("position", "static").unwrap(),
         [Decl::Position(Position::Static)]
     );
+    assert_eq!(
+        parse_str("display", "inline-block").unwrap(),
+        [Decl::Display(Display::InlineBlock)]
+    );
+    assert_eq!(
+        parse_str("display", "inline-flex").unwrap(),
+        [Decl::Display(Display::InlineFlex)]
+    );
+    assert_eq!(
+        parse_str("display", "inline-grid").unwrap(),
+        [Decl::Display(Display::InlineGrid)]
+    );
     assert!(matches!(
-        parse_str("display", "inline-block"),
+        parse_str("display", "table"),
         Err(DeclError::UnsupportedValue { .. })
     ));
     assert!(matches!(parse_str("width", "red"), Err(DeclError::Invalid { .. })));

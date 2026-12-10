@@ -329,6 +329,7 @@ impl Builder<'_> {
                             size: style.font_size,
                             style: index,
                             letter_spacing: style.letter_spacing,
+                            inline_box: None,
                         }),
                     }
                 }

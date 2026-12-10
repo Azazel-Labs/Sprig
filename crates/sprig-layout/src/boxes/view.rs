@@ -76,7 +76,7 @@ impl Boxes {
     /// Lays out the tree under `root` in `avail`, measuring leaves with `measure`.
     pub(crate) fn compute<M>(&mut self, root: NodeId, avail: Size<AvailableSpace>, measure: M)
     where
-        M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+        M: Measure,
     {
         let mut view = View { boxes: self, measure };
         sprig_flow::compute_root_layout(&mut view, root, avail);
@@ -113,6 +113,32 @@ impl Boxes {
     }
 }
 
+/// What lays out the leaves' text, for [`View`].
+pub(crate) trait Measure {
+    /// Leaf `kind`'s layout from `inputs`, and the narrowest width it lays out alike at but for its width (see
+    /// `sizing::stretch_from`).
+    fn leaf(&mut self, inputs: LayoutInput, kind: Kind, style: &Style) -> (LayoutOutput, f32);
+
+    /// The size of leaf `kind`'s text, given its content box's `known` size and the room it has (`avail`), with
+    /// its inline boxes `boxes` in it (in the text's order). Only its width when `width_only`.
+    fn text(
+        &mut self,
+        kind: Kind,
+        boxes: &[sprig_text::InlineBox],
+        known: Size<Option<f32>>,
+        avail: Size<AvailableSpace>,
+        width_only: bool,
+    ) -> Size<f32>;
+
+    /// Where leaf `kind`'s text laid out `width` wide with inline boxes `boxes` puts them: each one's left edge and
+    /// the baseline it sits on, from its content box's top left, in the text's order, into `out`.
+    fn places(&mut self, kind: Kind, boxes: &[sprig_text::InlineBox], width: f32, out: &mut Vec<Point<f32>>);
+
+    /// The first and last baselines of leaf `kind`'s text laid out `width` wide, from its content box's top; `None`
+    /// for a leaf with no lines.
+    fn baselines(&mut self, kind: Kind, width: f32) -> Option<(f32, f32)>;
+}
+
 /// The tree with the measure function, as sprig-flow sees it.
 pub(crate) struct View<'a, M> {
     pub(crate) boxes: &'a mut Boxes,
@@ -121,7 +147,7 @@ pub(crate) struct View<'a, M> {
 
 impl<M> View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+    M: Measure,
 {
     pub(crate) fn node(&self, n: NodeId) -> &Node {
         &self.boxes.nodes[index(n)]
@@ -149,6 +175,10 @@ where
         if inputs.run_mode == RunMode::PerformLayout {
             self.boxes.keep_input(n, inputs);
         }
+        // A leaf with inline boxes is laid out with them, which are its children.
+        if self.node(n).len > 0 && matches!(self.boxes.nodes[index(n)].kind, Kind::Text(_) | Kind::TextBox(..)) {
+            return sprig_flow::compute_cached_layout(self, n, inputs, |tree, n, inputs| tree.inline_layout(n, inputs));
+        }
         // A leaf asked its width alone answers only that (see `Leaf::measure`), which sprig-flow's cache would give
         // for its size: it's answered afresh, as its records have it.
         if inputs.run_mode == RunMode::ComputeSize
@@ -158,7 +188,7 @@ where
         {
             self.boxes.nodes[index(n)].widths.see(inputs.known_dimensions.width);
             let kind = self.boxes.nodes[index(n)].kind;
-            let (output, _) = (self.measure)(inputs, kind, self.boxes.style_at(n));
+            let (output, _) = self.measure.leaf(inputs, kind, self.boxes.style_at(n));
             self.boxes.record(index(n), inputs, &output);
             return output;
         }
@@ -214,7 +244,7 @@ where
             },
             (_, false) => {
                 let kind = self.boxes.nodes[index(n)].kind;
-                let (output, from) = (self.measure)(inputs, kind, self.boxes.style_at(n));
+                let (output, from) = self.measure.leaf(inputs, kind, self.boxes.style_at(n));
                 self.boxes.record(index(n), inputs, &output);
                 if inputs.run_mode == RunMode::PerformLayout {
                     self.boxes.nodes[index(n)].stretch_from = from;
@@ -231,7 +261,7 @@ where
 
 impl<M> View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+    M: Measure,
 {
     /// Lays out a grid of the shape most are, as sprig-flow would, without sprig-flow's bookkeeping for every shape a grid
     /// can take: columns all the same (see [`uniform_columns`]), at the width it's given, and rows made as items
@@ -559,7 +589,7 @@ where
 
 impl<M> TraversePartialTree for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+    M: Measure,
 {
     type ChildIter<'a>
         = std::iter::Copied<std::slice::Iter<'a, NodeId>>
@@ -579,11 +609,11 @@ where
     }
 }
 
-impl<M> TraverseTree for View<'_, M> where M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32) {}
+impl<M> TraverseTree for View<'_, M> where M: Measure {}
 
 impl<M> LayoutPartialTree for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+    M: Measure,
 {
     type CoreContainerStyle<'a>
         = &'a Style
@@ -615,7 +645,7 @@ where
 
 impl<M> LayoutContainingBlock for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+    M: Measure,
 {
     type OofItemStyle<'a>
         = &'a Style
@@ -641,7 +671,7 @@ where
 
 impl<M> CacheTree for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+    M: Measure,
 {
     fn cache_get(&self, n: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
         self.boxes.cached(index(n), input)
@@ -660,7 +690,7 @@ where
 
 impl<M> LayoutBlockContainer for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+    M: Measure,
 {
     type BlockContainerStyle<'a>
         = &'a Style
@@ -699,7 +729,7 @@ where
 
 impl<M> LayoutFlexboxContainer for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+    M: Measure,
 {
     type FlexboxContainerStyle<'a>
         = &'a Style
@@ -721,7 +751,7 @@ where
 
 impl<M> LayoutGridContainer for View<'_, M>
 where
-    M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
+    M: Measure,
 {
     type GridContainerStyle<'a>
         = &'a Style

@@ -62,14 +62,12 @@ pub(crate) fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>)
                 Some("flex") => Display::Flex,
                 Some("grid") => Display::Grid,
                 Some("inline") => Display::Inline,
-                Some("inline-block" | "inline-flex" | "inline-grid") => {
-                    return Err(Some(DeclError::UnsupportedValue {
-                        reason: "inline boxes aren't supported; put the element in a flex row (display: flex on the parent) or give it width: fit-content",
-                    }));
-                }
+                Some("inline-block") => Display::InlineBlock,
+                Some("inline-flex") => Display::InlineFlex,
+                Some("inline-grid") => Display::InlineGrid,
                 Some("contents" | "table" | "table-row" | "table-cell" | "list-item") => {
                     return Err(Some(DeclError::UnsupportedValue {
-                        reason: "Sprig supports display: none | block | flow-root | flex | grid | inline",
+                        reason: "Sprig supports display: none | block | flow-root | flex | grid | inline | inline-block | inline-flex | inline-grid",
                     }));
                 }
                 _ => return Err(None),

@@ -309,9 +309,11 @@ pub(crate) fn to_flow(s: &ComputedStyle, ctx: &LengthCtx, owner: NodeId, out: &m
         display: match s.display {
             Display::None => sprig_flow::Display::None,
             Display::Block | Display::Inline => sprig_flow::Display::Block,
-            Display::FlowRoot => sprig_flow::Display::FlowRoot,
-            Display::Flex => sprig_flow::Display::Flex,
-            Display::Grid => sprig_flow::Display::Grid,
+            // An inline box lays out what's in it as the block it is inside; where it sits is its text's (see
+            // `View::inline_layout`), or a flex or grid container's when it's their item.
+            Display::FlowRoot | Display::InlineBlock => sprig_flow::Display::FlowRoot,
+            Display::Flex | Display::InlineFlex => sprig_flow::Display::Flex,
+            Display::Grid | Display::InlineGrid => sprig_flow::Display::Grid,
         },
         text_align: match s.text_align {
             TextAlign::LegacyLeft => sprig_flow::TextAlign::LegacyLeft,

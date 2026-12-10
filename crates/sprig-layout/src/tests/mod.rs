@@ -4,6 +4,7 @@ use sprig_style::{CascadeInput, Origin, RuleIndex, USER_AGENT_CSS, compute, pars
 
 mod boxes;
 mod fast;
+mod inline_boxes;
 mod lanes;
 mod leaves;
 mod pages;

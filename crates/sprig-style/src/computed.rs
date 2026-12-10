@@ -17,6 +17,31 @@ pub enum Display {
     Grid,
     /// Text run: contributes its text and text styles to the paragraph it's in.
     Inline,
+    /// An inline box (`inline-block`): sits in its line as a glyph does, as wide as its content up to the line's
+    /// width, and lays out its children as a `flow-root` does.
+    InlineBlock,
+    /// An inline box that lays out its children as `flex` does.
+    InlineFlex,
+    /// An inline box that lays out its children as `grid` does.
+    InlineGrid,
+}
+
+impl Display {
+    /// Whether it's an inline box (`inline-block`, `inline-flex` or `inline-grid`): one box in a line of text.
+    pub fn is_inline_box(self) -> bool {
+        matches!(self, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid)
+    }
+
+    /// How it lays out its children: an inline box as the block it is inside (`inline-flex` as `flex`), anything
+    /// else as itself.
+    pub fn inner(self) -> Display {
+        match self {
+            Display::InlineBlock => Display::FlowRoot,
+            Display::InlineFlex => Display::Flex,
+            Display::InlineGrid => Display::Grid,
+            d => d,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

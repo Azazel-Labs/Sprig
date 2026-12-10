@@ -369,6 +369,7 @@ impl TextEngine {
                 size: r.size,
                 style: r.style,
                 letter_spacing: r.letter_spacing,
+                inline_box: r.inline_box.as_deref().copied(),
             });
         }
         let fallback = self.instance(self.builtin, 400);

@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+<head>
+<title>Inline boxes</title>
+<style>
+body { margin: 0; padding: 24px; background: #f4f2ee; font-family: inter; color: #223 }
+h1 { font-size: 20px; margin: 0 0 16px }
+.row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start }
+.card { padding: 14px 16px; background: #fff; border-radius: 10px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+        font-size: 15px; line-height: 24px }
+.wide { width: 420px }
+.narrow { width: 220px }
+.key { display: inline-block; padding: 0 6px; border: 1px solid #b8bccb; border-bottom-width: 2px;
+       border-radius: 5px; background: #f7f8fb; font-size: 12px; line-height: 18px; color: #334 }
+.badge { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border-radius: 10px;
+         font-size: 12px; line-height: 20px; font-weight: 600 }
+.badge i { width: 7px; height: 7px; border-radius: 4px; background: currentColor }
+.ok { background: #e3f5ea; color: #1d7a45 }
+.warn { background: #fdf0dc; color: #a2600f }
+.who { display: inline-grid; grid-template-columns: 20px auto; align-items: center; gap: 6px;
+       padding: 2px 8px 2px 2px; border-radius: 12px; background: #eef1fb; line-height: 20px }
+.who b { width: 20px; height: 20px; border-radius: 10px; background: #5b7cf0; color: #fff; font-size: 11px;
+         text-align: center }
+.big { display: inline-block; width: 46px; height: 46px; border-radius: 10px;
+       background: linear-gradient(135deg, #f7a24b, #e2537a) }
+.key:hover { background: #e6e9f4 }
+</style>
+</head>
+<body>
+<h1>Inline boxes</h1>
+<div class="row">
+  <div class="card wide">
+    Press <span class="key">Ctrl</span> + <span class="key">K</span> to search, or <span class="key">Esc</span> to
+    close it. The build is <span class="badge ok"><i></i>passing</span> on main and
+    <span class="badge warn"><i></i>flaky</span> on the nightly runner; ask
+    <span class="who"><b>MK</b>Mika</span> about it.
+  </div>
+  <div class="card narrow">
+    A tall box <span class="big"></span> makes its line taller, and lines break around boxes:
+    <span class="key">one</span> <span class="key">two</span> <span class="key">three</span>
+    <span class="key">four</span> <span class="key">five</span>.
+  </div>
+</div>
+</body>
+</html>

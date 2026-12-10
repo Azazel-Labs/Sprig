@@ -168,7 +168,7 @@ resolving it is a multiply-add; any other names an entry in a per-element list t
 Viewport units are pixels in layout's styles, so a resize converts again the styles of the elements that have
 them, and nothing else.
 
-Not in v0: 3D transforms, text wrapping around floats, `display: inline-block`, `@media` (except a later
+Not in v0: 3D transforms, text wrapping around floats, `@media` (except a later
 `width` query), `!important`. `display: table`
 isn't planned. The Milestones list where the rest land.
 
@@ -665,7 +665,7 @@ same picker.
 | **M3** | Scrolling as GPU offsets with compute culling; transitions as GPU tracks, with the CPU evaluator, transition events and `sprig render --time`; `@keyframes` and `animation` on the same tracks; text entry (single-line fields, the on-screen keyboard and IME composition came early, see Status; `textarea` came in 0.80.0). |
 | **M4** | Hosts: C ABI, Godot and Unreal plugins sharing the engine's GPU device, wasm/WebGPU. Mobile hosts with their screen-density helpers: Android's measured `xdpi`/`ydpi` through JNI, iOS from a table of models, both as `ScreenDensity` (the desktop window measures it already). |
 | **M5** | `<scene>`: Speedline scenes as elements. |
-| **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline-level boxes in lines (`inline-block`, padding and margins that move text), which `vertical-align` needs. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` came in 0.73.0, as GPU passes the size of the element (blur as two separable passes, color filters as one matrix on the composite); `backdrop-filter` came in 0.74.0, a copy of the target under the element, filtered. `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
+| **M6** | The rest of the CSS people reach for. `float` and `clear` came early (see Status); left for M6 is text wrapping around floats, its lines shortened beside them. Inline boxes in lines (`inline-block`, `inline-flex`, `inline-grid`) came in 0.85.0 (G10); left are inline padding and margins that move text, and `vertical-align`. `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility` as 4x4 matrices in the GPU's transform records, so a 3D card flip costs what a 2D move does. `filter` came in 0.73.0, as GPU passes the size of the element (blur as two separable passes, color filters as one matrix on the composite); `backdrop-filter` came in 0.74.0, a copy of the target under the element, filtered. `::before` and `::after` with `content`. Vector layers through vello: an svg or lottie element opts into being rendered by vello into a texture of its own, composited into the scene as an image instance, for drawings too large or too animated for the path atlas, with the page's own path renderer staying the default. |
 
 ### First: one core, equal front ends
 
@@ -726,7 +726,7 @@ each.
 | **G7** | Data binding in markup, and a localization hook for text. Done in 0.81.0: `sprig_bind::Model` names values, records, lists and a translator; `Model::bind` reads `{{expr}}` in text and `data-if`, `data-class-*`, `data-attr-*`, `data-value` and `data-checked` (both ways for a bare name), `data-t` and `data-for` (one level; copies made and taken away at the list's end), with a small expression language (arithmetic, comparisons, `?:`, `t()`, `fixed()`, `round()`). Errors are reported per node, and the rest binds. |
 | **G8** | MSDF text for big and scaled text, and live reload that keeps scroll, focus and what's been typed. Live reload is done in 0.82.0: `Document::keep_state_from` matches elements by `id`, or by their place under the nearest element with one, and carries scroll offsets, each user's focus, the selection, and controls' values and checks (unless the new markup changed them); `sprig view` and `sprig_document_keep_state_from` use it. MSDF text is done in 0.83.0, which completes G8: glyph runs at 48 device pixels and up (font size times the transform's scale, unblurred) draw from one multi-channel distance field per glyph (64 texels per em, a range of 8), kept in the image atlas; overlapping strokes are merged first, so crossings leave no specks. The CPU reference and the GPU sample it alike. Not yet: choosing by an animated scale's largest value. |
 | **G9** | Done in 0.84.0. Word breaking: `overflow-wrap` and `word-break`, inherited as in CSS, set on Glyphux's `ParagraphStyle::break_words` (Glyphux 0.8.0). By default a word too wide for its line overflows it, as CSS has it; `break-word` breaks it where it overflows, `break-all` breaks anywhere to fill each line, and with `anywhere`, `break-all` and `word-break: break-word` the min-content width is the widest cluster, not the widest word. A `textarea` breaks words, as browsers' do. |
-| **G10** | Inline boxes: `inline-block`, `inline-flex` and `inline-grid` sitting in a line of text, with the baseline alignment they bring. Needs placeholders in Glyphux paragraphs: a box of a given size that lines break around as they do a glyph. |
+| **G10** | Done in 0.85.0. Inline boxes: `inline-block`, `inline-flex` and `inline-grid` sitting in a line of text, on its baseline. Glyphux 0.9.0 lays out a placeholder (`Span::inline_box`) that lines break around as they do a glyph, and that makes its line as tall as it reaches. In Sprig the boxes are children of their text's leaf: they're sized first (shrink to fit, unless they have a width), the text is laid out with a placeholder for each, and each box goes where its placeholder is. An inline-block sits on its last line of text's baseline, however deep the line is, an inline-flex or inline-grid on its first item's (that item's bottom edge if it has no text), and one with no text, or that clips, on its bottom margin edge. Not yet: `vertical-align`. |
 
 Scripting: no embedded language for now (see Scripting); Rust is the way to script a page.
 
@@ -826,7 +826,9 @@ from a browser today:
   the texts whose highlights changed.
 - **Inline elements are text runs.** `span`, `b`, `code` and the rest color and restyle their text and paint their
   backgrounds and borders line by line, but their padding, borders and margins don't move the text. `display:
-  inline` on anything else makes it block-level, as positioning or floating an inline element does.
+  inline` on anything else makes it block-level, as positioning or floating an inline element does. An
+  `inline-block`, `inline-flex` or `inline-grid` is a box in the line, on its baseline; there's no
+  `vertical-align` yet.
 - **Absolute positioning is relative to the parent box**, not the nearest positioned ancestor (the layout's model).
 - **No `<body>`, no body margin.** A fragment without `<html>` and `<body>` is laid out as written, so the UA's
   `body { margin: 8px }` doesn't apply to it.

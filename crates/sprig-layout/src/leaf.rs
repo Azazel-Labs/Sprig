@@ -27,7 +27,7 @@ pub(crate) struct Place {
 
 /// How a flex container places a lone text item, when it's a row that a [`Place`] describes.
 pub(crate) fn flex_place(style: &ComputedStyle) -> Option<Place> {
-    if style.display != Display::Flex
+    if style.display.inner() != Display::Flex
         || style.flex_direction != FlexDirection::Row
         || style.flex_wrap != FlexWrap::NoWrap
     {
@@ -288,6 +288,50 @@ impl Leaf {
         self.fresh = true;
         self.cached = false;
         self.cache = Measures::NONE;
+    }
+
+    /// Takes the sizes of the inline boxes in its text, in the text's order, dropping what was measured if they
+    /// changed.
+    pub(crate) fn set_boxes(&mut self, boxes: &[sprig_text::InlineBox]) {
+        let now = self.content.runs.iter().filter_map(|r| r.inline_box.as_deref());
+        if now.eq(boxes.iter()) {
+            return;
+        }
+        let c = Arc::make_mut(&mut self.content);
+        let mut sizes = boxes.iter();
+        for b in c.runs.iter_mut().filter_map(|r| r.inline_box.as_deref_mut()) {
+            if let Some(&size) = sizes.next() {
+                *b = size;
+            }
+        }
+        // Laid out afresh at each new size, as new text is (see `Leaf::fitting`), rather than kept in the cache.
+        self.min_content = None;
+        self.unwrapped = None;
+        self.fresh = true;
+        self.cache = Measures::NONE;
+    }
+
+    /// Where its text laid out `width` wide puts its inline boxes: each one's left edge and baseline from the top
+    /// left of the text, in the text's order (a right-to-left line has them in the other).
+    pub(crate) fn places(&mut self, engine: &mut TextEngine, width: f32, out: &mut Vec<sprig_flow::Point<f32>>) {
+        let (p, align) = self.paragraph(engine, Rect::new(0.0, 0.0, width, 0.0));
+        let mut found = Vec::new();
+        for line in &p.lines {
+            let shift = line.shift(width + 1e-3, align);
+            for g in &p.glyphs[line.glyphs.clone()] {
+                if g.glyph == sprig_text::INLINE_BOX {
+                    found.push((g.cluster, sprig_flow::Point { x: g.x + shift, y: g.y }));
+                }
+            }
+        }
+        found.sort_unstable_by_key(|f| f.0);
+        out.extend(found.iter().map(|f| f.1));
+    }
+
+    /// The first and last baselines of its text laid out `width` wide, from its top; `None` with no lines.
+    pub(crate) fn baselines(&mut self, engine: &mut TextEngine, width: f32) -> Option<(f32, f32)> {
+        let (p, _) = self.paragraph(engine, Rect::new(0.0, 0.0, width, 0.0));
+        Some((p.lines.first()?.baseline, p.lines.last()?.baseline))
     }
 
     /// Its size given `known` and `avail`. Only the width when `width_only` (a width sprig-flow asks for alone): at a

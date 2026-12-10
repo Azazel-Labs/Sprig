@@ -33,7 +33,7 @@ pub use field::{
     FIELD_EM, FIELD_FROM, FIELD_RANGE, GlyphField, draws_from_fields, field_coverage, glyph_field, median,
 };
 pub use glyphs::{GlyphFont, GlyphSource, Glyphs};
-pub use glyphux_gpu::paragraph::BreakWords;
+pub use glyphux_gpu::paragraph::{BreakWords, INLINE_BOX, InlineBox};
 
 /// Inter 4.1, the built-in font: variable weight 100 to 900, optical size pinned at text size, subset to Latin,
 /// Greek, punctuation, currency, arrows, math, box drawing, shapes and symbols. SIL Open Font License
@@ -115,6 +115,9 @@ pub struct TextRun {
     pub style: u32,
     /// Pixels added after each character (a cluster: a ligature or a letter with its marks takes it once).
     pub letter_spacing: f32,
+    /// A box laid out in the line as one glyph, if the run is one: its text is one U+FFFC, and it's laid out as a
+    /// glyph of id [`INLINE_BOX`] (CSS `inline-block`). Boxed: few runs are one, and the rest stay small.
+    pub inline_box: Option<Box<InlineBox>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,6 +390,7 @@ impl SharedFonts<'_> {
             size: run.size,
             style: run.style,
             letter_spacing: run.letter_spacing,
+            inline_box: None,
         }];
         let pair = [font, builtin];
         let list = &pair[..if run.font == self.fallback { 1 } else { 2 }];
@@ -613,7 +617,7 @@ fn line_bits(line_height: Option<f32>) -> u32 {
     }
 }
 
-const _: () = assert!(size_of::<usize>() != 8 || size_of::<Shaped>() == 104);
+const _: () = assert!(size_of::<usize>() != 8 || size_of::<Shaped>() == 112);
 
 fn shaped_key(text: &str, runs: &[TextRun], line_height: u32) -> u64 {
     let mut h = FastHasher::default();
@@ -625,6 +629,9 @@ fn shaped_key(text: &str, runs: &[TextRun], line_height: u32) -> u64 {
         r.size.to_bits().hash(&mut h);
         r.style.hash(&mut h);
         r.letter_spacing.to_bits().hash(&mut h);
+        if let Some(b) = &r.inline_box {
+            [b.width, b.ascent, b.descent].map(f32::to_bits).hash(&mut h);
+        }
     }
     h.finish()
 }

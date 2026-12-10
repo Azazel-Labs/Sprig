@@ -3,14 +3,18 @@
 //! caches and layouts, each have an array of their own, so going through a box's children reads them close
 //! together rather than a whole node apart. Styles are kept once each however many boxes have them (a page of
 //! cards has a few, not one per box), so the ones sprig-flow reads stay in cache.
+mod inline;
 mod stretch;
 mod view;
+
+pub(crate) use inline::Objects;
+pub(crate) use view::Measure;
 
 use sprig_flow::{
     AlignContentKeyword, AlignItemsKeyword, AvailableSpace, Baselines, BlockContext, Cache, CacheSpill, CacheTree,
     CollapsibleMarginSet, CompactLength, DetailedGridInfo, DetailedLayoutInfo, Layout, LayoutBlockContainer,
     LayoutContainingBlock, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
-    NodeId, RunMode, Size, Style, TraversePartialTree, TraverseTree,
+    NodeId, Point, RunMode, Size, Style, TraversePartialTree, TraverseTree,
 };
 
 use sprig_style::values::{Calc, LengthCtx};
@@ -351,6 +355,8 @@ pub(crate) struct Boxes {
     free_inputs: Vec<u32>,
     /// Boxes still to go through, for [`Boxes::shift_widths`].
     walk: Vec<NodeId>,
+    /// Inline boxes as [`View::inline_layout`] sizes them, kept to size the next leaf's.
+    objects: Objects,
     /// Counts [`Boxes::kept_answers_all`] calls, to mark the boxes each goes up through.
     kept_call: u32,
     /// By DOM node index: the math functions in the element's style that sprig-flow resolves through
@@ -411,6 +417,7 @@ impl Default for Boxes {
             inputs: Vec::new(),
             free_inputs: Vec::new(),
             walk: Vec::new(),
+            objects: Objects::default(),
             kept_call: 0,
             calcs: Vec::new(),
             relayout: Vec::new(),

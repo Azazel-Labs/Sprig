@@ -114,6 +114,15 @@ impl Walk<'_> {
                 Kind::Text(i) => {
                     let index = self.text(i as usize, rect, false, None);
                     self.flow.push(Item::Text(index));
+                    // Its inline boxes, over it, are the block's it's in.
+                    if !boxes.kids_of(child).is_empty() {
+                        let r = self.collect(child, (rect.x, rect.y), false);
+                        for k in r.clone() {
+                            let item = self.out.items[k as usize];
+                            self.flow.push(item);
+                        }
+                        self.out.items.truncate(r.start as usize);
+                    }
                 }
                 Kind::Element(dom) | Kind::TextBox(dom, _) => {
                     let index = self.out.boxes.len();
@@ -145,9 +154,17 @@ impl Walk<'_> {
                             None => self.text(leaf, content, true, None),
                             Some(place) => self.flex_text(leaf, content, place, None),
                         };
-                        let at = self.out.items.len() as u32;
-                        self.out.items.push(Item::Text(text));
-                        at..at + 1
+                        if boxes.kids_of(child).is_empty() {
+                            let at = self.out.items.len() as u32;
+                            self.out.items.push(Item::Text(text));
+                            at..at + 1
+                        } else {
+                            // The text, then its inline boxes over it.
+                            let keeps = style.is_some_and(|s| keeps_lifted(s, z.is_some()));
+                            let r = self.collect(child, (rect.x, rect.y), keeps);
+                            self.out.items.insert(r.start as usize, Item::Text(text));
+                            r.start..r.end + 1
+                        }
                     } else {
                         // The root element is the page's stacking context.
                         let root = matches!(boxes.kind(node), Kind::Document);
@@ -250,6 +267,10 @@ impl Walk<'_> {
                     self.was = self.was.max(old.rect.bottom() + margin);
                 }
                 self.retext_at(t, i, check, texts, |w| w.text(i, rect, false, Some(t)))
+                    && boxes
+                        .kids_of(node)
+                        .iter()
+                        .all(|&k| self.reread(k, (rect.x, rect.y), check, moved, texts))
             }
             Kind::Element(dom) | Kind::TextBox(dom, _) => {
                 let Some(index) = self.out.box_index(dom) else {
@@ -284,7 +305,10 @@ impl Walk<'_> {
                     self.retext_at(t, leaf, check, texts, |w| match place {
                         None => w.text(leaf, content, true, Some(t)),
                         Some(p) => w.flex_text(leaf, content, p, Some(t)),
-                    })
+                    }) && boxes
+                        .kids_of(node)
+                        .iter()
+                        .all(|&k| self.reread(k, (rect.x, rect.y), check, moved, texts))
                 } else {
                     // As [`Walk::collect`] reads them: the in-flow children, then the boxes it holds.
                     let kids = boxes.kids_of(node).iter().filter(|&&k| !boxes.out_of_flow(k));
@@ -469,8 +493,9 @@ pub fn same_nodes(a: &InlineText, b: &InlineText) -> bool {
         && a.spans.iter().map(|s| s.node).eq(b.spans.iter().map(|s| s.node))
 }
 
-/// Whether an element with style `s` is inline content: `display: inline`, not floated and not absolutely
-/// positioned (floating or positioning makes a box block-level whatever its display).
+/// Whether an element with style `s` is inline content: `display: inline` or an inline box (`inline-block`,
+/// `inline-flex`, `inline-grid`), not floated and not absolutely positioned (floating or positioning makes a box
+/// block-level whatever its display).
 pub(crate) fn joins_runs(s: &ComputedStyle) -> bool {
-    s.display == Display::Inline && s.float == Float::None && !s.position.out_of_flow()
+    (s.display == Display::Inline || s.display.is_inline_box()) && s.float == Float::None && !s.position.out_of_flow()
 }
