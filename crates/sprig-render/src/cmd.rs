@@ -64,11 +64,7 @@ impl Build {
                 dash,
             } => {
                 let r = outer.rect;
-                let mut flags = dash.iter().enumerate().fold(0, |f, (i, d)| match d {
-                    Dash::Solid => f,
-                    Dash::Dashed => f | (1 << i),
-                    Dash::Dotted => f | (DOTTED << i),
-                });
+                let mut flags = dash_flags(dash);
                 let (mut color, mut aux1) = (0, colors.map(|c| c.0));
                 if aux1.iter().all(|&c| c == aux1[0]) {
                     (color, aux1) = (aux1[0], [0; 4]);
@@ -579,4 +575,55 @@ impl Build {
         });
         self.passes[parent].items.push(PassItem::Effect(index));
     }
+}
+
+/// A border's flags for its dashed and dotted sides.
+fn dash_flags(dash: &[Dash; 4]) -> u32 {
+    dash.iter().enumerate().fold(0, |f, (i, d)| match d {
+        Dash::Solid => f,
+        Dash::Dashed => f | (1 << i),
+        Dash::Dotted => f | (DOTTED << i),
+    })
+}
+
+/// The color `cmd` draws its one instance in, when that instance, `hot` (the rest of it in `colds`), is what
+/// it draws in all but its color: a solid fill or a one-color border that only changed color (a theme, a hover).
+#[inline]
+pub(crate) fn only_recolored(cmd: &Cmd, hot: &Hot, colds: &[Cold]) -> Option<u32> {
+    let (kind, rect, rest, color) = match cmd {
+        Cmd::Fill {
+            shape,
+            paint: Paint::Solid(c),
+        } => (
+            FILL,
+            rect4(shape),
+            Cold {
+                radii: shape.radii,
+                ..Cold::default()
+            },
+            pack(*c),
+        ),
+        Cmd::Border {
+            outer,
+            widths,
+            colors,
+            dash,
+        } if colors.iter().all(|c| *c == colors[0]) => (
+            BORDER,
+            rect4(outer),
+            Cold {
+                radii: outer.radii,
+                aux0: *widths,
+                flags: dash_flags(dash) | ONE_COLOR,
+                ..Cold::default()
+            },
+            colors[0].0,
+        ),
+        _ => return None,
+    };
+    let cold = colds.get(hot.more as usize).filter(|_| hot.more != 0)?;
+    (hot.kind == kind
+        && hot.rect.map(f32::to_bits) == rect.map(f32::to_bits)
+        && same_words(cold_words(cold), cold_words(&rest)))
+    .then_some(color)
 }

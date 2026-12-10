@@ -655,6 +655,23 @@ impl RenderCore {
                 }
                 _ => {}
             }
+            // A box that only changed color keeps its instance and takes the new color.
+            if rec.count == 1 && closes.is_none() && track_of(list, i) == 0 {
+                let at = rec.first as usize;
+                if let Some(color) = cmd::only_recolored(cmd, &b.hot[at], &b.colds) {
+                    if b.colors[at] != color {
+                        b.colors[at] = color;
+                        recolors.push(rec.first..rec.first + 1);
+                    }
+                    if self.changing.len() < list.cmds.len() {
+                        self.changing.resize(list.cmds.len(), false);
+                    }
+                    self.changing[i] = true;
+                    let r = &mut self.records[i];
+                    (r.key, r.at, r.whole) = (0, [0.0; 2], NOT_WHOLE);
+                    continue;
+                }
+            }
             // A glyph run that only changed color (a theme, a hover) keeps its instances and takes the new color.
             // Inside a mask clip that changed, it's culled against the clip's new bounds again.
             let mut key = 0;

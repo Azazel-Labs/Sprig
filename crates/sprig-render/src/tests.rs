@@ -4,6 +4,7 @@ use super::*;
 use sprig_document::{Damage, Document, User, Viewport};
 
 mod filters;
+mod recolor;
 
 /// A backend's buffers, in memory.
 #[derive(Default)]
