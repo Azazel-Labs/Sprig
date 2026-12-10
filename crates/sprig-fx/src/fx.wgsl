@@ -1,5 +1,8 @@
 // Sprig's vector effects: one instance per shape, its coverage from a signed distance. The math is mirrored
 // line for line by shade.rs, the CPU reference: keep the two in step.
+//
+// This is the math alone: it reads its uniform through `sprig_fx_globals` and is entered through `sprig_fx_vertex`
+// and `sprig_fx_fragment`. fx_wgpu.wgsl gives the wgpu bindings, and sprig-capi-gen translates this part to HLSL.
 
 struct Globals {
     size: vec2<f32>,
@@ -9,8 +12,6 @@ struct Globals {
     _p1: f32,
     _p2: f32,
 }
-
-@group(0) @binding(0) var<uniform> g: Globals;
 
 const SEGMENT: u32 = 0u;
 const DISC: u32 = 1u;
@@ -67,8 +68,9 @@ fn thin(r: f32, scale: f32) -> vec2<f32> {
     return vec2(r, 1.0);
 }
 
-@vertex
-fn vs(@builtin(vertex_index) vi: u32, i: Inst) -> Vary {
+// Shape `i`'s corner `vi` (0 to 5, a triangle list), in clip space with +y up as in wgpu, Direct3D and Metal.
+fn sprig_fx_vertex(vi: u32, i: Inst) -> Vary {
+    let g = sprig_fx_globals();
     var corners = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0));
     let corner = corners[vi];
     let kind = i.u.x & KIND;
@@ -103,8 +105,9 @@ fn vs(@builtin(vertex_index) vi: u32, i: Inst) -> Vary {
     return out;
 }
 
-@fragment
-fn fs(v: Vary) -> @location(0) vec4<f32> {
+// The premultiplied color fragment v gives its pixel, to blend source-over (One, OneMinusSrcAlpha).
+fn sprig_fx_fragment(v: Vary) -> vec4<f32> {
+    let g = sprig_fx_globals();
     let p = (v.pos.xy - g.offset) / g.scale;
     let scale = g.scale;
     let flags = v.u.x;

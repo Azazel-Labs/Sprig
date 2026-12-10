@@ -44,7 +44,10 @@ mod tests;
 /// - Vertex buffer 0, stepped per instance, [`INSTANCE_STRIDE`] bytes: a `uint32x4` at location 0, then four
 ///   `float32x4` at locations 1 to 4. Draw 6 vertices per instance, as a triangle list.
 /// - Output: premultiplied color, blended `One, OneMinusSrcAlpha` (premultiplied alpha over).
-pub const SHADER: &str = include_str!("fx.wgsl");
+pub const SHADER: &str = concat!(include_str!("fx.wgsl"), include_str!("fx_wgpu.wgsl"));
+/// The effect math alone, without its binding or entry points: [`SHADER`] is it and the wgpu binding. It reads
+/// its uniform through `sprig_fx_globals`, which whoever binds it defines (see fx_wgpu.wgsl).
+pub const SHADER_CORE: &str = include_str!("fx.wgsl");
 
 /// The bytes of one [`Instance`] in a vertex buffer.
 pub const INSTANCE_STRIDE: u64 = size_of::<Instance>() as u64;

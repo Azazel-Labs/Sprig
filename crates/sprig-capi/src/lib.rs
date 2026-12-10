@@ -10,7 +10,8 @@
 //! - a [`SprigCore`](render::SprigCore): the render core, which [`sprig_core_update`](render::sprig_core_update)
 //!   brings up to the document doing only the work its last update's damage needs, and which hands the program
 //!   what its backend uploads and draws: byte ranges of nine buffers, rectangles of an R8 atlas, layer target
-//!   sizes, passes and their items, and one shader in WGSL ([`sprig_shader_wgsl`](records::sprig_shader_wgsl)).
+//!   sizes, passes and their items, and one shader, in WGSL ([`sprig_shader_wgsl`](shaders::sprig_shader_wgsl)) or as
+//!   HLSL math that an engine binds its own way ([`shaders`]).
 //!
 //! ```c
 //! SprigDocument *doc = sprig_document_from_html(html, SPRIG_NUL);
@@ -49,6 +50,8 @@ pub mod events;
 pub mod text;
 
 pub mod render;
+
+pub mod shaders;
 
 /// The version of the C API: it changes whenever a function, a struct or a constant does in a way that breaks a
 /// program built against an older header. Compare it with [`sprig_abi_version`](ffi::sprig_abi_version).

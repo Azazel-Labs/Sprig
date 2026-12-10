@@ -86,7 +86,10 @@ use sprig_text::{FontId, GlyphSource};
 
 /// The paint shader, in WGSL: one pipeline draws everything. Translate it with a shader compiler (naga, Tint)
 /// for a backend that doesn't take WGSL.
-pub const SHADER: &str = include_str!("paint.wgsl");
+pub const SHADER: &str = concat!(include_str!("paint.wgsl"), include_str!("paint_wgpu.wgsl"));
+/// The paint math alone, without bindings or entry points: [`SHADER`] is it and the wgpu renderer's bindings.
+/// It reads its records through `sprig_*` accessors that whoever binds them defines (see paint_wgpu.wgsl).
+pub const SHADER_CORE: &str = include_str!("paint.wgsl");
 
 /// The bytes of one instance in [`Buffer::Instances`].
 pub const INSTANCE_STRIDE: u64 = size_of::<Hot>() as u64;

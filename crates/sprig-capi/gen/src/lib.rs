@@ -15,9 +15,11 @@
 //! Anything else (private items, impls, statics, other assertions) is Rust's alone. A type it doesn't know how to
 //! write in C is an error, not a guess.
 
+pub mod shaders;
+
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proc_macro2::TokenStream;
 use quote::ToTokens;
@@ -25,6 +27,53 @@ use syn::{
     Attribute, BinOp, Expr, ExprLit, Fields, FnArg, GenericArgument, Item, Lit, Meta, Pat, PathArguments, ReturnType,
     Type, Visibility,
 };
+
+/// The paint shader's math, as HLSL.
+const PAINT: &str = "Sprig's paint shader, its math: written by sprig-capi-gen from crates/sprig-render/src/paint.wgsl
+with naga. Don't edit it: change the WGSL and run `cargo run -p sprig-capi-gen`.
+
+It's the math the wgpu renderer runs, so the two can't drift. It compiles as HLSL 2018 and 2021 (dxc) and as
+Slang. It reads records only through the sprig_* functions it declares, which the bindings define:
+sprig_paint_bindings.hlsl binds them as the wgpu renderer does, and an engine that binds its own way writes its
+own. Enter it through sprig_vertex and sprig_fragment. sprig.h's \"The paint pipeline\" says what the records hold.";
+
+/// The effect shader's math, as HLSL.
+const FX: &str = "Sprig's effect shader, its math: written by sprig-capi-gen from crates/sprig-fx/src/fx.wgsl with
+naga. Don't edit it: change the WGSL and run `cargo run -p sprig-capi-gen`.
+
+It's the math the wgpu renderer runs, so the two can't drift. It compiles as HLSL 2018 and 2021 (dxc) and as
+Slang. It reads its uniform through sprig_fx_globals, which the binding defines (sprig_fx_bindings.hlsl binds it
+as the wgpu renderer does). Enter it through sprig_fx_vertex and sprig_fx_fragment.";
+
+/// What sprig-capi-gen writes for the crate at `crate_dir` (crates/sprig-capi): each file's path and contents,
+/// the header first.
+pub fn outputs(crate_dir: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+    let read = |p: &str| {
+        let path = crate_dir.join("..").join(p);
+        std::fs::read_to_string(&path)
+            .map(|s| s.replace("\r\n", "\n"))
+            .map_err(|e| format!("can't read {}: {e}", path.display()))
+    };
+    let header = header(&crate_dir.join("src"))?;
+    let paint = shaders::core_hlsl(
+        &read("sprig-render/src/paint.wgsl")?,
+        &read("sprig-render/src/paint_wgpu.wgsl")?,
+        PAINT,
+        "SPRIG_PAINT_HLSL",
+    )?;
+    let fx = shaders::core_hlsl(
+        &read("sprig-fx/src/fx.wgsl")?,
+        &read("sprig-fx/src/fx_wgpu.wgsl")?,
+        FX,
+        "SPRIG_FX_HLSL",
+    )?;
+    let shaders = crate_dir.join("shaders");
+    Ok(vec![
+        (crate_dir.join("include").join("sprig.h"), header),
+        (shaders.join("sprig_paint.hlsl"), paint),
+        (shaders.join("sprig_fx.hlsl"), fx),
+    ])
+}
 
 /// The header for the crate whose sources are in `src`: its `lib.rs` and the modules it declares in files beside
 /// it.

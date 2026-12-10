@@ -1,4 +1,4 @@
-//! The backend's contract: what the buffers hold, how the shader binds them, and the numbers it reads.
+//! The backend's contract: what the buffers hold, what the shader reads from them, and the numbers it reads.
 //!
 //! A backend owns nine buffers ([`SPRIG_BUFFER_INSTANCES`] to [`SPRIG_BUFFER_EFFECT_GLOBALS`]), an atlas texture,
 //! an image atlas texture and the layer passes' textures. After each `sprig_core_update` (and `sprig_core_set_view`, `sprig_core_set_time`)
@@ -15,51 +15,67 @@
 //! 3. makes a texture of each of `sprig_core_targets`' sizes for the layer passes to draw into, in the target
 //!    format, after any update that rebuilt the passes (it may simply do so whenever the sizes change);
 //! 4. draws the targets from the last to the first, then its own target (target 0): each is one render pass,
-//!    cleared to transparent (target 0 to `sprig_core_canvas_premultiplied`), with the viewport the target's
-//!    size from its top-left corner. In each, it draws the passes whose `target` it is, from the last pass to the
-//!    first (pass 0 is target 0's only pass), each with group 0 bound at dynamic offset `globals_offset`, and,
-//!    for layer targets, the scissor its rectangle (`offset`, `size`). A pass draws its items in order:
+//!    begun and cleared at its start even when all it holds is a host canvas (a backend that opens a target at
+//!    its first draw must still clear it), to transparent (target 0 to `sprig_core_canvas_premultiplied`), with
+//!    the viewport the target's size from its top-left corner. In each, it draws the passes whose `target` it is,
+//!    from the last pass to the first (pass 0 is target 0's only pass), each with its globals at
+//!    `globals_offset`, and, for layer targets, the scissor its rectangle (`offset`, `size`). A pass draws its
+//!    items in order:
 //!
-//!    - [`SPRIG_ITEM_INSTANCES`]: instances `first` to `end` of the paint pipeline, four vertices each as a
-//!      triangle strip, with a 1 by 1 texture at both of group 1's bindings;
-//!    - [`SPRIG_ITEM_LAYER`]: instance `first` alone, with pass `pass`'s target texture at
-//!      [`SPRIG_BINDING_LAYER`] (skipped when that pass has no texture: it isn't composited);
-//!    - [`SPRIG_ITEM_MASKED`]: instance `first` alone, with pass `pass`'s target texture at
-//!      [`SPRIG_BINDING_LAYER`] and pass `mask_pass`'s at [`SPRIG_BINDING_MASK_LAYER`] (a 1 by 1 transparent
-//!      texture when it's [`SPRIG_NO_PASS`] or wasn't composited);
+//!    - [`SPRIG_ITEM_INSTANCES`]: instances `first` to `end` of the paint pipeline, with a 1 by 1 texture as
+//!      both the layer and the mask texture;
+//!    - [`SPRIG_ITEM_LAYER`]: instance `first` alone, with pass `pass`'s target texture as the layer texture
+//!      (skipped when that pass has no texture: it isn't composited);
+//!    - [`SPRIG_ITEM_MASKED`]: instance `first` alone, with pass `pass`'s target texture as the layer texture and
+//!      pass `mask_pass`'s as the mask texture (a 1 by 1 transparent texture when it's [`SPRIG_NO_PASS`] or
+//!      wasn't composited);
 //!    - [`SPRIG_ITEM_HOST`]: the host's own drawing for canvas `index`, placed by `sprig_core_host_place`: the
 //!      render pass is ended for it and begun again after, keeping what's drawn (load, not clear);
-//!    - [`SPRIG_ITEM_EFFECT`]: effect `index`'s shapes with the effect pipeline ([`sprig_fx_shader_wgsl`]), placed
+//!    - [`SPRIG_ITEM_EFFECT`]: effect `index`'s shapes with the effect pipeline (below), placed
 //!      by `sprig_core_effect_place`, then back to the paint pipeline and the pass's bindings and scissor.
 //!
-//! The paint pipeline: the shader from [`sprig_shader_wgsl`], entry points `vs` and `fs`, a triangle strip of four
-//! vertices per instance, blended with premultiplied alpha (src factor one, dst factor one minus src alpha, for
-//! color and alpha) into a non-sRGB RGBA target: Sprig blends in sRGB, as browsers do, so the hardware mustn't
-//! convert. No depth or stencil.
+//! The paint pipeline draws four vertices per instance, as a triangle strip, blended with premultiplied alpha (src
+//! factor one, dst factor one minus src alpha, for color and alpha) into a non-sRGB RGBA target: Sprig blends in
+//! sRGB, as browsers do, so the hardware mustn't convert. No depth or stencil. Its shader is math that reads
+//! records through accessors ([`shaders`](crate::shaders)), and what each one reads is the contract:
 //!
-//! - Vertex buffer 0 is [`SPRIG_BUFFER_INSTANCES`], stepped per instance, [`SPRIG_INSTANCE_STRIDE`] bytes: a
-//!   `float32x4` at location [`SPRIG_LOCATION_RECT`] (offset 0) and a `uint32x4` at [`SPRIG_LOCATION_HEAD`]
-//!   (offset 16). Its records are [`SprigInstance`].
-//! - Vertex buffer 1 is [`SPRIG_BUFFER_COLORS`], stepped per instance, [`SPRIG_COLOR_STRIDE`] bytes: a `uint32`
-//!   at [`SPRIG_LOCATION_COLOR`], each instance's color.
+//! - the vertex math's `Instance`: `rect` and `head` from record `instance` of [`SPRIG_BUFFER_INSTANCES`]
+//!   ([`SprigInstance`], [`SPRIG_INSTANCE_STRIDE`] bytes each), and `color` from [`SPRIG_BUFFER_COLORS`]
+//!   ([`SPRIG_COLOR_STRIDE`] bytes each), with the vertex's number, 0 to 3;
+//! - `sprig_globals()`: the pass's [`SprigGlobals`], [`SPRIG_GLOBALS_SIZE`] bytes at its `globals_offset` in
+//!   [`SPRIG_BUFFER_GLOBALS`];
+//! - `sprig_clip(i)`, `sprig_stop(i)`, `sprig_xform(i)` and `sprig_cold(i)`: record `i` of [`SPRIG_BUFFER_CLIPS`],
+//!   [`SPRIG_BUFFER_STOPS`], [`SPRIG_BUFFER_XFORMS`] and [`SPRIG_BUFFER_COLDS`] ([`SprigClip`], [`SprigStop`],
+//!   [`SprigXform`], [`SprigCold`]; the transition records that follow the colds are read as colds);
+//! - `sprig_atlas(p)`: texel `p`'s red in the atlas; `sprig_image(p)`: texel `p` of the image atlas (a 1 by 1
+//!   texture before there's one);
+//! - `sprig_layer(p)` and `sprig_mask_layer(p)`: texel `p` of the item's layer and mask textures (above).
+//!
+//! Every texel is read whole, at an integer position inside its texture: no sampler, no filtering.
+//!
+//! The wgpu renderer binds them this way, and so do the WGSL shader's entry points and the HLSL bindings (a
+//! register's number is the binding and its space the group):
+//!
+//! - Vertex buffer 0 is [`SPRIG_BUFFER_INSTANCES`], stepped per instance: a `float32x4` at location
+//!   [`SPRIG_LOCATION_RECT`] (offset 0) and a `uint32x4` at [`SPRIG_LOCATION_HEAD`] (offset 16). Vertex buffer 1
+//!   is [`SPRIG_BUFFER_COLORS`], stepped per instance: a `uint32` at [`SPRIG_LOCATION_COLOR`]. In HLSL the
+//!   locations are semantics `LOC0` to `LOC2`.
 //! - Group [`SPRIG_GROUP_PAINT`]: [`SPRIG_BINDING_GLOBALS`] is [`SPRIG_BUFFER_GLOBALS`], a uniform buffer bound
-//!   [`SPRIG_GLOBALS_SIZE`] bytes at a time at a dynamic offset ([`SprigGlobals`]); [`SPRIG_BINDING_CLIPS`],
-//!   [`SPRIG_BINDING_STOPS`], [`SPRIG_BINDING_XFORMS`] and [`SPRIG_BINDING_COLDS`] are the read-only storage
-//!   buffers [`SPRIG_BUFFER_CLIPS`], [`SPRIG_BUFFER_STOPS`], [`SPRIG_BUFFER_XFORMS`] and [`SPRIG_BUFFER_COLDS`];
-//!   [`SPRIG_BINDING_ATLAS`] is the atlas and [`SPRIG_BINDING_IMAGES`] the image atlas (a 1 by 1 texture before
-//!   there's one), 2D float textures read with `textureLoad` (no sampler).
-//! - Group [`SPRIG_GROUP_LAYER`]: [`SPRIG_BINDING_LAYER`] and [`SPRIG_BINDING_MASK_LAYER`], 2D float textures read
-//!   with `textureLoad`.
+//!   [`SPRIG_GLOBALS_SIZE`] bytes at a time at a dynamic offset; [`SPRIG_BINDING_CLIPS`],
+//!   [`SPRIG_BINDING_STOPS`], [`SPRIG_BINDING_XFORMS`] and [`SPRIG_BINDING_COLDS`] are read-only storage buffers;
+//!   [`SPRIG_BINDING_ATLAS`] is the atlas and [`SPRIG_BINDING_IMAGES`] the image atlas, 2D float textures.
+//! - Group [`SPRIG_GROUP_LAYER`]: [`SPRIG_BINDING_LAYER`] and [`SPRIG_BINDING_MASK_LAYER`], 2D float textures.
 //!
-//! The effect pipeline: the shader from [`sprig_fx_shader_wgsl`], entry points `vs` and `fs`, a triangle list of
-//! six vertices per instance, blended as the paint pipeline is. Vertex buffer 0 is [`SPRIG_BUFFER_EFFECTS`],
-//! stepped per instance, [`SPRIG_FX_INSTANCE_STRIDE`] bytes: a `uint32x4` at location 0, then four `float32x4` at
-//! locations 1 to 4 ([`SprigFxInstance`]). Group 0's binding [`SPRIG_FX_BINDING_GLOBALS`] is
-//! [`SPRIG_BUFFER_EFFECT_GLOBALS`], a uniform buffer bound [`SPRIG_FX_GLOBALS_SIZE`] bytes at a time at a dynamic
-//! offset ([`SprigFxGlobals`]).
+//! The effect pipeline draws six vertices per instance, as a triangle list, blended as the paint pipeline is. Its
+//! `Inst` is record `instance` of [`SPRIG_BUFFER_EFFECTS`] ([`SprigFxInstance`], [`SPRIG_FX_INSTANCE_STRIDE`]
+//! bytes each), and `sprig_fx_globals()` is the effect's [`SprigFxGlobals`], [`SPRIG_FX_GLOBALS_SIZE`] bytes at
+//! its offset in [`SPRIG_BUFFER_EFFECT_GLOBALS`]. With wgpu's binding: vertex buffer 0, stepped per instance, a
+//! `uint32x4` at location 0 and four `float32x4` at locations 1 to 4; group 0's binding
+//! [`SPRIG_FX_BINDING_GLOBALS`] a uniform buffer at a dynamic offset.
 //!
-//! A backend whose GPU API doesn't take WGSL translates both shaders with a shader compiler (naga, Tint) when it's
-//! built. A backend that draws on the CPU, as `examples/c/main.c` does, reads the records below.
+//! Both vertex shaders give clip space with +y up, as Direct3D, Metal and wgpu take it; Vulkan's has +y down, so a
+//! Vulkan backend negates y in its entry point (the HLSL bindings do when `SPRIG_CLIP_Y_DOWN` is defined) or
+//! flips its viewport. A backend that draws on the CPU, as `examples/c/main.c` does, reads the records below.
 //!
 //! The records' sizes are asserted in Rust and in the header; colors are straight-alpha RGBA8 packed in a
 //! `uint32_t`, red in the low byte. Positions are in device pixels: CSS pixels times the scale, with page pixel
@@ -445,32 +461,6 @@ pub(crate) fn buffer_of(b: SprigBuffer) -> Option<sprig::render::Buffer> {
 /// The number of buffer `b`: its place in [`sprig::render::Buffer::ALL`].
 pub(crate) fn buffer_number(b: sprig::render::Buffer) -> SprigBuffer {
     sprig::render::Buffer::ALL.iter().position(|&x| x == b).unwrap_or(0) as SprigBuffer
-}
-
-/// The paint shader, WGSL, with a NUL byte after it.
-pub(crate) static SHADER: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| format!("{}\0", sprig::render::SHADER));
-
-/// The effect shader, WGSL, with a NUL byte after it.
-pub(crate) static FX_SHADER: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| format!("{}\0", sprig::fx::SHADER));
-
-/// The paint shader's source, WGSL: the reference for every backend. Valid for as long as the library is loaded,
-/// and NUL-terminated.
-#[unsafe(no_mangle)]
-pub extern "C" fn sprig_shader_wgsl() -> crate::ffi::SprigStr {
-    crate::ffi::guard(crate::ffi::SprigStr::EMPTY, || {
-        Ok(crate::ffi::SprigStr::of_terminated(SHADER.as_str()))
-    })
-}
-
-/// The effect shader's source, WGSL, for [`SPRIG_ITEM_EFFECT`]. Valid for as long as the library is loaded, and
-/// NUL-terminated.
-#[unsafe(no_mangle)]
-pub extern "C" fn sprig_fx_shader_wgsl() -> crate::ffi::SprigStr {
-    crate::ffi::guard(crate::ffi::SprigStr::EMPTY, || {
-        Ok(crate::ffi::SprigStr::of_terminated(FX_SHADER.as_str()))
-    })
 }
 
 /// What a pass item draws (see [`SprigPassItem`]): instances.

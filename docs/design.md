@@ -625,7 +625,7 @@ each.
 |---|---|
 | **G1** | Done in 0.69.0. Positioning as CSS does it: an absolute box against its nearest positioned ancestor, `position: fixed` against the viewport, `z-index` with stacking contexts. |
 | **G2** | Done in 0.70.0. The C API catches up: build, walk and remove trees, templates, the event log and animation events, fonts from memory, IME composition, the field being typed into, the mouse cursor. Node handles are generational, so a removed node's handle names nothing. Engine textures sampled as images wait for L2; an engine draws into a `<canvas>` slot today. |
-| **G3** | A paint shader any engine can use: the WGSL as Slang/HLSL from the C API, kept equal to it by a test, a binding-agnostic core, and the contract fixes the Lumina port found ([engines.md](engines.md)). |
+| **G3** | A paint shader any engine can use: the WGSL as Slang/HLSL from the C API, kept equal to it by a test, a binding-agnostic core, and the contract fixes the Lumina port found ([engines.md](engines.md)). The shader and the contract's wording are done in 0.71.0: naga translates the math to HLSL, and an engine writes only its bindings. The other gaps come next. |
 | **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). |
 | **G5** | Game art: `border-image` nine-slice, sprite-sheet regions as images, image tinting. |
 | **G6** | Form controls: checkbox, radio, range, `select`, `textarea`. |

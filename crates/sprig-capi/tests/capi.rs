@@ -9,6 +9,7 @@ use sprig_capi::document::*;
 use sprig_capi::ffi::*;
 use sprig_capi::records::*;
 use sprig_capi::render::*;
+use sprig_capi::shaders::*;
 
 /// A page with a button that changes color on hover, a text field, a faded box and an isolated layer.
 const PAGE: &str = r#"<!doctype html>
@@ -157,15 +158,18 @@ fn middle(doc: *mut SprigDocument, id: &str) -> (SprigNode, f32, f32) {
 }
 
 #[test]
-fn the_header_is_current() {
+fn the_header_and_hlsl_are_current() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let made = sprig_capi_gen::header(&dir.join("src")).expect("the header generates");
-    let committed = std::fs::read_to_string(dir.join("include").join("sprig.h")).expect("include/sprig.h");
-    assert!(
-        committed.replace("\r\n", "\n") == made,
-        "include/sprig.h is stale: run `cargo run -p sprig-capi-gen` and commit it"
-    );
-    let functions = sprig_capi_gen::functions(&made);
+    let made = sprig_capi_gen::outputs(dir).expect("the header and shaders generate");
+    for (path, contents) in &made {
+        let committed = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            committed.replace("\r\n", "\n") == *contents,
+            "{} is stale: run `cargo run -p sprig-capi-gen` and commit it",
+            path.display()
+        );
+    }
+    let functions = sprig_capi_gen::functions(&made[0].1);
     assert!(functions.iter().any(|f| f == "sprig_core_update"), "{functions:?}");
 }
 
@@ -181,6 +185,32 @@ fn versions_are_given() {
     // SAFETY: as above.
     assert_eq!(unsafe { *shader.ptr.add(shader.len) }, 0);
     assert!(text(sprig_fx_shader_wgsl()).contains("fn fs("));
+    // The math alone, in WGSL and HLSL, and the HLSL bindings that complete it.
+    for (core, entry) in [
+        (sprig_shader_wgsl_core(), "fn sprig_fragment("),
+        (sprig_fx_shader_wgsl_core(), "fn sprig_fx_fragment("),
+    ] {
+        let core = text(core);
+        assert!(core.contains(entry) && !core.contains("@fragment") && !core.contains("@group"));
+    }
+    for (core, bindings, entry) in [
+        (
+            sprig_shader_hlsl(),
+            sprig_shader_hlsl_bindings(),
+            "float4 sprig_fragment(Varyings",
+        ),
+        (
+            sprig_fx_shader_hlsl(),
+            sprig_fx_shader_hlsl_bindings(),
+            "float4 sprig_fx_fragment(Vary",
+        ),
+    ] {
+        // SAFETY: as above.
+        assert_eq!(unsafe { *core.ptr.add(core.len) }, 0);
+        let (core, bindings) = (text(core), text(bindings));
+        assert!(core.contains(entry) && !core.contains("register("), "{core}");
+        assert!(bindings.contains("float4 fs(") && bindings.contains("register(b0, space0)"));
+    }
 }
 
 #[test]

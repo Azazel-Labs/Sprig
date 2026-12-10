@@ -17,7 +17,8 @@ Sprig's C API (`sprig.h`) splits the work like this:
 
 The Lumina host is one C++ file of about 1,200 lines. That includes the demo's scene, input, the density query
 and a self-test against Sprig's CPU renderer. The backend part (uploads, targets, passes) is about 400 lines.
-The shader port is about 900 lines of Slang.
+Its shader is Sprig's own paint math, from the C API, with 80 lines of Slang that bind it. Until 0.71 it was
+a 900-line hand port of the WGSL.
 
 ## The four steps, in an engine's terms
 
@@ -42,6 +43,35 @@ instance index, so the engine's instance index has to include `firstInstance`: `
 `instance_index` in WGSL, `[[instance_id]]` plus base instance in Metal. D3D12's `SV_InstanceID` doesn't
 include it, so pass `first` in a root constant there.
 
+## The shader
+
+Each of Sprig's two shaders (paint and effects) is its math and its bindings. The math reads every record
+through a function it declares and leaves undefined:
+
+| Accessor | Reads |
+|---|---|
+| `sprig_globals()` | the pass's `SprigGlobals`, 32 bytes at `globals_offset` in `SPRIG_BUFFER_GLOBALS` |
+| `sprig_clip(i)`, `sprig_stop(i)`, `sprig_xform(i)`, `sprig_cold(i)` | record `i` of the clip, stop, transform and cold buffers |
+| `sprig_atlas(p)`, `sprig_image(p)` | texel `p` of the mask atlas (its red) and of the image atlas |
+| `sprig_layer(p)`, `sprig_mask_layer(p)` | texel `p` of the item's layer and mask textures |
+
+The math is entered through `sprig_vertex(vertex, instance)` and `sprig_fragment(varyings)`. The bindings define
+the accessors in the engine's binding model, and add two entry points that build an `Instance` and call the math.
+The C API hands over both parts:
+
+- `sprig_shader_hlsl()` is the math as HLSL. naga translates it from the WGSL that the wgpu renderer runs, so the
+  two can't drift. `sprig-capi-gen` writes it as `crates/sprig-capi/shaders/sprig_paint.hlsl`, and CI checks it
+  with dxc (HLSL 2018 and 2021). It compiles with Slang too.
+- `sprig_shader_hlsl_bindings()` binds the math as wgpu does: one register per buffer and texture. It's a
+  starting point. Lumina's bindings ([SprigPaint.slang](../examples/lumina/Source/SprigPaint.slang)) fetch
+  records through device addresses and a bindless heap instead, in about 80 lines.
+- `sprig_shader_wgsl()` is the WGSL whole, with wgpu's bindings, and `sprig_shader_wgsl_core()` is its math alone.
+- `sprig_fx_shader_*` are the same four for the effect shader.
+
+The vertex math gives clip space with +y up, as Direct3D, Metal and wgpu take it. Vulkan's has +y down, so
+negate y in the entry point (the reference bindings do when `SPRIG_CLIP_Y_DOWN` is defined), or flip the
+viewport.
+
 ## Building and reading the page
 
 A C host isn't limited to markup. `sprig_document_create_element`, `sprig_document_create_text`,
@@ -65,13 +95,13 @@ Each gap is what got in the way, and what Sprig does about it. The plan is G3 in
 
 | Gap | What happened | Fix |
 |---|---|---|
-| The shader is WGSL only | Lumina compiles Slang to SPIR-V. The paint shader (900 lines) was ported by hand, and a hand port drifts. | Ship the paint shader as Slang/HLSL too, from the C API, kept equal to the WGSL by a test that renders both. Split the shader into math and a binding prelude, so an engine swaps how records are fetched without touching the math. |
-| The contract is written in wgpu's words | "Bind group 0 at dynamic offset", "vertex buffer 1": a pointer/bindless engine has to translate each one. | State the contract as data first (which record, at which index, read how), then give the wgpu binding as one way to satisfy it. |
-| Clip-space y | The WGSL negates y for wgpu. Vulkan's clip space has +y down, so the Slang port must not. | Say so in the header. The Slang source takes the convention as a constant. |
+| The shader is WGSL only | Lumina compiles Slang to SPIR-V. The paint shader (900 lines) was ported by hand, and a hand port drifts. | Done in 0.71.0 ([The shader](#the-shader)). The math is translated to HLSL by naga, and an engine writes only its bindings. The Lumina self-test renders through it. |
+| The contract is written in wgpu's words | "Bind group 0 at dynamic offset", "vertex buffer 1": a pointer/bindless engine has to translate each one. | Done in 0.71.0. The header states what each accessor reads first, then gives the wgpu binding as one way to satisfy it. |
+| Clip-space y | The WGSL negates y for wgpu. Vulkan's clip space has +y down, so the Slang port must not. | Done in 0.71.0. The header says so, and the HLSL bindings take `SPRIG_CLIP_Y_DOWN`. |
 | The root is always cleared | The contract clears the root to the canvas color. An engine overlaying UI on its frame has to load instead, and the canvas color then can't be drawn at all. | S4: see-through by default. A canvas color, when there is one, is an instance drawn over what's there, not a clear. |
 | A pass with only a canvas | A backend that opens a target at its first draw never clears a pass whose only item is the host's canvas. The canvas showed last frame's pixels. | Spell out "open at the start of each drawn pass" in the header, as this guide does, and have the C example draw a canvas. |
 | Layer formats | The root is the engine's format (BGRA8 in Lumina). Layers are RGBA8, and the host draws its canvas into whichever one Sprig hands it, so it needs a pipeline for each format. | Give the layer format in `SprigHostPlace`, so the host can pick its pipeline. |
-| Effects | `SPRIG_ITEM_EFFECT` needs the effect shader, which is WGSL only. The Lumina host skips them. | The same Slang/HLSL port as the paint shader. |
+| Effects | `SPRIG_ITEM_EFFECT` needs the effect shader, which is WGSL only. The Lumina host skips them. | The effect math is HLSL too since 0.71.0 (`sprig_fx_shader_hlsl`). The Lumina host doesn't draw effects yet. |
 | Screen density | Sprig's OS density code (EDID and display APIs) is in Rust in `sprig-host`. A C host has to write its own (Lumina: `GetDeviceCaps`). | `sprig_screen_density_for_window(native handle)` in the C API, calling the same code. |
 | Keys and wheels | The host maps its key codes to UI Events names and guesses a wheel notch's pixels. | Name tables for GLFW, SDL and Win32 virtual keys in the C API, and a wheel call that takes lines. |
 | GLFW inside the engine | Lumina links GLFW statically inside its runtime DLL. A host calling GLFW directly gets a second, uninitialized copy. | Nothing for Sprig to fix, but a reason the density helper takes a native window handle, not a GLFW one. |

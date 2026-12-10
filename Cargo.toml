@@ -72,6 +72,8 @@ wgpu = "30.0.1"
 bytemuck = { version = "1.25", features = ["derive"] }
 winit = "0.30"
 arboard = { version = "3.7", default-features = false }
+# The HLSL sprig-capi-gen translates from the WGSL; the version wgpu uses.
+naga = { version = "30.0.2", features = ["wgsl-in", "hlsl-out"] }
 # The ui! macro (sprig-widgets-macros).
 proc-macro2 = "1.0.107"
 quote = "1.0.47"

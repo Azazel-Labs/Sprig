@@ -125,6 +125,22 @@ jobs:
           name: c-example-frames
           path: ${{ runner.temp }}/frames-gcc
 
+  # The HLSL shaders sprig-capi-gen writes (sprig-capi's tests check they're what the WGSL makes) must compile with
+  # their bindings, warnings as errors, as HLSL 2021 and 2018: dxc from the Windows SDK, so nothing to install.
+  hlsl:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compile the HLSL shaders with dxc
+        shell: bash
+        run: |
+          DXC=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/dxc.exe | sort -V | tail -1)
+          echo "$DXC"
+          DXC="$DXC" bash scripts/check-hlsl.sh
+
   msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 30

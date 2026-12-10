@@ -3,8 +3,9 @@
 // Sprig's C API (sprig.h) hands a backend draw data: nine buffers of records, a mask atlas, an image atlas, layer
 // targets and a list of passes. This host is that backend, written against Lumina's RHI: the buffers are RHI::Malloc
 // memory reached by device address, the textures sit in Lumina's bindless heap, and every draw takes one root block
-// (FSprigArgs) naming them. The shader is SprigPaint.slang, a port of Sprig's WGSL. Lumina's own drawing goes under
-// the page (a backdrop and a spinning triangle) and inside it (the page's <canvas>), between Sprig's passes.
+// (FSprigArgs) naming them. The shader is Sprig's paint math (sprig_shader_hlsl) with SprigPaint.slang's bindings.
+// Lumina's own drawing goes under the page (a backdrop and a spinning triangle) and inside it (the page's
+// <canvas>), between Sprig's passes.
 //
 //   SprigDemo-Editor-Development.exe            the window
 //   SprigDemo-Editor-Development.exe -selftest  renders one frame offscreen as well, compares it with Sprig's CPU
@@ -1022,8 +1023,11 @@ input {
 
         FScene Scene;
         FSprigBackend Sprig;
-        const std::string PaintSource = ReadText(ExeDirectory() + "/SprigPaint.slang");
-        if (PaintSource.empty())
+        // Sprig's paint math, then Lumina's bindings for it.
+        const SprigStr PaintMath = sprig_shader_hlsl();
+        const std::string PaintBindings = ReadText(ExeDirectory() + "/SprigPaint.slang");
+        const std::string PaintSource = std::string(PaintMath.ptr, PaintMath.len) + "\n" + PaintBindings;
+        if (PaintBindings.empty())
         {
             std::fprintf(stderr, "FAILED: SprigPaint.slang isn't beside the executable\n");
             return 1;

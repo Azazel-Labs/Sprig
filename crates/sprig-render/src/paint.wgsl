@@ -3,6 +3,10 @@
 //
 // Colors are premultiplied sRGB and blend source-over in sRGB (One, OneMinusSrcAlpha), as browsers do; the
 // target must be a non-sRGB format so the hardware doesn't convert them.
+//
+// This is the math alone: it reads its records through the `sprig_*` accessors (`sprig_clip`, `sprig_atlas`, ...)
+// and is entered through `sprig_vertex` and `sprig_fragment`. paint_wgpu.wgsl gives the wgpu renderer's bindings
+// for them, and sprig-capi-gen translates this part to HLSL for engines that bind their own way.
 
 const FILL: u32 = 0u;
 const LINEAR: u32 = 1u;
@@ -78,18 +82,6 @@ struct Stop {
     color: u32,
 }
 
-@group(0) @binding(0) var<uniform> g: Globals;
-@group(0) @binding(1) var<storage, read> clips: array<Clip>;
-@group(0) @binding(2) var<storage, read> stops: array<Stop>;
-@group(0) @binding(3) var atlas: texture_2d<f32>;
-@group(0) @binding(4) var<storage, read> xforms: array<Xform>;
-@group(0) @binding(5) var<storage, read> colds: array<Cold>;
-// Images' mip levels, premultiplied and sRGB-encoded (lib.rs `ImageAtlas`).
-@group(0) @binding(6) var images: texture_2d<f32>;
-@group(1) @binding(0) var layer: texture_2d<f32>;
-// A mask's layer, for what it masks (MASKED).
-@group(1) @binding(1) var mask_layer: texture_2d<f32>;
-
 // What every instance has (lib.rs `Hot`): 32 bytes, with its color from a buffer of its own, so recoloring
 // rewrites four bytes an item.
 struct Instance {
@@ -153,11 +145,11 @@ fn device_bounds(x: u32, b: vec4<f32>) -> vec4<f32> {
 
 // Transform record x, composed with its parent's when it only moves from it (lib.rs `compose`).
 fn xform(x: u32) -> Xform {
-    let f = xforms[x];
+    let f = sprig_xform(x);
     if f.it.w == 0.0 {
         return f;
     }
-    let p = xforms[bitcast<u32>(f.it.z)];
+    let p = sprig_xform(bitcast<u32>(f.it.z));
     let d = f.t.xy;
     let t = vec2(p.m.x * d.x + p.m.z * d.y + p.t.x, p.m.y * d.x + p.m.w * d.y + p.t.y);
     return Xform(p.m, vec4(t, p.t.zw), p.im, vec4(p.it.xy - d, 0.0, 0.0));
@@ -181,7 +173,7 @@ fn local(x: u32, c: vec2<f32>) -> vec2<f32> {
 
 // Transition record k.
 fn track(k: u32) -> Track {
-    let c = colds[g.tracks + k];
+    let c = sprig_cold(sprig_globals().tracks + k);
     return Track(bitcast<vec4<u32>>(c.radii), c.aux0, c.aux1, c.tail);
 }
 
@@ -329,8 +321,9 @@ fn mix_color(a: u32, b: u32, e: f32) -> u32 {
     return pack4x8unorm(vec4(min(m.rgb / m.a, vec3(1.0)), m.a));
 }
 
-@vertex
-fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
+// Item `inst`'s corner `vi` (0 to 3, a triangle strip): where it is in clip space, +y up as in wgpu, Direct3D and
+// Metal, and what the fragment math needs.
+fn sprig_vertex(vi: u32, inst: Instance) -> Varyings {
     // The kind, and the transition it follows (lib.rs `tag`): its record, or 0 for none.
     var kind = inst.head.x & 0xffffu;
     let follows = inst.head.x >> 16u;
@@ -340,7 +333,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
         kind = GLYPH;
         rest.aux0 = vec4(f32(more & 0xffffu), f32(more >> 16u), 0.0, 0.0);
     } else {
-        rest = colds[more];
+        rest = sprig_cold(more);
     }
     var b = vec4(inst.rect.xy, inst.rect.xy + inst.rect.zw);
     if kind == SHADOW {
@@ -349,7 +342,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
     }
     b = device_bounds(inst.head.z, b);
     // The pixels the item may touch: its bounds inside its clips, out to whole pixels (cpu.rs `region`).
-    let cb = clips[inst.head.y].bounds;
+    let cb = sprig_clip(inst.head.y).bounds;
     b = vec4(max(b.xy, cb.xy), min(b.zw, cb.zw));
     b = vec4(floor(b.xy), ceil(b.zw));
     b = vec4(b.xy, max(b.zw, b.xy));
@@ -360,6 +353,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Varyings {
     }
     let corner = vec2(f32(vi & 1u), f32(vi >> 1u));
     let p = mix(b.xy, b.zw, corner);
+    let g = sprig_globals();
     let ndc = (p - g.origin) / g.size * 2.0 - 1.0;
     var out: Varyings;
     out.position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
@@ -411,7 +405,8 @@ fn edge(rect: vec4<f32>, radii: vec4<f32>, p: vec2<f32>) -> vec3<f32> {
     }
     r = min(r, min(h.x, h.y));
     let q = abs(q0) - h + r;
-    let s = select(vec2(1.0), vec2(-1.0), q0 < vec2(0.0));
+    // Selects and remainders are per component in this file, so its HLSL compiles as HLSL 2021 too.
+    let s = vec2(select(1.0, -1.0, q0.x < 0.0), select(1.0, -1.0, q0.y < 0.0));
     if q.x > 0.0 && q.y > 0.0 {
         let l = sqrt(q.x * q.x + q.y * q.y);
         return vec3(l - r, s * q / l);
@@ -477,7 +472,7 @@ fn clip_coverage(clip: u32, p: vec2<f32>) -> f32 {
     var c = 1.0;
     var i = clip;
     while i != 0u && c > 0.0 {
-        let k = clips[i];
+        let k = sprig_clip(i);
         if (k.flags & FADES) != 0u {
             // A fade, which doesn't clip.
         } else if k.radii.w < 0.0 {
@@ -562,16 +557,17 @@ fn mask_texel(base: vec2<f32>, size: vec2<f32>, i: vec2<f32>) -> f32 {
     if any(i < vec2(0.0)) || any(i >= size) {
         return 0.0;
     }
-    return textureLoad(atlas, vec2<i32>(base + i), 0).r;
+    return sprig_atlas(vec2<i32>(base + i));
 }
 
 // Texel i of the image level whose atlas corner is base and whose size is size: clamped to its edge texels, or
 // wrapped around on an axis that repeats (cpu.rs `image_color`).
 fn image_texel(base: vec2<i32>, size: vec2<i32>, flags: u32, i: vec2<i32>) -> vec4<f32> {
-    let wrapped = ((i % size) + size) % size;
+    let wrapped = vec2(((i.x % size.x) + size.x) % size.x, ((i.y % size.y) + size.y) % size.y);
     let clamped = clamp(i, vec2(0), size - 1);
-    let repeats = vec2((flags & IMAGE_REPEAT_X) != 0u, (flags & IMAGE_REPEAT_Y) != 0u);
-    return textureLoad(images, base + select(clamped, wrapped, repeats), 0);
+    let x = select(clamped.x, wrapped.x, (flags & IMAGE_REPEAT_X) != 0u);
+    let y = select(clamped.y, wrapped.y, (flags & IMAGE_REPEAT_Y) != 0u);
+    return sprig_image(base + vec2(x, y));
 }
 
 // An image's color at local point c: its tile's origin in aux0.xy and the level's texels to a unit of it in
@@ -631,9 +627,11 @@ fn tiled(aux1: vec4<u32>, param: f32, lc: vec2<f32>) -> vec3<f32> {
     let o = bitcast<vec2<f32>>(aux1.yz);
     let s = vec2(bitcast<f32>(aux1.w), param);
     let d = lc - o;
-    let r = vec2((aux1.x & TILE_X) != 0u, (aux1.x & TILE_Y) != 0u);
-    let inside = all(r | ((d >= vec2(0.0)) & (d < s)));
-    return vec3(select(lc, o + d - s * floor(d / s), r), select(0.0, 1.0, inside));
+    let rx = (aux1.x & TILE_X) != 0u;
+    let ry = (aux1.x & TILE_Y) != 0u;
+    let inside = (rx || (d.x >= 0.0 && d.x < s.x)) && (ry || (d.y >= 0.0 && d.y < s.y));
+    let w = o + d - s * floor(d / s);
+    return vec3(select(lc.x, w.x, rx), select(lc.y, w.y, ry), select(0.0, 1.0, inside));
 }
 
 // How much of a pixel centered `along` a dotted side of width w and length len, and `across` from its outer edge,
@@ -656,8 +654,8 @@ fn wrap(start: u32, count: u32, t: f32) -> f32 {
     if count == 0u {
         return t;
     }
-    let first = stops[start].offset;
-    let span = stops[start + count - 1u].offset - first;
+    let first = sprig_stop(start).offset;
+    let span = sprig_stop(start + count - 1u).offset - first;
     if span <= 0.0 {
         return t;
     }
@@ -670,29 +668,29 @@ fn sample(start: u32, count: u32, t: f32) -> vec4<f32> {
     if count == 0u {
         return vec4(0.0);
     }
-    let first = stops[start];
+    let first = sprig_stop(start);
     if t <= first.offset {
         return premul(first.color);
     }
     for (var i = 1u; i < count; i++) {
-        let a = stops[start + i - 1u];
-        let b = stops[start + i];
+        let a = sprig_stop(start + i - 1u);
+        let b = sprig_stop(start + i);
         if t <= b.offset {
             let span = b.offset - a.offset;
             let f = select(1.0, (t - a.offset) / span, span > 0.0);
             return mix(premul(a.color), premul(b.color), f);
         }
     }
-    return premul(stops[start + count - 1u].color);
+    return premul(sprig_stop(start + count - 1u).color);
 }
 
 // How much what's drawn in clip c is faded (lib.rs `ClipRecord::fade`): the opacities of the fades it's in,
 // each its transition's now if it has one (paint `animated`), multiplied.
 fn fade_of(c: u32) -> f32 {
     var a = 1.0;
-    var k = clips[c].alpha;
+    var k = sprig_clip(c).alpha;
     while k != 0u && a > 0.0 {
-        let r = clips[k];
+        let r = sprig_clip(k);
         var o = r.rect.x;
         let t = r.flags >> 16u;
         if t != 0u {
@@ -701,20 +699,20 @@ fn fade_of(c: u32) -> f32 {
             o = clamp(start + (bitcast<f32>(tr.b.x) - start) * tr.e, 0.0, 1.0);
         }
         a *= o;
-        k = clips[r.parent].alpha;
+        k = sprig_clip(r.parent).alpha;
     }
     return a;
 }
 
-@fragment
-fn fs(v: Varyings) -> @location(0) vec4<f32> {
+// The premultiplied color fragment v gives its pixel, to blend source-over (One, OneMinusSrcAlpha).
+fn sprig_fragment(v: Varyings) -> vec4<f32> {
     return shade(v) * v.alpha;
 }
 
 // The premultiplied color of the fragment v covers, before the fades it's in.
 fn shade(v: Varyings) -> vec4<f32> {
     // The page pixel this fragment covers, by its top-left corner (cpu.rs works in whole pixels).
-    let p = floor(v.position.xy) + g.origin;
+    let p = floor(v.position.xy) + sprig_globals().origin;
     let center = p + 0.5;
     let color = v.head.x;
     let kind = v.head.y;
@@ -833,7 +831,7 @@ fn shade(v: Varyings) -> vec4<f32> {
         case GLYPH: {
             if x == 0u {
                 let texel = vec2<i32>(v.aux0.xy + (p - v.rect.xy));
-                cov = textureLoad(atlas, texel, 0).r;
+                cov = sprig_atlas(texel);
             } else {
                 // Through a transform, filtered bilinearly (cpu.rs `bilinear`).
                 let u = lc - v.rect.xy - 0.5;
@@ -856,7 +854,7 @@ fn shade(v: Varyings) -> vec4<f32> {
             // share with others.
             let texel = vec2<i32>(p - v.rect.xy + v.radii.xy);
             cov = param;
-            src = textureLoad(layer, texel, 0);
+            src = sprig_layer(texel);
         }
         case MASKED: {
             // What a mask masks, its layer's top-left corner at rect.xy, shown as much as the mask's layer (at
@@ -866,7 +864,7 @@ fn shade(v: Varyings) -> vec4<f32> {
             let mp = p - v.aux0.xy;
             var m = 0.0;
             if mp.x >= 0.0 && mp.y >= 0.0 && mp.x < v.aux0.z && mp.y < v.aux0.w {
-                let s = textureLoad(mask_layer, vec2<i32>(mp + v.radii.zw), 0);
+                let s = sprig_mask_layer(vec2<i32>(mp + v.radii.zw));
                 if (v.tail.w & 1u) != 0u {
                     m = 0.2125 * s.r + 0.7154 * s.g + 0.0721 * s.b;
                 } else {
@@ -878,7 +876,7 @@ fn shade(v: Varyings) -> vec4<f32> {
                 m = 1.0 - m;
             }
             cov = param * m;
-            src = textureLoad(layer, vec2<i32>(p - v.rect.xy + v.radii.xy), 0);
+            src = sprig_layer(vec2<i32>(p - v.rect.xy + v.radii.xy));
         }
         case IMAGE: {
             cov = coverage_x(v.rect, v.radii, x, p);
@@ -888,7 +886,7 @@ fn shade(v: Varyings) -> vec4<f32> {
             // A canvas the host drew into a texture whose top-left corner is page pixel aux0.xy.
             let texel = vec2<i32>(p - v.aux0.xy);
             cov = coverage(v.rect, v.radii, p);
-            src = textureLoad(layer, texel, 0);
+            src = sprig_layer(texel);
         }
         default: {}
     }

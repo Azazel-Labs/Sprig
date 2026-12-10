@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.71.0 — Shaders an engine can take
+
+- The paint and effect shaders come apart into the math and its bindings. `paint.wgsl` and `fx.wgsl` read the
+  frame's records only through `sprig_*` accessors (`sprig_globals`, `sprig_clip`, `sprig_stop`, `sprig_atlas`,
+  `sprig_xform`, `sprig_cold`, `sprig_image`, `sprig_layer`, `sprig_mask_layer`) and are entered by `sprig_vertex` and
+  `sprig_fragment`; `paint_wgpu.wgsl` and `fx_wgpu.wgsl` bind them for wgpu. `sprig_render::SHADER_CORE` and
+  `sprig_fx::SHADER_CORE` are the math alone.
+- The math comes in HLSL too, translated from the WGSL by naga when `cargo run -p sprig-capi-gen` writes the
+  header: `crates/sprig-capi/shaders/sprig_paint.hlsl` and `sprig_fx.hlsl`, with hand-written bindings beside them
+  (`sprig_paint_bindings.hlsl`, `sprig_fx_bindings.hlsl`) that mirror wgpu's slots and flip y for Vulkan under
+  `SPRIG_CLIP_Y_DOWN`. The HLSL compiles with dxc as HLSL 2021 and 2018, to DXIL and to SPIR-V, and with slangc;
+  CI's `hlsl` job checks it on Windows. An engine writes only its accessors and entry points, about 80 lines,
+  instead of porting 900.
+- From C: `sprig_shader_wgsl_core`, `sprig_shader_hlsl` and `sprig_shader_hlsl_bindings`, and the same for
+  effects (`sprig_fx_shader_*`), next to `sprig_shader_wgsl`. They live in the new `shaders` module.
+- The render contract in `sprig.h` is stated in terms of the data rather than wgpu's bind groups: what each
+  accessor reads, then how the wgpu renderer binds it, the clip space (+y up), and that every pass is begun and
+  cleared even when all it holds is a host canvas.
+- The Lumina example's `SprigPaint.slang` is bindings only, around the generated HLSL; its self-test still matches
+  Sprig's CPU renderer.
+- The WGSL picks per component where it used to pick whole vectors, which HLSL 2021 can't do. Frames are the same.
+
 ## 0.70.1 — The C header compiles as C++
 
 - `sprig.h` compiles as C++ again. `sprig_document_insert_template` and `sprig_document_drop_template` called their

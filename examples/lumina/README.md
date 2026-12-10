@@ -2,9 +2,9 @@
 
 Sprig drawn by a C++ engine's own renderer: [Lumina](https://github.com/MrDrElliot/LuminaEngine) (Vulkan, Slang,
 a bindless "no graphics API" RHI). No wgpu: the host takes Sprig's draw data through the C API (`sprig.h`),
-uploads it with `RHI::Malloc` and draws it with `SprigPaint.slang`, a port of Sprig's paint shader to Lumina's
-binding model. Every draw gets one root block of device addresses and heap slots, and there are no vertex
-buffers or descriptor sets.
+uploads it with `RHI::Malloc` and draws it with Sprig's own paint math (`sprig_shader_hlsl`, HLSL that Slang
+compiles) and `SprigPaint.slang`, which binds it in Lumina's model. Every draw gets one root block of device
+addresses and heap slots, and there are no vertex buffers or descriptor sets.
 
 What it shows:
 

@@ -1814,6 +1814,7 @@ dependencies = [
 name = "sprig-capi-gen"
 version = "0.70.1"
 dependencies = [
+ "naga",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
