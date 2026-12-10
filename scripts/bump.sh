@@ -49,6 +49,10 @@ sed -i "/^\[$SECTION\]/,/^\[/ s/^version = \"[^\"]*\"/version = \"$next\"/" Carg
 sed -i -E "/path = /s/version = \"=?${current//./\\.}\"/version = \"$next\"/" Cargo.toml
 # CI and releases build with --locked, so the lockfile moves with it; only Sprig's own entries change.
 cargo update --workspace --quiet
+# The bench and the engine examples are workspaces of their own, each with a lockfile naming Sprig's crates.
+for dir in bench examples/godot examples/unreal/Plugins/SprigUnreal/Rust; do
+  [ -f "$dir/Cargo.lock" ] && (cd "$dir" && cargo update --workspace --offline --quiet)
+done
 
 echo "Sprig is $next (was $current). Add its CHANGELOG.md section, commit (git commit -am \"Release $next\") and push"
 echo "to main: once CI passes, that commit is tagged v$next and released."
