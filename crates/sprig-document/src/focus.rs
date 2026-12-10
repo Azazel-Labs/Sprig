@@ -752,6 +752,12 @@ impl Document {
         if let Some(out) = self.field_key(user, key, shift) {
             return out;
         }
+        // A select's keys choose its options, or work its open list (a list box's Ctrl+A picks them all).
+        if let Some(n) = self.focused(user)
+            && let Some(out) = self.select_key(user, n, key, shift)
+        {
+            return out;
+        }
         // Outside a field, the text selected on the page is copied, and all of it selected.
         match key {
             Key::Copy => {
@@ -765,12 +771,6 @@ impl Document {
         let t = self.tags();
         let focused = self.focused(user);
         let focused_tag = focused.and_then(|n| self.tree.element(n)).map(|e| Some(e.tag));
-        // A select's keys choose its options, or work its open list.
-        if let Some(n) = focused
-            && let Some(out) = self.select_key(n, key)
-        {
-            return out;
-        }
         // A slider's keys move it; a radio button's arrows move the check, and the focus with it.
         if let Some(n) = focused
             && let Some(out) = self.control_key(n, key)

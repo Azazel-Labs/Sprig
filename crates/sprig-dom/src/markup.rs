@@ -261,7 +261,15 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ),
     (
         "selected",
-        "Chooses an option of a select; when several have it, the last does",
+        "Chooses an option of a select; when several have it, the last does, unless the select is `multiple`",
+    ),
+    (
+        "multiple",
+        "Makes a select a list box that can choose any number of options: Ctrl or Shift with a click or an arrow key",
+    ),
+    (
+        "size",
+        "How many rows of options a select shows; over 1, it's a list box (4 rows when `multiple` leaves it out)",
     ),
     (
         "label",

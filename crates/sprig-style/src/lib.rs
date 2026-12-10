@@ -137,8 +137,14 @@ sprig-option, sprig-group { display: block; padding: 1px 6px; min-height: 1.2em 
 sprig-group { font-weight: bold }
 sprig-option.grouped { padding-left: 18px }
 sprig-option:hover { background-color: #dbe6fb }
-sprig-option.active { background-color: #2f6fdf; color: #fff }
+sprig-picker > sprig-option.active { background-color: #2f6fdf; color: #fff }
 sprig-option[disabled] { color: #a0a0a0; background-color: transparent }
+sprig-list {
+  display: block; flex: 1; align-self: stretch; margin: -1px -6px; padding: 1px 0; overflow-y: auto; white-space: pre;
+}
+sprig-list > sprig-option:checked { background-color: #2f6fdf; color: #fff }
+sprig-list > sprig-option { padding-right: 16px }
+select:focus-visible sprig-list > sprig-option.active { outline: 1px dotted currentColor; outline-offset: -1px }
 sprig-text { display: block; position: relative; white-space: pre; min-height: 1.2em }
 sprig-caret, sprig-selection, sprig-preedit {
   position: absolute; left: 0; top: 0; bottom: 0; visibility: hidden; pointer-events: none;

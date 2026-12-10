@@ -193,7 +193,11 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   or relabeled are taken in. Each choice is `KeyOutcome::Edited`; `value`, `set_value`, `selected_option`,
   `select_option` and `is_open` read and set it, from C too. The chosen option matches `:checked`, and the box,
   arrow and list are elements (`sprig-shown`, `sprig-arrow`, `sprig-picker`, `sprig-option`, `sprig-group`) a
-  page restyles. One choice at a time: no `multiple` or `size` list boxes yet.
+  page restyles. A `multiple` select, or one with a `size` over 1, is a list box: its options always shown,
+  `size` rows of them (4 by default) in a `sprig-list` that scrolls. A click chooses one; in a `multiple` one,
+  Ctrl and Shift clicks add, let go and choose a run, Shift and Ctrl with the arrow keys do the same, Space adds
+  or lets go and Ctrl+A chooses all. `selected_options`, `option_selected` and `set_option_selected` read and
+  set them, from C too.
 - **Input:** `Document::input(user, Input)` takes every host's input and answers with what it did and what it
   left (taken or not, what was activated or edited, what scrolled past the page, a pinch). Mouse, touch (taps, drags that
   scroll and fling, two-finger pans and pinches, `touch-action`), pens (pressure, tilt, twist, the eraser), the

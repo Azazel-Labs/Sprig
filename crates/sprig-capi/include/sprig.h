@@ -1441,18 +1441,34 @@ int32_t sprig_document_checked(SprigDocument *doc, SprigNode node);
 // `doc` is null or a live document.
 bool sprig_document_set_checked(SprigDocument *doc, SprigNode node, bool checked);
 
-// The option a select has chosen: `SPRIG_NO_NODE` when it has none, or the node isn't a select.
+// The option a select has chosen (the first, when it's `multiple`): `SPRIG_NO_NODE` when it has none, or the
+// node isn't a select.
 //
 // Safety:
 // `doc` is null or a live document.
 SprigNode sprig_document_selected_option(SprigDocument *doc, SprigNode node);
 
-// Chooses an option of the select it's in, as a script would. Returns whether the choice changed (false for a
-// node that isn't an option of a select).
+// Chooses an option of the select it's in, as a script would; in a `multiple` select, adds it to those chosen.
+// Returns whether the choice changed (false for a node that isn't an option of a select).
 //
 // Safety:
 // `doc` is null or a live document.
 bool sprig_document_select_option(SprigDocument *doc, SprigNode option);
+
+// Whether an option is chosen: 1 when it is, 0 when it isn't, -1 for a node that isn't an option of a select.
+// A `multiple` select's chosen options are those this says 1 for.
+//
+// Safety:
+// `doc` is null or a live document.
+int32_t sprig_document_option_selected(SprigDocument *doc, SprigNode option);
+
+// Chooses an option (`selected`) or lets it go, as a script setting its `selected` would: each option of a
+// `multiple` select on its own. In another select, choosing one lets the last go, and letting the chosen one go
+// does nothing. Returns whether the choice changed (false for a node that isn't an option of a select).
+//
+// Safety:
+// `doc` is null or a live document.
+bool sprig_document_set_option_selected(SprigDocument *doc, SprigNode option, bool selected);
 
 // Whether a select's list of options is open: 1 when it is, 0 when it isn't, -1 for a node that isn't a select.
 //

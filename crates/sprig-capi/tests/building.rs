@@ -387,3 +387,26 @@ fn selects_choose_options() {
         sprig_document_free(doc);
     }
 }
+
+#[test]
+fn multiple_selects_choose_any_number() {
+    let doc = page(
+        r#"<body><select id="s" multiple><option id="a" selected>Apple</option><option id="b">Banana</option>
+        </select><p id="p">Text</p></body>"#,
+        1.0,
+    );
+    // SAFETY: `doc` is live, and the strings are nul-terminated.
+    unsafe {
+        let [s, a, b, p] = [c"s", c"a", c"b", c"p"].map(|id| sprig_document_element(doc, id.as_ptr(), SPRIG_NUL));
+        assert_eq!(sprig_document_option_selected(doc, a), 1);
+        assert_eq!(sprig_document_option_selected(doc, b), 0);
+        assert_eq!(sprig_document_option_selected(doc, p), -1);
+        assert!(sprig_document_select_option(doc, b));
+        assert_eq!(sprig_document_option_selected(doc, a), 1, "multiple keeps the others");
+        assert!(sprig_document_set_option_selected(doc, a, false));
+        assert!(!sprig_document_set_option_selected(doc, a, false));
+        assert_eq!(sprig_document_selected_option(doc, s), b);
+        assert_eq!(sprig_document_is_open(doc, s), 0, "a list box never opens");
+        sprig_document_free(doc);
+    }
+}

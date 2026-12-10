@@ -1154,7 +1154,7 @@ impl Document {
             if let Some(action) = self.os_key(user, n) {
                 return self.press_key(user, action);
             }
-            if let Some(out) = self.activate_select(n) {
+            if let Some(out) = self.activate_select(user, n) {
                 return out;
             }
             if let Some(out) = self.activate_control(n) {

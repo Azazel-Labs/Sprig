@@ -43,10 +43,13 @@ impl Document {
                 if old.has_attr(n, "checked") == self.has_attr(to, "checked") {
                     self.set_checked(to, on);
                 }
-            } else if let Some(v) = old.value(n)
-                && old.markup_value(n) == self.markup_value(to)
-            {
-                self.set_value(to, v);
+            } else if old.markup_value(n) == self.markup_value(to) {
+                // A `multiple` select keeps all it chose; anything else, its value.
+                if let Some(values) = old.picked_values(n) {
+                    self.set_picked_values(to, &values);
+                } else if let Some(v) = old.value(n) {
+                    self.set_value(to, v);
+                }
             }
         }
 

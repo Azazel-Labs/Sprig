@@ -13,30 +13,49 @@
 //! Options added, removed or relabeled are taken in by the next update: the chosen one stays chosen while it's
 //! there, and otherwise the last with `selected` is, or the first that isn't disabled. A copy of a select starts
 //! from that too, as HTML's does.
+//!
+//! A select that's `multiple`, or has a `size` over 1, is a list box instead (see [`list`]): its options always
+//! shown, `size` rows of them (4 by default), in a `sprig-list` box that scrolls.
+
+mod list;
 
 use sprig_dom::{ElementState, NodeId, NodeKind, Span};
 
 use crate::Document;
-use crate::focus::{Key, KeyOutcome};
+use crate::focus::{Key, KeyOutcome, User};
 
 /// The anonymous boxes a select holds.
-const PARTS: &[&str] = &["sprig-shown", "sprig-arrow", "sprig-picker"];
+const PARTS: &[&str] = &["sprig-shown", "sprig-arrow", "sprig-picker", "sprig-list"];
 
 /// A select and its anonymous boxes.
 #[derive(Debug)]
 struct Select {
     node: NodeId,
-    /// Its `sprig-shown`, and the text node in it.
+    /// Its anonymous box: a drop-down's `sprig-shown`, or a list box's `sprig-list`.
     shown: NodeId,
-    text: NodeId,
-    /// The chosen option.
-    chosen: Option<NodeId>,
-    /// Its value: the chosen option's `value`, or else its text.
+    /// The text node in a drop-down's `sprig-shown`; a list box has none.
+    text: Option<NodeId>,
+    /// Whether it's a list box, and whether it's `multiple`, which can choose any number of options.
+    list: bool,
+    multiple: bool,
+    /// The chosen options, in their order: one at most, unless it's `multiple`.
+    picked: Vec<NodeId>,
+    /// Its value: the first chosen option's `value`, or else its text.
     value: String,
-    /// While it's open: its `sprig-picker`, each option's `sprig-option`, and the option the keys are on.
+    /// While it's open: its `sprig-picker`. A list box has none, but always has the rest: each option's
+    /// `sprig-option`, and the option the keys are on.
     picker: Option<NodeId>,
     mirrors: Vec<(NodeId, NodeId)>,
     active: Option<NodeId>,
+    /// Where a list box's Shift click or Shift arrow picks from.
+    anchor: Option<NodeId>,
+}
+
+impl Select {
+    /// The first chosen option.
+    fn chosen(&self) -> Option<NodeId> {
+        self.picked.first().copied()
+    }
 }
 
 /// The document's selects.
@@ -65,11 +84,13 @@ impl Document {
             .filter(|&n| self.tree.element(n).is_some_and(|e| e.tag == tag))
             .collect();
         for node in selects {
-            self.make_select(node);
+            self.make_select(node, None);
         }
     }
 
-    fn make_select(&mut self, node: NodeId) {
+    /// Gives select `node` its anonymous boxes (the caller records them as added), with `picked` chosen: by
+    /// default, the options with `selected`.
+    fn make_select(&mut self, node: NodeId, picked: Option<Vec<NodeId>>) {
         let parts: Vec<NodeId> = self
             .tree
             .children(node)
@@ -81,22 +102,46 @@ impl Document {
         if let Some(n) = self.tree.get_mut(node) {
             n.state.set(ElementState::OPEN, false);
         }
-        let shown = self.new_element(node, "sprig-shown", &[]);
-        let text = self.tree.create(NodeKind::Text("".into()), Span::default());
-        self.tree.append(shown, text);
-        self.new_element(node, "sprig-arrow", &[]);
+        let (list, multiple, rows) = self.list_shape(node);
+        let (shown, text) = if list {
+            (
+                self.new_element(node, "sprig-list", &[("style", &list::height(rows))]),
+                None,
+            )
+        } else {
+            let shown = self.new_element(node, "sprig-shown", &[]);
+            let text = self.tree.create(NodeKind::Text("".into()), Span::default());
+            self.tree.append(shown, text);
+            self.new_element(node, "sprig-arrow", &[]);
+            (shown, Some(text))
+        };
+        let picked = picked.unwrap_or_else(|| {
+            self.options_of(node)
+                .into_iter()
+                .filter(|&o| self.attr(o, "selected").is_some())
+                .collect()
+        });
         self.selects.list.push(Select {
             node,
             shown,
             text,
-            chosen: None,
+            list,
+            multiple,
+            picked,
             value: String::new(),
             picker: None,
             mirrors: Vec::new(),
             active: None,
+            anchor: None,
         });
         let i = self.selects.list.len() - 1;
         self.sync_select(i);
+        if list {
+            let active = self.selects.list[i].chosen();
+            let mirrors = self.fill_options(shown, node, active);
+            let s = &mut self.selects.list[i];
+            (s.mirrors, s.active) = (mirrors, active);
+        }
     }
 
     /// An element's tag name.
@@ -107,9 +152,9 @@ impl Document {
     /// Lets go of the selects whose nodes were removed from the tree.
     pub(crate) fn forget_selects(&mut self) {
         let tree = &self.tree;
-        self.selects
-            .list
-            .retain(|s| tree.get(s.node).is_some() && tree.get(s.shown).is_some() && tree.get(s.text).is_some());
+        self.selects.list.retain(|s| {
+            tree.get(s.node).is_some() && tree.get(s.shown).is_some() && s.text.is_none_or(|t| tree.get(t).is_some())
+        });
         for s in &mut self.selects.list {
             if s.picker.is_some_and(|p| tree.get(p).is_none()) {
                 s.picker = None;
@@ -141,16 +186,17 @@ impl Document {
         }
     }
 
-    /// Takes in an attribute change on `node`: `selected` set on an option chooses it.
+    /// Takes in an attribute change on `node`: `selected` set on an option chooses it, and `multiple` or `size`
+    /// changed on a select may turn it from a drop-down to a list box or back.
     pub(crate) fn select_attr_changed(&mut self, node: NodeId, name: &str) {
         if self.selects.list.is_empty() {
             return;
         }
-        if name == "disabled"
-            && let Some(i) = self.select_index(node)
-        {
-            if self.attr(node, "disabled").is_some() {
-                self.close_select(i);
+        if let Some(i) = self.select_index(node) {
+            match name {
+                "disabled" if self.attr(node, "disabled").is_some() => self.close_select(i),
+                "multiple" | "size" => self.reshape_select(i),
+                _ => {}
             }
             return;
         }
@@ -158,7 +204,7 @@ impl Document {
             && self.attr(node, "selected").is_some()
             && let Some(i) = self.select_of_option(node)
         {
-            self.choose(i, node);
+            self.pick(i, node, true);
         }
         self.select_content_changed(node);
     }
@@ -181,8 +227,10 @@ impl Document {
         }
         for i in 0..self.selects.list.len() {
             self.sync_select(i);
-            // An open one's picker is made again, the keys staying where they were.
-            if self.selects.list[i].picker.is_some() {
+            // An open one's picker is made again, the keys staying where they were; a list box's list too.
+            if self.selects.list[i].list {
+                self.refill_list(i);
+            } else if self.selects.list[i].picker.is_some() {
                 let active = self.selects.list[i].active;
                 self.close_select(i);
                 self.open_select(i, active);
@@ -190,56 +238,87 @@ impl Document {
         }
     }
 
+    /// Chooses select `i`'s options again from what's there: those chosen that still are, and when a drop-down's
+    /// is gone, the last with `selected`, or else the first that isn't disabled.
     fn sync_select(&mut self, i: usize) {
-        let options = self.options_of(self.selects.list[i].node);
-        let chosen = self.selects.list[i].chosen.filter(|c| options.contains(c));
-        let chosen = chosen
-            .or_else(|| {
-                options
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|&o| self.attr(o, "selected").is_some())
-            })
-            .or_else(|| options.iter().copied().find(|&o| !self.option_disabled(o)));
-        for &o in &options {
-            self.set_state(o, ElementState::CHECKED, Some(o) == chosen);
+        let s = &self.selects.list[i];
+        let options = self.options_of(s.node);
+        let mut picked: Vec<NodeId> = options.iter().copied().filter(|o| s.picked.contains(o)).collect();
+        if !s.multiple {
+            let chosen = picked
+                .last()
+                .copied()
+                .or_else(|| {
+                    options
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&o| self.attr(o, "selected").is_some())
+                })
+                .or_else(|| options.iter().copied().find(|&o| !self.option_disabled(o)));
+            picked = chosen.into_iter().collect();
         }
-        self.selects.list[i].chosen = None;
-        self.show_choice(i, chosen);
+        for &o in &options {
+            self.set_state(o, ElementState::CHECKED, picked.contains(&o));
+        }
+        self.selects.list[i].picked.clear();
+        self.show_picked(i, picked);
     }
 
-    /// Makes `chosen` select `i`'s choice and shows it: its label, its value, `:checked`.
-    fn show_choice(&mut self, i: usize, chosen: Option<NodeId>) {
-        let s = &self.selects.list[i];
-        let was = s.chosen;
+    /// Makes `picked` (in their order) select `i`'s chosen options and shows them: the first's label, its value,
+    /// `:checked`.
+    fn show_picked(&mut self, i: usize, picked: Vec<NodeId>) {
+        let s = &mut self.selects.list[i];
+        let was = std::mem::take(&mut s.picked);
         let text = s.text;
-        if let Some(w) = was.filter(|&w| Some(w) != chosen) {
+        for w in was.into_iter().filter(|w| !picked.contains(w)) {
             self.set_state(w, ElementState::CHECKED, false);
         }
-        let (label, value) = match chosen {
-            Some(o) => {
-                self.set_state(o, ElementState::CHECKED, true);
-                (self.option_label(o), self.option_value(o))
-            }
+        for &o in &picked {
+            self.set_state(o, ElementState::CHECKED, true);
+        }
+        let (label, value) = match picked.first() {
+            Some(&o) => (self.option_label(o), self.option_value(o)),
             None => (String::new(), String::new()),
         };
-        self.set_text(text, &label);
+        if let Some(text) = text {
+            self.set_text(text, &label);
+        }
         let mirrors: Vec<(NodeId, NodeId)> = self.selects.list[i].mirrors.clone();
         for (o, m) in mirrors {
-            self.set_state(m, ElementState::CHECKED, Some(o) == chosen);
+            self.set_state(m, ElementState::CHECKED, picked.contains(&o));
         }
         let s = &mut self.selects.list[i];
-        s.chosen = chosen;
+        s.picked = picked;
         s.value = value;
     }
 
-    /// Chooses option `option` of select `i`. Returns whether the choice changed.
+    /// Chooses option `option` of select `i`, and only it. Returns whether the choice changed.
     fn choose(&mut self, i: usize, option: NodeId) -> bool {
-        if self.selects.list[i].chosen == Some(option) {
+        if self.selects.list[i].picked == [option] {
             return false;
         }
-        self.show_choice(i, Some(option));
+        self.show_picked(i, vec![option]);
+        true
+    }
+
+    /// Chooses option `option` of select `i` (`on`) or lets it go: one of a `multiple` select's on its own; in
+    /// another, choosing one lets the last go, and letting the chosen one go does nothing. Returns whether the
+    /// choice changed.
+    fn pick(&mut self, i: usize, option: NodeId, on: bool) -> bool {
+        let s = &self.selects.list[i];
+        if s.picked.contains(&option) == on {
+            return false;
+        }
+        if !s.multiple {
+            return on && self.choose(i, option);
+        }
+        let picked = self
+            .options_of(s.node)
+            .into_iter()
+            .filter(|&o| if o == option { on } else { s.picked.contains(&o) })
+            .collect();
+        self.show_picked(i, picked);
         true
     }
 
@@ -301,15 +380,32 @@ impl Document {
     /// Opens select `i`: makes its picker, with the keys on `active` (or else the chosen option).
     fn open_select(&mut self, i: usize, active: Option<NodeId>) {
         let s = &self.selects.list[i];
-        if s.picker.is_some() {
+        if s.picker.is_some() || s.list {
             return;
         }
-        let (node, chosen) = (s.node, s.chosen);
+        let (node, chosen) = (s.node, s.chosen());
         let width = self.element_rect(node).map_or(0.0, |r| r.w);
         let style = format!("min-width: {}px", crate::tree::num(width));
         let picker = self.build_element("sprig-picker", &[("style", &style)]);
         let active = active.filter(|a| self.options_of(node).contains(a)).or(chosen);
         // Filled before it joins the page, which takes it in whole.
+        let mirrors = self.fill_options(picker, node, active);
+        self.tree.append(node, picker);
+        self.added(node, picker, false);
+        let s = &mut self.selects.list[i];
+        s.picker = Some(picker);
+        s.mirrors = mirrors;
+        s.active = active;
+        self.set_state(node, ElementState::OPEN, true);
+        // Placed by the update once it's laid out; until then, out of sight.
+        self.set_translate(picker, Some((-1e5, -1e5)));
+    }
+
+    /// Fills `into`, which isn't on the page or was just made, with a `sprig-option` for each of select `node`'s
+    /// options and a `sprig-group` for each group, the keys on `active` and the chosen ones `:checked`. Returns
+    /// each option's `sprig-option`.
+    fn fill_options(&mut self, into: NodeId, node: NodeId, active: Option<NodeId>) -> Vec<(NodeId, NodeId)> {
+        let picker = into;
         let mut mirrors = Vec::new();
         let items: Vec<NodeId> = self.tree.children(node).collect();
         for c in items {
@@ -333,22 +429,23 @@ impl Document {
                 _ => {}
             }
         }
-        if let Some(&(_, m)) = mirrors.iter().find(|(o, _)| Some(*o) == chosen) {
+        let picked = self
+            .select_index(node)
+            .map(|i| self.selects.list[i].picked.as_slice())
+            .unwrap_or(&[]);
+        let checked: Vec<NodeId> = mirrors
+            .iter()
+            .filter(|(o, _)| picked.contains(o))
+            .map(|&(_, m)| m)
+            .collect();
+        for m in checked {
             self.tree
                 .get_mut(m)
                 .expect("just made")
                 .state
                 .set(ElementState::CHECKED, true);
         }
-        self.tree.append(node, picker);
-        self.added(node, picker, false);
-        let s = &mut self.selects.list[i];
-        s.picker = Some(picker);
-        s.mirrors = mirrors;
-        s.active = active;
-        self.set_state(node, ElementState::OPEN, true);
-        // Placed by the update once it's laid out; until then, out of sight.
-        self.set_translate(picker, Some((-1e5, -1e5)));
+        mirrors
     }
 
     /// Makes `option`'s `sprig-option` at the end of `picker`, which isn't on the page yet.
@@ -382,7 +479,14 @@ impl Document {
         if let Some(m) = now {
             self.set_class(m, "active", true);
         }
-        self.selects.list[i].active = option;
+        let s = &mut self.selects.list[i];
+        s.active = option;
+        // A list box isn't laid out again for it: it's scrolled now, from the last frame.
+        if s.list
+            && let Some(m) = now
+        {
+            self.scroll_into_view(m);
+        }
     }
 
     /// Closes select `i`, dropping its picker.
@@ -455,15 +559,40 @@ impl Document {
         Some(option.is_some_and(|o| self.choose(i, o)))
     }
 
-    /// The option select `node` has chosen; `None` when it has none or isn't a select.
+    /// The option select `node` has chosen (the first, when it's `multiple`); `None` when it has none or isn't a
+    /// select.
     pub fn selected_option(&self, node: NodeId) -> Option<NodeId> {
-        self.selects.list.iter().find(|s| s.node == node)?.chosen
+        self.selects.list.iter().find(|s| s.node == node)?.chosen()
     }
 
-    /// Chooses `option` of the select it's in, as a script would. Returns whether the choice changed; false too
-    /// when it isn't an option of a select.
+    /// The options select `node` has chosen, in their order: one at most, unless it's `multiple`. Empty when it
+    /// isn't a select.
+    pub fn selected_options(&self, node: NodeId) -> &[NodeId] {
+        self.selects
+            .list
+            .iter()
+            .find(|s| s.node == node)
+            .map_or(&[], |s| s.picked.as_slice())
+    }
+
+    /// Chooses `option` of the select it's in, as a script would; in a `multiple` select, adds it to those
+    /// chosen. Returns whether the choice changed; false too when it isn't an option of a select.
     pub fn select_option(&mut self, option: NodeId) -> bool {
-        self.select_of_option(option).is_some_and(|i| self.choose(i, option))
+        self.set_option_selected(option, true)
+    }
+
+    /// Chooses `option` of the select it's in (`on`) or lets it go, as a script setting its `selected` would:
+    /// each option of a `multiple` select on its own. In another, choosing one lets the last go, and letting the
+    /// chosen one go does nothing. Returns whether the choice changed; false too when it isn't an option of a
+    /// select.
+    pub fn set_option_selected(&mut self, option: NodeId, on: bool) -> bool {
+        self.select_of_option(option).is_some_and(|i| self.pick(i, option, on))
+    }
+
+    /// Whether `option` is chosen; `None` when it isn't an option of a select.
+    pub fn option_selected(&self, option: NodeId) -> Option<bool> {
+        let i = self.select_of_option(option)?;
+        Some(self.selects.list[i].picked.contains(&option))
     }
 
     /// Whether select `node` is open; `None` when it isn't a select.
@@ -471,9 +600,10 @@ impl Document {
         Some(self.selects.list.iter().find(|s| s.node == node)?.picker.is_some())
     }
 
-    /// What activating `node` does when it's a select or in one: opens or closes it, or chooses the option a
-    /// `sprig-option` stands for. `None` when it's neither, for the caller to go on up the tree.
-    pub(crate) fn activate_select(&mut self, node: NodeId) -> Option<KeyOutcome> {
+    /// What `user` activating `node` does when it's a select or in one: opens or closes it, or chooses the
+    /// option a `sprig-option` stands for (see [`list`] for a list box's). `None` when it's neither, for the caller
+    /// to go on up the tree.
+    pub(crate) fn activate_select(&mut self, user: User, node: NodeId) -> Option<KeyOutcome> {
         if self.selects.list.is_empty() {
             return None;
         }
@@ -481,7 +611,9 @@ impl Document {
             if self.attr(node, "disabled").is_some() {
                 return Some(KeyOutcome::Ignored);
             }
-            if self.selects.list[i].picker.is_some() {
+            if self.selects.list[i].list {
+                // Its options are its own to click.
+            } else if self.selects.list[i].picker.is_some() {
                 self.close_select(i);
             } else {
                 self.open_select(i, None);
@@ -497,6 +629,9 @@ impl Document {
         if self.option_disabled(option) {
             return Some(KeyOutcome::Pressed);
         }
+        if self.selects.list[i].list {
+            return Some(self.list_click(user, i, option));
+        }
         let changed = self.choose(i, option);
         self.close_select(i);
         let select = self.selects.list[i].node;
@@ -507,12 +642,15 @@ impl Document {
         })
     }
 
-    /// What a key does to the select `node` that has the focus. `None` when the key isn't the select's: Tab
-    /// closes it and goes on to move the focus.
-    pub(crate) fn select_key(&mut self, node: NodeId, key: Key) -> Option<KeyOutcome> {
+    /// What a key of `user`'s (with Shift, `shift`) does to the select `node` that has their focus. `None` when
+    /// the key isn't the select's: Tab closes it and goes on to move the focus.
+    pub(crate) fn select_key(&mut self, user: User, node: NodeId, key: Key, shift: bool) -> Option<KeyOutcome> {
         let i = self.select_index(node)?;
         if self.attr(node, "disabled").is_some() {
             return None;
+        }
+        if self.selects.list[i].list {
+            return self.list_key(user, i, key, shift);
         }
         let open = self.selects.list[i].picker.is_some();
         let options: Vec<NodeId> = self
@@ -523,7 +661,7 @@ impl Document {
         let from = if open {
             self.selects.list[i].active
         } else {
-            self.selects.list[i].chosen
+            self.selects.list[i].chosen()
         };
         let at = from.and_then(|f| options.iter().position(|&o| o == f));
         let to = match key {
