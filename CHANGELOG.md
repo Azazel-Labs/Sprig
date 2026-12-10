@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.93.0 — Focus domains
+
+- **Documents can share each user's focus in a `FocusDomain`, apart from documents that keep their own.** An
+  editor's panels, each its own document, join one domain: when an element is focused in one, that user's focus
+  leaves the others, so at most one panel has it. A game's UI playing inside the editor goes in another domain,
+  or in none, and focuses its own widgets without moving the editor's focus. Without a domain, every document
+  keeps its own focus, as before. The document that lost the focus reports `focused(user) == None` at once. Its
+  element lets go of `:focus`, editing and its on-screen keyboard at its next `update` or `input`. Users stay
+  apart, and the domain is a thread-safe handle. A dropped document lets go of its focus, and live reload carries
+  the domain and its focus over to the new page. See [input](docs/input.md).
+- **Focus in the C API.** `sprig_focus_domain_new`, `_free` and `_is_focused`, `sprig_document_join_focus_domain`,
+  and two calls C hosts didn't have: `sprig_document_focused` and `sprig_document_focus`.
+
 ## 0.92.1 — Text on Direct3D with FXC again
 
 - **0.92.0 drew no text on Direct3D when shaders were compiled with FXC.** FXC is the older Direct3D compiler, which
