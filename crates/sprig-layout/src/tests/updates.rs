@@ -434,3 +434,80 @@ fn min_content_widths_follow_text_changes() {
         assert_same_layout(&last, &fresh, &format!("{id} = {text_now:?}"));
     }
 }
+
+/// Leaves are answered past sprig-flow's cache and take none: only the boxes holding others do, and a page of
+/// cards and rows laid out again as its texts change lays out as a fresh one does.
+#[test]
+fn only_boxes_holding_others_take_a_cache() {
+    let mut cards = String::new();
+    for i in 0..12 {
+        cards += &format!(
+            r#"<div class="card"><p id="l{i}">L{i}</p><p class="n" id="n{i}">{i}.00</p><button>Open</button></div>"#
+        );
+    }
+    let html = format!(
+        r#"<div class="grid">{cards}</div><div class="row"><span id="a">left</span><span id="b">right</span></div>
+        <div class="empty"></div>"#
+    );
+    let css = ".grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px }
+        .card { padding: 4px; border: 1px solid } p { margin: 0 } .n { text-align: right }
+        .row { display: flex; justify-content: space-between } .empty { height: 3px }";
+    let vp = fixed(400.0, 300.0);
+    let (mut tree, atoms, styles) = styled(&html, css, vp);
+    let text = |tree: &Tree, id: &str| {
+        let a = atoms.get(id).unwrap();
+        let el = tree
+            .descendants(tree.root())
+            .find(|&n| tree.element(n).is_some_and(|e| e.id == Some(a)))
+            .unwrap();
+        tree.children(el).next().unwrap()
+    };
+    let mut engine = TextEngine::new();
+    let mut live = Layouter::default();
+    let mut last = live.layout(&tree, &atoms, &styles, &mut engine, vp, None);
+    let taken = |live: &Layouter| live.built.as_ref().unwrap().boxes.caches_taken();
+    let (caches, holders) = taken(&live);
+    assert_eq!(caches, holders, "a cache for each box holding others");
+    assert!(caches < live.built.as_ref().unwrap().boxes.len() / 2, "{caches} caches");
+    let (mut texts, mut moved) = (Vec::new(), Vec::new());
+    let changes = [
+        ("n1", "1.25"),
+        ("n1", "1.50"),
+        ("n2", "a value long enough to wrap in its card"),
+        ("n1", "17.75"),
+        ("l3", "WWWWWWWWWWWWWWWWWWWWWWWWWWWW"),
+        ("a", "a longer left side"),
+        ("b", "r"),
+        ("n2", "2.00"),
+        ("l3", "L3"),
+        ("n1", "1.00"),
+    ];
+    for (id, text_now) in changes {
+        let t = text(&tree, id);
+        let NodeKind::Text(s) = &mut tree.get_mut(t).unwrap().kind else {
+            panic!("text")
+        };
+        s.set(text_now);
+        texts.clear();
+        let new = live.update(
+            &tree,
+            &atoms,
+            &styles,
+            &mut engine,
+            vp,
+            &[t],
+            &mut last,
+            &mut moved,
+            &mut texts,
+        );
+        if let Some(new) = new {
+            live.recycle(std::mem::replace(&mut last, new));
+        }
+        moved.clear();
+        let what = format!("{id} = {text_now:?}");
+        let fresh = layout(&tree, &atoms, &styles, &mut TextEngine::new(), vp);
+        assert_same_layout(&last, &fresh, &what);
+        let (caches, holders) = taken(&live);
+        assert!(caches <= holders, "{what}: {caches} caches, {holders} holders");
+    }
+}

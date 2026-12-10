@@ -17,8 +17,9 @@ use sprig_style::values::{Calc, LengthCtx};
 
 use crate::Kind;
 
-/// A box's bookkeeping; its style (in [`Boxes::styles`], by [`Boxes::style_of`]), cache and layout are at its
-/// index in [`Boxes::style_of`], [`Boxes::caches`] and [`Boxes::layouts`].
+/// A box's bookkeeping; its style (in [`Boxes::styles`], by [`Boxes::style_of`]) and layout are at its index in
+/// [`Boxes::style_of`] and [`Boxes::layouts`], and its cache, if it has one, at [`Node::cache`] in
+/// [`Boxes::caches`].
 struct Node {
     kind: Kind,
     parent: Option<NodeId>,
@@ -57,6 +58,9 @@ struct Node {
     /// What it was last laid out with, for laying a box of a fixed size out again on its own (see
     /// [`fixed_size`]): its place in [`Boxes::inputs`], or `NONE`. Only boxes of a fixed size keep one.
     input: u32,
+    /// Its sprig-flow cache in [`Boxes::caches`], or [`NONE`]: taken the first time it keeps something there, which
+    /// a leaf doesn't (see [`View::child_layout`]), so only the boxes holding others pay for one.
+    cache: u32,
 }
 
 /// Whether a box is as big and where it is whatever it holds: an absolutely positioned box whose width and
@@ -500,12 +504,13 @@ impl Boxes {
         self.nodes.len()
     }
 
-    /// Makes room for `n` boxes, so a first build fills its arrays without growing them over and over.
-    pub(crate) fn reserve(&mut self, n: usize) {
+    /// Makes room for `n` boxes, `holders` of them holding others (and so taking a cache, see [`Node::cache`]), so
+    /// a first build fills its arrays without growing them over and over.
+    pub(crate) fn reserve(&mut self, n: usize, holders: usize) {
         let more = n.saturating_sub(self.nodes.len());
         self.nodes.reserve(more);
         self.style_of.reserve(more);
-        self.caches.reserve(more);
+        self.caches.reserve(holders.saturating_sub(self.caches.len()));
         self.layouts.reserve(more);
         self.kids.reserve(n.saturating_sub(self.kids.len()));
         // Not the elastic records: how many blocks keep one varies too much with the page (a long list of rows
@@ -588,6 +593,7 @@ impl Boxes {
                 n.widths = Widths::None;
                 n.input = NONE;
                 n.uniform = Uniform::No;
+                n.cache = NONE;
                 n
             }
             None => Node {
@@ -609,11 +615,11 @@ impl Boxes {
                 kept: 0,
                 widths: Widths::None,
                 input: NONE,
+                cache: NONE,
             },
         };
         self.nodes.push(node);
         self.style_of.push(s);
-        self.caches.push(Cache::new());
         self.layouts.push(Layout::new());
         id
     }
@@ -710,6 +716,12 @@ impl Boxes {
     /// Box `n`'s style.
     fn style_at(&self, n: NodeId) -> &Style {
         &self.styles[self.style_of[index(n)] as usize]
+    }
+
+    /// How many sprig-flow caches the boxes took, and how many boxes hold others.
+    #[cfg(test)]
+    pub(crate) fn caches_taken(&self) -> (usize, usize) {
+        (self.caches.len(), self.nodes.iter().filter(|n| n.len > 0).count())
     }
 
     /// How many different styles the boxes have between them.
@@ -823,6 +835,42 @@ impl Boxes {
         })
     }
 
+    /// Box `i`'s sprig-flow cache, if it has one.
+    #[inline]
+    fn cache(&self, i: usize) -> Option<&Cache> {
+        match self.nodes[i].cache {
+            NONE => None,
+            c => Some(&self.caches[c as usize]),
+        }
+    }
+
+    /// What box `i`'s sprig-flow cache has for `input`.
+    #[inline]
+    pub(crate) fn cached(&self, i: usize, input: &LayoutInput) -> Option<LayoutOutput> {
+        self.cache(i).and_then(|c| c.get(&self.spill, input))
+    }
+
+    /// Keeps `output` for `input` in box `i`'s sprig-flow cache, which it takes now if it has none.
+    #[inline]
+    pub(crate) fn store_cache(&mut self, i: usize, input: &LayoutInput, output: LayoutOutput) {
+        let mut c = self.nodes[i].cache;
+        if c == NONE {
+            c = self.caches.len() as u32;
+            self.caches.push(Cache::new());
+            self.nodes[i].cache = c;
+        }
+        self.caches[c as usize].store(&mut self.spill, input, output);
+    }
+
+    /// Empties box `i`'s sprig-flow cache: one it hasn't taken is empty already.
+    #[inline]
+    pub(crate) fn clear_cache(&mut self, i: usize) -> sprig_flow::ClearState {
+        match self.nodes[i].cache {
+            NONE => sprig_flow::ClearState::AlreadyEmpty,
+            c => self.caches[c as usize].clear(&mut self.spill),
+        }
+    }
+
     /// Takes leaf `n`'s new answers to what it was asked, in the order [`Boxes::asked`] gave, where they leave
     /// every box laid out from the old ones as it is: the boxes holding it keep what they measured, and it
     /// measures afresh when next asked.
@@ -833,7 +881,7 @@ impl Boxes {
             r.output = answer;
             at = r.next;
         }
-        self.caches[index(n)].clear(&mut self.spill);
+        self.clear_cache(index(n));
         self.unstretch_up(n);
     }
 
@@ -850,7 +898,7 @@ impl Boxes {
     /// Lets leaf `n` keep its records' answers as they are, for new text within its [`Envelope`]: it measures
     /// afresh when next asked.
     pub(crate) fn kept_answers(&mut self, n: NodeId) {
-        self.caches[index(n)].clear(&mut self.spill);
+        self.clear_cache(index(n));
         self.unstretch_up(n);
     }
 
@@ -868,7 +916,7 @@ impl Boxes {
         }
         let call = self.kept_call;
         for n in leaves {
-            self.caches[index(n)].clear(&mut self.spill);
+            self.clear_cache(index(n));
             let mut next = Some(n);
             while let Some(m) = next {
                 let node = &mut self.nodes[index(m)];

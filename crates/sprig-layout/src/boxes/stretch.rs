@@ -195,7 +195,7 @@ impl Boxes {
             if self.track {
                 self.changed.push(d);
             }
-            self.caches[i].clear(&mut self.spill);
+            self.clear_cache(i);
             self.forget_asked(i);
             let e = std::mem::replace(&mut self.nodes[i].elastic, NONE);
             if e != NONE {
@@ -237,21 +237,28 @@ impl Boxes {
     /// Records that leaf node `i` answered `input` with `output`, if it's watched.
     pub(crate) fn record(&mut self, i: usize, input: LayoutInput, output: &LayoutOutput) {
         let node = &mut self.nodes[i];
-        // Its records may answer otherwise from now on. (Its answers to them may be older than its text: see
-        // [`Boxes::kept_answers`].)
-        node.envelope = None;
         if node.full || !node.watched {
+            node.envelope = None;
             return;
         }
         let mut at = node.asked;
         while at != NONE {
             let r = &mut self.asked[at as usize];
             if r.input == input {
-                r.output.clone_from(output);
+                // A question it was asked before, answered the same, leaves its records as they are, and what new
+                // text may measure as with them (it's asked again each time, past sprig-flow's cache: see
+                // [`View::child_layout`]).
+                if r.output != *output {
+                    r.output.clone_from(output);
+                    node.envelope = None;
+                }
                 return;
             }
             at = r.next;
         }
+        // Its records may answer otherwise from now on. (Its answers to them may be older than its text: see
+        // [`Boxes::kept_answers`].)
+        node.envelope = None;
         if node.asked_len == ASKED {
             self.forget_asked(i);
             self.nodes[i].full = true;

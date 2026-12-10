@@ -49,12 +49,16 @@ impl Built {
         }
         info.clear();
         info.resize(tree.capacity(), NodeInfo::default());
-        // At most a box per element and one for the document; text joins the box it's in.
-        boxes.reserve(tree.elements() + 1);
-        // A first build expects at most about a leaf per text (most elements hold one text or none): room made once
-        // rather than grown into, and the text engine's for as many paragraphs.
+        // At most a box per element and one for the document; text joins the box it's in. A first build expects at
+        // most about a leaf per text (most elements hold one text or none): room made once rather than grown into,
+        // and the text engine's for as many paragraphs. The boxes that don't hold a text mostly hold others, and
+        // take a cache (a few more for those that hold both).
+        let (boxes_at_most, texts) = (tree.elements() + 1, tree.len().saturating_sub(tree.elements() + 1));
+        boxes.reserve(
+            boxes_at_most,
+            boxes_at_most.saturating_sub(texts) + boxes_at_most / 32 + 8,
+        );
         if leaves.capacity() == 0 {
-            let texts = tree.len().saturating_sub(tree.elements() + 1);
             leaves.reserve(texts);
             engine.reserve(texts);
         }

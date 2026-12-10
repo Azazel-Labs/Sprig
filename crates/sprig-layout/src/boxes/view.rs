@@ -18,18 +18,16 @@ impl Boxes {
         while let Some(n) = next {
             self.forget_asked(index(n));
             self.unstretch(index(n));
-            let node = &mut self.nodes[index(n)];
-            node.widths = Widths::None;
+            self.nodes[index(n)].widths = Widths::None;
             // While there are floats a block in another's formatting context isn't cached (see
             // [`View::child_layout`]), so an empty one says nothing of the boxes holding it.
-            if matches!(
-                self.caches[index(n)].clear(&mut self.spill),
-                sprig_flow::ClearState::AlreadyEmpty
-            ) && !first
+            if matches!(self.clear_cache(index(n)), sprig_flow::ClearState::AlreadyEmpty)
+                && !first
                 && self.floaters == 0
             {
                 break;
             }
+            let node = &self.nodes[index(n)];
             // `n` itself changed, maybe in how it's placed: only a box it's in can be laid out on its own.
             if !first && node.input != NONE && fixed_size(&self.styles[self.style_of[index(n)] as usize]) {
                 self.relayout.push(n);
@@ -48,8 +46,9 @@ impl Boxes {
             self.unstretch(index(n));
             let node = &mut self.nodes[index(n)];
             node.widths = Widths::None;
-            self.caches[index(n)].clear(&mut self.spill);
-            next = node.parent;
+            let parent = node.parent;
+            self.clear_cache(index(n));
+            next = parent;
         }
     }
 
@@ -91,7 +90,7 @@ impl Boxes {
                 NONE => continue,
                 i => view.boxes.inputs[i as usize],
             };
-            if view.boxes.caches[index(n)].get(&view.boxes.spill, &input).is_some() {
+            if view.boxes.cached(index(n), &input).is_some() {
                 continue;
             }
             let size = view.boxes.layouts[index(n)].size;
@@ -170,6 +169,12 @@ where
             && self.boxes.style_at(n).display == sprig_flow::Display::Block
             && self.node(n).len > 0
         {
+            return self.uncached_layout(n, inputs, block_ctx);
+        }
+        // A leaf is answered afresh too, past sprig-flow's cache: what it measures is kept by its text (see
+        // `Leaf::measure`), and the answer is quickly made from that, so the leaves, most boxes on most pages, take
+        // no cache (see `Node::cache`).
+        if self.node(n).len == 0 && self.boxes.style_at(n).display != sprig_flow::Display::None {
             return self.uncached_layout(n, inputs, block_ctx);
         }
         sprig_flow::compute_cached_layout(self, n, inputs, |tree, n, inputs| {
@@ -639,15 +644,15 @@ where
     M: FnMut(LayoutInput, Kind, &Style) -> (LayoutOutput, f32),
 {
     fn cache_get(&self, n: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
-        self.boxes.caches[index(n)].get(&self.boxes.spill, input)
+        self.boxes.cached(index(n), input)
     }
 
     fn cache_store(&mut self, n: NodeId, input: &LayoutInput, output: LayoutOutput) {
-        self.boxes.caches[index(n)].store(&mut self.boxes.spill, input, output);
+        self.boxes.store_cache(index(n), input, output);
     }
 
     fn cache_clear(&mut self, n: NodeId) {
-        self.boxes.caches[index(n)].clear(&mut self.boxes.spill);
+        self.boxes.clear_cache(index(n));
         self.boxes.unstretch(index(n));
         self.boxes.nodes[index(n)].widths = Widths::None;
     }
