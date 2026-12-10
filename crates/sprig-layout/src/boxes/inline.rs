@@ -194,10 +194,14 @@ impl<M: Measure> View<'_, M> {
             };
             let tall = margin.top + size.height + margin.bottom;
             let ascent = baseline.map_or(tall, |b| margin.top + b);
+            // Raised for its height too (`vertical-align: middle`, `text-top`, `text-bottom`): it reaches that
+            // much further above its baseline, and that much less below.
+            let (up, down) = self.measure.box_align(self.boxes.nodes[index(n)].kind, i);
+            let raise = up * ascent + down * (tall - ascent);
             objects.boxes.push(InlineBox {
                 width: size.width + across,
-                ascent,
-                descent: tall - ascent,
+                ascent: ascent + raise,
+                descent: tall - ascent - raise,
             });
             objects.laid.push((size, margin));
         }

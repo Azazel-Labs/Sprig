@@ -286,6 +286,32 @@ impl Decorations {
     }
 }
 
+/// `vertical-align`: where an inline element, inline box or image sits up and down in its line, against its
+/// parent's baseline and font. Not inherited, but what's in the element moves with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum VerticalAlign {
+    #[default]
+    Baseline,
+    /// Lowered a fifth of the parent's font size.
+    Sub,
+    /// Raised a third of the parent's font size.
+    Super,
+    /// Its top at the top of the parent's font.
+    TextTop,
+    /// Its bottom at the bottom of the parent's font.
+    TextBottom,
+    /// Its middle half the parent's x-height above the baseline (an x-height is taken as half an em).
+    Middle,
+    /// Its top at the top of the line.
+    Top,
+    /// Its bottom at the bottom of the line.
+    Bottom,
+    /// Raised this many pixels (lowered if negative).
+    Px(f32),
+    /// Raised this share (100 is all) of its own line height.
+    Percent(f32),
+}
+
 /// `text-transform`: the case text is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextTransform {
@@ -743,6 +769,8 @@ pub struct ComputedStyle {
     pub text_shadow: Arc<[Shadow]>,
     /// `letter-spacing` in pixels, added after each character; `normal` is 0.
     pub letter_spacing: f32,
+    /// Where an inline element sits up and down in its line (not inherited).
+    pub vertical_align: VerticalAlign,
     /// The element's own `text-decoration-line` (not inherited; see `decorations`).
     pub text_decoration_line: DecorationLines,
     /// The element's own `text-decoration-color` (not inherited).
@@ -879,6 +907,7 @@ impl ComputedStyle {
             text_transform: TextTransform::None,
             text_shadow: Arc::from([]),
             letter_spacing: 0.0,
+            vertical_align: VerticalAlign::Baseline,
             text_decoration_line: DecorationLines::default(),
             text_decoration_color: ColorValue::CurrentColor,
             text_decoration_style: DecorationStyle::Solid,
@@ -1088,4 +1117,5 @@ pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         || a.word_break != b.word_break
         || a.text_transform != b.text_transform
         || a.letter_spacing != b.letter_spacing
+        || a.vertical_align != b.vertical_align
 }

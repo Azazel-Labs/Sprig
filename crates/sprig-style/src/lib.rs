@@ -48,6 +48,8 @@ h6 { font-size: 0.67em; margin: 2.33em 0; font-weight: bold }
 b, strong { font-weight: bold }
 i, em { font-style: italic }
 small { font-size: smaller }
+sub { vertical-align: sub; font-size: smaller }
+sup { vertical-align: super; font-size: smaller }
 code { font-family: monospace }
 hr { margin: 0.5em 0; border-top: 1px solid #c0c0c0 }
 canvas { display: block; width: 300px; height: 150px }

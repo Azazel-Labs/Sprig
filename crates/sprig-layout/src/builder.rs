@@ -587,7 +587,8 @@ impl Builder<'_> {
         match &self.tree.node(node).kind {
             NodeKind::Text(t) => {
                 let style = self.styles.get(parent).expect("parent style");
-                let s = self.run_style(parent, style);
+                let mut s = self.run_style(parent, style);
+                s.0.align = b.align;
                 b.text(t, style.white_space, style.text_transform, s);
             }
             NodeKind::Element(e) => {
@@ -597,7 +598,8 @@ impl Builder<'_> {
                 }
                 if Some(e.tag) == self.br {
                     let parent_style = self.styles.get(parent).expect("parent style");
-                    let s = self.run_style(parent, parent_style);
+                    let mut s = self.run_style(parent, parent_style);
+                    s.0.align = b.align;
                     b.line_break(s);
                     return;
                 }
@@ -605,14 +607,20 @@ impl Builder<'_> {
                 // an inline replaced element (an `img`, `svg`, `canvas` or `lottie` made `inline`).
                 if style.display.is_inline_box() || self.replaced.is(self.tree, node) {
                     let parent_style = self.styles.get(parent).expect("parent style");
-                    let s = self.run_style(parent, parent_style);
+                    let mut s = self.run_style(parent, parent_style);
+                    s.0.align = b.align.within(self.own_align(style, parent_style, true));
                     b.inline_box(node, s);
                     return;
                 }
-                let start = b.text.len();
+                let (start, outer) = (b.text.len(), b.align);
+                if style.vertical_align != VerticalAlign::Baseline {
+                    let parent_style = self.styles.get(parent).expect("parent style");
+                    b.align = outer.within(self.own_align(style, parent_style, false));
+                }
                 for child in self.tree.children(node) {
                     self.inline(child, node, b);
                 }
+                b.align = outer;
                 b.spans.push(InlineSpan {
                     node,
                     range: start..b.text.len(),
@@ -633,8 +641,53 @@ impl Builder<'_> {
             font: choice.font,
             synthetic_italic: choice.synthetic_italic,
             letter_spacing: style.letter_spacing,
+            align: RunAlign::default(),
         };
         (run, style.font_size)
+    }
+
+    /// An element's own `vertical-align` (`style`), against its parent's baseline and font (`parent`): for an
+    /// inline box (`boxed`), with the shares of its height left to when it's sized; for an element of text, worked
+    /// out in its own font.
+    fn own_align(&mut self, style: &ComputedStyle, parent: &ComputedStyle, boxed: bool) -> RunAlign {
+        let mut metrics = |s: &ComputedStyle| {
+            let choice = self
+                .engine
+                .choose(&s.font_family, s.font_weight, s.font_style == FontStyle::Italic);
+            let (ascent, descent, line) = self.engine.metrics(choice.font);
+            (ascent * s.font_size, descent * s.font_size, s.line_height_px(line))
+        };
+        let size = parent.font_size;
+        let mut a = RunAlign::default();
+        match style.vertical_align {
+            VerticalAlign::Baseline => {}
+            VerticalAlign::Sub => a.raise = -size / 5.0,
+            VerticalAlign::Super => a.raise = size / 3.0,
+            VerticalAlign::Px(px) => a.raise = px,
+            VerticalAlign::Percent(p) => a.raise = p / 100.0 * metrics(style).2,
+            // Half an x-height above the baseline, an x-height taken as half an em.
+            VerticalAlign::Middle => {
+                a.raise = 0.25 * size;
+                a.ascent = -0.5;
+                a.descent = 0.5;
+            }
+            VerticalAlign::TextTop => {
+                a.raise = metrics(parent).0;
+                a.ascent = -1.0;
+            }
+            VerticalAlign::TextBottom => {
+                a.raise = -metrics(parent).1;
+                a.descent = 1.0;
+            }
+            VerticalAlign::Top => a.edge = Edge::Top,
+            VerticalAlign::Bottom => a.edge = Edge::Bottom,
+        }
+        if !boxed && (a.ascent != 0.0 || a.descent != 0.0) {
+            let (ascent, descent, _) = metrics(style);
+            a.raise += a.ascent * ascent + a.descent * descent;
+            (a.ascent, a.descent) = (0.0, 0.0);
+        }
+        a
     }
 }
 
@@ -662,6 +715,8 @@ pub(crate) struct InlineBuilder {
     pub(crate) objects: Vec<NodeId>,
     /// Whether a letter or digit came since the last whitespace, for `text-transform: capitalize`.
     pub(crate) in_word: bool,
+    /// Where the inline elements it's in put its text up and down (`vertical-align`), added up.
+    pub(crate) align: RunAlign,
 }
 
 impl InlineBuilder {
@@ -736,6 +791,7 @@ impl InlineBuilder {
 
     pub(crate) fn clear(&mut self) {
         self.in_word = false;
+        self.align = RunAlign::default();
         self.text.clear();
         self.starts.clear();
         self.styles.clear();
@@ -764,6 +820,7 @@ impl InlineBuilder {
                     style,
                     letter_spacing: s.letter_spacing,
                     inline_box,
+                    vertical_align: s.align.text(),
                 };
                 // Each inline box is a run of its own, sized when it's laid out.
                 let mut at = start;

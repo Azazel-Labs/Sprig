@@ -79,6 +79,8 @@ pub const ELEMENTS: &[ElementSpec] = &[
     el("i", "Inline text run, italic"),
     el("em", "Inline text run, italic"),
     el("small", "Inline text run, smaller"),
+    el("sub", "Inline text run, smaller and lowered (subscript)"),
+    el("sup", "Inline text run, smaller and raised (superscript)"),
     el("code", "Inline text run, monospace"),
     el("label", "Inline text run"),
     el("br", "Line break"),

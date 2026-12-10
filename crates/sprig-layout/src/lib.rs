@@ -24,7 +24,7 @@ use sprig_style::Styles;
 use sprig_style::computed::{
     AlignSafety, Aligned, BoxSizing, Clear, ComputedStyle, ContentAlign, Display, FlexDirection, FlexWrap, Float,
     FontStyle, GridAutoFlow, ItemAlign, Overflow, OverflowWrap, Position, TextAlign, TextDirection, TextTransform,
-    WhiteSpace, WordBreak, stacks,
+    VerticalAlign, WhiteSpace, WordBreak, stacks,
 };
 use sprig_style::values::{
     Breadth, Calc, GridAreas, GridLine, Length, LengthAuto, LengthCtx, Repeat, Root, Size, Track, TrackSize,
@@ -187,6 +187,53 @@ pub struct RunStyle {
     pub font: FontId,
     pub synthetic_italic: bool,
     pub letter_spacing: f32,
+    /// Where the run sits up and down in its line: its elements' `vertical-align`, added up.
+    pub align: RunAlign,
+}
+
+/// Where a run sits up and down in its line (CSS `vertical-align`): raised, or at the line's top or bottom.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RunAlign {
+    /// Pixels above the line's baseline (below it if negative).
+    pub raise: f32,
+    /// For an inline box, raised by these shares of its ascent and descent too, once it's sized: `middle`,
+    /// `text-top` and `text-bottom` go by its height. Text has them added into `raise`.
+    pub ascent: f32,
+    pub descent: f32,
+    /// At the line's top or bottom instead, if not `None`.
+    pub edge: Edge,
+}
+
+/// The edge of its line a run sits at: [`RunAlign::edge`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Edge {
+    #[default]
+    None,
+    Top,
+    Bottom,
+}
+
+impl RunAlign {
+    /// The run's alignment as its text is laid out: an inline box's shares of its height are left to its size.
+    pub fn text(&self) -> sprig_text::VerticalAlign {
+        match self.edge {
+            Edge::None => sprig_text::VerticalAlign::Raise(self.raise),
+            Edge::Top => sprig_text::VerticalAlign::Top,
+            Edge::Bottom => sprig_text::VerticalAlign::Bottom,
+        }
+    }
+
+    /// `own`, an element's alignment against its parent, inside this one, its parent's.
+    fn within(self, own: RunAlign) -> RunAlign {
+        match (own.edge, self.edge) {
+            (Edge::None, Edge::None) => RunAlign {
+                raise: self.raise + own.raise,
+                ..own
+            },
+            (Edge::None, _) => self,
+            _ => own,
+        }
+    }
 }
 
 /// An inline element's share of a text leaf, for painting its background and borders line by line.

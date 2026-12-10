@@ -137,6 +137,10 @@ pub(crate) trait Measure {
     /// The first and last baselines of leaf `kind`'s text laid out `width` wide, from its content box's top; `None`
     /// for a leaf with no lines.
     fn baselines(&mut self, kind: Kind, width: f32) -> Option<(f32, f32)>;
+
+    /// The shares of its ascent and of its descent leaf `kind`'s inline box `i` (in the text's order) is raised by
+    /// for its height: see [`crate::RunAlign::ascent`].
+    fn box_align(&mut self, kind: Kind, i: usize) -> (f32, f32);
 }
 
 /// The tree with the measure function, as sprig-flow sees it.

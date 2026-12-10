@@ -736,6 +736,7 @@ impl<'a> Builder<'a> {
                 style: over.style,
                 letter_spacing: 0.0,
                 inline_box: None,
+                vertical_align: sprig_text::VerticalAlign::default(),
             }];
             let params = ParagraphParams {
                 width: None,

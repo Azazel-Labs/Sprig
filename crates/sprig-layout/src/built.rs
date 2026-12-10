@@ -651,4 +651,14 @@ impl boxes::Measure for Measurer<'_> {
         let (leaf, engine) = self.of(kind)?;
         leaf.baselines(engine, width)
     }
+
+    fn box_align(&mut self, kind: Kind, i: usize) -> (f32, f32) {
+        let Some((leaf, _)) = self.of(kind) else {
+            return (0.0, 0.0);
+        };
+        let c = &leaf.content;
+        let run = c.runs.iter().filter(|r| r.inline_box.is_some()).nth(i);
+        run.and_then(|r| c.run_styles.get(r.style as usize))
+            .map_or((0.0, 0.0), |s| (s.align.ascent, s.align.descent))
+    }
 }

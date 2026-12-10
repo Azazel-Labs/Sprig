@@ -275,6 +275,11 @@ pub const PROPERTIES: &[PropSpec] = &[
     inh("text-shadow", "text", "none | [<color>? <x> <y> <blur>?]#"),
     p("text-overflow", "text", "clip | ellipsis"),
     inh("letter-spacing", "text", "normal | <length>"),
+    p(
+        "vertical-align",
+        "text",
+        "baseline | sub | super | text-top | text-bottom | middle | top | bottom | <length> | <percentage>",
+    ),
     inh("text-transform", "text", "none | uppercase | lowercase | capitalize"),
     p(
         "text-decoration",
@@ -394,12 +399,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("animation-fill-mode", "motion", "[none | forwards | backwards | both]#"),
     p("animation-play-state", "motion", "[running | paused]#"),
     // Planned.
-    later(
-        "vertical-align",
-        "text",
-        "baseline | top | middle | bottom | text-top | text-bottom | sub | super | <length> | <percentage>",
-        "M6",
-    ),
     later("content", "text", "normal | none | <string>+", "M6"),
     later("perspective", "paint", "none | <length>", "M6"),
     later("perspective-origin", "paint", "<position>", "M6"),

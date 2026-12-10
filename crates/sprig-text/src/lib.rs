@@ -33,7 +33,7 @@ pub use field::{
     FIELD_EM, FIELD_FROM, FIELD_RANGE, GlyphField, draws_from_fields, field_coverage, glyph_field, median,
 };
 pub use glyphs::{GlyphFont, GlyphSource, Glyphs};
-pub use glyphux_gpu::paragraph::{BreakWords, INLINE_BOX, InlineBox};
+pub use glyphux_gpu::paragraph::{BreakWords, INLINE_BOX, InlineBox, VerticalAlign};
 
 /// Inter 4.1, the built-in font: variable weight 100 to 900, optical size pinned at text size, subset to Latin,
 /// Greek, punctuation, currency, arrows, math, box drawing, shapes and symbols. SIL Open Font License
@@ -118,6 +118,8 @@ pub struct TextRun {
     /// A box laid out in the line as one glyph, if the run is one: its text is one U+FFFC, and it's laid out as a
     /// glyph of id [`INLINE_BOX`] (CSS `inline-block`). Boxed: few runs are one, and the rest stay small.
     pub inline_box: Option<Box<InlineBox>>,
+    /// Where the run sits up and down in its line (CSS `vertical-align`).
+    pub vertical_align: VerticalAlign,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,7 +373,7 @@ impl SharedFonts<'_> {
         line_height: Option<f32>,
         out: &mut Paragraph,
     ) -> bool {
-        if run.range != (0..text.len()) {
+        if run.range != (0..text.len()) || run.vertical_align != VerticalAlign::default() {
             return false;
         }
         if ascii_line(self.fonts, &mut worker.shaper, text, run, line_height, out) {
@@ -391,6 +393,7 @@ impl SharedFonts<'_> {
             style: run.style,
             letter_spacing: run.letter_spacing,
             inline_box: None,
+            vertical_align: run.vertical_align,
         }];
         let pair = [font, builtin];
         let list = &pair[..if run.font == self.fallback { 1 } else { 2 }];
@@ -631,6 +634,11 @@ fn shaped_key(text: &str, runs: &[TextRun], line_height: u32) -> u64 {
         r.letter_spacing.to_bits().hash(&mut h);
         if let Some(b) = &r.inline_box {
             [b.width, b.ascent, b.descent].map(f32::to_bits).hash(&mut h);
+        }
+        match r.vertical_align {
+            VerticalAlign::Raise(by) => by.to_bits().hash(&mut h),
+            VerticalAlign::Top => 1u8.hash(&mut h),
+            VerticalAlign::Bottom => 2u8.hash(&mut h),
         }
     }
     h.finish()

@@ -979,6 +979,17 @@ pub(crate) fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>)
             };
             push(out, Decl::LetterSpacing(v));
         }
+        "vertical-align" => {
+            let d = if matches!(i.peek(), Some(Tok::Ident(_))) {
+                Decl::VerticalAlign(kw!("baseline" => VerticalAlign::Baseline, "sub" => VerticalAlign::Sub,
+                    "super" => VerticalAlign::Super, "text-top" => VerticalAlign::TextTop,
+                    "text-bottom" => VerticalAlign::TextBottom, "middle" => VerticalAlign::Middle,
+                    "top" => VerticalAlign::Top, "bottom" => VerticalAlign::Bottom))
+            } else {
+                Decl::VerticalAlignLength(i.length().ok_or(None)?)
+            };
+            push(out, d);
+        }
         "text-transform" => {
             if let Some(Tok::Ident(v)) = i.peek()
                 && matches!(lowercase(v).as_str(), "full-width" | "full-size-kana" | "math-auto")
