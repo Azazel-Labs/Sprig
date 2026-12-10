@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.91.1 — The HLSL shaders compile again
+
+0.91.0 wasn't released: the antialiased tile edge it added picked between vectors on a vector of bools, which
+naga writes as a ternary HLSL doesn't take, so the C API's shaders didn't compile. Each axis is picked on its
+own now. This release carries 0.91.0.
+
 ## 0.91.0 — Fills that meet borders cleanly, and presses read where they land
 
 - **A fill against its parent's border shows nothing between.** Each shape is antialiased on its own, so where a
