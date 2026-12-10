@@ -741,7 +741,10 @@ pass after it:
 | **G20** | Game text: `-webkit-text-stroke` outlines (from the distance field where the text is MSDF, a widened coverage otherwise), and `nav-up`, `nav-down`, `nav-left` and `nav-right` to fix a d-pad route where distance-based focus picks wrongly. |
 | **G21** | Engine textures as images (L2): an engine's GPU texture, render target or material named by an image address, through a texture-source hook in the C API, and a reference D3D12 backend over `sprig.h`. |
 
-Smaller ones, taken alongside: a background, border or shadow that appears (on `:hover`, most often) patched
+Smaller ones, taken alongside: edges that meet, antialiased as one (a child's fill against its parent's border
+on a turned card, a background layer's tile edge, which is cut hard today), where each shape's own coverage lets
+what's under them show through between; a `filter` reaching past the target's edge, which the CPU reference
+reads as transparent and the GPU as what's drawn there; a background, border or shadow that appears (on `:hover`, most often) patched
 into the list as a splice, where today a command added outside a scroll container builds the whole list again;
 `pre`, and `q` with quotes; typing a name to jump to an option, and dragging to choose a run, in list boxes
 and drop-downs; quotes and counters in `content`; choosing MSDF text by an animated scale's largest value.
