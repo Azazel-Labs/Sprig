@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.83.0 — Big and scaled text from distance fields
+
+- **Big text draws from multi-channel distance fields.** A glyph run at 48 device pixels and up (its font size
+  times its transform's scale, without blur) samples one field per glyph, 64 texels to the em, kept in the image
+  atlas beside images. One field serves every size and zoom, so headings and zoomed text stay sharp without a
+  coverage mask per size. Smaller text keeps hinted masks. The CPU reference and the GPU sample fields the same way.
+- Glyphs whose strokes overlap (A's apex, the notch of M, the bar of $) are merged into the outline of what they
+  fill before their field is made, so crossings leave no specks or holes. This needs Glyphux 0.7.1, which fixes
+  merging where curves cross at a shallow angle.
+- The C API names the new instance kind `SPRIG_KIND_FIELD`, and the HLSL port draws it.
+- **Faster restyles that only change colors.** A box restyled in its colors alone (a theme switch, a hover color)
+  has its fill and border colors rewritten in place instead of being painted again: Restyle is about 11% faster and
+  uses 0.8 MB less. Boxes with shadows, images, filters, transforms or scrolling are still patched whole.
+- A page is searched for form fields only when it has an `input`, `select` or `textarea` tag (Startup −1.6%).
+- `sprig_style::StyleChange` has a new `recolor` field, and `sprig_paint::patch` takes the recolored nodes.
+
 ## 0.82.0 — Live reload keeps what users did
 
 - **`Document::keep_state_from(old)`** carries what users did in an earlier version of a page over to a new one,
