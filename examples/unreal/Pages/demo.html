@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+<head>
+<title>Sprig in Unreal</title>
+<style>
+  /* The page is see-through: the game shows wherever it draws nothing. */
+  body { margin: 0; font-family: inter; font-size: 14px; color: #f4f1ea; }
+  .hud { position: absolute; left: 24px; top: 24px; width: 300px; padding: 16px; border-radius: 14px;
+         background: linear-gradient(160deg, rgba(20, 28, 48, 0.88), rgba(40, 20, 60, 0.82));
+         border: 1px solid rgba(255, 255, 255, 0.18); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); }
+  h1 { margin: 0 0 4px; font-size: 20px; font-weight: 800; letter-spacing: 0.5px; color: #ffd166; }
+  p { margin: 0 0 12px; color: #c9c3e6; line-height: 1.35; }
+  .row { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+  button { padding: 8px 14px; border-radius: 8px; border: 0; color: #1b1b2f; font-weight: 700;
+           background: linear-gradient(180deg, #ffd166, #f4a261); cursor: pointer;
+           transition: transform 0.15s, filter 0.15s; }
+  button:hover { transform: scale(1.06); filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.5)); }
+  button:active { transform: scale(0.97); }
+  .count { font-size: 22px; font-weight: 800; color: #06d6a0; min-width: 40px; }
+  input { width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 7px; margin-bottom: 12px;
+          border: 1px solid rgba(255, 255, 255, 0.3); background: rgba(0, 0, 0, 0.35); color: #fff; }
+  input:focus { border-color: #ffd166; }
+  .list { height: 120px; overflow-y: auto; border-radius: 8px; background: rgba(0, 0, 0, 0.3); }
+  .item { padding: 6px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+  .item:hover { background: rgba(255, 209, 102, 0.2); }
+  .badge { position: absolute; right: 24px; bottom: 24px; padding: 10px 14px; border-radius: 999px;
+           background: conic-gradient(from 90deg, #ef476f, #ffd166, #06d6a0, #118ab2, #ef476f);
+           color: #fff; font-weight: 800; filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.5)); }
+  .glass { position: absolute; right: 24px; top: 24px; width: 180px; padding: 12px; border-radius: 12px;
+           background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.25);
+           transform: rotate(-3deg); }
+  .glass b { filter: blur(0.6px); }
+</style>
+</head>
+<body>
+  <div class="hud">
+    <h1>Sprig in Unreal</h1>
+    <p>HTML and CSS, laid out by Sprig and drawn with its paint shader on Unreal's GPU.</p>
+    <div class="row"><button id="add">Press me</button><span class="count" id="count">0</span></div>
+    <input id="name" placeholder="Type here">
+    <div class="list">
+      <div class="item">Gradients, borders and shadows</div>
+      <div class="item">Text, shaped and rasterized by Sprig</div>
+      <div class="item">Opacity, clips and transforms</div>
+      <div class="item">Filters: blur, drop-shadow, color</div>
+      <div class="item">Input: pointer, wheel, keys, text</div>
+      <div class="item">Only what changed is uploaded</div>
+      <div class="item">A Rust UCLASS, through Ferreal</div>
+      <div class="item">Scroll me with the wheel</div>
+    </div>
+  </div>
+  <div class="glass"><b>Turned</b> glass, see-through over the game.</div>
+  <div class="badge">Sprig 0.73</div>
+</body>
+</html>

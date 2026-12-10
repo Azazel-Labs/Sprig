@@ -1,0 +1,103 @@
+// Sprig's paint shader in Unreal: the bindings. The math is Sprig's own: SprigPaintMath.ush is
+// crates/sprig-capi/shaders/sprig_paint.hlsl (naga's translation of the WGSL the wgpu renderer runs), copied here
+// by SprigRender.Build.cs. It reads records only through the sprig_* functions it declares; this file defines them
+// over Unreal's shader parameters (FSprigPaintParameters in SprigShaders.h).
+//
+// Every buffer is a ByteAddressBuffer and each record is loaded field by field, at the contract's strides
+// (records.rs in sprig-capi): Unreal's structured buffers want one stride per buffer, and the globals sit at a
+// 256-byte stride, one per pass. The draw's first instance comes as a parameter: SV_InstanceID counts from zero.
+
+#include "/Engine/Public/Platform.ush"
+#include "/Plugin/SprigUnreal/Private/SprigPaintMath.ush"
+
+ByteAddressBuffer SprigInstances; // SprigInstance: rect (float4), head (uint4); 32 bytes
+ByteAddressBuffer SprigColors;    // one uint per instance
+ByteAddressBuffer SprigColds;     // Cold (or a transition's Track): 64 bytes
+ByteAddressBuffer SprigClips;     // Clip: 64 bytes
+ByteAddressBuffer SprigStops;     // Stop: 8 bytes
+ByteAddressBuffer SprigXforms;    // Xform: 64 bytes
+ByteAddressBuffer SprigGlobals;   // Globals, one per pass, 256 bytes apart
+Texture2D SprigAtlas;             // R8 masks
+Texture2D SprigImages;            // RGBA8 images
+Texture2D SprigLayer;             // the composited pass's texture (a 1 by 1 one when none)
+Texture2D SprigMaskLayer;         // the mask pass's texture (likewise)
+uint SprigFirstInstance;
+uint SprigGlobalsOffset;
+
+Globals sprig_globals()
+{
+	Globals G;
+	G.size = asfloat(SprigGlobals.Load2(SprigGlobalsOffset));
+	G.origin = asfloat(SprigGlobals.Load2(SprigGlobalsOffset + 8));
+	G.tracks = SprigGlobals.Load(SprigGlobalsOffset + 16);
+	G._end_pad_0 = 0;
+	return G;
+}
+
+Clip sprig_clip(uint i)
+{
+	const uint O = i * 64;
+	Clip C;
+	C.rect = asfloat(SprigClips.Load4(O));
+	C.radii = asfloat(SprigClips.Load4(O + 16));
+	C.bounds = asfloat(SprigClips.Load4(O + 32));
+	const uint4 Tail = SprigClips.Load4(O + 48);
+	C.parent = Tail.x;
+	C.xform = Tail.y;
+	C.alpha = Tail.z;
+	C.flags = Tail.w;
+	return C;
+}
+
+Stop sprig_stop(uint i)
+{
+	const uint2 Raw = SprigStops.Load2(i * 8);
+	Stop S;
+	S.offset = asfloat(Raw.x);
+	S.color = Raw.y;
+	return S;
+}
+
+Xform sprig_xform(uint i)
+{
+	const uint O = i * 64;
+	Xform X;
+	X.m = asfloat(SprigXforms.Load4(O));
+	X.t = asfloat(SprigXforms.Load4(O + 16));
+	X.im = asfloat(SprigXforms.Load4(O + 32));
+	X.it = asfloat(SprigXforms.Load4(O + 48));
+	return X;
+}
+
+Cold sprig_cold(uint i)
+{
+	const uint O = i * 64;
+	Cold C;
+	C.radii = asfloat(SprigColds.Load4(O));
+	C.aux0_ = asfloat(SprigColds.Load4(O + 16));
+	C.aux1_ = SprigColds.Load4(O + 32);
+	C.tail = SprigColds.Load4(O + 48);
+	return C;
+}
+
+float sprig_atlas(int2 p) { return SprigAtlas.Load(int3(p, 0)).r; }
+float4 sprig_image(int2 p) { return SprigImages.Load(int3(p, 0)); }
+float4 sprig_layer(int2 p) { return SprigLayer.Load(int3(p, 0)); }
+float4 sprig_mask_layer(int2 p) { return SprigMaskLayer.Load(int3(p, 0)); }
+
+// Four vertices per instance, as a strip. Sprig's clip space has +y up, as Direct3D's.
+Varyings MainVS(uint VertexId : SV_VertexID, uint InstanceId : SV_InstanceID)
+{
+	const uint I = SprigFirstInstance + InstanceId;
+	Instance Inst;
+	Inst.rect = asfloat(SprigInstances.Load4(I * 32));
+	Inst.head = SprigInstances.Load4(I * 32 + 16);
+	Inst.color = SprigColors.Load(I * 4);
+	return sprig_vertex(VertexId, Inst);
+}
+
+// Premultiplied, for blending One, InverseSourceAlpha into a target that isn't sRGB.
+float4 MainPS(Varyings V) : SV_Target0
+{
+	return sprig_fragment(V);
+}

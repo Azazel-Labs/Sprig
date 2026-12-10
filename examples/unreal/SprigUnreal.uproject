@@ -1,0 +1,19 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.8",
+	"Category": "",
+	"Description": "Sprig in Unreal: a page written in HTML and CSS over a game, drawn by Sprig on the GPU, with a selftest against Sprig's CPU renderer.",
+	"Modules": [
+		{
+			"Name": "SprigUnrealGame",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "SprigUnreal",
+			"Enabled": true
+		}
+	]
+}

@@ -1,0 +1,30 @@
+[package]
+name = "sprig-unreal"
+version = "0.0.0"
+edition = "2024"
+license = "MIT-0"
+publish = false
+description = "Sprig in Unreal: USprigView, a UCLASS written in Rust with Ferreal, built into the SprigUnreal plugin's module"
+
+[lib]
+# The Unreal module links the static library; the rlib is for `cargo test`.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+sprig-ui = { path = "../../../../../crates/sprig-ui" }
+# Ferreal, checked out beside Sprig (D:/azazel_labs/Ferreal next to D:/azazel_labs/Sprig).
+ferreal = { path = "../../../../../../Ferreal/ferreal" }
+
+[build-dependencies]
+ferreal-build = { path = "../../../../../../Ferreal/ferreal-build" }
+
+# A workspace of its own, as bench/ is: Sprig's workspace never builds it, and it builds against the engine it's
+# built in.
+[workspace]
+
+# The profile the module's Build.cs passes: optimized, with unwinding, so a panic in Rust is caught at the FFI
+# boundary and logged instead of taking the game down.
+[profile.unreal]
+inherits = "release"
+panic = "unwind"
+debug = "line-tables-only"

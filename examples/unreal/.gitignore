@@ -1,0 +1,18 @@
+# Unreal's build and run output.
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+.vs/
+*.sln
+# Cargo's.
+Plugins/SprigUnreal/Rust/target
+# Written by the builds: the shader math SprigRender.Build.cs copies from crates/sprig-capi/shaders, and the glue
+# ferreal-build generates from the Rust. Its exporter (Source/SprigUnrealExporter) is committed, as Ferreal asks,
+# so that a fresh checkout builds the first time; only what building it leaves is not.
+Plugins/SprigUnreal/Shaders/Private/SprigPaintMath.ush
+Plugins/SprigUnreal/Source/SprigUnreal/Public/Ferreal/
+Plugins/SprigUnreal/Source/SprigUnreal/Private/Ferreal/
+Plugins/SprigUnreal/Source/SprigUnrealExporter/obj/
+Plugins/SprigUnreal/Binaries/
+Plugins/SprigUnreal/Intermediate/

@@ -1,0 +1,21 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "Sprig UI",
+	"Description": "Pages written in HTML and CSS, drawn by Sprig on Unreal's GPU: USprigView, a UCLASS written in Rust with Ferreal.",
+	"Category": "User Interface",
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "SprigRender",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit"
+		},
+		{
+			"Name": "SprigUnreal",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	]
+}
