@@ -12,8 +12,8 @@ const USAGE: &str = "\
 sprig: render, check and inspect Sprig pages
 
 usage:
-  sprig render <page.html> [-o out.png] [--size WxH|Wxauto] [--scale N] [--time S] [--gpu] [--system-fonts]
-  sprig view   <page.html | im.rs | widgets.rs | both.rs> [--size WxH] [--system-fonts] [--on-screen-keyboard]
+  sprig render <page.html | editor.rs | ...> [-o out.png] [--size WxH|Wxauto] [--scale N] [--time S] [--gpu] [--system-fonts]
+  sprig view   <page.html | im.rs | widgets.rs | both.rs | editor.rs | gallery.rs> [--size WxH] [--system-fonts] [--on-screen-keyboard]
                [--one-thread] [--fps] [--no-vsync]
   sprig check  <page.html> [--json] [--size WxH|Wxauto] [--system-fonts]
   sprig dump   <page.html> [--json] [--size WxH|Wxauto] [--system-fonts]
@@ -21,9 +21,10 @@ usage:
   sprig spec
   sprig --version
 
-render   draws the page with the CPU reference renderer and writes a PNG (default: next to the page)
+render   draws the page with the CPU reference renderer and writes a PNG (default: next to the page); a
+         sample built from Rust runs a few frames first
 view     opens the page in a window, drawn on the GPU, and reloads it when its files change; im.rs,
-         widgets.rs and both.rs run the samples built from Rust, as an app would run them
+         widgets.rs, both.rs, editor.rs and gallery.rs run the samples built from Rust, as an app would run them
 check    reports every problem in the markup and styles; exits 1 if any is an error
 dump     prints the laid-out boxes and text with their positions
 playground  serves a page on this machine to edit markup in and see Sprig draw it as you type
@@ -237,9 +238,23 @@ fn run(args: Args) -> Result<ExitCode, String> {
                 .page
                 .clone()
                 .ok_or_else(|| format!("{} needs a page\n\n{USAGE}", args.command))?;
-            let mut doc = Document::open(&page).map_err(|e| format!("can't read {}: {e}", page.display()))?;
+            let name = page.to_string_lossy().into_owned();
+            let built = samples::SAMPLES.iter().any(|(n, html)| *n == name && html.is_empty()) && !page.exists();
+            let mut doc = if built {
+                samples::document(&name, "")
+            } else {
+                Document::open(&page).map_err(|e| format!("can't read {}: {e}", page.display()))?
+            };
             doc.set_system_fonts(args.system_fonts);
             doc.set_effects(samples::effects());
+            // A sample built from Rust runs a few frames first, as in a window: what it lays out one frame (a
+            // popup's place, a log's lines in view) it reads back the next.
+            if let Some(mut app) = built.then(|| samples::app(&name, &mut doc)).flatten() {
+                for _ in 0..4 {
+                    app.frame(&mut doc, args.time);
+                    doc.update(args.viewport);
+                }
+            }
             // Loaded at 0 s, when its animations start, and drawn `--time` seconds on.
             if args.time > 0.0 {
                 doc.update(args.viewport);
