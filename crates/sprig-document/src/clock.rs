@@ -26,12 +26,24 @@ impl Document {
         // transform with something inside that rewriting it alone can't move (paint doesn't tie it).
         if let Some((frame, _)) = &mut self.current {
             frame.display_list.time = seconds;
-            if seconds != before {
-                let list = &frame.display_list;
-                let pinned = self.media.tracks.iter().enumerate().filter(|(k, t)| {
-                    t.property == Animatable::Transform && !list.animated.iter().any(|a| a.1 as usize == *k)
-                });
-                self.translated.extend(pinned.map(|(_, t)| t.node));
+            if seconds != before && self.media.tracks.iter().any(|t| t.property == Animatable::Transform) {
+                // Marked once, not searched for each track: a page of thousands of turning boxes has as many
+                // tracks and painted commands.
+                let tied = &mut self.work.tied;
+                tied.clear();
+                tied.resize(self.media.tracks.len(), false);
+                for &(_, k) in &frame.display_list.animated {
+                    if let Some(t) = tied.get_mut(k as usize) {
+                        *t = true;
+                    }
+                }
+                let pinned = self
+                    .media
+                    .tracks
+                    .iter()
+                    .zip(tied.iter())
+                    .filter(|(t, tied)| t.property == Animatable::Transform && !**tied);
+                self.translated.extend(pinned.map(|(t, _)| t.node));
             }
         }
         self.advance_input(seconds, seconds - before);

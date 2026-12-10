@@ -65,6 +65,7 @@ impl Document {
             texts,
             changes,
             path,
+            tied: _,
         } = work;
         let Some((frame, paint_index)) = self
             .current

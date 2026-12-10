@@ -537,3 +537,37 @@ fn transform_keyframes_run_from_the_lists_time() {
     assert_eq!(step(&mut doc, |d| d.set_time(3.0)), Damage::None);
     assert_eq!((pixel(&mut doc, 60, 60), pixel(&mut doc, 44, 45)), (blue, white));
 }
+
+/// Among many boxes turning in the renderer, the one with a clip path inside is painted again as the clock
+/// moves, and only it: each track is told tied or not by the painted commands, whatever its place.
+#[test]
+fn a_pinned_turn_among_tied_ones_is_painted_again() {
+    let tiles = "<i></i>".repeat(40);
+    let html = format!(
+        r#"<html><head><style>
+        body {{ margin: 0; background: #fff }}
+        @keyframes spin {{ to {{ transform: rotate(360deg) }} }}
+        i {{ display: block; width: 10px; height: 10px; background: #00f; animation: spin 2s linear infinite }}
+        #c {{ width: 20px; height: 20px; animation: spin 2s linear infinite }}
+        #c b {{ display: block; width: 20px; height: 20px; background: #0f0; clip-path: polygon(0 0, 100% 0, 0 100%) }}
+    </style></head><body>{tiles}<div id="c"><b></b></div>{tiles}</body></html>"#
+    );
+    let mut doc = Document::from_html("tiles.html", &html);
+    doc.update(viewport());
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    let list = &doc.current().unwrap().display_list;
+    let tied = list
+        .animated
+        .iter()
+        .filter(|&&(cmd, _)| matches!(list.cmds[cmd as usize], Cmd::PushTransform(_)))
+        .count();
+    assert_eq!(tied, 80);
+    let c = doc.element_by_id("c").unwrap();
+    for t in [0.25, 0.5, 1.3] {
+        let damage = step(&mut doc, |d| {
+            d.set_time(t);
+            assert_eq!(d.translated, [c], "at {t}");
+        });
+        assert!(matches!(damage, Damage::Paint(_)), "at {t}: {damage:?}");
+    }
+}

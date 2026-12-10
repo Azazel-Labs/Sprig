@@ -207,6 +207,8 @@ struct UpdateWork {
     changes: Vec<sprig_style::StyleChange>,
     /// For [`svg_roots`].
     path: Vec<(NodeId, Option<NodeId>)>,
+    /// For [`Document::set_time`]: which of the display list's tracks a painted command draws with.
+    tied: Vec<bool>,
 }
 
 impl UpdateWork {
