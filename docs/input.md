@@ -85,6 +85,12 @@ libraries already have both; the bundled window maps winit's. Then send what the
 - Arrows move the focus by direction; Tab and Shift+Tab in order; Enter and Space activate. When the focus can't
   move, the arrows, Page Up and Down, Home, End and Space scroll the scroll container of the focus or the
   pointer (`Scrolled`). Otherwise they're `Ignored`, yours to scroll with.
+- Every navigation key that goes down is logged too, as `EventKind::Key { key, shift }` on the focused element,
+  for a widget that moves through its own items. Inside an element with `navkeys="app"` (a tree view, a list
+  box), the arrows, Home and End do nothing else: the focus stays, and the widget moves it.
+- The secondary button (a right click, a pen's barrel button) logs `EventKind::ContextMenu { x, y }` on the
+  element under it, where a context menu opens. `Document::modifiers(user)` says which modifier keys the user
+  holds, for a click that adds to a selection.
 
 If your engine has its own key names, `Input::Nav { key, down, shift }` takes Sprig's (`Key::Tab`,
 `Key::WordLeft`, `Key::Copy`, …) directly.

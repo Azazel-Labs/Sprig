@@ -124,7 +124,9 @@ instead of being repaired into a different tree.
 
 Attributes: `id`, `class`, `style` (declarations), `src`, `alt`, `value`, `placeholder`, `maxlength`, `type`, `disabled`, `hidden`, `tabindex`,
 `draggable`, `drag-type`, `drag-value`, `drag-image` and `dropzone` (drag and drop; see [input](input.md)),
-`data-*` (for scripts and selectors), and `on<event>` naming a script handler. In an `svg`: `viewBox`,
+`data-*` (for scripts and selectors), `navkeys="app"` (the arrow keys, Home and End inside it are the app's
+widget's, logged as `Key` events, rather than moving the focus; see [input](input.md)), and `on<event>` naming a
+script handler. In an `svg`: `viewBox`,
 `preserveAspectRatio`, `width`, `height`, shape geometry (`d`, `x`, `y`, `rx`, `ry`, `cx`, `cy`, `r`, `x1`–`y2`,
 `points`), `transform`, `href` (a use's target), `clipPathUnits`, and the presentation attributes `opacity`,
 `fill`, `fill-rule`, `fill-opacity`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`,
@@ -568,6 +570,72 @@ page can restyle, and a widget can carry the page's own classes too.
 
 A list builds only the rows in view, with `space` for the rest, as a list clipper does. Two ids the same in
 one container are reported with the line that built the second, and kept apart.
+
+## Tool controls and flavors
+
+Sprig's controls are meant to carry a game editor or a desktop tool, as Dear ImGui and Unreal's Slate do. Each
+control is one component in `sprig-components` (markup, its named parts, and the theme's rules), and its behavior
+that isn't markup (a drag field's scrubbing and parsing, a tree's arrow keys) is plain functions there too
+(`DragSpec`, `tree_key`), so immediate mode and the retained widgets build the same elements and act the same.
+
+The table compares them, control by control. "im" is `sprig-im`, "widgets" `sprig-widgets`; a dash is not built
+yet. The rows marked next are the roadmap, roughly in order.
+
+| Control | Dear ImGui | Slate | Sprig im | Sprig widgets | Next |
+|---|---|---|---|---|---|
+| Drag field (min, max, step, format) | `DragFloat` | `SSpinBox` | `drag`, `drag_int` with `DragSpec`: Shift ×10, Alt ×0.1, click or Enter to type, Escape cancels | — | widgets |
+| Vector fields, colored axes | `DragFloat3` | `SVectorInputBox` | `vec2`, `vec3`, `vec4` | — | widgets |
+| Slider | `SliderFloat` | `SSlider` | `slider` | `slider` | |
+| Spin box (arrows) | `InputInt` | `SSpinBox` | — | — | next |
+| Checkbox, toggle, radio group | yes | `SCheckBox` styles | `checkbox`, `toggle`, `radio` | `checkbox`, `radio` | widgets toggle |
+| Combo, searchable | `Combo` (no search) | `SComboBox`, `SSearchableComboBox` | `combo` (search box past 9 items), `combo_enum`, `combo_with` | — | widgets |
+| Color swatch and picker (HSV, alpha, hex) | `ColorEdit4`, `ColorPicker4` | `SColorPicker` | — | — | next |
+| Text input, placeholder, search box | `InputTextWithHint` | `SEditableTextBox`, `SSearchBox` | `input_text`, `search` | `field` | |
+| Multiline text | `InputTextMultiline` | `SMultiLineEditableTextBox` | — | — | core `textarea` (M3) |
+| Collapsing header | `CollapsingHeader` | `SExpandableArea` | `collapsing` | `collapse` | |
+| Tree view (selection, keys, lazy children) | `TreeNode` | `STreeView` | `tree_view`, `tree_item`: arrows, Home, End; children built only while open | — | widgets, multi-selection |
+| List box (single, multiple) | `Selectable`, `BeginMultiSelect` | `SListView` | — | — | next |
+| Table (resizable, sortable, virtual rows) | `BeginTable` | `SListView` + `SHeaderRow` | — | — | next, on `VirtualList` |
+| Tabs | `BeginTabBar` | `SDockTab` | `tabs` | — | widgets |
+| Splitters | (none; tables or child windows) | `SSplitter` | `split_h`, `split_v`, `pane` | — | widgets |
+| Docking | docking branch | tab manager | splits and tabs only | — | later: panels dragged between splits |
+| Menu bar, menus, submenus | `BeginMenuBar`, `BeginMenu` | `FMenuBarBuilder` | `menu_bar`, `menu`, `menu_item`, `menu_check` | — | widgets, keyboard through menus |
+| Context menu | `BeginPopupContextItem` | `FMenuBuilder` | `context_menu` | — | widgets |
+| Toolbar, icon buttons | (buttons) | `FToolBarBuilder` | `toolbar`, `tool` with `icon`, `tool_separator` | — | widgets |
+| Status bar | (none) | status bar subsystem | `status_bar` | — | widgets |
+| Tooltip | `SetItemTooltip` | `SToolTip` | `tooltip` (after half a second of hover) | — | the core's `title` |
+| Modal, popup | `BeginPopupModal` | modal `SWindow` | popups inside pickers and menus | — | next: modal |
+| Toasts | (none) | `SNotificationList` | — | — | next |
+| Progress bar | `ProgressBar` | `SProgressBar` | `progress` | `progress` | |
+| Breadcrumbs | (none) | `SBreadcrumbTrail` | — | — | next |
+| Property grid, inspector | (tables) | `IDetailsView` | `props`, `prop`, `prop_group`, `inspect` with the `Inspect` trait | — | widgets, reflection through `sprig-reflector` |
+| Log, console | (demo code) | `SOutputLog` | `log`: only the lines in view built, keeps to the end | — | widgets, filter by level |
+| Asset browser grid | (demo code) | content browser | — | — | later |
+| Curve, gradient editor | (none) | `SCurveEditor` | — | — | later |
+| Keyboard focus and navigation | nav | navigation config | Tab, arrows, Enter; trees and pickers move their own focus | same | menus by keys |
+| Disabled, hover, active, focus states | `BeginDisabled` | yes | theme rules for each, `:focus-visible` rings | same | |
+
+A flavor is the look of all of them at once: a style sheet of the theme's custom properties (`--sp-bg`,
+`--sp-accent`, `--sp-row`, `--sp-font-size` and the rest, set on `.sp-root`), applied after the theme, so
+switching flavors is swapping one sheet (`set_flavor`) and nothing is restyled by hand. Every rule in the theme
+reads its colors, type and sizes from the tokens, and a page can set any token itself. The flavors:
+
+- **editor**: dark, dense. Neutral grays, so the viewport's own colors read true beside the panels; one blue
+  accent, for selection and focus alone; 12px type and 20px rows, so an inspector shows many properties without
+  scrolling; small radii; no transitions, since a tool answers at once.
+- **editor-light**: the same sizes on light grays, for bright rooms, with the accent darkened to keep its
+  contrast.
+- **app**: light and roomy, for desktop apps people use now and then. 14px type, 32px rows (a finger can hit
+  them), larger radii and a soft focus halo.
+- **app-dark**: the same sizes on dark blue-grays.
+- **hud**: in-game menus over a running game. No page background and translucent panels, so the game shows
+  through; 16px type and 40px rows, readable from a couch; an amber accent; square corners; 3px focus rings,
+  since a controller's focus must be seen from across a room; a text shadow over busy scenes.
+- **base**: the theme's own tokens, the look pages had before flavors.
+
+`sprig view editor.rs` runs an editor built from them: menus, a toolbar, a hierarchy, a viewport, an inspector,
+a log and a status bar, with a flavor picker in the toolbar. `sprig view gallery.rs` shows every control, with the
+same picker.
 
 ## Agent tooling
 

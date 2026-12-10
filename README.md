@@ -38,9 +38,10 @@ for the plan and for what differs from a browser today. Rust 1.93 or later.
 
 ```
 sprig render page.html [-o page.png] [--size WxH|Wxauto] [--scale N]   draw the page to a PNG (--gpu: on the GPU,
-                                                                       --time S: S seconds into its animations)
+                                                                       --time S: S seconds into its animations;
+                                                                       editor.rs and the other Rust samples too)
 sprig view   page.html [--size WxH]                                    a live window that reloads as you edit
-sprig view   im.rs | widgets.rs | both.rs                              the samples built from Rust, in a window as an
+sprig view   im.rs | widgets.rs | both.rs | editor.rs | gallery.rs     the samples built from Rust, in a window as an
                                                                        app runs them (--fps: rate in the title,
                                                                        --no-vsync: uncapped)
 sprig check  page.html [--json]                                        report every problem; exit 1 on errors
@@ -398,6 +399,15 @@ feature `components`), a plain element with an `sp-` class, and their default th
 the page (`#ui .sp-button { .. }`, `--sp-accent`), or put classes of your own on the next widget with
 `ui.class("danger")`. Markup written by hand with the same classes (`<button class="sp-button">`) looks the same,
 and `components::Kit` puts copies of any component into a page and finds its parts.
+
+For editors and tools, `sprig::im` also has drag fields (`drag`, `drag_int`, and `vec2`/`vec3`/`vec4` with
+colored axes; drag to scrub, click to type), toggles, searchable pickers (`combo`, `combo_enum`), a menu bar with
+menus, submenus and check items, context menus, tabs, splitters (`split_h`, `split_v` with `pane`), panels, a
+toolbar with icon buttons, a status bar, tooltips, tree views that follow the arrow keys, logs that build only the
+lines in view, and property grids (`props`, `prop`, `prop_group`, and `inspect` for any value that implements
+`Inspect`). `components::set_flavor` restyles every control at once: `Editor` (dark and dense), `EditorLight`,
+`App` (light and roomy), `AppDark`, `Hud` (for game overlays) and `Base`. `sprig view editor.rs` opens an editor
+built this way, and `sprig view gallery.rs` shows every control.
 
 Data binding (feature `bind`) keeps any page's text, classes and attributes in step with values in Rust, markup
 written by hand included. A binding runs again only when a value it read changes, and a frame where nothing was
