@@ -1,0 +1,193 @@
+//! What the controls do with input, shared by every front end: how far a drag field scrubs, how it writes and
+//! reads its number, and where the arrow keys go in a tree view.
+
+use std::fmt::Write as _;
+
+use sprig_document::Key;
+
+/// How far a press moves, in pixels, before it's a drag (scrubbing a drag field, say) rather than a click.
+pub const DRAG_THRESHOLD: f32 = 3.0;
+
+/// How a drag field turns the pointer's movement into its value, and the range and precision it keeps the value
+/// in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DragSpec {
+    /// How much the value changes for each pixel the pointer moves. Shift moves it ten times as fast, and Alt a
+    /// tenth as fast.
+    pub speed: f64,
+    pub min: f64,
+    pub max: f64,
+    /// The digits shown after the point, and kept: a scrubbed or typed value is rounded to them. 0 for an
+    /// integer's field.
+    pub decimals: u8,
+}
+
+impl Default for DragSpec {
+    fn default() -> DragSpec {
+        DragSpec {
+            speed: 0.01,
+            min: f64::NEG_INFINITY,
+            max: f64::INFINITY,
+            decimals: 3,
+        }
+    }
+}
+
+impl DragSpec {
+    /// An integer's field: a step a pixel, no digits after the point.
+    pub fn int() -> DragSpec {
+        DragSpec {
+            speed: 0.2,
+            decimals: 0,
+            ..DragSpec::default()
+        }
+    }
+
+    /// This spec, with the value kept in `min..=max`.
+    pub fn range(self, min: f64, max: f64) -> DragSpec {
+        DragSpec { min, max, ..self }
+    }
+
+    /// This spec, changing the value by `speed` a pixel.
+    pub fn speed(self, speed: f64) -> DragSpec {
+        DragSpec { speed, ..self }
+    }
+
+    /// This spec, showing and keeping `decimals` digits after the point.
+    pub fn decimals(self, decimals: u8) -> DragSpec {
+        DragSpec { decimals, ..self }
+    }
+
+    /// The value, `dx` pixels along from where a drag started at `from`: faster with `coarse` (Shift), slower
+    /// with `fine` (Alt), rounded and kept in range.
+    pub fn scrub(&self, from: f64, dx: f32, coarse: bool, fine: bool) -> f64 {
+        let mut speed = self.speed;
+        if coarse {
+            speed *= 10.0;
+        }
+        if fine {
+            speed *= 0.1;
+        }
+        self.keep(from + f64::from(dx) * speed)
+    }
+
+    /// `value` rounded to the spec's digits and kept in range.
+    pub fn keep(&self, value: f64) -> f64 {
+        let scale = 10f64.powi(i32::from(self.decimals));
+        let rounded = (value * scale).round() / scale;
+        let v = if rounded.is_finite() { rounded } else { value };
+        v.clamp(self.min, self.max)
+    }
+
+    /// Writes `value` as the field shows it into `out`.
+    pub fn write(&self, value: f64, out: &mut String) {
+        let v = if value == 0.0 { 0.0 } else { value };
+        _ = write!(out, "{v:.*}", usize::from(self.decimals));
+    }
+
+    /// The value typed as `text`, rounded and kept in range: a number, with spaces around it allowed. `None` if it
+    /// isn't one.
+    pub fn parse(&self, text: &str) -> Option<f64> {
+        let v: f64 = text.trim().parse().ok()?;
+        v.is_finite().then(|| self.keep(v))
+    }
+}
+
+/// A row of a tree view, as the keys see it: rows inside a closed one aren't listed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TreeRow {
+    /// How deep it is: 0 for a top row.
+    pub depth: u16,
+    pub open: bool,
+    /// It has no children.
+    pub leaf: bool,
+}
+
+/// What a key does in a tree view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeMove {
+    /// The focus moves to this row.
+    Focus(usize),
+    /// This row opens.
+    Open(usize),
+    /// This row closes.
+    Close(usize),
+    /// Nothing.
+    Stay,
+}
+
+/// Where `key` goes in a tree view of `rows` from row `at`: Up and Down to the row before and after, Home and End
+/// to the first and last; Right opens a closed row and goes into an open one, and Left closes an open row and goes
+/// out of any other to its parent.
+pub fn tree_key(rows: &[TreeRow], at: usize, key: Key) -> TreeMove {
+    let Some(&row) = rows.get(at) else {
+        return TreeMove::Stay;
+    };
+    match key {
+        Key::Up if at > 0 => TreeMove::Focus(at - 1),
+        Key::Down if at + 1 < rows.len() => TreeMove::Focus(at + 1),
+        Key::Home if at > 0 => TreeMove::Focus(0),
+        Key::End if at + 1 < rows.len() => TreeMove::Focus(rows.len() - 1),
+        Key::Right if !row.leaf && !row.open => TreeMove::Open(at),
+        Key::Right if row.open && rows.get(at + 1).is_some_and(|r| r.depth > row.depth) => TreeMove::Focus(at + 1),
+        Key::Left if row.open && !row.leaf => TreeMove::Close(at),
+        Key::Left if row.depth > 0 => rows[..at]
+            .iter()
+            .rposition(|r| r.depth < row.depth)
+            .map_or(TreeMove::Stay, TreeMove::Focus),
+        _ => TreeMove::Stay,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrubbing_rounds_and_clamps() {
+        let spec = DragSpec::default().range(0.0, 1.0).speed(0.01).decimals(2);
+        assert_eq!(spec.scrub(0.5, 10.0, false, false), 0.6);
+        assert_eq!(spec.scrub(0.5, 10.0, true, false), 1.0);
+        assert_eq!(spec.scrub(0.5, 10.0, false, true), 0.51);
+        assert_eq!(spec.scrub(0.5, -100.0, false, false), 0.0);
+        let int = DragSpec::int();
+        assert_eq!(int.scrub(3.0, 12.0, false, false), 5.0);
+    }
+
+    #[test]
+    fn writing_and_reading_numbers() {
+        let spec = DragSpec::default().decimals(2);
+        let mut s = String::new();
+        spec.write(1.0 / 3.0, &mut s);
+        assert_eq!(s, "0.33");
+        s.clear();
+        spec.write(-0.0, &mut s);
+        assert_eq!(s, "0.00");
+        assert_eq!(spec.parse(" 2.456 "), Some(2.46));
+        assert_eq!(spec.range(0.0, 1.0).parse("7"), Some(1.0));
+        assert_eq!(spec.parse("seven"), None);
+        assert_eq!(spec.parse("inf"), None);
+    }
+
+    #[test]
+    fn keys_in_a_tree() {
+        let row = |depth, open, leaf| TreeRow { depth, open, leaf };
+        // a (open) / b (closed) / c (leaf) / d (leaf, top)
+        let rows = [
+            row(0, true, false),
+            row(1, false, false),
+            row(1, false, true),
+            row(0, false, true),
+        ];
+        assert_eq!(tree_key(&rows, 0, Key::Down), TreeMove::Focus(1));
+        assert_eq!(tree_key(&rows, 0, Key::Up), TreeMove::Stay);
+        assert_eq!(tree_key(&rows, 1, Key::End), TreeMove::Focus(3));
+        assert_eq!(tree_key(&rows, 3, Key::Home), TreeMove::Focus(0));
+        assert_eq!(tree_key(&rows, 1, Key::Right), TreeMove::Open(1));
+        assert_eq!(tree_key(&rows, 0, Key::Right), TreeMove::Focus(1));
+        assert_eq!(tree_key(&rows, 0, Key::Left), TreeMove::Close(0));
+        assert_eq!(tree_key(&rows, 2, Key::Left), TreeMove::Focus(0));
+        assert_eq!(tree_key(&rows, 3, Key::Left), TreeMove::Stay);
+        assert_eq!(tree_key(&rows, 2, Key::Right), TreeMove::Stay);
+    }
+}

@@ -26,9 +26,11 @@
 
 use sprig_document::{Document, EditError, NodeId, Template};
 
+mod behavior;
 mod controls;
 mod flavor;
 
+pub use behavior::{DRAG_THRESHOLD, DragSpec, TreeMove, TreeRow, tree_key};
 pub use controls::*;
 pub use flavor::{FLAVOR_NAME, Flavor, set_flavor};
 
