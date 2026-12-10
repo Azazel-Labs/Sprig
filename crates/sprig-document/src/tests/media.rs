@@ -778,3 +778,29 @@ fn sprites_tints_and_border_images_draw_from_one_file() {
     assert_eq!(image.pixel(0, 0), [255, 0, 0, 255]);
     assert_eq!(image.pixel(tx, ty), [127, 127, 127, 255], "blue under half green");
 }
+
+/// A border image whose widths are lengths draws on a box with no border, background or shadow of its own.
+#[test]
+fn border_images_draw_without_a_border() {
+    let html = r#"<html><head><style>
+        body { margin: 0 }
+        #f { width: 20px; height: 10px; border-image: url("halves.png") 1 fill / 1px }
+    </style></head><body><div id="f"></div></body></html>"#;
+    let mut doc = Document::from_html("art.html", html);
+    doc.load_images_with(|_| Err("not here".into()));
+    doc.update(viewport());
+    let d = step(&mut doc, |d| d.set_image("halves.png", halves()));
+    let images = doc
+        .current()
+        .unwrap()
+        .display_list
+        .cmds
+        .iter()
+        .filter(|c| matches!(c, Cmd::Image { .. }))
+        .count();
+    assert_eq!(
+        (images, d == Damage::None),
+        (6, false),
+        "the 4 by 2 image cut 1 px in: corners, top and bottom"
+    );
+}

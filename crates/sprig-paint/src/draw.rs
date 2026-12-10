@@ -404,6 +404,13 @@ impl<'a> Builder<'a> {
     /// A box's shadows, background and border, if it's visible, and a canvas's host slot.
     pub(crate) fn box_decor(&mut self, b: &BoxLayout, style: &ComputedStyle) {
         if style.visibility == Visibility::Visible {
+            // Most boxes (a paragraph, a row) draw none of it: told apart before their shape is worked out.
+            if plain(style, b.border)
+                && !self.media.animates(b.node)
+                && (self.canvas_tag.is_none() || self.tree.element(b.node).map(|e| e.tag) != self.canvas_tag)
+            {
+                return;
+            }
             let ctx = self.ctx(style);
             let shape = RRect::new(b.rect, radii(style, b.rect, &ctx));
             if let Some(backdrop) = self.box_backdrop(style, b.rect) {
@@ -1028,4 +1035,16 @@ impl<'a> Builder<'a> {
             self.border(shape, border, colors, style.border_style, always);
         }
     }
+}
+
+/// Whether a box with style `style` and `border` widths draws no shadow, background, border, border image or
+/// backdrop filter (with no transition running, which may draw a background or border that's transparent now).
+#[inline]
+fn plain(style: &ComputedStyle, border: [f32; 4]) -> bool {
+    style.box_shadow.is_empty()
+        && style.background_image.is_none()
+        && style.border_image.is_none()
+        && style.backdrop_filter.is_empty()
+        && !border.iter().any(|&w| w > 0.0)
+        && style.background_color.resolve(style.color).is_transparent()
 }
