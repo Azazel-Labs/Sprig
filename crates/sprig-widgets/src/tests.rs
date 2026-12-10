@@ -4,6 +4,7 @@ use std::rc::Rc;
 use sprig_document::{Button, DisplayList, Input, Pointer, User, Viewport};
 
 use super::*;
+use crate::basic::drawn_rect;
 
 const PAGE: &str = r#"<html><head><style>body { margin: 0 }</style></head><body><div id="ui"></div></body></html>"#;
 
