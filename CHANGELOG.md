@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.90.0 — List boxes: `select multiple` and `size`
+
+- **List boxes.** A `select` that's `multiple`, or has a `size` over 1, shows its options all the time: `size`
+  rows of them (4 by default) in a `sprig-list` box that scrolls, groups and disabled options as in the
+  drop-down's list. Its chosen options match `:checked`, and the one the keys are on has class `active`.
+- A click chooses an option, and only it. In a `multiple` one, a Ctrl (or Command) click adds an option or lets
+  it go, and a Shift click chooses the run from the last clicked. The arrow keys, Home and End choose as they
+  move; with Shift they choose a run, and with Ctrl they only move. Space adds or lets go, and Ctrl+A chooses
+  them all. The option the keys reach is scrolled into view.
+- `Document::selected_options`, `option_selected` and `set_option_selected` read and set the choice, and C has
+  `sprig_document_option_selected` and `sprig_document_set_option_selected`. `select_option` adds to a
+  `multiple` select's choice; `value` is the first chosen option's.
+- Options added, removed or changed remake the list, keeping its scroll offset and what's still there; setting
+  `multiple` or `size` turns a drop-down into a list box and back. Live reload keeps all a `multiple` select
+  chose.
+- `examples/input.html` has a Choices card with a drop-down and a list box.
+- Not yet: typing to jump to an option, and dragging to choose a run.
+
 ## 0.89.0 — Text wraps around floats
 
 - **Text wraps around floats.** A paragraph beside a left or right float sets its lines in the room the float
