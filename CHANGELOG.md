@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.84.1 — Popups placed before they're seen, dragged cards on top
+
+- **A popup is unseen until it has been placed by its size.** A color picker opened near the bottom of the window
+  used to show below its chip for a frame and then jump above it. Now it's first seen where it belongs. Until its
+  first placement the popup has the class `sp-placing`, which the theme draws at `opacity: 0`, so it still takes
+  focus and clicks in its first frame.
+- **A dragged element paints above the page.** The UA sheet gives `:dragging` `position: relative` and the top
+  `z-index`, so a dragged card stays over its neighbors and the other columns.
+- The drag sample's tasks have a six-dot grip, which turns blue on hover and while dragging.
+- A watched leaf (text that changes) keeps each recorded answer in 28 bytes instead of a whole layout output.
+  Live numbers holds 192 KB less (−3.1%); no scene is slower.
+
 ## 0.84.0 — Word breaking
 
 - **`overflow-wrap` and `word-break`** (G9), inherited as in CSS. `word-wrap` is read as `overflow-wrap`.
