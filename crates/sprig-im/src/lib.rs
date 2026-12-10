@@ -175,6 +175,15 @@ struct Stored {
     since: u64,
 }
 
+/// A split being built: its slot, its first pane's once built, which way it splits and the first pane's share.
+#[derive(Clone, Copy, Debug)]
+struct SplitAt {
+    slot: u32,
+    first: Option<u32>,
+    vertical: bool,
+    fraction: f32,
+}
+
 /// A navigation key that went down this frame, and the widget it went to (the one the focus was in).
 #[derive(Clone, Copy, Debug)]
 struct KeyPress {
@@ -299,6 +308,8 @@ pub struct Context {
     /// The menu bars and menus being built, innermost last, by id, and whether each is a bar: whose open menu a
     /// menu is.
     menu_owners: Vec<(u64, bool)>,
+    /// The splits being built, innermost last.
+    splits: Vec<SplitAt>,
 }
 
 impl Context {
@@ -390,6 +401,7 @@ impl Context {
             filters: FastMap::default(),
             pending_icon: String::new(),
             menu_owners: Vec::new(),
+            splits: Vec::new(),
         })
     }
 

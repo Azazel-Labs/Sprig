@@ -174,10 +174,8 @@ fn build(ui: &mut Ui<'_>, t: &mut Tools, n: &mut Nodes) {
             ui.tool_separator();
             ui.tool("Play", t.on);
         });
-        ui.split_h(
-            "main",
-            &mut t.split,
-            |ui| {
+        ui.split_h("main", &mut t.split, |ui| {
+            ui.pane(|ui| {
                 ui.panel("Hierarchy", |ui| {
                     ui.tree_view("scene", |ui| {
                         for &(name, kids) in SCENE {
@@ -198,8 +196,8 @@ fn build(ui: &mut Ui<'_>, t: &mut Tools, n: &mut Nodes) {
                         }
                     });
                 })
-            },
-            |ui| {
+            });
+            ui.pane(|ui| {
                 ui.panel("Inspector", |ui| {
                     n.tabs = Some(ui.tabs("tabs", &["Properties", "Log"], &mut t.tab).node());
                     if t.tab == 0 {
@@ -227,8 +225,8 @@ fn build(ui: &mut Ui<'_>, t: &mut Tools, n: &mut Nodes) {
                         ui.log("log", &t.log, |(level, text)| (*level, text.as_str()));
                     }
                 })
-            },
-        );
+            });
+        });
         ui.status_bar(|ui| n.status = Some(ui.text(format_args!("{} news", t.news)).node()));
     });
 }

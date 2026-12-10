@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::{Kind, Response, Ui, mix, shown_part};
+use crate::{Kind, Response, SplitAt, Ui, mix, shown_part};
 
 /// How small, in pixels, a split pane can be dragged.
 const MIN_PANE: f32 = 40.0;
@@ -21,75 +21,86 @@ impl Ui<'_> {
         self.inside(s, build)
     }
 
-    /// Two panes side by side, `first` on the left taking `fraction` (0 to 1) of the width, with a bar between
-    /// them that's dragged to change it.
+    /// Two panes side by side, each a [`Ui::pane`] that `build` builds: the first on the left taking `fraction`
+    /// (0 to 1) of the width, with a bar between them that's dragged to change it.
+    ///
+    /// ```ignore
+    /// ui.split_h("main", &mut app.left, |ui| {
+    ///     ui.pane(|ui| app.hierarchy(ui));
+    ///     ui.pane(|ui| app.inspector(ui));
+    /// });
+    /// ```
     #[track_caller]
-    pub fn split_h<A, B>(
-        &mut self,
-        id: &str,
-        fraction: &mut f32,
-        first: impl FnOnce(&mut Self) -> A,
-        second: impl FnOnce(&mut Self) -> B,
-    ) -> (A, B) {
-        self.split(id, false, fraction, first, second)
+    pub fn split_h<R>(&mut self, id: &str, fraction: &mut f32, build: impl FnOnce(&mut Self) -> R) -> R {
+        self.split(id, false, fraction, build)
     }
 
-    /// Two panes one over the other, `first` on top taking `fraction` (0 to 1) of the height.
+    /// Two panes one over the other, each a [`Ui::pane`] that `build` builds: the first on top taking `fraction`
+    /// (0 to 1) of the height.
     #[track_caller]
-    pub fn split_v<A, B>(
-        &mut self,
-        id: &str,
-        fraction: &mut f32,
-        first: impl FnOnce(&mut Self) -> A,
-        second: impl FnOnce(&mut Self) -> B,
-    ) -> (A, B) {
-        self.split(id, true, fraction, first, second)
+    pub fn split_v<R>(&mut self, id: &str, fraction: &mut f32, build: impl FnOnce(&mut Self) -> R) -> R {
+        self.split(id, true, fraction, build)
     }
 
     #[track_caller]
-    fn split<A, B>(
-        &mut self,
-        id: &str,
-        vertical: bool,
-        fraction: &mut f32,
-        first: impl FnOnce(&mut Self) -> A,
-        second: impl FnOnce(&mut Self) -> B,
-    ) -> (A, B) {
+    fn split<R>(&mut self, id: &str, vertical: bool, fraction: &mut f32, build: impl FnOnce(&mut Self) -> R) -> R {
         let s = self.widget(Kind::Split, Some(id));
         let node = self.slot(s).node;
         self.doc.set_class(node, "v", vertical);
-        let rect = self.doc.drawn_rect(node);
-        self.inside(s, |ui| {
-            let p = ui.widget(Kind::Pane, None);
-            let pane = ui.slot(p).node;
-            ui.doc.set_class(pane, "first", true);
-            let a = ui.inside(p, first);
-            let bar = ui.widget(Kind::Splitter, None);
-            let slot = ui.slot(bar);
-            let (bar_node, held, input) = (slot.node, slot.held, slot.input);
-            if let (Some(at), Some(r)) = (input.drag.or(input.press), rect) {
-                let (pos, start, len) = if vertical { (at.1, r.y, r.h) } else { (at.0, r.x, r.w) };
-                if len > 2.0 * MIN_PANE {
-                    let f = ((pos - start) / len).clamp(MIN_PANE / len, 1.0 - MIN_PANE / len);
-                    *fraction = f;
-                }
-            }
-            ui.doc.set_class(bar_node, "held", held);
-            let f = (fraction.clamp(0.0, 1.0) * 1000.0).round() / 10.0;
-            if ui.slot(p).shown != f {
-                ui.cx.slots[p as usize].shown = f;
-                let mut buf = std::mem::take(&mut ui.cx.scratch);
+        self.cx.splits.push(SplitAt {
+            slot: s,
+            first: None,
+            vertical,
+            fraction: *fraction,
+        });
+        let r = self.inside(s, build);
+        let at = self.cx.splits.pop().expect("the split is open");
+        *fraction = at.fraction;
+        // The first pane's share, as the splitter left it.
+        if let Some(p) = at.first {
+            let pane = self.slot(p).node;
+            let f = (at.fraction.clamp(0.0, 1.0) * 1000.0).round() / 10.0;
+            if self.slot(p).shown != f {
+                self.cx.slots[p as usize].shown = f;
+                let mut buf = std::mem::take(&mut self.cx.scratch);
                 buf.clear();
                 _ = write!(buf, "flex-basis: {f}%");
-                ui.doc.set_attr(pane, "style", Some(&buf));
-                ui.cx.scratch = buf;
+                self.doc.set_attr(pane, "style", Some(&buf));
+                self.cx.scratch = buf;
             }
-            let q = ui.widget(Kind::Pane, None);
-            let pane = ui.slot(q).node;
-            ui.doc.set_class(pane, "second", true);
-            let b = ui.inside(q, second);
-            (a, b)
-        })
+        }
+        r
+    }
+
+    /// One of a split's two panes ([`Ui::split_h`], [`Ui::split_v`]), holding what `build` builds; the bar that
+    /// drags goes in before the second. Outside a split, a pane that fills the room it's given.
+    #[track_caller]
+    pub fn pane<R>(&mut self, build: impl FnOnce(&mut Self) -> R) -> R {
+        let container = self.cx.stack.last().map(|o| o.slot);
+        let at = self.cx.splits.last().copied().filter(|a| Some(a.slot) == container);
+        let second = at.is_some_and(|a| a.first.is_some());
+        if let Some(a) = at.filter(|_| second) {
+            let rect = self.doc.drawn_rect(self.slot(a.slot).node);
+            let bar = self.widget(Kind::Splitter, None);
+            let slot = self.slot(bar);
+            let (bar_node, held, input) = (slot.node, slot.held, slot.input);
+            if let (Some(at), Some(r)) = (input.drag.or(input.press), rect) {
+                let (pos, start, len) = if a.vertical { (at.1, r.y, r.h) } else { (at.0, r.x, r.w) };
+                if len > 2.0 * MIN_PANE {
+                    let f = ((pos - start) / len).clamp(MIN_PANE / len, 1.0 - MIN_PANE / len);
+                    self.cx.splits.last_mut().expect("the split is open").fraction = f;
+                }
+            }
+            self.doc.set_class(bar_node, "held", held);
+        }
+        let p = self.widget(Kind::Pane, None);
+        let pane = self.slot(p).node;
+        self.doc.set_class(pane, "first", at.is_some() && !second);
+        self.doc.set_class(pane, "second", second);
+        if at.is_some() && !second {
+            self.cx.splits.last_mut().expect("the split is open").first = Some(p);
+        }
+        self.inside(p, build)
     }
 
     /// A docked panel: a title strip, and a body that scrolls, which `build` builds.

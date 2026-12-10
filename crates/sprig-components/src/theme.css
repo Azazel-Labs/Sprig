@@ -93,6 +93,7 @@ body.sp-root {
 .sp-check, .sp-radio, .sp-toggle, .sp-head {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
   min-height: var(--sp-row);
   padding: 0;
@@ -335,6 +336,8 @@ body.sp-root {
 .sp-head:hover .sp-label { color: var(--sp-strong); }
 .sp-head:focus-visible .sp-label { color: var(--sp-focus); }
 .sp-collapse > .sp-head {
+  box-sizing: border-box;
+  width: 100%;
   padding: 0 8px;
   border-radius: var(--sp-radius-small);
   background: var(--sp-raised);
@@ -353,7 +356,7 @@ body.sp-root {
 
 /* An app's frame: menu bar, toolbar, panes and status bar filling the view, top to bottom. */
 .sp-app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; background: var(--sp-bg); }
-.sp-app > .sp-split { flex: 1; min-height: 0; }
+.sp-app > .sp-split, .sp-pane > .sp-split, .sp-panel-body > .sp-split { flex: 1; min-height: 0; }
 
 /* Two panes split by a bar that's dragged to share the room out. */
 .sp-split { display: flex; flex-direction: row; min-width: 0; min-height: 0; }
@@ -559,6 +562,7 @@ body.sp-root {
   box-sizing: border-box;
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 5px;
   width: 100%;
   min-height: var(--sp-row);
@@ -622,6 +626,8 @@ body.sp-root {
 .sp-tool.on { background: var(--sp-accent-soft); border-color: var(--sp-accent); }
 .sp-tool:disabled { background: transparent; color: var(--sp-faint); }
 .sp-tool:disabled > .sp-icon { color: var(--sp-faint); }
+.sp-toolbar > .sp-combo { flex-shrink: 0; width: 220px; }
+.sp-toolbar > .sp-combo > .sp-label { width: auto; }
 .sp-toolsep { flex-shrink: 0; width: 1px; height: var(--sp-row); margin: 0 4px; background: var(--sp-line); }
 .sp-statusbar {
   display: flex;
