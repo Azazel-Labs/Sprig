@@ -31,9 +31,10 @@ pub const CPU_MAX_SIDE: u32 = 8192;
 /// A page kept between frames.
 pub struct Page {
     pub doc: Document,
-    /// What it was drawn on the CPU as last, at what scale: drawn again where it changed.
+    /// What it was drawn on the CPU as last, at what scale and time: drawn again where it changed.
     cpu: sprig::paint::cpu::Renderer,
     cpu_scale: f32,
+    cpu_time: f64,
     /// What the last update scrolled past what's on the page (a fling, a gamepad's stick): the pane scrolls by
     /// it.
     pub unscrolled: (f32, f32),
@@ -61,6 +62,7 @@ impl Page {
             doc,
             cpu: on_white(),
             cpu_scale: 0.0,
+            cpu_time: 0.0,
             unscrolled: (0.0, 0.0),
             animations: Vec::new(),
         }
@@ -128,6 +130,22 @@ impl Page {
         }
         self.sent_diagnostics = Some(json.clone());
         Some(json)
+    }
+
+    /// Whether the CPU has to draw the page again after an update that changed `damage`, at `scale`: something
+    /// changed, the scale did, or the clock moved and the page draws something from it. Transitions and
+    /// animations the GPU plays from the clock change nothing in the display list but its time, so a page
+    /// whose every animation is one updates with no damage, and still moves.
+    pub fn cpu_behind(&self, damage: &Damage, scale: f32) -> bool {
+        let Some(frame) = self.doc.current() else {
+            return false;
+        };
+        let list = &frame.display_list;
+        !matches!(damage, Damage::None)
+            || scale != self.cpu_scale
+            || list.time != self.cpu_time
+                && (!list.animated.is_empty()
+                    || list.cmds.iter().any(|c| matches!(c, sprig::paint::Cmd::Effect { .. })))
     }
 
     /// Whether an animation or transition is running, so the next frame differs.
@@ -432,6 +450,7 @@ pub fn draw_on_cpu<'a>(page: &'a mut Page, canvas: &Canvas, damage: &Damage) -> 
         Damage::Splice(_) | Damage::Full => None,
     };
     page.cpu_scale = canvas.scale;
+    page.cpu_time = list.time;
     Some(page.cpu.render(&list, page.doc.engine_mut(), changed))
 }
 

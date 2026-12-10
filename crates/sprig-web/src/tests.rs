@@ -100,6 +100,54 @@ fn cpu_drawings_redrawn_in_part_match_fresh_ones() {
     assert!(partial > samples().count() * 4, "{partial} partial frames");
 }
 
+/// A page whose every animation plays from the clock (a turn, a color, a fade) updates with no damage, and the
+/// CPU still draws it again as the clock moves, as it would draw it afresh; a page that draws nothing from the
+/// clock isn't drawn again.
+#[test]
+fn cpu_drawings_move_with_animations_played_from_the_clock() {
+    let html = r#"<html><head><style>
+        body { margin: 0; display: grid; grid-template-columns: repeat(4, 20px); gap: 4px }
+        @keyframes turn { to { transform: rotate(90deg) } }
+        @keyframes hue { to { background-color: #f00 } }
+        @keyframes breathe { to { opacity: 0.2 } }
+        i { display: block; height: 20px; background: #00f; animation: turn 1s linear infinite, hue 1s linear infinite, breathe 1s linear infinite }
+    </style></head><body><i></i><i></i><i></i><i></i></body></html>"#;
+    let mut page = Page::new("clock.html", html);
+    let mut last: Option<Vec<u8>> = None;
+    for frame in 0..5 {
+        let damage = page.update(120.0, 60.0, f64::from(frame) * 0.15);
+        let size = page.doc.current().unwrap().layout.size;
+        let canvas = Canvas::new(120.0, size, 60.0, 1.0, CPU_MAX_SIDE);
+        if frame > 0 {
+            assert_eq!(damage, Damage::None, "frame {frame}");
+        }
+        assert!(page.cpu_behind(&damage, canvas.scale), "frame {frame}");
+        let drawn = draw_on_cpu(&mut page, &canvas, &damage).unwrap().clone();
+        assert!(
+            !page.cpu_behind(&Damage::None, canvas.scale),
+            "frame {frame}: drawn already"
+        );
+        let mut list = page.doc.current().unwrap().display_list.scaled(canvas.scale);
+        list.size = (canvas.width as f32, canvas.height as f32);
+        let fresh = on_white().render(&list, page.doc.engine_mut(), None).clone();
+        assert!(drawn == fresh, "frame {frame}");
+        assert!(
+            last.as_ref() != Some(&drawn.pixels),
+            "frame {frame} looks as the one before"
+        );
+        last = Some(drawn.pixels);
+    }
+    let mut still = Page::new(
+        "still.html",
+        "<div style='width: 20px; height: 20px; background: #00f'></div>",
+    );
+    let damage = still.update(120.0, 60.0, 0.0);
+    let canvas = Canvas::new(120.0, still.doc.current().unwrap().layout.size, 60.0, 1.0, CPU_MAX_SIDE);
+    draw_on_cpu(&mut still, &canvas, &damage);
+    let damage = still.update(120.0, 60.0, 0.5);
+    assert!(!still.cpu_behind(&damage, canvas.scale));
+}
+
 /// What the screen keeps on the GPU, uploaded frame after frame as each sample's clock runs (the changed
 /// commands patched in), draws what a screen that uploads the whole frame afresh does.
 #[test]

@@ -99,7 +99,7 @@ impl Playground {
             }
             Err(_) => {
                 let canvas = Canvas::new(width, size, height, scale, CPU_MAX_SIDE);
-                changed |= canvas.scale != page.cpu_scale;
+                changed |= page.cpu_behind(&damage, canvas.scale);
                 // A frame that changed nothing leaves the last pixels as they are, for the page not to copy them.
                 if changed && let Some(image) = draw_on_cpu(page, &canvas, &damage) {
                     self.pixels.clone_from(&image.pixels);
