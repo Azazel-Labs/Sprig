@@ -465,6 +465,8 @@ body.sp-root {
   scrollbar-width: thin;
 }
 .sp-popup.open, .sp-menu.open > .sp-popup { display: flex; flex-direction: column; gap: 1px; }
+/* Laid out but not seen until it's placed by its size (see place_popup). */
+.sp-root .sp-placing { opacity: 0; }
 .sp-popup .sp-menu-head, .sp-mitem, .sp-option {
   display: flex;
   align-items: center;

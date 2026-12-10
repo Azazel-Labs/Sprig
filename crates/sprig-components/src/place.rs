@@ -5,9 +5,11 @@ use sprig_document::{Document, NodeId};
 /// Places popup `popup` (a `position: fixed` box, a [`crate::POPUP`] or a [`crate::TOOLTIP`]) with its top-left
 /// at `(x, y)` on the page, moved left or up to stay in view; `flip` is how far up it goes instead when it doesn't
 /// fit below (its anchor's height). It's moved with a translate, so placing it restyles nothing. A popup not drawn
-/// yet is placed as if it were nothing big: place it again once it's drawn, to keep it in view.
+/// yet has no size to place it by: it's kept hidden (class `sp-placing`) until it's placed again once drawn, so it
+/// isn't seen below its anchor and then jump above it. Place it every frame it's open.
 pub fn place_popup(doc: &mut Document, popup: NodeId, (x, y): (f32, f32), flip: f32) {
     let drawn = doc.drawn_rect(popup);
+    doc.set_class(popup, "sp-placing", drawn.is_none());
     let size = drawn.map_or((0.0, 0.0), |r| (r.w, r.h));
     // A transformed ancestor (a window, a menu's popup) holds a fixed box as the page would: its translate is from
     // where the box lands without it.

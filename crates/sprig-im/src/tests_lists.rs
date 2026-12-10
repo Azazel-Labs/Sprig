@@ -404,3 +404,39 @@ fn tables_sort_size_select_and_build_only_the_rows_in_view() {
     }
     assert_eq!(shown_rows(&doc, table), ["0:0 0:1 0:2", "1:0 1:1 1:2", "2:0 2:1 2:2"]);
 }
+
+/// A picker near the bottom of the page opens above its button from the first frame it's seen: it isn't shown
+/// below, where it doesn't fit, before its size is known.
+#[test]
+fn a_popup_without_room_below_is_first_seen_above() {
+    let (mut doc, mut cx) = mounted();
+    let mut color = [0.9, 0.4, 0.2, 1.0];
+    let mut run = |doc: &mut Document, cx: &mut Context| {
+        let mut node = None;
+        cx.frame(doc, |ui| {
+            ui.space(540.0);
+            node = Some(ui.color("Color", &mut color).node());
+        });
+        update(doc);
+        node.unwrap()
+    };
+    let node = run(&mut doc, &mut cx);
+    let chip = doc.drawn_rect(node).unwrap();
+    let popup = one(&doc, node, "sp-popup");
+    let swatch = one(&doc, node, "sp-swatch");
+    click_on(&mut doc, swatch);
+    for f in 0..4 {
+        run(&mut doc, &mut cx);
+        assert!(has_class(&doc, popup, "open"), "frame {f}");
+        if has_class(&doc, popup, "sp-placing") {
+            assert_eq!(f, 0, "kept hidden past its first frame");
+            continue;
+        }
+        let r = doc.drawn_rect(popup).unwrap();
+        assert!(r.h > 100.0, "frame {f}: {r:?}");
+        assert!(
+            r.bottom() <= chip.y + 1.0,
+            "frame {f}: seen at {r:?}, the button at {chip:?}"
+        );
+    }
+}
