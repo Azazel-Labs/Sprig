@@ -141,7 +141,7 @@ impl SprigSelftest {
                 .is_some_and(|n| doc.set_class(n, "on", true)),
             "text" => doc
                 .element_by_id("change")
-                .is_some_and(|n| crate::page::set_text(doc, n, "Changed: text that is longer than it was, 12345")),
+                .is_some_and(|n| doc.set_text(n, "Changed: text that is longer than it was, 12345")),
             "hover" => {
                 // Over `#toggle` when there's one, else somewhere on the page.
                 let at = doc.element_by_id("toggle").and_then(|n| doc.element_rect(n));

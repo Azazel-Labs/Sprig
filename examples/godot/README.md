@@ -69,7 +69,7 @@ layer), an image, inline SVG, a dashed border and styled text.
 |---|---|
 | [view.rs](src/view.rs) | `SprigView`: properties, the frame loop, input, the signal |
 | [page.rs](src/page.rs) | Opens a document from Godot's file system, runs a frame, the CPU fallback |
-| [sync.rs](src/sync.rs) | Keeps a `RenderCore` in step with the document's damage: nothing, paint, splice or a full frame |
+| [sync.rs](src/sync.rs) | Keeps a `RenderCore` in step with the document through `sprig::ScaledList`: a time step, a patch, a splice or a full build |
 | [gpu.rs](src/gpu.rs) | The `RenderingDevice` backend: buffers, atlases, layer targets, pipelines and passes |
 | [gpu/backdrop.rs](src/gpu/backdrop.rs) | `backdrop-filter`: the copy of what's under the box, and the filter passes after it |
 | [shader.rs](src/shader.rs) | Translates the shaders to SPIR-V with naga, one module a stage |

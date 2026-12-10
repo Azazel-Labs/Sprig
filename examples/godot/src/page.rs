@@ -145,19 +145,6 @@ fn draw_image(texture: &mut Option<Gd<ImageTexture>>, image: &sprig::Image) {
     }
 }
 
-/// Replaces the text of `node`, a text node or an element's first text child, as the C API's
-/// `sprig_document_set_text` does: false when it has none, or the text is the same.
-pub fn set_text(doc: &mut Document, node: sprig::NodeId, text: &str) -> bool {
-    let tree = doc.tree();
-    let is_text = |n: sprig::NodeId| tree.get(n).is_some_and(|x| x.text().is_some());
-    let target = if is_text(node) {
-        Some(node)
-    } else {
-        tree.children(node).find(|&c| is_text(c))
-    };
-    target.is_some_and(|t| doc.set_text(t, text))
-}
-
 /// The document of the HTML file at `path`, with what it links to read from beside it.
 pub fn open_document(path: &str) -> Result<Document, String> {
     let html = read_text(path)?;

@@ -1,15 +1,13 @@
 //! Keeping a render core in step with a document: each update's damage becomes the smallest change to the core
-//! that's right (a time step, a patch, a splice, or a whole new build).
+//! that's right (a time step, a patch, a splice, or a whole new build), as [`ScaledList`] works it out.
 
 use sprig::render::RenderCore;
-use sprig::{Damage, DisplayList, Document};
+use sprig::{Damage, Document, ListChange, ScaledList};
 
 /// A render core and the display list it was built from, in device pixels.
 pub struct Synced {
     pub core: RenderCore,
-    /// The display list drawn, scaled to device pixels, kept to patch and splice; `None` before the first build.
-    list: Option<DisplayList>,
-    scale: f32,
+    list: ScaledList,
 }
 
 impl Synced {
@@ -17,8 +15,7 @@ impl Synced {
     pub fn new(max_texture: u32) -> Synced {
         Synced {
             core: RenderCore::new(max_texture),
-            list: None,
-            scale: 0.0,
+            list: ScaledList::new(),
         }
     }
 
@@ -32,24 +29,19 @@ impl Synced {
         let Some((frame, engine)) = doc.current_with_engine() else {
             return;
         };
-        // A new scale draws everything again, as does a core a budget change emptied.
-        let next = self.scale == scale && self.core.is_prepared();
-        match (damage, self.list.as_mut().filter(|_| next)) {
-            (Damage::None, Some(_)) => self.core.set_time(frame.display_list.time),
-            (Damage::Paint(ranges), Some(list)) => {
-                list.patch_scaled(&frame.display_list, ranges, scale);
+        // A core a budget change emptied is built again whole.
+        if !self.core.is_prepared() {
+            self.list.forget();
+        }
+        match self.list.update(&frame.display_list, damage, scale) {
+            ListChange::Time(t) => self.core.set_time(t),
+            ListChange::Patch(list, ranges) => {
                 self.core.patch(list, ranges, engine);
             }
-            (Damage::Splice(edit), Some(list)) => {
-                list.splice_scaled(&frame.display_list, edit, scale);
+            ListChange::Splice(list, edit) => {
                 self.core.splice(list, edit, engine);
             }
-            _ => {
-                let list = frame.display_list.scaled(scale);
-                self.core.prepare(&list, engine);
-                self.list = Some(list);
-            }
+            ListChange::Full(list) => self.core.prepare(list, engine),
         }
-        self.scale = scale;
     }
 }

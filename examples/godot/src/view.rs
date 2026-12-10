@@ -176,7 +176,7 @@ impl SprigView {
         let Some(node) = page.doc.element_by_id(&id.to_string()) else {
             return false;
         };
-        crate::page::set_text(&mut page.doc, node, &text.to_string())
+        page.doc.set_text(node, &text.to_string())
     }
 
     /// Turns class `class` on or off on the element with this `id`: false when there's none.
