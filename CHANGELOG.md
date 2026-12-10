@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.83.1 — Left-out end tags
+
+- End tags HTML lets a page leave out are read as HTML reads them: `<li>a<li>b` is two items and
+  `<select><option>red<option>green</select>` two options, not one inside the other. The same goes for `option`
+  before `optgroup`, `dt` and `dd`, `tr`, `td` and `th`, and `p` before a block (`div`, a list, a heading, another
+  `p`). Each is a warning, `implied-end-tag`, and so is one closed by its parent's end tag or the end of the page.
+
 ## 0.83.0 — Big and scaled text from distance fields
 
 - **Big text draws from multi-channel distance fields.** A glyph run at 48 device pixels and up (its font size
