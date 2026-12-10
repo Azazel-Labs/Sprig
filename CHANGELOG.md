@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.90.1 — Linked sheets in page order, seamless hard shadows, more HTML elements, a new hero
+
+0.90.0 wasn't released (its CI failed a format check); this release carries it.
+
+- **No seam between a border and its shadow.** A box's outer shadow is cut out under the box, and its
+  background is painted under its border, each along the same antialiased edge as the border: two layers that
+  each cover part of an edge pixel add up short of the whole, so a hard shadow the border's color showed a light
+  seam along it, plainest on a rotated card. When the edge is opaque (a solid background, or solid borders 2px
+  wide or more all round) the shadow's hole is a pixel smaller, and under such a border so is the background,
+  each edge hidden under solid paint. A border that turns see-through brings the background back out to it.
+- **Linked style sheets cascade in the page's order.** A `<link rel="stylesheet">` loads after the page opens,
+  and its sheet used to go after every `<style>` block, so a `<style>` written after a link lost to it. Each
+  link's sheet now takes its place among the blocks (`StyleLink::after_blocks`), as in a browser; a host's own
+  `set_stylesheet` still goes last.
+- **More HTML elements.** Inline: `kbd` and `samp` (monospace), `var`, `cite` and `dfn` (italic), `mark`
+  (highlighted), `s` and `del` (struck through), `u` and `ins` (underlined), `abbr` (dotted underline with a
+  `title`) and `time`. Blocks: `blockquote` and `figure` (indented 40px each side), `figcaption`, `dl`, `dt`,
+  `dd` (indented 40px) and `address` (italic). They were drawn as plain runs with a warning before.
+- **A new README hero and social card,** one page drawn by Sprig (`examples/hero.html`, rendered at 2x for the
+  README and 1x for the card): the three ways to write a UI (HTML and CSS, immediate mode, declarative widgets)
+  beside a bin of every kind of UI, with `filter: blur()` and a `backdrop-filter` glass panel in the pile.
+- **The design doc's pipeline is an illustration** (`docs/pipeline.svg`) of the three threads, the four stages
+  with their dirty bits, the frame delta and the GPU scene.
+
 ## 0.90.0 — List boxes: `select multiple` and `size`
 
 - **List boxes.** A `select` that's `multiple`, or has a `size` over 1, shows its options all the time: `size`
