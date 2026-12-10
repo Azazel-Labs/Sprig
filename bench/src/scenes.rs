@@ -36,6 +36,10 @@ pub enum Scene {
     /// A grid of cards that each draw a registered lightning effect, a frame of time apart; every 30 frames a
     /// row's cards take a class whose effect inputs transition. Sprig's only, run only when asked for by key.
     Effects,
+    /// The playground's animation stress page (`examples/stress.html`), run as the playground runs it: 4,800
+    /// tiles, each turning, changing color and breathing, a frame of time apart, with the animation events read
+    /// each frame. Sprig's only, run only when asked for by key.
+    Stress,
 }
 
 pub const SCENES: &[Scene] = &[
@@ -52,7 +56,7 @@ pub const SCENES: &[Scene] = &[
 ];
 
 /// Scenes run only when asked for by key, and only in Sprig: they measure Sprig against itself.
-pub const SPRIG_ONLY: &[Scene] = &[Scene::InlineStartup, Scene::Effects];
+pub const SPRIG_ONLY: &[Scene] = &[Scene::InlineStartup, Scene::Effects, Scene::Stress];
 
 impl Scene {
     pub fn key(self) -> &'static str {
@@ -69,6 +73,7 @@ impl Scene {
             Scene::Feed => "feed",
             Scene::InlineStartup => "inline-startup",
             Scene::Effects => "effects",
+            Scene::Stress => "stress",
         }
     }
 
@@ -86,6 +91,7 @@ impl Scene {
             Scene::Feed => "Feed",
             Scene::InlineStartup => "Inline startup",
             Scene::Effects => "Effects",
+            Scene::Stress => "Stress",
         }
     }
 
@@ -189,6 +195,10 @@ pub const SPINNER_COLUMNS: usize = 10;
 pub const SPINNER: f32 = 48.0;
 pub const SPINNER_GAP: f32 = 8.0;
 pub const SPINNERS_HEIGHT: f32 = 600.0;
+/// The playground's animation stress page.
+pub const STRESS_HTML: &str = include_str!("../../examples/stress.html");
+/// The playground's pane, which the stress page is laid out in (it's drawn as tall as it is).
+pub const STRESS_PANE: (f32, f32) = (900.0, 700.0);
 /// The arc's radius and width, and the dot's radius at rest.
 pub const ARC_RADIUS: f32 = 18.0;
 pub const ARC_WIDTH: f32 = 4.0;

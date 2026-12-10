@@ -9,9 +9,9 @@ use sprig_wgpu::{Renderer, wgpu};
 
 use crate::scenes::{
     BUTTONS_HEIGHT, DASHBOARD_HEIGHT, EFFECT_CARDS, EFFECT_COLUMNS, EFFECTS_HEIGHT, FEED_ROWS, LIST_HEIGHT, LONG_ROWS,
-    NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT, Scene, WIDTH, buttons_html, dashboard_html, effects_html,
-    inline_dashboard_html, live_number, long_list_html, numbers_html, row_label_into, rows_html, scroll_offset,
-    spinner_time, spinners_html, value_into,
+    NARROW, NUMBERS_HEIGHT, SPINNER_JSON, SPINNERS_HEIGHT, STRESS_HTML, STRESS_PANE, Scene, WIDTH, buttons_html,
+    dashboard_html, effects_html, inline_dashboard_html, live_number, long_list_html, numbers_html, row_label_into,
+    rows_html, scroll_offset, spinner_time, spinners_html, value_into,
 };
 use crate::{Frames, Stats, measure_with};
 
@@ -247,6 +247,26 @@ fn scene_in(gpu: &mut Option<Gpu>, mut submit: &mut dyn FnMut(), scene: Scene, f
                 |i| {
                     doc.set_time(spinner_time(i));
                     let damage = doc.update(viewport(WIDTH, SPINNERS_HEIGHT));
+                    upload(gpu, &mut doc, damage)
+                },
+                &mut submit,
+            )
+        }
+        Scene::Stress => {
+            let mut doc = Document::from_html("stress.html", STRESS_HTML);
+            // The playground logs animation events, and names each event's element.
+            doc.set_event_log(true);
+            let (width, height) = STRESS_PANE;
+            let damage = doc.update(viewport(width, height));
+            upload(gpu, &mut doc, damage);
+            measure_with(
+                frames,
+                |i| {
+                    doc.set_time(spinner_time(i));
+                    let damage = doc.update(viewport(width, height));
+                    for e in doc.animation_events() {
+                        std::hint::black_box(doc.selector(e.node));
+                    }
                     upload(gpu, &mut doc, damage)
                 },
                 &mut submit,

@@ -132,7 +132,7 @@ impl Dashboard {
 pub fn run(scene: Scene, frames: Frames) -> Stats {
     let dash = [WIDTH, DASHBOARD_HEIGHT];
     match scene {
-        Scene::InlineStartup | Scene::Effects => unreachable!("a scene for Sprig only"),
+        Scene::InlineStartup | Scene::Effects | Scene::Stress => unreachable!("a scene for Sprig only"),
         Scene::Startup => {
             let d = Dashboard::new();
             measure_cold(frames, |_| {
