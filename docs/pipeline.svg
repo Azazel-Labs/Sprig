@@ -1,0 +1,392 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1060" width="1600" height="1060" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif">
+  <title>How Sprig makes a frame</title>
+  <desc>Three threads. The window thread takes the system's events and sends them on as input. The page thread owns the Document and runs parse, style, layout and paint, each only over nodes whose dirty bit is set, splitting big batches across sprig-jobs workers. Each update's changes cross to the render thread as a FrameDelta, which the renderer applies to its Mirror, uploads by changed range, and draws from a GPU scene of instance records, atlases and clock-driven tracks. Nothing crosses back from the GPU to the CPU.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#17142a"/>
+      <stop offset="0.45" stop-color="#101117"/>
+      <stop offset="1" stop-color="#0d0e13"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.12" cy="0.02" r="0.55">
+      <stop offset="0" stop-color="#7c5cff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#7c5cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0.9" cy="1" r="0.5">
+      <stop offset="0" stop-color="#3ecf8e" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#3ecf8e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d1f28"/>
+      <stop offset="1" stop-color="#171920"/>
+    </linearGradient>
+    <linearGradient id="lane" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.035"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.012"/>
+    </linearGradient>
+    <linearGradient id="packet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8b6cff"/>
+      <stop offset="1" stop-color="#5b3fd9"/>
+    </linearGradient>
+    <linearGradient id="screenHead" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2a1f5c"/>
+      <stop offset="1" stop-color="#14151c"/>
+    </linearGradient>
+    <linearGradient id="swatch" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f472b6"/>
+      <stop offset="1" stop-color="#7c5cff"/>
+    </linearGradient>
+    <linearGradient id="recY" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3ecf8e" stop-opacity="0.45"/><stop offset="1" stop-color="#3ecf8e" stop-opacity="0.08"/></linearGradient>
+    <linearGradient id="recP" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a78bfa" stop-opacity="0.45"/><stop offset="1" stop-color="#a78bfa" stop-opacity="0.08"/></linearGradient>
+    <linearGradient id="recB" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#60a5fa" stop-opacity="0.45"/><stop offset="1" stop-color="#60a5fa" stop-opacity="0.08"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="packetGlow" x="-40%" y="-80%" width="180%" height="260%">
+      <feDropShadow dx="0" dy="0" stdDeviation="12" flood-color="#7c5cff" flood-opacity="0.7"/>
+    </filter>
+    <marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#6b7180"/>
+    </marker>
+    <marker id="headP" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8b6cff"/>
+    </marker>
+    <marker id="headR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#ef6b6b"/>
+    </marker>
+    <style>
+      .mono { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, Menlo, monospace; }
+      .lane-tag { font-size: 13px; font-weight: 700; letter-spacing: 2.5px; fill: #8b91a0; }
+      .lane-sub { font-size: 15px; fill: #c3c7d2; }
+      .title { font-size: 22px; font-weight: 700; fill: #f1f2f6; }
+      .title-s { font-size: 19px; font-weight: 700; fill: #f1f2f6; }
+      .crate { font-size: 13px; }
+      .out { font-size: 15px; }
+      .detail { font-size: 13px; fill: #8b91a0; }
+      .note { font-size: 12.5px; fill: #9aa0ae; }
+      .code { font-size: 11px; fill: #c9ccd6; }
+      .tiny { font-size: 10px; fill: #8b91a0; }
+      .chip { font-size: 13px; fill: #c9ccd6; }
+    </style>
+  </defs>
+
+  <!-- backdrop -->
+  <rect width="1600" height="1060" rx="24" fill="url(#bg)"/>
+  <rect width="1600" height="1060" rx="24" fill="url(#glow)"/>
+  <rect width="1600" height="1060" rx="24" fill="url(#glow2)"/>
+
+  <!-- heading -->
+  <text x="64" y="80" font-size="38" font-weight="800" fill="#f5f6fa">How a frame is made</text>
+  <text x="64" y="114" font-size="18" fill="#9aa0ae">The CPU owns the document and works only when something changes. The GPU owns what gets drawn, every frame. Nothing crosses back.</text>
+  <g transform="translate(1388,52)">
+    <rect width="148" height="34" rx="17" fill="#7c5cff" fill-opacity="0.16" stroke="#7c5cff" stroke-opacity="0.5"/>
+    <text x="74" y="22.5" text-anchor="middle" font-size="15" font-weight="600" fill="#c4b5fd">Sprig pipeline</text>
+  </g>
+
+  <!-- ============ WINDOW THREAD ============ -->
+  <rect x="40" y="144" width="1520" height="92" rx="18" fill="url(#lane)" stroke="#ffffff" stroke-opacity="0.06"/>
+  <text x="72" y="182" class="lane-tag">WINDOW THREAD</text>
+  <text x="72" y="208" class="lane-sub">takes the system's events and sends them on</text>
+  <g class="chip">
+    <g transform="translate(560,170)"><rect width="88" height="34" rx="17" fill="#22242e" stroke="#30333f"/><circle cx="20" cy="17" r="4" fill="#f5c451"/><text x="32" y="22">pointer</text></g>
+    <g transform="translate(660,170)"><rect width="74" height="34" rx="17" fill="#22242e" stroke="#30333f"/><circle cx="20" cy="17" r="4" fill="#a78bfa"/><text x="32" y="22">keys</text></g>
+    <g transform="translate(746,170)"><rect width="140" height="34" rx="17" fill="#22242e" stroke="#30333f"/><circle cx="20" cy="17" r="4" fill="#60a5fa"/><text x="32" y="22">gamepads × 8</text></g>
+    <g transform="translate(898,170)"><rect width="120" height="34" rx="17" fill="#22242e" stroke="#30333f"/><circle cx="20" cy="17" r="4" fill="#3ecf8e"/><text x="32" y="22">touch, pen</text></g>
+    <g transform="translate(1030,170)"><rect width="70" height="34" rx="17" fill="#22242e" stroke="#30333f"/><circle cx="20" cy="17" r="4" fill="#f472b6"/><text x="32" y="22">IME</text></g>
+    <g transform="translate(1112,170)"><rect width="114" height="34" rx="17" fill="#22242e" stroke="#30333f"/><circle cx="20" cy="17" r="4" fill="#fb923c"/><text x="32" y="22">file drops</text></g>
+  </g>
+  <path d="M1300,204 L1300,282" stroke="#6b7180" stroke-width="2" fill="none" marker-end="url(#head)"/>
+  <text x="1312" y="252" class="mono" font-size="13" fill="#9aa0ae">Input</text>
+
+  <!-- ============ PAGE THREAD ============ -->
+  <rect x="40" y="256" width="1520" height="392" rx="18" fill="url(#lane)" stroke="#ffffff" stroke-opacity="0.06"/>
+  <text x="72" y="296" class="lane-tag">PAGE THREAD</text>
+  <text x="212" y="296" class="lane-sub"><tspan class="mono" fill="#c4b5fd">Document</tspan>  ·  Send  ·  each stage keeps its output and a dirty bit per node</text>
+  <g transform="translate(1324,278)">
+    <rect width="204" height="28" rx="14" fill="#22242e" stroke="#30333f"/>
+    <text x="102" y="19" text-anchor="middle" font-size="12.5" fill="#c9ccd6">hit tests · focus · typing · scroll</text>
+  </g>
+
+  <!-- stage arrows -->
+  <g stroke="#6b7180" stroke-width="2" fill="none" marker-end="url(#head)">
+    <path d="M406,455 L440,455"/>
+    <path d="M782,455 L816,455"/>
+    <path d="M1158,455 L1192,455"/>
+  </g>
+
+  <!-- 1 Parse -->
+  <g transform="translate(72,330)" filter="url(#shadow)">
+    <rect width="328" height="250" rx="16" fill="url(#card)" stroke="#2c2f3b"/>
+    <rect x="20" y="-1.5" width="56" height="3" rx="1.5" fill="#f5c451"/>
+    <circle cx="34" cy="36" r="14" fill="#f5c451" fill-opacity="0.15"/>
+    <text x="34" y="41" text-anchor="middle" font-size="14" font-weight="700" fill="#f5c451">1</text>
+    <text x="58" y="44" class="title">Parse</text>
+    <text x="20" y="72" class="mono crate" fill="#f5c451">sprig-dom</text>
+    <rect x="20" y="86" width="150" height="82" rx="8" fill="#111218" stroke="#262934"/>
+    <text class="mono code">
+      <tspan x="30" y="105"><tspan fill="#f472b6">&lt;div</tspan> <tspan fill="#f5c451">class</tspan>=<tspan fill="#3ecf8e">"card"</tspan><tspan fill="#f472b6">&gt;</tspan></tspan>
+      <tspan x="43" y="121"><tspan fill="#f472b6">&lt;h2&gt;</tspan>Score<tspan fill="#f472b6">&lt;/h2&gt;</tspan></tspan>
+      <tspan x="43" y="137"><tspan fill="#f472b6">&lt;p&gt;</tspan>1,284<tspan fill="#f472b6">&lt;/p&gt;</tspan></tspan>
+      <tspan x="30" y="153"><tspan fill="#f472b6">&lt;/div&gt;</tspan></tspan>
+    </text>
+    <path d="M178,127 L204,127" stroke="#6b7180" stroke-width="1.5" marker-end="url(#head)"/>
+    <g stroke="#3a3e4b" stroke-width="1.5">
+      <path d="M262,100 L236,132 M262,100 L288,132 M236,132 L236,160 M288,132 L288,160"/>
+    </g>
+    <circle cx="262" cy="100" r="7" fill="#f5c451"/>
+    <circle cx="236" cy="132" r="6" fill="#f5c451" fill-opacity="0.65"/>
+    <circle cx="288" cy="132" r="6" fill="#f5c451" fill-opacity="0.65"/>
+    <rect x="231" y="155" width="10" height="10" rx="2" fill="#6b7180"/>
+    <rect x="283" y="155" width="10" height="10" rx="2" fill="#6b7180"/>
+    <text x="274" y="99" class="tiny mono">div</text>
+    <text x="214" y="129" class="tiny mono">h2</text>
+    <text x="298" y="129" class="tiny mono">p</text>
+    <text x="20" y="198" class="out"><tspan fill="#6b7180">out </tspan><tspan fill="#eceef3" font-weight="600">node arena</tspan></text>
+    <text x="20" y="218" class="detail">generational ids, Copy handles</text>
+    <g transform="translate(20,230)">
+      <rect x="0" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="12" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="24" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="36" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="48" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="60" width="8" height="8" rx="2" fill="#f5c451"/><rect x="72" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="84" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="96" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="108" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="120" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="132" width="8" height="8" rx="2" fill="#2c2f3b"/>
+      <text x="148" y="8" class="tiny">dirty</text>
+    </g>
+  </g>
+
+  <!-- 2 Style -->
+  <g transform="translate(448,330)" filter="url(#shadow)">
+    <rect width="328" height="250" rx="16" fill="url(#card)" stroke="#2c2f3b"/>
+    <rect x="20" y="-1.5" width="56" height="3" rx="1.5" fill="#a78bfa"/>
+    <circle cx="34" cy="36" r="14" fill="#a78bfa" fill-opacity="0.15"/>
+    <text x="34" y="41" text-anchor="middle" font-size="14" font-weight="700" fill="#a78bfa">2</text>
+    <text x="58" y="44" class="title">Style</text>
+    <text x="20" y="72" class="mono crate" fill="#a78bfa">sprig-style</text>
+    <rect x="20" y="86" width="160" height="82" rx="8" fill="#111218" stroke="#262934"/>
+    <text class="mono code">
+      <tspan x="30" y="105"><tspan fill="#a78bfa">.card</tspan> {</tspan>
+      <tspan x="43" y="121"><tspan fill="#60a5fa">padding</tspan>: 16px;</tspan>
+      <tspan x="43" y="137"><tspan fill="#60a5fa">color</tspan>: <tspan fill="#3ecf8e">#fff</tspan>;</tspan>
+      <tspan x="30" y="153">}</tspan>
+    </text>
+    <path d="M188,127 L214,127" stroke="#6b7180" stroke-width="1.5" marker-end="url(#head)"/>
+    <g stroke="#3a3e4b" stroke-width="1.5">
+      <path d="M272,100 L246,132 M272,100 L298,132 M246,132 L246,160 M298,132 L298,160"/>
+    </g>
+    <circle cx="272" cy="100" r="11" fill="none" stroke="#a78bfa" stroke-width="2"/>
+    <circle cx="272" cy="100" r="7" fill="#a78bfa"/>
+    <circle cx="246" cy="132" r="6" fill="#4b4f5e"/>
+    <circle cx="298" cy="132" r="6" fill="#4b4f5e"/>
+    <rect x="241" y="155" width="10" height="10" rx="2" fill="#a78bfa" fill-opacity="0.55"/>
+    <rect x="293" y="155" width="10" height="10" rx="2" fill="#a78bfa" fill-opacity="0.55"/>
+    <text x="20" y="198" class="out"><tspan fill="#6b7180">out </tspan><tspan fill="#eceef3" font-weight="600">computed styles</tspan></text>
+    <text x="20" y="218" class="detail">only on nodes a change can match</text>
+    <g transform="translate(20,230)">
+      <rect x="0" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="12" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="24" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="36" width="8" height="8" rx="2" fill="#a78bfa"/><rect x="48" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="60" width="8" height="8" rx="2" fill="#a78bfa"/><rect x="72" width="8" height="8" rx="2" fill="#a78bfa"/><rect x="84" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="96" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="108" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="120" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="132" width="8" height="8" rx="2" fill="#2c2f3b"/>
+      <text x="148" y="8" class="tiny">dirty</text>
+    </g>
+  </g>
+
+  <!-- 3 Layout -->
+  <g transform="translate(824,330)" filter="url(#shadow)">
+    <rect width="328" height="250" rx="16" fill="url(#card)" stroke="#2c2f3b"/>
+    <rect x="20" y="-1.5" width="56" height="3" rx="1.5" fill="#60a5fa"/>
+    <circle cx="34" cy="36" r="14" fill="#60a5fa" fill-opacity="0.15"/>
+    <text x="34" y="41" text-anchor="middle" font-size="14" font-weight="700" fill="#60a5fa">3</text>
+    <text x="58" y="44" class="title">Layout</text>
+    <text x="20" y="72" class="mono crate" fill="#60a5fa">sprig-layout · sprig-flow · Glyphux</text>
+    <rect x="20" y="86" width="288" height="82" rx="8" fill="#60a5fa" fill-opacity="0.05" stroke="#60a5fa" stroke-opacity="0.7" stroke-width="1.5"/>
+    <rect x="30" y="94" width="268" height="16" rx="4" fill="#60a5fa" fill-opacity="0.22"/>
+    <text x="38" y="106" class="tiny mono" fill="#bcd7fd">h2</text>
+    <text x="290" y="106" text-anchor="end" class="tiny mono" fill="#bcd7fd">flex column · 288 × 82</text>
+    <rect x="30" y="116" width="128" height="44" rx="4" fill="none" stroke="#60a5fa" stroke-opacity="0.5" stroke-dasharray="3 3"/>
+    <rect x="38" y="124" width="96" height="4" rx="2" fill="#8b91a0"/>
+    <rect x="38" y="133" width="110" height="4" rx="2" fill="#8b91a0"/>
+    <rect x="38" y="142" width="104" height="4" rx="2" fill="#8b91a0"/>
+    <rect x="38" y="151" width="62" height="4" rx="2" fill="#8b91a0"/>
+    <rect x="166" y="116" width="132" height="44" rx="4" fill="none" stroke="#60a5fa" stroke-opacity="0.5" stroke-dasharray="3 3"/>
+    <rect x="174" y="124" width="34" height="28" rx="4" fill="#60a5fa" fill-opacity="0.35"/>
+    <rect x="215" y="124" width="34" height="28" rx="4" fill="#60a5fa" fill-opacity="0.35"/>
+    <rect x="256" y="124" width="34" height="28" rx="4" fill="#60a5fa" fill-opacity="0.35"/>
+    <text x="20" y="198" class="out"><tspan fill="#6b7180">out </tspan><tspan fill="#eceef3" font-weight="600">boxes</tspan></text>
+    <text x="20" y="218" class="detail">block, flex, grid; lines shaped and broken</text>
+    <g transform="translate(20,230)">
+      <rect x="0" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="12" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="24" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="36" width="8" height="8" rx="2" fill="#60a5fa"/><rect x="48" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="60" width="8" height="8" rx="2" fill="#60a5fa"/><rect x="72" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="84" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="96" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="108" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="120" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="132" width="8" height="8" rx="2" fill="#2c2f3b"/>
+      <text x="148" y="8" class="tiny">dirty, up to a layout boundary</text>
+    </g>
+  </g>
+
+  <!-- 4 Paint -->
+  <g transform="translate(1200,330)" filter="url(#shadow)">
+    <rect width="328" height="250" rx="16" fill="url(#card)" stroke="#2c2f3b"/>
+    <rect x="20" y="-1.5" width="56" height="3" rx="1.5" fill="#3ecf8e"/>
+    <circle cx="34" cy="36" r="14" fill="#3ecf8e" fill-opacity="0.15"/>
+    <text x="34" y="41" text-anchor="middle" font-size="14" font-weight="700" fill="#3ecf8e">4</text>
+    <text x="58" y="44" class="title">Paint</text>
+    <text x="20" y="72" class="mono crate" fill="#3ecf8e">sprig-paint</text>
+    <g class="mono" font-size="10.5" fill="#e6e8ee">
+      <rect x="20" y="86" width="180" height="13" rx="3" fill="url(#recY)"/><text x="28" y="96">rect · radius 12</text>
+      <rect x="20" y="103" width="150" height="13" rx="3" fill="url(#recY)"/><text x="28" y="113">border</text>
+      <rect x="20" y="120" width="164" height="13" rx="3" fill="url(#recY)"/><text x="28" y="130">shadow · blur 18</text>
+      <rect x="20" y="141" width="190" height="13" rx="3" fill="url(#recP)"/><text x="28" y="151">glyph run · 5 glyphs</text>
+      <rect x="20" y="158" width="132" height="13" rx="3" fill="url(#recB)"/><text x="28" y="168">image · region</text>
+    </g>
+    <path d="M220,87 q6,0 6,6 v16 q0,4 6,4 q-6,0 -6,4 v16 q0,6 -6,6" fill="none" stroke="#6b7180" stroke-width="1.3"/>
+    <text x="238" y="117" class="tiny mono">node 7</text>
+    <path d="M220,141 q6,0 6,6 v6 q0,4 6,4 q-6,0 -6,4 v6 q0,6 -6,6" fill="none" stroke="#6b7180" stroke-width="1.3"/>
+    <text x="238" y="160" class="tiny mono">node 8</text>
+    <text x="20" y="198" class="out"><tspan fill="#6b7180">out </tspan><tspan fill="#eceef3" font-weight="600">display list</tspan></text>
+    <text x="20" y="218" class="detail">records kept per node, patched by range</text>
+    <g transform="translate(20,230)">
+      <rect x="0" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="12" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="24" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="36" width="8" height="8" rx="2" fill="#3ecf8e"/><rect x="48" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="60" width="8" height="8" rx="2" fill="#3ecf8e"/><rect x="72" width="8" height="8" rx="2" fill="#3ecf8e"/><rect x="84" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="96" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="108" width="8" height="8" rx="2" fill="#3ecf8e"/><rect x="120" width="8" height="8" rx="2" fill="#2c2f3b"/><rect x="132" width="8" height="8" rx="2" fill="#2c2f3b"/>
+      <text x="148" y="8" class="tiny">dirty</text>
+    </g>
+  </g>
+
+  <!-- jobs strip -->
+  <g transform="translate(72,598)">
+    <rect width="1100" height="34" rx="10" fill="#14151c" stroke="#30333f" stroke-dasharray="4 4"/>
+    <g stroke="#a78bfa" stroke-width="2" stroke-linecap="round">
+      <path d="M18,10 L18,24 M26,8 L26,26 M34,10 L34,24 M42,12 L42,22"/>
+    </g>
+    <text x="58" y="22" font-size="13" fill="#c3c7d2"><tspan class="mono" fill="#a78bfa">sprig-jobs</tspan>   thousands of texts changing at once split into runs of 2048, each shaped on a worker, applied in order: the same frame on any thread count</text>
+  </g>
+
+  <!-- ============ FRAME DELTA ============ -->
+  <path d="M1240,580 L1240,684 Q1240,700 1224,700 L218,700 Q202,700 202,716 L202,786" fill="none" stroke="#8b6cff" stroke-width="2.5" stroke-dasharray="1 0" marker-end="url(#headP)"/>
+  <text x="230" y="688" font-size="13" fill="#b9a8ff">changed commands · their glyphs · clock · fonts gained</text>
+  <g transform="translate(610,676)" filter="url(#packetGlow)">
+    <rect width="290" height="48" rx="24" fill="url(#packet)"/>
+    <rect x="18" y="14" width="26" height="20" rx="3" fill="none" stroke="#fff" stroke-width="1.8"/>
+    <path d="M18,16 L31,26 L44,16" fill="none" stroke="#fff" stroke-width="1.8"/>
+    <text x="60" y="31" class="mono" font-size="17" font-weight="700" fill="#ffffff">FrameDelta</text>
+    <text x="272" y="30" text-anchor="end" font-size="12" fill="#e4dcff">costs what changed</text>
+  </g>
+  <text x="1222" y="668" text-anchor="end" font-size="13" fill="#b9a8ff">two in flight, buffers handed back:</text>
+  <text x="1222" y="688" text-anchor="end" font-size="13" fill="#b9a8ff">steady frames allocate nothing</text>
+
+  <!-- nothing crosses back -->
+  <path d="M1506,782 L1506,668" stroke="#ef6b6b" stroke-width="2" stroke-dasharray="5 5" fill="none" marker-end="url(#headR)" opacity="0.8"/>
+  <path d="M1494,712 L1518,736 M1518,712 L1494,736" stroke="#ef6b6b" stroke-width="3" stroke-linecap="round"/>
+  <text x="1486" y="752" text-anchor="end" font-size="13" font-weight="600" fill="#ef9a9a">GPU to CPU: nothing</text>
+
+  <!-- ============ RENDER THREAD ============ -->
+  <rect x="40" y="740" width="1520" height="236" rx="18" fill="url(#lane)" stroke="#ffffff" stroke-opacity="0.06"/>
+  <text x="232" y="776" class="lane-tag">RENDER THREAD</text>
+  <text x="400" y="776" class="lane-sub"><tspan class="mono" fill="#c4b5fd">Renderer</tspan>  ·  Send  ·  needs nothing of the document's while it works</text>
+
+  <g stroke="#6b7180" stroke-width="2" fill="none" marker-end="url(#head)">
+    <path d="M338,880 L366,880"/>
+    <path d="M638,880 L666,880"/>
+    <path d="M1138,880 L1166,880"/>
+  </g>
+
+  <!-- Mirror -->
+  <g transform="translate(72,792)" filter="url(#shadow)">
+    <rect width="260" height="164" rx="16" fill="url(#card)" stroke="#2c2f3b"/>
+    <text x="20" y="34" class="title-s">Mirror</text>
+    <text x="20" y="54" class="mono crate" fill="#c4b5fd">sprig-paint</text>
+    <g transform="translate(20,72)">
+      <rect x="12" y="0" width="52" height="66" rx="6" fill="#22242e" stroke="#3a3e4b"/>
+      <rect x="0" y="10" width="52" height="66" rx="6" fill="#1b1d25" stroke="#8b6cff" stroke-opacity="0.8"/>
+      <rect x="9" y="22" width="34" height="4" rx="2" fill="#3ecf8e" fill-opacity="0.6"/>
+      <rect x="9" y="31" width="26" height="4" rx="2" fill="#3ecf8e" fill-opacity="0.6"/>
+      <rect x="9" y="40" width="30" height="4" rx="2" fill="#a78bfa" fill-opacity="0.7"/>
+      <rect x="9" y="49" width="20" height="4" rx="2" fill="#60a5fa" fill-opacity="0.7"/>
+      <rect x="9" y="58" width="28" height="4" rx="2" fill="#3ecf8e" fill-opacity="0.6"/>
+    </g>
+    <g class="note">
+      <text x="98" y="88">its own copy of the</text>
+      <text x="98" y="106">list and glyphs</text>
+      <text x="98" y="128">deltas applied in</text>
+      <text x="98" y="146">order; a gap panics</text>
+    </g>
+  </g>
+
+  <!-- Patch -->
+  <g transform="translate(372,792)" filter="url(#shadow)">
+    <rect width="260" height="164" rx="16" fill="url(#card)" stroke="#2c2f3b"/>
+    <text x="20" y="34" class="title-s">Patch or prepare</text>
+    <text x="20" y="54" class="mono crate" fill="#c4b5fd">sprig-render</text>
+    <g transform="translate(20,82)">
+      <rect x="0" width="16" height="22" rx="3" fill="#2c2f3b"/><rect x="20" width="16" height="22" rx="3" fill="#2c2f3b"/><rect x="40" width="16" height="22" rx="3" fill="#2c2f3b"/><rect x="60" width="16" height="22" rx="3" fill="#2c2f3b"/>
+      <rect x="80" width="16" height="22" rx="3" fill="#3ecf8e"/><rect x="100" width="16" height="22" rx="3" fill="#3ecf8e"/><rect x="120" width="16" height="22" rx="3" fill="#3ecf8e"/>
+      <rect x="140" width="16" height="22" rx="3" fill="#2c2f3b"/><rect x="160" width="16" height="22" rx="3" fill="#2c2f3b"/><rect x="180" width="16" height="22" rx="3" fill="#a78bfa"/><rect x="200" width="16" height="22" rx="3" fill="#2c2f3b"/>
+      <path d="M108,-4 L108,-18" stroke="#3ecf8e" stroke-width="2" marker-end="url(#head)"/>
+      <path d="M188,-4 L188,-18" stroke="#a78bfa" stroke-width="2" marker-end="url(#head)"/>
+    </g>
+    <g class="note">
+      <text x="20" y="128">uploads only the ranges that changed;</text>
+      <text x="20" y="146">deltas queued behind a present: one draw</text>
+    </g>
+  </g>
+
+  <!-- GPU scene -->
+  <g transform="translate(672,792)" filter="url(#shadow)">
+    <rect width="460" height="164" rx="16" fill="url(#card)" stroke="#2c2f3b"/>
+    <text x="20" y="34" class="title-s">GPU scene</text>
+    <text x="20" y="54" class="mono crate" fill="#c4b5fd">sprig-wgpu  ·  or an engine's, from sprig.h + HLSL</text>
+    <!-- instances -->
+    <g transform="translate(20,68)">
+      <rect width="130" height="62" rx="8" fill="#111218" stroke="#262934"/>
+      <rect x="10" y="10" width="96" height="6" rx="3" fill="#3ecf8e" fill-opacity="0.7"/>
+      <rect x="10" y="20" width="76" height="6" rx="3" fill="#3ecf8e" fill-opacity="0.7"/>
+      <rect x="10" y="30" width="108" height="6" rx="3" fill="#a78bfa" fill-opacity="0.8"/>
+      <rect x="10" y="40" width="60" height="6" rx="3" fill="#60a5fa" fill-opacity="0.8"/>
+      <rect x="10" y="50" width="86" height="6" rx="3" fill="#3ecf8e" fill-opacity="0.7"/>
+    </g>
+    <!-- atlases -->
+    <g transform="translate(165,68)">
+      <rect width="130" height="62" rx="8" fill="#111218" stroke="#262934"/>
+      <rect x="10" y="8" width="24" height="22" rx="3" fill="#1d1f28"/><text x="22" y="25" text-anchor="middle" font-size="17" font-weight="700" fill="#e6e8ee">A</text>
+      <rect x="38" y="8" width="24" height="22" rx="3" fill="#1d1f28"/><text x="50" y="25" text-anchor="middle" font-size="17" font-weight="700" fill="#e6e8ee">g</text>
+      <rect x="66" y="8" width="54" height="22" rx="3" fill="url(#swatch)"/>
+      <rect x="10" y="34" width="52" height="20" rx="3" fill="#1d1f28"/>
+      <path d="M14,50 C24,32 36,56 46,40 S58,42 58,38" fill="none" stroke="#f5c451" stroke-width="2"/>
+      <rect x="66" y="34" width="24" height="20" rx="3" fill="#1d1f28"/><text x="78" y="49" text-anchor="middle" font-size="13" font-weight="700" fill="#e6e8ee">7</text>
+      <rect x="94" y="34" width="26" height="20" rx="3" fill="#3ecf8e" fill-opacity="0.35"/>
+    </g>
+    <!-- tracks -->
+    <g transform="translate(310,68)">
+      <rect width="130" height="62" rx="8" fill="#111218" stroke="#262934"/>
+      <circle cx="28" cy="31" r="17" fill="none" stroke="#c4b5fd" stroke-width="2"/>
+      <path d="M28,31 L28,20 M28,31 L36,35" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round"/>
+      <path d="M54,40 C64,40 66,18 78,18 S92,44 104,44 S116,26 122,22" fill="none" stroke="#f472b6" stroke-width="2"/>
+      <circle cx="78" cy="18" r="3" fill="#f472b6"/>
+    </g>
+    <g font-size="11.5" fill="#9aa0ae" text-anchor="middle">
+      <text x="85" y="148">instance records</text>
+      <text x="230" y="148">MSDF glyphs · images · paths</text>
+      <text x="375" y="148">animation on the clock</text>
+    </g>
+  </g>
+
+  <!-- Screen -->
+  <g transform="translate(1172,792)" filter="url(#shadow)">
+    <rect width="356" height="164" rx="16" fill="url(#card)" stroke="#2c2f3b"/>
+    <rect x="18" y="16" width="320" height="108" rx="8" fill="#0d0e13" stroke="#3a3e4b"/>
+    <rect x="19" y="17" width="318" height="22" rx="7" fill="url(#screenHead)"/>
+    <text x="30" y="33" font-size="12" font-weight="800" fill="#f5f6fa">Sprig</text>
+    <rect x="70" y="22" width="50" height="12" rx="6" fill="#7c5cff" fill-opacity="0.3"/>
+    <rect x="258" y="22" width="34" height="12" rx="4" fill="#22242e"/>
+    <rect x="298" y="22" width="30" height="12" rx="4" fill="none"/>
+    <g>
+      <rect x="28" y="48" width="94" height="66" rx="6" fill="#1b1d25" stroke="#2c2f3b"/>
+      <text x="36" y="63" font-size="8" fill="#8b91a0">Frame time</text>
+      <text x="36" y="84" font-size="18" font-weight="800" fill="#f5f6fa">0.42<tspan font-size="9" font-weight="400" fill="#9aa0ae">ms</tspan></text>
+      <text x="36" y="102" font-size="8" fill="#3ecf8e">▲ 12% faster</text>
+      <rect x="130" y="48" width="94" height="66" rx="6" fill="#1b1d25" stroke="#2c2f3b"/>
+      <text x="138" y="63" font-size="8" fill="#8b91a0">Score</text>
+      <text x="138" y="84" font-size="18" font-weight="800" fill="#f5f6fa">1,284</text>
+      <rect x="138" y="96" width="40" height="11" rx="4" fill="#7c5cff"/>
+      <rect x="232" y="48" width="96" height="66" rx="6" fill="#2a2150" stroke="#5b3fd9" stroke-opacity="0.7"/>
+      <circle cx="244" cy="66" r="3" fill="#3ecf8e"/><rect x="252" y="64" width="50" height="4" rx="2" fill="#8b91a0"/>
+      <circle cx="244" cy="80" r="3" fill="#3ecf8e"/><rect x="252" y="78" width="40" height="4" rx="2" fill="#8b91a0"/>
+      <circle cx="244" cy="94" r="3" fill="#3ecf8e"/><rect x="252" y="92" width="58" height="4" rx="2" fill="#8b91a0"/>
+    </g>
+    <text x="178" y="148" text-anchor="middle" class="note">present · the display's vsync paces the page</text>
+  </g>
+
+  <!-- footer -->
+  <g transform="translate(64,1004)">
+    <rect x="0" y="-13" width="18" height="18" rx="4" fill="none" stroke="#8b91a0" stroke-dasharray="3 2"/>
+    <text x="28" y="1" font-size="13.5" fill="#9aa0ae">CPU reference: the same display list painted on the CPU (<tspan class="mono" fill="#c3c7d2">sprig-paint</tspan>) gives agents deterministic PNGs, and the GPU's output is image-compared against it.</text>
+  </g>
+  <g transform="translate(64,1032)">
+    <text font-size="12.5" fill="#6b7180">A frame runs only the stages with dirty nodes, only over those nodes. Animations run from the clock on the GPU, and scrolling is one transform write.</text>
+  </g>
+</svg>

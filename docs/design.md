@@ -31,13 +31,7 @@ and CSS we can make run fast. It runs in native apps, inside game engines, and i
 
 ## Pipeline
 
-```
- .html / .css  ──parse──▶  node arena  ──style──▶  computed styles  ──layout──▶  boxes  ──paint──▶  instance records
-   (sprig-dom,             (sprig-dom)  (sprig-style)                (sprig-layout)       (sprig-paint)       │
-    sprig-style)                                                                                            ▼
-                                                                          GPU scene (sprig-wgpu), or a display list
-                                                                          for the CPU reference (sprig-paint)
-```
+<img alt="How a frame is made. Three threads. The window thread takes the system's events (pointer, keys, up to eight gamepads, touch and pen, IME, file drops) and sends them on as input. The page thread owns the Document and runs four stages: parse (sprig-dom) into a node arena, style (sprig-style) into computed styles, layout (sprig-layout, sprig-flow and Glyphux) into boxes, and paint (sprig-paint) into a display list of records kept per node; each stage runs only over nodes whose dirty bit is set, and sprig-jobs splits big batches of text across workers. The changes cross to the render thread as a FrameDelta. The renderer applies it to its Mirror, uploads only the ranges that changed, and draws from a GPU scene of instance records, atlases of MSDF glyphs, images and paths, and animation tracks driven by the clock. Nothing crosses back from the GPU to the CPU. The same display list paints on the CPU reference for deterministic PNGs that the GPU's output is compared against." src="pipeline.svg" width="100%">
 
 Each stage keeps its output and a dirty bit per node. A change to a class marks style dirty on the nodes the change
 can match; a style change that alters geometry marks layout dirty up to the nearest layout boundary; anything that
