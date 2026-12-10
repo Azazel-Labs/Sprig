@@ -153,6 +153,15 @@ pub fn core_hlsl(core: &str, prelude: &str, header: &str, guard: &str) -> Result
     if let Some(missing) = defined.iter().find(|d| !found.contains(d)) {
         return Err(format!("naga's HLSL has no function `{missing}`: was it renamed?"));
     }
+    if let Some(typedef) = kept
+        .iter()
+        .flat_map(|k| k.lines())
+        .find(|l| l.trim_start().starts_with("typedef "))
+    {
+        return Err(format!(
+            "naga's HLSL has `{typedef}`, which Unreal's dead-code remover drops: use a vector, not an array"
+        ));
+    }
     prototypes.sort_by_key(|(n, _)| defined.iter().position(|d| d == n));
     let prototypes: Vec<String> = prototypes.into_iter().map(|(_, p)| p).collect();
     let at = first_function.unwrap_or(kept.len());
@@ -171,4 +180,21 @@ pub fn core_hlsl(core: &str, prelude: &str, header: &str, guard: &str) -> Result
     out.push_str(&kept.join("\n\n"));
     out.push_str(&format!("\n\n#endif // {guard}\n"));
     Ok(out.replace("// \n", "//\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::core_hlsl;
+
+    #[test]
+    fn math_whose_hlsl_has_a_typedef_is_refused() {
+        let with_array = "fn pick(x: f32, i: u32) -> f32 { var a = array<f32, 2>(x, 2.0 * x); return a[i]; }
+";
+        let err = core_hlsl(with_array, "", "Test.", "TEST_H").expect_err("an array constructor is refused");
+        assert!(err.contains("typedef"), "{err}");
+        let with_vector = "fn pick(x: f32, i: u32) -> f32 { let a = vec2(x, 2.0 * x); return a[i]; }
+";
+        let hlsl = core_hlsl(with_vector, "", "Test.", "TEST_H").expect("a vector is fine");
+        assert!(hlsl.contains("pick(") && !hlsl.contains("typedef"), "{hlsl}");
+    }
 }

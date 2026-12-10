@@ -785,14 +785,15 @@ fn shade(v: Varyings) -> vec4<f32> {
             cov = coverage_x(v.rect, v.radii, x, p) - coverage_x(inner, inset_radii(v.radii, w), x, p);
             let r = v.rect;
             let center = lc;
-            // The side whose edge is nearest, in that side's widths: corners split on the diagonal.
-            var d = array<f32, 4>(
+            // The side whose edge is nearest, in that side's widths: corners split on the diagonal. Vectors, not
+            // arrays: an array constructor becomes a typedef in HLSL, which Unreal's dead-code remover drops.
+            let d = vec4(
                 (center.y - r.y) / w.x,
                 (r.x + r.z - center.x) / w.y,
                 (r.y + r.w - center.y) / w.z,
                 (center.x - r.x) / w.w,
             );
-            var ws = array<f32, 4>(w.x, w.y, w.z, w.w);
+            let ws = w;
             var side = 0u;
             for (var i = 1u; i < 4u; i++) {
                 if ws[i] > 0.0 && (ws[side] <= 0.0 || d[i] < d[side]) {

@@ -82,31 +82,45 @@ float2 thin(float r, float scale)
     return float2(r, 1.0);
 }
 
-typedef float2 ret_Constructarray6_float2_[6];
-ret_Constructarray6_float2_ Constructarray6_float2_(float2 arg0, float2 arg1, float2 arg2, float2 arg3, float2 arg4, float2 arg5) {
-    float2 ret[6] = { arg0, arg1, arg2, arg3, arg4, arg5 };
-    return ret;
-}
-
 Vary sprig_fx_vertex(uint vi_1, Inst i_1)
 {
-    float2 corners[6] = Constructarray6_float2_(float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0), float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0));
+    bool local = (bool)0;
+    bool local_1 = (bool)0;
+    bool local_2 = (bool)0;
     float2 p_1 = (float2)0;
     float2 half_ = (float2)0;
     Vary out_ = (Vary)0;
 
     const Globals _e2 = sprig_fx_globals();
-    float2 corner = corners[min(uint(vi_1), 5u)];
+    if (!((vi_1 == 1u))) {
+        local = (vi_1 >= 4u);
+    } else {
+        local = true;
+    }
+    bool _e11 = local;
+    if (!((vi_1 == 2u))) {
+        local_1 = (vi_1 == 3u);
+    } else {
+        local_1 = true;
+    }
+    bool _e21 = local_1;
+    if (!(_e21)) {
+        local_2 = (vi_1 == 5u);
+    } else {
+        local_2 = true;
+    }
+    bool _e28 = local_2;
+    float2 corner = float2(float(_e11), float(_e28));
     uint kind = (i_1.u.x & KIND);
     float pad = (i_1.rg.z + ((i_1.dash.w + 3.0) / _e2.scale));
     if (kind == SEGMENT) {
         float2 a = i_1.ab.xy;
         float2 d_1 = (i_1.ab.zw - a);
         float l_1 = length(d_1);
-        const float2 _e47 = unit(d_1);
-        float2 n_1 = float2(-(_e47.y), _e47.x);
+        const float2 _e53 = unit(d_1);
+        float2 n_1 = float2(-(_e53.y), _e53.x);
         float r_1 = (((2.0 * max(i_1.rg.x, i_1.rg.y)) + pad) + (0.5 / _e2.scale));
-        p_1 = ((a + (_e47 * lerp(-(r_1), (l_1 + r_1), corner.x))) + (n_1 * lerp(-(r_1), r_1, corner.y)));
+        p_1 = ((a + (_e53 * lerp(-(r_1), (l_1 + r_1), corner.x))) + (n_1 * lerp(-(r_1), r_1, corner.y)));
     } else {
         float2 c = i_1.ab.xy;
         if (kind == RECT) {
@@ -114,20 +128,20 @@ Vary sprig_fx_vertex(uint vi_1, Inst i_1)
         } else {
             half_ = ((((i_1.rg.x + i_1.rg.y) + pad) + (0.5 / _e2.scale))).xx;
         }
-        float2 _e102 = half_;
-        float2 _e104 = half_;
-        p_1 = (c + lerp(-(_e102), _e104, corner));
+        float2 _e108 = half_;
+        float2 _e110 = half_;
+        p_1 = (c + lerp(-(_e108), _e110, corner));
     }
-    float2 _e107 = p_1;
-    float2 px_1 = ((_e107 * _e2.scale) + _e2.offset);
+    float2 _e113 = p_1;
+    float2 px_1 = ((_e113 * _e2.scale) + _e2.offset);
     out_.pos = float4((((px_1 / _e2.size) * float2(2.0, -2.0)) + float2(-1.0, 1.0)), 0.0, 1.0);
     out_.u = i_1.u;
     out_.ab = i_1.ab;
     out_.pn = i_1.pn;
     out_.rg = i_1.rg;
     out_.dash = i_1.dash;
-    Vary _e137 = out_;
-    const Vary vary = _e137;
+    Vary _e143 = out_;
+    const Vary vary = _e143;
     return vary;
 }
 
@@ -136,12 +150,12 @@ float4 sprig_fx_fragment(Vary v_3)
     float alpha = 1.0;
     float t = 0.0;
     float d = (float)0;
-    bool local = (bool)0;
-    bool local_1 = (bool)0;
+    bool local_3 = (bool)0;
+    bool local_4 = (bool)0;
     float along = (float)0;
     float da = (float)0;
     uint cap = (uint)0;
-    bool local_2 = (bool)0;
+    bool local_5 = (bool)0;
     float2 q = (float2)0;
     float box_d = (float)0;
     float glow = 0.0;
@@ -161,22 +175,22 @@ float4 sprig_fx_fragment(Vary v_3)
         if ((flags & JOIN_START) != 0u) {
             const float2 _e37 = unit((a_1 - v_3.pn.xy));
             const float _e38 = joint_side(a_1, _e37, _e27, p_2);
-            local = (_e38 < 0.0);
+            local_3 = (_e38 < 0.0);
         } else {
-            local = false;
+            local_3 = false;
         }
-        bool _e42 = local;
+        bool _e42 = local_3;
         if (_e42) {
             return (0.0).xxxx;
         }
         if ((flags & JOIN_END) != 0u) {
             const float2 _e54 = unit((v_3.pn.zw - b));
             const float _e55 = joint_side(b, _e27, _e54, p_2);
-            local_1 = (_e55 >= 0.0);
+            local_4 = (_e55 >= 0.0);
         } else {
-            local_1 = false;
+            local_4 = false;
         }
-        bool _e59 = local_1;
+        bool _e59 = local_4;
         if (_e59) {
             return (0.0).xxxx;
         }
@@ -242,11 +256,11 @@ float4 sprig_fx_fragment(Vary v_3)
             }
         } else {
             if (!((kind_1 == ARC))) {
-                local_2 = (kind_1 == PIE);
+                local_5 = (kind_1 == PIE);
             } else {
-                local_2 = true;
+                local_5 = true;
             }
-            bool _e198 = local_2;
+            bool _e198 = local_5;
             if (_e198) {
                 float2 mid = v_3.pn.xy;
                 float2 sc = v_3.pn.zw;

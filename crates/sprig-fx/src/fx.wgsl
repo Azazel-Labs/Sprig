@@ -71,8 +71,9 @@ fn thin(r: f32, scale: f32) -> vec2<f32> {
 // Shape `i`'s corner `vi` (0 to 5, a triangle list), in clip space with +y up as in wgpu, Direct3D and Metal.
 fn sprig_fx_vertex(vi: u32, i: Inst) -> Vary {
     let g = sprig_fx_globals();
-    var corners = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0));
-    let corner = corners[vi];
+    // (0, 0), (1, 0), (0, 1), (0, 1), (1, 0), (1, 1): worked out rather than looked up, as an array constructor
+    // becomes a typedef in HLSL, which Unreal's dead-code remover drops.
+    let corner = vec2(f32(vi == 1u || vi >= 4u), f32(vi == 2u || vi == 3u || vi == 5u));
     let kind = i.u.x & KIND;
     let pad = i.rg.z + (i.dash.w + 3.0) / g.scale;
     var p: vec2<f32>;
