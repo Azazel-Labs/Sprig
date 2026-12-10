@@ -1,0 +1,14 @@
+[configuration]
+
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = 4.4
+reloadable = true
+
+[libraries]
+
+windows.debug.x86_64 = "res://../target/debug/sprig_godot.dll"
+windows.release.x86_64 = "res://../target/release/sprig_godot.dll"
+linux.debug.x86_64 = "res://../target/debug/libsprig_godot.so"
+linux.release.x86_64 = "res://../target/release/libsprig_godot.so"
+macos.debug = "res://../target/debug/libsprig_godot.dylib"
+macos.release = "res://../target/release/libsprig_godot.dylib"

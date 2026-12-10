@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+<head>
+<title>Sprig in Godot</title>
+<style>
+  /* No background: the page is see-through, over Godot's 3D scene. */
+  body { margin: 0; height: 100vh; font-family: sans-serif; color: #eef1ff; overflow: hidden; }
+  .panel {
+    position: absolute; left: 24px; top: 24px; width: 320px; padding: 20px; border-radius: 16px;
+    background: rgba(18, 22, 40, 0.82); border: 1px solid rgba(140, 160, 255, 0.35);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  }
+  h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: 1px; }
+  p { margin: 0 0 14px; font-size: 14px; color: #b8c0e8; line-height: 1.4; }
+  .buttons { display: flex; gap: 10px; margin-bottom: 14px; }
+  button {
+    flex: 1; height: 40px; border-radius: 10px; border: none; font-size: 15px; color: white;
+    background: linear-gradient(180deg, #6a7dff, #4453d6);
+    transition: transform 120ms ease-out, background-color 150ms;
+  }
+  button:hover { background: linear-gradient(180deg, #7f90ff, #5263e8); }
+  button:active { transform: scale(0.96); }
+  button:focus-visible { outline: 2px solid #c7d0ff; outline-offset: 2px; }
+  #spin.on { background: linear-gradient(180deg, #31c48d, #198a5f); }
+  #count { font-size: 15px; margin-bottom: 14px; }
+  label { display: block; font-size: 13px; color: #b8c0e8; margin-bottom: 6px; }
+  input {
+    box-sizing: border-box; width: 100%; height: 34px; border-radius: 8px; border: 1px solid #4a557f; padding: 0 10px;
+    background: #10142a; color: #eef1ff; font-size: 14px;
+  }
+  input:focus { border-color: #8f9dff; }
+  .chips { display: flex; gap: 8px; margin-top: 16px; }
+  .chip { padding: 6px 10px; border-radius: 999px; font-size: 12px; background: #2a3260; }
+  .chip.blur { filter: blur(1px); }
+  .chip.glow { filter: drop-shadow(0 0 4px #8f9dff); }
+  .chip.gray { filter: grayscale(1); background: #d0482f; }
+  .badge {
+    position: absolute; right: 24px; bottom: 24px; padding: 10px 16px; border-radius: 12px;
+    background: rgba(18, 22, 40, 0.7); transform: rotate(-4deg); font-size: 14px;
+  }
+</style>
+</head>
+<body>
+  <div class="panel">
+    <h1>Sprig in Godot</h1>
+    <p>This panel is HTML and CSS, laid out and drawn by Sprig with Godot's RenderingDevice, over a 3D scene.</p>
+    <div class="buttons">
+      <button id="press">Press me</button>
+      <button id="spin" class="on">Spin</button>
+    </div>
+    <div id="count">Not pressed yet</div>
+    <label>Type here</label>
+    <input id="name" placeholder="Your name">
+    <div class="chips">
+      <span class="chip blur">blur</span>
+      <span class="chip glow">drop-shadow</span>
+      <span class="chip gray">grayscale</span>
+    </div>
+  </div>
+  <div class="badge">Sprig + gdext</div>
+</body>
+</html>

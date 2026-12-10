@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+<head>
+<title>Selftest</title>
+<link rel="stylesheet" href="selftest.css">
+</head>
+<body>
+  <h1 id="change">Sprig in Godot: GPU against CPU</h1>
+  <div class="row">
+    <div class="tile gradient">linear</div>
+    <div class="tile radial">radial</div>
+    <div class="tile conic">conic</div>
+    <div class="tile layer"><span>opacity</span><span class="over">layer</span></div>
+    <div class="tile faded"><span>faded</span><span class="over">items</span></div>
+  </div>
+  <div class="row">
+    <div class="tile clip"><div class="inner">rounded clip with text that runs past the edge</div></div>
+    <div class="tile turned">rotated</div>
+    <div class="tile skewed">skewed</div>
+    <div class="tile shadowed">box-shadow</div>
+    <div id="toggle" class="tile switch">toggle</div>
+  </div>
+  <div class="row">
+    <div class="tile blurred">blur</div>
+    <div class="tile dropped">drop-shadow</div>
+    <div class="tile gray">grayscale</div>
+    <div class="tile sepia">sepia</div>
+    <div class="tile hue">hue-rotate</div>
+  </div>
+  <div class="row">
+    <div class="tile matrix">saturate contrast</div>
+    <div class="tile pic"><img src="badge.png" alt=""></div>
+    <div class="tile vector">
+      <svg width="80" height="60" viewBox="0 0 80 60">
+        <path d="M5 55 L40 5 L75 55 Z" fill="#e5484d" stroke="#202020" stroke-width="3"/>
+        <circle cx="40" cy="38" r="10" fill="#ffffff"/>
+      </svg>
+    </div>
+    <div class="tile border">dashed</div>
+    <div class="tile text"><b>bold</b> <i>italic</i> <u>under</u> <s>struck</s></div>
+  </div>
+</body>
+</html>
