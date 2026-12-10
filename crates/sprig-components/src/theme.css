@@ -1,21 +1,66 @@
-/* Sprig's default component theme. Every component is a plain element with an `sp-` class: restyle any of them
-   from the page with one more class or an id (`#ui .sp-button`), or change the colors on the container. */
+/* Sprig's component theme. Every component is a plain element with an `sp-` class: restyle any of them from the
+   page with one more class or an id (`#ui .sp-button`), or change the tokens on the container.
+
+   The tokens below are the only values the rules read: colors, type, sizes and radii. A flavor
+   (`sprig_components::Flavor`) is a style sheet that sets them again; a page's own flavor is the same: copy one and
+   change the values. These defaults are the base flavor: dark, rounded, with quick hover transitions. */
 
 .sp-root {
+  /* Surfaces, from the page up. */
   --sp-bg: #12141a;
   --sp-panel: #1a1d25;
+  --sp-header: #221c3d;
   --sp-raised: #252a35;
   --sp-hover: #2f3543;
+  --sp-active: #383f50;
+  --sp-field: #14171e;
+  --sp-popup: #1f232d;
+  --sp-shadow: rgba(0, 0, 0, 0.45);
+  /* Lines. */
   --sp-line: #2c3240;
+  --sp-line-strong: #3a4256;
+  /* Text. */
   --sp-text: #e6e9ef;
+  --sp-strong: #ffffff;
   --sp-muted: #8b93a7;
+  --sp-faint: #5c6478;
+  /* The accent: what's on, chosen, focused or filled. */
   --sp-accent: #7c5cff;
   --sp-accent-soft: rgba(124, 92, 255, 0.25);
+  --sp-accent-text: #ffffff;
+  --sp-select: rgba(124, 92, 255, 0.35);
+  --sp-focus: #7c5cff;
+  /* Meanings: log levels, toasts, validation. */
+  --sp-ok: #3fcf8e;
+  --sp-warn: #f0b429;
+  --sp-danger: #ef5a5a;
+  --sp-info: #5aa9ef;
+  /* The axes of a vector field. */
+  --sp-axis-x: #d9534f;
+  --sp-axis-y: #5cb85c;
+  --sp-axis-z: #428bca;
+  --sp-axis-w: #9b8bd4;
+  /* Type. */
+  --sp-font: system-ui, sans-serif;
+  --sp-font-size: 13px;
+  --sp-font-small: 12px;
+  --sp-line-height: 1.35;
+  --sp-weight-strong: 600;
+  /* Sizes. A control is a row tall; its text is padded in from its sides. */
+  --sp-row: 24px;
+  --sp-pad-x: 10px;
+  --sp-gap: 6px;
+  --sp-indent: 14px;
+  --sp-radius: 6px;
+  --sp-radius-small: 4px;
+  --sp-icon: 14px;
+  --sp-key-width: 38%;
+  --sp-focus-width: 1px;
   position: relative;
   color: var(--sp-text);
-  font-family: system-ui, sans-serif;
-  font-size: 13px;
-  line-height: 1.35;
+  font-family: var(--sp-font);
+  font-size: var(--sp-font-size);
+  line-height: var(--sp-line-height);
 }
 
 /* The whole page, as `Context::new` makes it: filling the view, in the theme's colors. */
@@ -27,55 +72,96 @@ body.sp-root {
 
 .sp-text { margin: 0; padding: 2px 0; }
 
+/* Buttons. */
 .sp-button {
-  padding: 4px 12px;
+  box-sizing: border-box;
+  min-height: var(--sp-row);
+  padding: 0 var(--sp-pad-x);
   border: 1px solid var(--sp-line);
-  border-radius: 6px;
+  border-radius: var(--sp-radius);
   background: var(--sp-raised);
   color: var(--sp-text);
-  font-size: 13px;
+  font-size: var(--sp-font-size);
   transition: background-color 0.12s, border-color 0.12s;
 }
-.sp-button:hover { background: var(--sp-hover); border-color: #3a4256; }
+.sp-button:hover { background: var(--sp-hover); border-color: var(--sp-line-strong); }
 .sp-button:active { background: var(--sp-accent-soft); border-color: var(--sp-accent); }
-.sp-button:focus-visible { border-color: var(--sp-accent); }
+.sp-button:focus-visible { border-color: var(--sp-focus); }
+.sp-button:disabled { background: var(--sp-panel); border-color: var(--sp-line); color: var(--sp-faint); }
 
-.sp-check, .sp-radio, .sp-head {
+/* Checkboxes, radio buttons, toggles and section headers: a button drawn as its box and label. */
+.sp-check, .sp-radio, .sp-toggle, .sp-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 2px 0;
+  min-height: var(--sp-row);
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--sp-text);
-  font-size: 13px;
+  font-size: var(--sp-font-size);
   text-align: left;
 }
 .sp-box {
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--sp-line);
-  border-radius: 4px;
-  background: var(--sp-raised);
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: var(--sp-icon);
+  height: var(--sp-icon);
+  border: 1px solid var(--sp-line-strong);
+  border-radius: var(--sp-radius-small);
+  background: var(--sp-field);
   transition: background-color 0.12s, border-color 0.12s;
 }
 .sp-radio .sp-box { border-radius: 999px; }
 .sp-check:hover .sp-box, .sp-radio:hover .sp-box { border-color: var(--sp-accent); }
-.sp-check:focus-visible .sp-box, .sp-radio:focus-visible .sp-box { border-color: var(--sp-accent); }
+.sp-check:focus-visible .sp-box, .sp-radio:focus-visible .sp-box { border-color: var(--sp-focus); }
 .sp-check.on .sp-box, .sp-radio.on .sp-box {
   border-color: var(--sp-accent);
   background: var(--sp-accent);
-  box-shadow: inset 0 0 0 3px var(--sp-raised);
+  box-shadow: inset 0 0 0 3px var(--sp-field);
 }
+.sp-check:disabled, .sp-radio:disabled, .sp-toggle:disabled { color: var(--sp-faint); }
 
-.sp-slider, .sp-field, .sp-plot { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.sp-switch {
+  box-sizing: border-box;
+  position: relative;
+  flex-shrink: 0;
+  width: calc(var(--sp-icon) * 2);
+  height: var(--sp-icon);
+  border: 1px solid var(--sp-line-strong);
+  border-radius: 999px;
+  background: var(--sp-field);
+  transition: background-color 0.12s, border-color 0.12s;
+}
+.sp-thumb {
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  width: calc(var(--sp-icon) - 4px);
+  height: calc(var(--sp-icon) - 4px);
+  border-radius: 999px;
+  background: var(--sp-muted);
+  transition: transform 0.12s, background-color 0.12s;
+}
+.sp-toggle:hover .sp-switch { border-color: var(--sp-accent); }
+.sp-toggle:focus-visible .sp-switch { border-color: var(--sp-focus); }
+.sp-toggle.on .sp-switch { background: var(--sp-accent); border-color: var(--sp-accent); }
+.sp-toggle.on .sp-thumb { background: var(--sp-accent-text); transform: translateX(var(--sp-icon)); }
+
+/* Sliders, fields and plots: a control, then its label. */
+.sp-slider, .sp-field, .sp-plot, .sp-drag, .sp-vec, .sp-combo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
 .sp-progress { padding: 2px 0; }
 .sp-track {
   position: relative;
   flex: 1;
-  height: 20px;
-  border-radius: 5px;
-  background: var(--sp-raised);
+  height: var(--sp-row);
+  border-radius: var(--sp-radius-small);
+  background: var(--sp-field);
   overflow: hidden;
 }
 .sp-fill {
@@ -94,7 +180,7 @@ body.sp-root {
   left: -3px;
   top: 2px;
   width: 6px;
-  height: 16px;
+  height: calc(var(--sp-row) - 4px);
   border-radius: 3px;
   background: var(--sp-accent);
 }
@@ -105,51 +191,138 @@ body.sp-root {
   width: 100%;
   height: 100%;
   text-align: center;
-  line-height: 20px;
-  font-size: 12px;
+  line-height: var(--sp-row);
+  font-size: var(--sp-font-small);
+  white-space: nowrap;
 }
 .sp-label { color: var(--sp-text); }
-.sp-slider .sp-label, .sp-field .sp-label, .sp-plot .sp-label { width: 35%; color: var(--sp-muted); }
+.sp-slider > .sp-label, .sp-field > .sp-label, .sp-plot > .sp-label, .sp-drag > .sp-label, .sp-vec > .sp-label,
+.sp-combo > .sp-label {
+  width: 35%;
+  flex-shrink: 0;
+  color: var(--sp-muted);
+}
 
 .sp-input {
+  box-sizing: border-box;
   flex: 1;
-  padding: 3px 6px;
+  min-width: 0;
+  height: var(--sp-row);
+  padding: 0 6px;
   border: 1px solid var(--sp-line);
-  border-radius: 5px;
+  border-radius: var(--sp-radius-small);
+  background: var(--sp-field);
+  color: var(--sp-text);
+  font-size: var(--sp-font-size);
+}
+.sp-input:hover { border-color: var(--sp-line-strong); }
+.sp-input:focus { border-color: var(--sp-focus); }
+
+/* A number dragged to scrub it and clicked to type it, with its axis' color when it's one of a vector's. */
+.sp-num {
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: var(--sp-row);
+  padding: 0;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-small);
+  background: var(--sp-field);
+  color: var(--sp-text);
+  font-size: var(--sp-font-small);
+  overflow: hidden;
+  cursor: ew-resize;
+  transition: border-color 0.12s;
+}
+.sp-num:hover { border-color: var(--sp-line-strong); }
+.sp-num:focus-visible { border-color: var(--sp-focus); }
+.sp-num > .sp-value { line-height: calc(var(--sp-row) - 2px); }
+.sp-num:disabled { color: var(--sp-faint); cursor: default; }
+.sp-axis { display: none; position: absolute; left: 0; top: 0; width: 3px; height: 100%; }
+.sp-drag.x .sp-axis, .sp-drag.y .sp-axis, .sp-drag.z .sp-axis, .sp-drag.w .sp-axis { display: block; }
+.sp-drag.x .sp-axis { background: var(--sp-axis-x); }
+.sp-drag.y .sp-axis { background: var(--sp-axis-y); }
+.sp-drag.z .sp-axis { background: var(--sp-axis-z); }
+.sp-drag.w .sp-axis { background: var(--sp-axis-w); }
+.sp-drag > .sp-edit { display: none; }
+.sp-drag.editing > .sp-edit { display: block; }
+.sp-drag.editing > .sp-num { display: none; }
+.sp-vec-fields { display: flex; flex: 1; min-width: 0; gap: 3px; }
+.sp-vec-fields > .sp-drag { flex: 1; min-width: 0; padding: 0; }
+
+/* A pick from a list: the choice and a caret, opening a popup of the rest. */
+.sp-pick {
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: var(--sp-row);
+  padding: 0 24px 0 8px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-small);
   background: var(--sp-raised);
   color: var(--sp-text);
-  font-size: 13px;
+  font-size: var(--sp-font-size);
+  text-align: left;
 }
-.sp-input:focus { border-color: var(--sp-accent); }
+.sp-pick:hover { background: var(--sp-hover); border-color: var(--sp-line-strong); }
+.sp-pick:focus-visible { border-color: var(--sp-focus); }
+.sp-pick > .sp-value {
+  position: static;
+  flex: 1;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  line-height: normal;
+  font-size: var(--sp-font-size);
+}
+.sp-caret {
+  position: absolute;
+  right: 8px;
+  top: calc(var(--sp-row) / 2 - 3px);
+  width: 0;
+  height: 0;
+  border-top: 5px solid var(--sp-muted);
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+}
 
-.sp-sep { height: 1px; margin: 6px 0; background: var(--sp-line); }
+.sp-sep { flex-shrink: 0; height: 1px; margin: var(--sp-gap) 0; background: var(--sp-line); }
 
 .sp-space { flex-shrink: 0; }
-.sp-row { display: flex; align-items: center; gap: 8px; }
-.sp-grid { display: grid; gap: 6px 8px; }
+.sp-row { display: flex; align-items: center; gap: var(--sp-gap); }
+.sp-grid { display: grid; gap: var(--sp-gap) 8px; }
 .sp-group { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 
+/* Windows: floating, dragged by their title. */
 .sp-window {
   position: absolute;
   left: 0;
   top: 0;
   width: 300px;
   border: 1px solid var(--sp-line);
-  border-radius: 10px;
+  border-radius: calc(var(--sp-radius) + 4px);
   background: var(--sp-panel);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 30px var(--sp-shadow);
 }
 .sp-title {
-  padding: 6px 10px;
+  padding: 6px var(--sp-pad-x);
   border-bottom: 1px solid var(--sp-line);
-  border-radius: 10px 10px 0 0;
-  background: linear-gradient(90deg, #221c3d, var(--sp-panel));
-  font-weight: 600;
+  border-radius: calc(var(--sp-radius) + 4px) calc(var(--sp-radius) + 4px) 0 0;
+  background: linear-gradient(90deg, var(--sp-header), var(--sp-panel));
+  font-weight: var(--sp-weight-strong);
 }
-.sp-body { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px 10px; }
+.sp-body { display: flex; flex-direction: column; gap: 4px; padding: 8px var(--sp-pad-x) 10px; }
 
+/* Collapsing sections. */
 .sp-collapse { display: flex; flex-direction: column; }
 .sp-arrow {
+  flex-shrink: 0;
   width: 0;
   height: 0;
   border-left: 5px solid var(--sp-muted);
@@ -157,15 +330,350 @@ body.sp-root {
   border-bottom: 4px solid transparent;
 }
 .sp-collapse.open > .sp-head .sp-arrow { transform: rotate(90deg); }
-.sp-head:hover .sp-label { color: #ffffff; }
-.sp-head:focus-visible .sp-label { color: var(--sp-accent); }
+.sp-head:hover .sp-label { color: var(--sp-strong); }
+.sp-head:focus-visible .sp-label { color: var(--sp-focus); }
 .sp-collapse > .sp-head {
-  padding: 4px 8px;
-  border-radius: 5px;
+  padding: 0 8px;
+  border-radius: var(--sp-radius-small);
   background: var(--sp-raised);
 }
-.sp-tree > .sp-head { padding: 2px 0; background: transparent; }
-.sp-collapse.open > .sp-content { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 4px 14px; }
+.sp-tree > .sp-head { padding: 0; background: transparent; }
+.sp-collapse > .sp-content { display: none; }
+.sp-collapse.open > .sp-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 4px var(--sp-indent);
+}
 
-.sp-chart { flex: 1; height: 36px; border-radius: 5px; background: var(--sp-raised); }
+.sp-chart { flex: 1; height: 36px; border-radius: var(--sp-radius-small); background: var(--sp-field); }
 .sp-chart polyline { fill: none; stroke: var(--sp-accent); stroke-width: 1.5; }
+
+/* An app's frame: menu bar, toolbar, panes and status bar filling the view, top to bottom. */
+.sp-app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; background: var(--sp-bg); }
+.sp-app > .sp-split { flex: 1; min-height: 0; }
+
+/* Two panes split by a bar that's dragged to share the room out. */
+.sp-split { display: flex; flex-direction: row; min-width: 0; min-height: 0; }
+.sp-split.v { flex-direction: column; }
+.sp-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.sp-pane.first { flex: 0 0 50%; }
+.sp-pane.second { flex: 1 1 0; }
+.sp-splitter { flex-shrink: 0; width: 4px; background: var(--sp-bg); cursor: col-resize; }
+.sp-split.v > .sp-splitter { width: auto; height: 4px; cursor: row-resize; }
+.sp-splitter:hover, .sp-splitter.held { background: var(--sp-accent); }
+
+/* A docked panel: a title strip and what's in it, filling its pane. */
+.sp-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--sp-panel); }
+.sp-panel-title {
+  flex-shrink: 0;
+  padding: 0 var(--sp-pad-x);
+  line-height: var(--sp-row);
+  border-bottom: 1px solid var(--sp-line);
+  background: var(--sp-header);
+  color: var(--sp-muted);
+  font-size: var(--sp-font-small);
+  font-weight: var(--sp-weight-strong);
+}
+.sp-panel-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 2px;
+  padding: 4px 6px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+/* Tab strips. */
+.sp-tabs {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 2px 4px 0;
+  border-bottom: 1px solid var(--sp-line);
+  background: var(--sp-header);
+}
+.sp-tab {
+  box-sizing: border-box;
+  height: var(--sp-row);
+  padding: 0 var(--sp-pad-x);
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--sp-radius-small) var(--sp-radius-small) 0 0;
+  background: transparent;
+  color: var(--sp-muted);
+  font-size: var(--sp-font-size);
+}
+.sp-tab:hover { background: var(--sp-hover); color: var(--sp-text); }
+.sp-tab:focus-visible { color: var(--sp-focus); }
+.sp-tab.on {
+  border-color: var(--sp-line);
+  background: var(--sp-panel);
+  color: var(--sp-strong);
+  box-shadow: inset 0 2px 0 var(--sp-accent);
+}
+
+/* Menu bars, menus and their popups. */
+.sp-menubar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--sp-line);
+  background: var(--sp-header);
+}
+.sp-menu { position: relative; }
+.sp-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--sp-row);
+  padding: 0 var(--sp-pad-x);
+  border: 0;
+  border-radius: var(--sp-radius-small);
+  background: transparent;
+  color: var(--sp-text);
+  font-size: var(--sp-font-size);
+}
+.sp-menu-head:hover, .sp-menu.open > .sp-menu-head { background: var(--sp-hover); }
+.sp-menu-head:focus-visible { background: var(--sp-accent-soft); }
+.sp-more { display: none; }
+.sp-popup {
+  display: none;
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1000;
+  box-sizing: border-box;
+  min-width: 160px;
+  max-height: 70vh;
+  padding: 4px;
+  border: 1px solid var(--sp-line-strong);
+  border-radius: var(--sp-radius);
+  background: var(--sp-popup);
+  box-shadow: 0 8px 24px var(--sp-shadow);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.sp-popup.open, .sp-menu.open > .sp-popup { display: flex; flex-direction: column; gap: 1px; }
+.sp-popup .sp-menu-head, .sp-mitem, .sp-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--sp-row);
+  padding: 0 var(--sp-pad-x) 0 6px;
+  border: 0;
+  border-radius: var(--sp-radius-small);
+  background: transparent;
+  color: var(--sp-text);
+  font-size: var(--sp-font-size);
+  text-align: left;
+  white-space: nowrap;
+}
+.sp-popup .sp-menu-head > .sp-label, .sp-mitem > .sp-label, .sp-option > .sp-label { flex: 1; }
+.sp-popup .sp-menu-head { padding-left: calc(var(--sp-icon) + 14px); }
+.sp-popup .sp-menu.open > .sp-menu-head { background: var(--sp-hover); }
+.sp-popup .sp-more {
+  display: block;
+  width: 0;
+  height: 0;
+  border-left: 4px solid var(--sp-muted);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+}
+.sp-mitem:hover, .sp-option:hover, .sp-mitem:focus-visible, .sp-option:focus-visible,
+.sp-popup .sp-menu-head:focus-visible {
+  background: var(--sp-accent);
+  color: var(--sp-accent-text);
+}
+.sp-mitem:hover > .sp-keys, .sp-mitem:focus-visible > .sp-keys { color: var(--sp-accent-text); }
+.sp-mitem:disabled, .sp-option:disabled { background: transparent; color: var(--sp-faint); }
+.sp-mark { flex-shrink: 0; width: var(--sp-icon); height: var(--sp-icon); }
+.sp-mitem.on > .sp-mark, .sp-option.on > .sp-mark {
+  background: radial-gradient(circle, var(--sp-accent) 3px, transparent 3.5px);
+}
+.sp-mitem.on:hover > .sp-mark, .sp-mitem.on:focus-visible > .sp-mark, .sp-option.on:hover > .sp-mark,
+.sp-option.on:focus-visible > .sp-mark {
+  background: radial-gradient(circle, var(--sp-accent-text) 3px, transparent 3.5px);
+}
+.sp-keys { color: var(--sp-faint); font-size: var(--sp-font-small); }
+.sp-popup > .sp-sep { margin: 3px 2px; }
+.sp-popup > .sp-search { margin-bottom: 3px; }
+
+/* Search and filter boxes. */
+.sp-search { display: flex; align-items: center; position: relative; flex-shrink: 0; }
+.sp-search > .sp-input { padding-left: 24px; }
+.sp-search-icon {
+  position: absolute;
+  left: 8px;
+  top: calc(var(--sp-row) / 2 - 5px);
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--sp-muted);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+/* Property grids: a column of names and a column of what edits them. */
+.sp-props { display: flex; flex-direction: column; gap: 1px; }
+.sp-prop { display: flex; align-items: center; min-height: var(--sp-row); gap: 6px; }
+.sp-key {
+  box-sizing: border-box;
+  flex: 0 0 var(--sp-key-width);
+  min-width: 0;
+  padding-left: 6px;
+  overflow: hidden;
+  color: var(--sp-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sp-prop:hover > .sp-key { color: var(--sp-text); }
+.sp-val { display: flex; align-items: center; flex: 1; min-width: 0; gap: 4px; }
+.sp-val > .sp-drag, .sp-val > .sp-vec, .sp-val > .sp-combo, .sp-val > .sp-field, .sp-val > .sp-slider,
+.sp-val > .sp-input, .sp-val > .sp-button, .sp-val > .sp-text {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+}
+.sp-pgroup > .sp-head {
+  margin-top: 2px;
+  padding: 0 6px;
+  border-radius: 0;
+  background: var(--sp-raised);
+  font-weight: var(--sp-weight-strong);
+}
+.sp-pgroup.open > .sp-content { gap: 1px; padding: 2px 0 2px var(--sp-indent); }
+
+/* Tree views: a flat run of rows, each indented by its depth. */
+.sp-treeview { display: flex; flex-direction: column; }
+.sp-titem {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-height: var(--sp-row);
+  padding: 0 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--sp-text);
+  font-size: var(--sp-font-size);
+  text-align: left;
+  white-space: nowrap;
+}
+.sp-titem:hover { background: var(--sp-hover); }
+.sp-titem:focus-visible { box-shadow: inset 0 0 0 var(--sp-focus-width) var(--sp-focus); }
+.sp-titem.on { background: var(--sp-select); color: var(--sp-strong); }
+.sp-titem > .sp-arrow { margin: 0 3px; }
+.sp-titem.leaf > .sp-arrow { visibility: hidden; }
+.sp-titem.open > .sp-arrow { transform: rotate(90deg); }
+.sp-titem > .sp-label { overflow: hidden; text-overflow: ellipsis; }
+.sp-icon {
+  display: none;
+  flex-shrink: 0;
+  width: var(--sp-icon);
+  height: var(--sp-icon);
+  color: var(--sp-muted);
+  font-size: var(--sp-font-small);
+  line-height: var(--sp-icon);
+  text-align: center;
+}
+.with-icon > .sp-icon { display: block; }
+
+/* Toolbars of icon buttons, and the status bar. */
+.sp-toolbar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px;
+  border-bottom: 1px solid var(--sp-line);
+  background: var(--sp-panel);
+}
+.sp-tool {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: calc(var(--sp-row) + 2px);
+  min-width: calc(var(--sp-row) + 2px);
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--sp-radius-small);
+  background: transparent;
+  color: var(--sp-text);
+  font-size: var(--sp-font-size);
+}
+.sp-tool > .sp-icon { color: var(--sp-text); }
+.sp-tool:hover { background: var(--sp-hover); }
+.sp-tool:active { background: var(--sp-active); }
+.sp-tool:focus-visible { border-color: var(--sp-focus); }
+.sp-tool.on { background: var(--sp-accent-soft); border-color: var(--sp-accent); }
+.sp-tool:disabled { background: transparent; color: var(--sp-faint); }
+.sp-tool:disabled > .sp-icon { color: var(--sp-faint); }
+.sp-toolsep { flex-shrink: 0; width: 1px; height: var(--sp-row); margin: 0 4px; background: var(--sp-line); }
+.sp-statusbar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 16px;
+  padding: 0 var(--sp-pad-x);
+  line-height: calc(var(--sp-row) - 2px);
+  border-top: 1px solid var(--sp-line);
+  background: var(--sp-header);
+  color: var(--sp-muted);
+  font-size: var(--sp-font-small);
+}
+.sp-statusbar > .sp-text { padding: 0; }
+
+/* Tooltips. */
+.sp-tooltip {
+  display: none;
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1001;
+  max-width: 320px;
+  padding: 4px 8px;
+  border: 1px solid var(--sp-line-strong);
+  border-radius: var(--sp-radius-small);
+  background: var(--sp-popup);
+  box-shadow: 0 4px 12px var(--sp-shadow);
+  color: var(--sp-text);
+  font-size: var(--sp-font-small);
+  pointer-events: none;
+}
+.sp-tooltip.open { display: block; }
+
+/* Log and console panels. */
+.sp-log {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  background: var(--sp-field);
+  font-size: var(--sp-font-small);
+}
+.sp-logline {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0 6px;
+  height: calc(var(--sp-row) - 4px);
+  line-height: calc(var(--sp-row) - 4px);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sp-logline.debug { color: var(--sp-muted); }
+.sp-logline.warn { color: var(--sp-warn); }
+.sp-logline.error { color: var(--sp-danger); }

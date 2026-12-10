@@ -1,0 +1,50 @@
+/* The app flavor's dark variant: the same roomy sizes on dark blue-grays. */
+
+.sp-root {
+  --sp-bg: #14161b;
+  --sp-panel: #1b1e25;
+  --sp-header: #1f232b;
+  --sp-raised: #262a33;
+  --sp-hover: #2d323d;
+  --sp-active: #363c49;
+  --sp-field: #171a20;
+  --sp-popup: #22262f;
+  --sp-shadow: rgba(0, 0, 0, 0.5);
+  --sp-line: #2c313b;
+  --sp-line-strong: #3d4450;
+  --sp-text: #e7e9ee;
+  --sp-strong: #ffffff;
+  --sp-muted: #9aa1ae;
+  --sp-faint: #636b79;
+  --sp-accent: #4f8cff;
+  --sp-accent-soft: rgba(79, 140, 255, 0.2);
+  --sp-accent-text: #ffffff;
+  --sp-select: rgba(79, 140, 255, 0.26);
+  --sp-focus: #4f8cff;
+  --sp-ok: #3fcf8e;
+  --sp-warn: #f0b429;
+  --sp-danger: #f05252;
+  --sp-info: #4f8cff;
+  --sp-axis-x: #f05252;
+  --sp-axis-y: #3fcf8e;
+  --sp-axis-z: #4f8cff;
+  --sp-axis-w: #a78bfa;
+  --sp-font-size: 14px;
+  --sp-font-small: 13px;
+  --sp-line-height: 1.45;
+  --sp-row: 32px;
+  --sp-pad-x: 14px;
+  --sp-gap: 10px;
+  --sp-indent: 18px;
+  --sp-radius: 8px;
+  --sp-radius-small: 6px;
+  --sp-icon: 16px;
+  --sp-key-width: 35%;
+  --sp-focus-width: 2px;
+}
+
+.sp-root .sp-title { background: var(--sp-header); }
+.sp-root .sp-button:focus-visible, .sp-root .sp-input:focus, .sp-root .sp-num:focus-visible,
+.sp-root .sp-pick:focus-visible {
+  box-shadow: 0 0 0 3px var(--sp-accent-soft);
+}

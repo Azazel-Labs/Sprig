@@ -1,0 +1,48 @@
+/* The editor flavor: dark and dense, for game editors and tools. Neutral grays so a scene's colors read true
+   beside it, one blue accent, small type, 20 px rows, square corners, borders that separate without drawing the
+   eye, and no transitions to wait on. */
+
+.sp-root {
+  --sp-bg: #1b1b1c;
+  --sp-panel: #242426;
+  --sp-header: #2b2b2e;
+  --sp-raised: #333337;
+  --sp-hover: #3e3e43;
+  --sp-active: #4a4a50;
+  --sp-field: #19191b;
+  --sp-popup: #2b2b2e;
+  --sp-shadow: rgba(0, 0, 0, 0.5);
+  --sp-line: #141415;
+  --sp-line-strong: #46464c;
+  --sp-text: #d4d4d6;
+  --sp-strong: #ffffff;
+  --sp-muted: #9b9ba1;
+  --sp-faint: #626268;
+  --sp-accent: #2f7cf6;
+  --sp-accent-soft: rgba(47, 124, 246, 0.3);
+  --sp-accent-text: #ffffff;
+  --sp-select: rgba(47, 124, 246, 0.42);
+  --sp-focus: #4c9aff;
+  --sp-ok: #5bbf5b;
+  --sp-warn: #e8b339;
+  --sp-danger: #e5534b;
+  --sp-info: #4c9aff;
+  --sp-axis-x: #e0524a;
+  --sp-axis-y: #6dbb3f;
+  --sp-axis-z: #3f88e3;
+  --sp-axis-w: #a58ad6;
+  --sp-font-size: 12px;
+  --sp-font-small: 11px;
+  --sp-line-height: 1.3;
+  --sp-row: 20px;
+  --sp-pad-x: 8px;
+  --sp-gap: 4px;
+  --sp-indent: 12px;
+  --sp-radius: 3px;
+  --sp-radius-small: 2px;
+  --sp-icon: 12px;
+  --sp-key-width: 40%;
+}
+
+.sp-root * { transition: none; }
+.sp-root .sp-title { background: var(--sp-header); }

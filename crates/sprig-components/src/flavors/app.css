@@ -1,0 +1,51 @@
+/* The app flavor: light and roomy, for desktop apps and settings screens. Larger type, 32 px rows that are easy
+   to hit with a mouse or a finger, soft rounded corners and a blue accent, with thicker focus rings. */
+
+.sp-root {
+  --sp-bg: #f5f6f8;
+  --sp-panel: #ffffff;
+  --sp-header: #f0f2f5;
+  --sp-raised: #ffffff;
+  --sp-hover: #eef1f6;
+  --sp-active: #e1e7f0;
+  --sp-field: #ffffff;
+  --sp-popup: #ffffff;
+  --sp-shadow: rgba(15, 23, 42, 0.16);
+  --sp-line: #dde1e7;
+  --sp-line-strong: #c1c7d0;
+  --sp-text: #1d2330;
+  --sp-strong: #0b0f17;
+  --sp-muted: #5f6979;
+  --sp-faint: #a2a9b5;
+  --sp-accent: #2563eb;
+  --sp-accent-soft: rgba(37, 99, 235, 0.14);
+  --sp-accent-text: #ffffff;
+  --sp-select: rgba(37, 99, 235, 0.16);
+  --sp-focus: #2563eb;
+  --sp-ok: #16a34a;
+  --sp-warn: #b45309;
+  --sp-danger: #dc2626;
+  --sp-info: #2563eb;
+  --sp-axis-x: #dc2626;
+  --sp-axis-y: #16a34a;
+  --sp-axis-z: #2563eb;
+  --sp-axis-w: #7c3aed;
+  --sp-font-size: 14px;
+  --sp-font-small: 13px;
+  --sp-line-height: 1.45;
+  --sp-row: 32px;
+  --sp-pad-x: 14px;
+  --sp-gap: 10px;
+  --sp-indent: 18px;
+  --sp-radius: 8px;
+  --sp-radius-small: 6px;
+  --sp-icon: 16px;
+  --sp-key-width: 35%;
+  --sp-focus-width: 2px;
+}
+
+.sp-root .sp-title { background: var(--sp-header); }
+.sp-root .sp-button:focus-visible, .sp-root .sp-input:focus, .sp-root .sp-num:focus-visible,
+.sp-root .sp-pick:focus-visible {
+  box-shadow: 0 0 0 3px var(--sp-accent-soft);
+}

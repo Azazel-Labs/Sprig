@@ -26,6 +26,12 @@
 
 use sprig_document::{Document, EditError, NodeId, Template};
 
+mod controls;
+mod flavor;
+
+pub use controls::*;
+pub use flavor::{FLAVOR_NAME, Flavor, set_flavor};
+
 /// The default theme: dark, with rounded corners and quick hover transitions. [`Kit::new`] adds it to the page as
 /// the style sheet named [`THEME_NAME`]; replace it with [`Document::set_stylesheet`] under that name.
 pub const THEME: &str = include_str!("theme.css");
@@ -75,6 +81,8 @@ pub struct Parts {
     /// The part a press on is the component's to act on: a slider's track, a window's title bar, a collapsing
     /// section's header.
     pub handle: Option<&'static [u8]>,
+    /// Its icon: a tool's or a tree row's glyph, a vector field's axis color.
+    pub icon: Option<&'static [u8]>,
 }
 
 const SELF: &[u8] = &[];
@@ -85,6 +93,7 @@ const NONE: Parts = Parts {
     fill: None,
     rail: None,
     handle: None,
+    icon: None,
 };
 
 /// A paragraph of text.
@@ -297,6 +306,7 @@ pub struct Made {
     pub fill: Option<NodeId>,
     pub rail: Option<NodeId>,
     pub handle: Option<NodeId>,
+    pub icon: Option<NodeId>,
 }
 
 impl Made {
@@ -312,6 +322,7 @@ impl Made {
             fill: at(p.fill),
             rail: at(p.rail),
             handle: at(p.handle),
+            icon: at(p.icon),
         }
     }
 }

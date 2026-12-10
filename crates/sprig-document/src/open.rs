@@ -410,6 +410,11 @@ impl Document {
         self.index = None;
     }
 
+    /// Whether an author style sheet was added under `name`, by [`Document::set_stylesheet`] or a `link`.
+    pub fn has_stylesheet(&self, name: &str) -> bool {
+        self.sheet_info.iter().any(|s| s.name == name)
+    }
+
     /// The style sheet and animation files the page links to, whether or not they could be read: what a live host watches,
     /// along with the page.
     pub fn linked_files(&self) -> &[PathBuf] {

@@ -1,0 +1,368 @@
+//! The components of tool and editor UIs: number fields dragged to scrub them, pickers, menus, tabs, split panes,
+//! property grids, tree views, toolbars and the rest. They're components like the others: [`crate::Kit`] puts
+//! them, and [`crate::THEME`] styles them.
+
+use crate::{Component, NONE, Parts, SELF};
+
+/// A switch: a button drawn as a sliding thumb, on with the class `on`.
+pub const TOGGLE: Component = Component {
+    name: "toggle",
+    markup: concat!(
+        r#"<button class="sp-toggle"><span class="sp-switch"><span class="sp-thumb"></span></span>"#,
+        r#"<span class="sp-label">_</span></button>"#
+    ),
+    parts: Parts {
+        label: Some(&[1, 0]),
+        ..NONE
+    },
+};
+
+/// A number dragged sideways to scrub it, and clicked to type it: a button showing the value (its handle) and a
+/// text field (its body) shown instead with the class `editing`. One of a vector's fields has the class `x`, `y`,
+/// `z` or `w`, which shows its axis' color (its icon).
+pub const DRAG: Component = Component {
+    name: "drag",
+    markup: concat!(
+        r#"<div class="sp-drag"><button class="sp-num"><span class="sp-axis"></span><span class="sp-value">_</span>"#,
+        r#"</button><input class="sp-input sp-edit"><span class="sp-label">_</span></div>"#
+    ),
+    parts: Parts {
+        label: Some(&[2, 0]),
+        body: Some(&[1]),
+        value: Some(&[0, 1, 0]),
+        handle: Some(&[0]),
+        icon: Some(&[0, 0]),
+        ..NONE
+    },
+};
+
+/// A vector: its fields (each a [`DRAG`]) side by side in its body, and a label.
+pub const VEC: Component = Component {
+    name: "vec",
+    markup: r#"<div class="sp-vec"><div class="sp-vec-fields"></div><span class="sp-label">_</span></div>"#,
+    parts: Parts {
+        label: Some(&[1, 0]),
+        body: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// A pick from a list: a button showing the choice (its handle), and a popup of the choices (its body), shown with
+/// the class `open` on the popup.
+pub const COMBO: Component = Component {
+    name: "combo",
+    markup: concat!(
+        r#"<div class="sp-combo"><button class="sp-pick"><span class="sp-value">_</span><span class="sp-caret"></span>"#,
+        r#"</button><div class="sp-popup"></div><span class="sp-label">_</span></div>"#
+    ),
+    parts: Parts {
+        label: Some(&[2, 0]),
+        body: Some(&[1]),
+        value: Some(&[0, 0, 0]),
+        handle: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// One choice of a [`COMBO`] or a list: chosen with the class `on`.
+pub const OPTION: Component = Component {
+    name: "option",
+    markup: r#"<button class="sp-option"><span class="sp-mark"></span><span class="sp-label">_</span></button>"#,
+    parts: Parts {
+        label: Some(&[1, 0]),
+        ..NONE
+    },
+};
+
+/// A search or filter box: its body is the `input`.
+pub const SEARCH: Component = Component {
+    name: "search",
+    markup: r#"<div class="sp-search"><span class="sp-search-icon"></span><input class="sp-input" placeholder="Search"></div>"#,
+    parts: Parts {
+        body: Some(&[1]),
+        ..NONE
+    },
+};
+
+/// A box over the page, placed with a translate (it's `position: fixed`) and shown with the class `open`: a context
+/// menu, a picker's list.
+pub const POPUP: Component = Component {
+    name: "popup",
+    markup: r#"<div class="sp-popup"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A menu bar: its menus side by side.
+pub const MENU_BAR: Component = Component {
+    name: "menu bar",
+    markup: r#"<nav class="sp-menubar"></nav>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A menu: a header that opens it (its handle) and a popup of its items (its body), shown with the class `open` on
+/// the menu. In another menu's popup, it's a submenu.
+pub const MENU: Component = Component {
+    name: "menu",
+    markup: concat!(
+        r#"<div class="sp-menu"><button class="sp-menu-head"><span class="sp-label">_</span><span class="sp-more"></span>"#,
+        r#"</button><div class="sp-popup"></div></div>"#
+    ),
+    parts: Parts {
+        label: Some(&[0, 0, 0]),
+        body: Some(&[1]),
+        handle: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// A menu's item: a mark (shown with the class `on`), its label, and its shortcut's text (its value).
+pub const MENU_ITEM: Component = Component {
+    name: "menu item",
+    markup: concat!(
+        r#"<button class="sp-mitem"><span class="sp-mark"></span><span class="sp-label">_</span>"#,
+        r#"<span class="sp-keys">_</span></button>"#
+    ),
+    parts: Parts {
+        label: Some(&[1, 0]),
+        value: Some(&[2, 0]),
+        ..NONE
+    },
+};
+
+/// A strip of tabs.
+pub const TABS: Component = Component {
+    name: "tabs",
+    markup: r#"<div class="sp-tabs"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A tab: the chosen one has the class `on`.
+pub const TAB: Component = Component {
+    name: "tab",
+    markup: r#"<button class="sp-tab">_</button>"#,
+    parts: Parts {
+        label: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// Two panes and the bar between them, side by side (or one over the other with the class `v`): a [`PANE`], a
+/// [`SPLITTER`] and a [`PANE`] go in it.
+pub const SPLIT: Component = Component {
+    name: "split",
+    markup: r#"<div class="sp-split"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A pane of a [`SPLIT`]: the first has the class `first` and its size as its `flex-basis`; the second has the
+/// class `second` and takes the rest.
+pub const PANE: Component = Component {
+    name: "pane",
+    markup: r#"<div class="sp-pane"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// The bar between a [`SPLIT`]'s panes, dragged to share the room out: the class `held` while it's dragged.
+pub const SPLITTER: Component = Component {
+    name: "splitter",
+    markup: r#"<div class="sp-splitter"></div>"#,
+    parts: Parts {
+        handle: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A docked panel: a title strip and a body that scrolls.
+pub const PANEL: Component = Component {
+    name: "panel",
+    markup: r#"<section class="sp-panel"><header class="sp-panel-title">_</header><div class="sp-panel-body"></div></section>"#,
+    parts: Parts {
+        label: Some(&[0, 0]),
+        body: Some(&[1]),
+        ..NONE
+    },
+};
+
+/// An app's frame, filling the view: a menu bar, a toolbar, a [`SPLIT`] and a status bar go in it, top to bottom.
+pub const APP: Component = Component {
+    name: "app",
+    markup: r#"<div class="sp-app"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A property grid: a column of names and a column of what edits them, a [`PROP`] a row.
+pub const PROPS: Component = Component {
+    name: "props",
+    markup: r#"<div class="sp-props"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A property grid's row: its name (its label) and what edits it (its body).
+pub const PROP: Component = Component {
+    name: "prop",
+    markup: r#"<div class="sp-prop"><span class="sp-key">_</span><div class="sp-val"></div></div>"#,
+    parts: Parts {
+        label: Some(&[0, 0]),
+        body: Some(&[1]),
+        ..NONE
+    },
+};
+
+/// A property grid's group of rows: a collapsing section, open with the class `open`.
+pub const PROP_GROUP: Component = Component {
+    name: "prop group",
+    markup: concat!(
+        r#"<div class="sp-collapse sp-pgroup"><button class="sp-head"><span class="sp-arrow"></span>"#,
+        r#"<span class="sp-label">_</span></button><div class="sp-content"></div></div>"#
+    ),
+    parts: crate::COLLAPSE_PARTS,
+};
+
+/// A tree view: its rows ([`TREE_ITEM`]s) in one flat run, so a long tree is a list. It has `navkeys="app"`: the
+/// arrow keys, Home and End come to its builder as key events, which moves the focus through its rows.
+pub const TREE_VIEW: Component = Component {
+    name: "tree view",
+    markup: r#"<div class="sp-treeview" navkeys="app"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A tree view's row: an arrow (its handle) that opens it, an icon and a label, indented by the custom property
+/// `--d` (its depth). The classes `open`, `leaf` (no children: no arrow) and `on` (selected).
+pub const TREE_ITEM: Component = Component {
+    name: "tree item",
+    markup: concat!(
+        r#"<button class="sp-titem"><span class="sp-arrow"></span><span class="sp-icon">_</span>"#,
+        r#"<span class="sp-label">_</span></button>"#
+    ),
+    parts: Parts {
+        label: Some(&[2, 0]),
+        handle: Some(&[0]),
+        icon: Some(&[1]),
+        ..NONE
+    },
+};
+
+/// A toolbar: tools and separators side by side.
+pub const TOOLBAR: Component = Component {
+    name: "toolbar",
+    markup: r#"<div class="sp-toolbar"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A toolbar's button: an icon (shown with the class `with-icon`) and a label, on with the class `on`.
+pub const TOOL: Component = Component {
+    name: "tool",
+    markup: r#"<button class="sp-tool"><span class="sp-icon">_</span><span class="sp-label">_</span></button>"#,
+    parts: Parts {
+        label: Some(&[1, 0]),
+        icon: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// A line between a toolbar's tools.
+pub const TOOL_SEPARATOR: Component = Component {
+    name: "tool separator",
+    markup: r#"<div class="sp-toolsep"></div>"#,
+    parts: NONE,
+};
+
+/// A status bar: its texts side by side, along the bottom of an [`APP`].
+pub const STATUS_BAR: Component = Component {
+    name: "status bar",
+    markup: r#"<footer class="sp-statusbar"></footer>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A tooltip: placed with a translate (it's `position: fixed`), shown with the class `open`.
+pub const TOOLTIP: Component = Component {
+    name: "tooltip",
+    markup: r#"<div class="sp-tooltip">_</div>"#,
+    parts: Parts {
+        label: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// A log: its lines one under another, scrolled.
+pub const LOG: Component = Component {
+    name: "log",
+    markup: r#"<div class="sp-log"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A line of a [`LOG`], colored by its level's class: `debug`, `info`, `warn` or `error`.
+pub const LOG_LINE: Component = Component {
+    name: "log line",
+    markup: r#"<p class="sp-logline">_</p>"#,
+    parts: Parts {
+        label: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// The components of this module, in the order [`crate::Kit`] keeps their templates once asked for.
+pub const CONTROLS: &[Component] = &[
+    TOGGLE,
+    DRAG,
+    VEC,
+    COMBO,
+    OPTION,
+    SEARCH,
+    POPUP,
+    MENU_BAR,
+    MENU,
+    MENU_ITEM,
+    TABS,
+    TAB,
+    SPLIT,
+    PANE,
+    SPLITTER,
+    PANEL,
+    APP,
+    PROPS,
+    PROP,
+    PROP_GROUP,
+    TREE_VIEW,
+    TREE_ITEM,
+    TOOLBAR,
+    TOOL,
+    TOOL_SEPARATOR,
+    STATUS_BAR,
+    TOOLTIP,
+    LOG,
+    LOG_LINE,
+];

@@ -1,0 +1,60 @@
+/* The HUD flavor: a game's menus and overlays, over the scene. The page stays see-through and panels are
+   translucent, so the game shows behind; type is large and bold, rows are 40 px for a controller's focus to
+   land on, corners are square, and the focused control has a thick amber ring that reads from a couch. */
+
+.sp-root {
+  --sp-bg: transparent;
+  --sp-panel: rgba(10, 14, 24, 0.8);
+  --sp-header: rgba(255, 194, 61, 0.14);
+  --sp-raised: rgba(255, 255, 255, 0.08);
+  --sp-hover: rgba(255, 255, 255, 0.16);
+  --sp-active: rgba(255, 194, 61, 0.3);
+  --sp-field: rgba(0, 0, 0, 0.45);
+  --sp-popup: rgba(12, 16, 28, 0.94);
+  --sp-shadow: rgba(0, 0, 0, 0.6);
+  --sp-line: rgba(255, 255, 255, 0.16);
+  --sp-line-strong: rgba(255, 255, 255, 0.36);
+  --sp-text: #f3f5fa;
+  --sp-strong: #ffffff;
+  --sp-muted: #b5bccb;
+  --sp-faint: #6d7486;
+  --sp-accent: #ffc23d;
+  --sp-accent-soft: rgba(255, 194, 61, 0.28);
+  --sp-accent-text: #12151d;
+  --sp-select: rgba(255, 194, 61, 0.32);
+  --sp-focus: #ffc23d;
+  --sp-ok: #5ee08a;
+  --sp-warn: #ffc23d;
+  --sp-danger: #ff5f5f;
+  --sp-info: #6cc4ff;
+  --sp-axis-x: #ff5f5f;
+  --sp-axis-y: #5ee08a;
+  --sp-axis-z: #6cb2ff;
+  --sp-axis-w: #c9a6ff;
+  --sp-font-size: 16px;
+  --sp-font-small: 14px;
+  --sp-line-height: 1.35;
+  --sp-weight-strong: 700;
+  --sp-row: 40px;
+  --sp-pad-x: 18px;
+  --sp-gap: 10px;
+  --sp-indent: 20px;
+  --sp-radius: 2px;
+  --sp-radius-small: 2px;
+  --sp-icon: 20px;
+  --sp-key-width: 40%;
+  --sp-focus-width: 3px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+
+.sp-root .sp-title { background: var(--sp-header); text-transform: uppercase; letter-spacing: 0.06em; }
+.sp-root .sp-button, .sp-root .sp-tab, .sp-root .sp-menu-head { font-weight: var(--sp-weight-strong); }
+.sp-root .sp-button:focus-visible, .sp-root .sp-num:focus-visible, .sp-root .sp-pick:focus-visible,
+.sp-root .sp-tool:focus-visible, .sp-root .sp-tab:focus-visible, .sp-root .sp-input:focus {
+  border-color: var(--sp-focus);
+  box-shadow: 0 0 0 3px var(--sp-focus);
+}
+.sp-root .sp-check:focus-visible .sp-box, .sp-root .sp-radio:focus-visible .sp-box,
+.sp-root .sp-toggle:focus-visible .sp-switch {
+  box-shadow: 0 0 0 3px var(--sp-focus);
+}
