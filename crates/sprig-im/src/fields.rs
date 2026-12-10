@@ -1,12 +1,9 @@
 //! Fields of tool UIs: toggles, number fields dragged to scrub them, vectors, pickers and search boxes.
 
-use sprig_components::{DRAG_THRESHOLD, DragSpec};
+use sprig_components::{DRAG_THRESHOLD, DragSpec, SEARCH_FROM, contains_folded};
 use sprig_document::{FocusFrom, Key};
 
 use crate::{Kind, Response, Ui, mix, shown_part};
-
-/// Past this many choices, a picker's popup starts with a search box.
-pub const SEARCH_FROM: usize = 9;
 
 /// The class of each of a vector's fields, which colors its axis.
 const AXES: [&str; 4] = ["x", "y", "z", "w"];
@@ -323,10 +320,4 @@ impl Ui<'_> {
         }
         (s, changed)
     }
-}
-
-/// Whether `text` has `part` in it, ignoring case.
-fn contains_folded(text: &str, part: &str) -> bool {
-    let (text, part) = (text.as_bytes(), part.as_bytes());
-    part.len() <= text.len() && text.windows(part.len()).any(|w| w.eq_ignore_ascii_case(part))
 }

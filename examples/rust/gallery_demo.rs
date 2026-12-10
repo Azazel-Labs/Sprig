@@ -2,6 +2,7 @@
 //! tabs, splitters, property grids and logs. Each section is built with immediate mode, from plain Rust values.
 
 use sprig::Document;
+use sprig::components::icons;
 use sprig::im::{Context, DragSpec, Flavor, Level, Ui, set_flavor};
 
 const FLAVORS: &[(Flavor, &str)] = &[
@@ -153,7 +154,13 @@ impl Gallery {
                 });
             });
             ui.toolbar(|ui| {
-                for (i, (icon, name)) in [("↔", "Move"), ("↻", "Rotate"), ("↕", "Scale")].into_iter().enumerate()
+                for (i, (icon, name)) in [
+                    (icons::MOVE, "Move"),
+                    (icons::ROTATE, "Rotate"),
+                    (icons::SCALE, "Scale"),
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     let r = ui.icon(icon).tool(&format!("##{name}"), self.tool == i);
                     if r.clicked() {

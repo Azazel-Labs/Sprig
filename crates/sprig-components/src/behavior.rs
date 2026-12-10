@@ -1,5 +1,6 @@
 //! What the controls do with input, shared by every front end: how far a drag field scrubs, how it writes and
-//! reads its number, and where the arrow keys go in a tree view.
+//! reads its number, where the arrow keys go in a tree view, how a picker's search matches, how far a split's bar
+//! goes, and when a tooltip shows.
 
 use std::fmt::Write as _;
 
@@ -93,6 +94,58 @@ impl DragSpec {
     }
 }
 
+/// Past this many choices, a picker's popup starts with a search box.
+pub const SEARCH_FROM: usize = 9;
+
+/// How many frames the pointer rests on a widget before its tooltip shows.
+pub const TOOLTIP_FRAMES: u32 = 30;
+
+/// How small, in pixels, a split pane can be dragged.
+pub const MIN_PANE: f32 = 40.0;
+
+/// Whether `text` has `part` in it, ignoring case: what a picker's search box keeps.
+pub fn contains_folded(text: &str, part: &str) -> bool {
+    let (text, part) = (text.as_bytes(), part.as_bytes());
+    part.is_empty() || (part.len() <= text.len() && text.windows(part.len()).any(|w| w.eq_ignore_ascii_case(part)))
+}
+
+/// The share of a split's first pane with its bar dragged to `pos`, for a split from `start` that's `len` long
+/// (across, or down for one over the other): each pane keeps [`MIN_PANE`]. `None` when the split is too small to
+/// share.
+pub fn split_fraction(pos: f32, start: f32, len: f32) -> Option<f32> {
+    (len > 2.0 * MIN_PANE).then(|| ((pos - start) / len).clamp(MIN_PANE / len, 1.0 - MIN_PANE / len))
+}
+
+/// The `flex-basis` percent a split's first pane is given for `fraction`, to a tenth.
+pub fn split_percent(fraction: f32) -> f32 {
+    (fraction.clamp(0.0, 1.0) * 1000.0).round() / 10.0
+}
+
+/// How much a log line says: its color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Level {
+    Debug,
+    #[default]
+    Info,
+    Warn,
+    Error,
+}
+
+impl Level {
+    /// Every level, least first.
+    pub const ALL: [Level; 4] = [Level::Debug, Level::Info, Level::Warn, Level::Error];
+
+    /// Its class on a log line.
+    pub fn class(self) -> &'static str {
+        match self {
+            Level::Debug => "debug",
+            Level::Info => "info",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        }
+    }
+}
+
 /// A row of a tree view, as the keys see it: rows inside a closed one aren't listed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TreeRow {
@@ -167,6 +220,17 @@ mod tests {
         assert_eq!(spec.range(0.0, 1.0).parse("7"), Some(1.0));
         assert_eq!(spec.parse("seven"), None);
         assert_eq!(spec.parse("inf"), None);
+    }
+
+    #[test]
+    fn searching_and_sharing() {
+        assert!(contains_folded("Main Camera", "cam"));
+        assert!(!contains_folded("Sun", "moon"));
+        assert!(contains_folded("x", ""));
+        assert_eq!(split_fraction(150.0, 100.0, 200.0), Some(0.25));
+        assert_eq!(split_fraction(100.0, 100.0, 200.0), Some(0.2), "a pane keeps 40 px");
+        assert_eq!(split_fraction(10.0, 0.0, 60.0), None);
+        assert_eq!(split_percent(0.33333), 33.3);
     }
 
     #[test]

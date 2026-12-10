@@ -2,13 +2,9 @@
 
 use std::fmt::Write as _;
 
+use sprig_components::{TOOLTIP_FRAMES, split_fraction, split_percent};
+
 use crate::{Kind, Response, SplitAt, Ui, mix, shown_part};
-
-/// How small, in pixels, a split pane can be dragged.
-const MIN_PANE: f32 = 40.0;
-
-/// How many frames the pointer rests on a widget before its tooltip shows.
-const TOOLTIP_FRAMES: u64 = 30;
 
 /// Mixed into a widget's id to make the id of its tooltip.
 const TOOLTIP: u64 = 0x7001_7139;
@@ -59,7 +55,7 @@ impl Ui<'_> {
         // The first pane's share, as the splitter left it.
         if let Some(p) = at.first {
             let pane = self.slot(p).node;
-            let f = (at.fraction.clamp(0.0, 1.0) * 1000.0).round() / 10.0;
+            let f = split_percent(at.fraction);
             if self.slot(p).shown != f {
                 self.cx.slots[p as usize].shown = f;
                 let mut buf = std::mem::take(&mut self.cx.scratch);
@@ -86,8 +82,7 @@ impl Ui<'_> {
             let (bar_node, held, input) = (slot.node, slot.held, slot.input);
             if let (Some(at), Some(r)) = (input.drag.or(input.press), rect) {
                 let (pos, start, len) = if a.vertical { (at.1, r.y, r.h) } else { (at.0, r.x, r.w) };
-                if len > 2.0 * MIN_PANE {
-                    let f = ((pos - start) / len).clamp(MIN_PANE / len, 1.0 - MIN_PANE / len);
+                if let Some(f) = split_fraction(pos, start, len) {
                     self.cx.splits.last_mut().expect("the split is open").fraction = f;
                 }
             }
@@ -184,7 +179,7 @@ impl Ui<'_> {
         } else if st.since == 0 {
             st.since = frame;
         }
-        let shown = hovered && frame >= st.since + TOOLTIP_FRAMES;
+        let shown = hovered && frame >= st.since + u64::from(TOOLTIP_FRAMES);
         self.doc.set_class(node, "open", shown);
         if shown && let Some(r) = self.doc.drawn_rect(of.node) {
             self.place_popup(node, (r.x, r.y + r.h + 4.0), r.h + 8.0);

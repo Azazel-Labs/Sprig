@@ -29,10 +29,16 @@ use sprig_document::{Document, EditError, NodeId, Template};
 mod behavior;
 mod controls;
 mod flavor;
+pub mod icons;
+mod place;
 
-pub use behavior::{DRAG_THRESHOLD, DragSpec, TreeMove, TreeRow, tree_key};
+pub use behavior::{
+    DRAG_THRESHOLD, DragSpec, Level, MIN_PANE, SEARCH_FROM, TOOLTIP_FRAMES, TreeMove, TreeRow, contains_folded,
+    split_fraction, split_percent, tree_key,
+};
 pub use controls::*;
 pub use flavor::{FLAVOR_NAME, Flavor, set_flavor};
+pub use place::{place_popup, set_icon};
 
 /// The default theme: dark, with rounded corners and quick hover transitions. [`Kit::new`] adds it to the page as
 /// the style sheet named [`THEME_NAME`]; replace it with [`Document::set_stylesheet`] under that name.

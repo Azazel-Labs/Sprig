@@ -1,28 +1,8 @@
 //! Log and console panels: any number of lines, only those in view built.
 
+use sprig_components::Level;
+
 use crate::{Kind, Ui};
-
-/// How much a log line says: its color.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Level {
-    Debug,
-    #[default]
-    Info,
-    Warn,
-    Error,
-}
-
-impl Level {
-    /// Its class on a log line.
-    pub fn class(self) -> &'static str {
-        match self {
-            Level::Debug => "debug",
-            Level::Info => "info",
-            Level::Warn => "warn",
-            Level::Error => "error",
-        }
-    }
-}
 
 /// A line's height before the first is drawn to measure.
 const LINE: f32 = 20.0;
@@ -66,7 +46,7 @@ impl Ui<'_> {
                 let l = ui.widget(Kind::LogLine, None);
                 ui.set_label(l, text);
                 let n = ui.slot(l).node;
-                for other in [Level::Debug, Level::Info, Level::Warn, Level::Error] {
+                for other in Level::ALL {
                     ui.doc.set_class(n, other.class(), other == level);
                 }
             }

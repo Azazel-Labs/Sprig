@@ -185,3 +185,37 @@ fn a_flavor_before_the_theme() {
     set_flavor(&mut other, Flavor::App);
     assert_eq!(other.frame(viewport).display_list, first);
 }
+
+/// An icon part shows text or an inline svg, switches between them, and draws the same as a fresh page each way.
+#[test]
+fn icons_are_text_or_svg() {
+    let view = Viewport {
+        width: 200.0,
+        height: 100.0,
+        auto_height: false,
+    };
+    let (mut doc, ui) = page();
+    let mut kit = Kit::new(&mut doc, ui).unwrap();
+    let made = kit.insert(&mut doc, ui, None, &TOOL).unwrap();
+    let icon = made.icon.unwrap();
+    doc.set_attr(made.node, "class", Some("sp-tool with-icon"));
+    let svg = |doc: &Document| doc.tree().descendants(icon).any(|n| doc.selector(n).starts_with("svg"));
+    for shown in [icons::PLAY, "A", icons::STOP, icons::STOP, "B"] {
+        set_icon(&mut doc, icon, shown);
+        doc.update(view);
+        assert_eq!(svg(&doc), shown.starts_with('<'), "{shown}");
+        assert_eq!(doc.tree().children(icon).count(), 1, "{shown}");
+        let live = doc.current().unwrap().display_list.clone();
+        assert_eq!(live, doc.frame(view).display_list, "{shown}");
+    }
+    let text: String = doc
+        .tree()
+        .descendants(icon)
+        .filter_map(|n| doc.tree().get(n)?.text())
+        .collect();
+    assert_eq!(text, "B");
+    // The svg markup and the theme's rules for it raise nothing (the test page's unquoted id aside).
+    let all = doc.diagnostics();
+    let raised: Vec<_> = all.iter().filter(|d| d.code != "unquoted-attribute").collect();
+    assert!(raised.is_empty(), "{raised:?}");
+}

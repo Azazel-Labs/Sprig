@@ -7,6 +7,7 @@
 //! menu, and the inspector's number fields drag sideways or take typing when clicked.
 
 use sprig::Document;
+use sprig::components::icons;
 use sprig::im::{Context, DragSpec, Flavor, Level, Ui, set_flavor};
 
 /// The demo's own styles: the viewport and what's drawn in it. Everything else is the components' theme.
@@ -45,7 +46,19 @@ enum Shape {
 }
 
 impl Shape {
+    /// The hierarchy icon, an inline svg.
     fn icon(self) -> &'static str {
+        match self {
+            Shape::Group => icons::GROUP,
+            Shape::Camera => icons::CAMERA,
+            Shape::Light => icons::LIGHT,
+            Shape::Mesh => icons::CUBE,
+            Shape::Sound => icons::SOUND,
+        }
+    }
+
+    /// The glyph drawn on the viewport.
+    fn glyph(self) -> &'static str {
         match self {
             Shape::Group => "■",
             Shape::Camera => "●",
@@ -283,9 +296,9 @@ impl Editor {
     fn toolbar(&mut self, ui: &mut Ui<'_>) {
         ui.toolbar(|ui| {
             for (tool, icon, name) in [
-                (Tool::Move, "↔", "Move"),
-                (Tool::Rotate, "↻", "Rotate"),
-                (Tool::Scale, "↕", "Scale"),
+                (Tool::Move, icons::MOVE, "Move"),
+                (Tool::Rotate, icons::ROTATE, "Rotate"),
+                (Tool::Scale, icons::SCALE, "Scale"),
             ] {
                 let r = ui.icon(icon).tool(&format!("##{name}"), self.tool == tool);
                 if r.clicked() {
@@ -295,7 +308,7 @@ impl Editor {
             }
             ui.tool_separator();
             let play = ui
-                .icon(if self.playing { "■" } else { "▶" })
+                .icon(if self.playing { icons::STOP } else { icons::PLAY })
                 .tool("##play", self.playing);
             if play.clicked() {
                 self.playing = !self.playing;
@@ -379,7 +392,7 @@ impl Editor {
                 markup.push_str(&format!(
                     r#"<div class="entity{on}{hidden}" style="left: {x:.0}px; top: {y:.0}px; transform: rotate({:.0}deg)">{} {}</div>"#,
                     e.rotation[1],
-                    e.shape.icon(),
+                    e.shape.glyph(),
                     escape(&e.name)
                 ));
             }

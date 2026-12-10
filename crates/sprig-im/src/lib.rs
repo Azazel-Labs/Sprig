@@ -73,11 +73,9 @@ mod tests_tools;
 mod tree;
 
 use classes::ClassSets;
-pub use fields::SEARCH_FROM;
 use kinds::{KINDS, Kind, component_of, kind_name};
-pub use log::Level;
 pub use props::Inspect;
-pub use sprig_components::{DragSpec, Flavor, set_flavor};
+pub use sprig_components::{DragSpec, Flavor, Level, SEARCH_FROM, set_flavor};
 
 /// The default theme: dark, with rounded corners and quick hover transitions. [`Context::mount`] adds it to the
 /// page as the style sheet named [`sprig_components::THEME_NAME`]; replace it with [`Document::set_stylesheet`]
@@ -730,9 +728,7 @@ impl Context {
         if let Some(icon) = self.slots[s as usize].icon {
             let node = self.slots[s as usize].node;
             doc.set_class(node, "with-icon", !self.pending_icon.is_empty());
-            if let Some(text) = doc.tree().node(icon).first_child() {
-                doc.set_text(text, &self.pending_icon);
-            }
+            sprig_components::set_icon(doc, icon, &self.pending_icon);
         }
         self.pending_icon.clear();
         s
@@ -894,43 +890,9 @@ impl Ui<'_> {
             .is_some_and(|n| n.state.contains(ElementState::HOVER))
     }
 
-    /// Places popup `popup` (a `position: fixed` box) with its top-left at `(x, y)` on the page, moved left or
-    /// up to stay in view; `flip` is how far up it goes instead when it doesn't fit below (an anchor's height).
-    fn place_popup(&mut self, popup: NodeId, (x, y): (f32, f32), flip: f32) {
-        let drawn = self.doc.drawn_rect(popup);
-        let size = drawn.map_or((0.0, 0.0), |r| (r.w, r.h));
-        // A transformed ancestor (a window, a menu's popup) holds a fixed box as the page would: its translate is
-        // from where the box lands without it.
-        let origin = match (drawn, self.doc.translate(popup)) {
-            (Some(r), Some((tx, ty))) => (r.x - tx, r.y - ty),
-            (Some(r), None) => (r.x, r.y),
-            _ => self.transformed_origin(popup),
-        };
-        let view = self.doc.current().map_or((f32::INFINITY, f32::INFINITY), |f| {
-            (f.viewport.width, f.viewport.height)
-        });
-        let x = x.min(view.0 - size.0).max(0.0);
-        let y = if y + size.1 > view.1 && y - flip - size.1 >= 0.0 {
-            y - flip - size.1
-        } else {
-            y.min(view.1 - size.1).max(0.0)
-        };
-        self.doc
-            .set_translate(popup, Some(((x - origin.0).round(), (y - origin.1).round())));
-    }
-
-    /// Where a fixed box with no offsets lands, before it's drawn: at its nearest translated ancestor, or the
-    /// page's corner.
-    fn transformed_origin(&self, node: NodeId) -> (f32, f32) {
-        let tree = self.doc.tree();
-        let mut at = tree.get(node).and_then(|n| n.parent());
-        while let Some(n) = at {
-            if self.doc.translate(n).is_some() {
-                return self.doc.drawn_rect(n).map_or((0.0, 0.0), |r| (r.x, r.y));
-            }
-            at = tree.get(n).and_then(|n| n.parent());
-        }
-        (0.0, 0.0)
+    /// Places popup `popup` with its top-left at `(x, y)`: see [`sprig_components::place_popup`].
+    fn place_popup(&mut self, popup: NodeId, at: (f32, f32), flip: f32) {
+        sprig_components::place_popup(self.doc, popup, at, flip);
     }
 
     /// The modifier keys the last user to give input holds: Ctrl or Shift on a click that adds to a selection.
@@ -938,7 +900,8 @@ impl Ui<'_> {
         self.doc.modifiers(self.cx.user)
     }
 
-    /// Gives the next widget an icon (a tool's, a tree item's): a short text, a glyph of the page's icon font.
+    /// Gives the next widget an icon (a tool's, a tree item's): a short text, a glyph of the page's font, or an
+    /// inline `<svg>`'s markup, such as one of [`sprig_components::icons`].
     pub fn icon(&mut self, icon: &str) -> &mut Self {
         self.cx.pending_icon.clear();
         self.cx.pending_icon.push_str(icon);
