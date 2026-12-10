@@ -490,22 +490,19 @@ fn coverage_x(rect: vec4<f32>, radii: vec4<f32>, x: u32, p: vec2<f32>) -> f32 {
 // another's edge to edge: each pixel there wholly the one's whose side its center is on, at or past the left and top
 // sides and before the right and bottom ones, so two that meet split it between them (cpu.rs `joined_coverage`).
 fn joined_coverage(rect: vec4<f32>, radii: vec4<f32>, flags: u32, x: u32, p: vec2<f32>, lc: vec2<f32>) -> f32 {
-    let top = (flags & IMAGE_JOIN_TOP) != 0u;
-    let right = (flags & IMAGE_JOIN_RIGHT) != 0u;
-    let bottom = (flags & IMAGE_JOIN_BOTTOM) != 0u;
-    let left = (flags & IMAGE_JOIN_LEFT) != 0u;
-    if !(top || right || bottom || left) {
-        return coverage_x(rect, radii, x, p);
-    }
-    if (top && lc.y < rect.y) || (right && lc.x >= rect.x + rect.z) || (bottom && lc.y >= rect.y + rect.w)
-        || (left && lc.x < rect.x) {
-        return 0.0;
-    }
-    let t = select(0.0, JOIN_PAST, top);
-    let r = select(0.0, JOIN_PAST, right);
-    let b = select(0.0, JOIN_PAST, bottom);
-    let l = select(0.0, JOIN_PAST, left);
-    return coverage_x(vec4(rect.x - l, rect.y - t, rect.z + r + l, rect.w + t + b), radii, x, p);
+    // In arithmetic, the joined sides 0 or 1 and the tests steps: FXC, the Direct3D compiler wgpu may use, dropped
+    // every text draw from this shader when they were comparisons and selects.
+    let j = vec4<f32>(min(vec4(flags) & vec4(IMAGE_JOIN_TOP, IMAGE_JOIN_RIGHT, IMAGE_JOIN_BOTTOM, IMAGE_JOIN_LEFT), vec4(1u)));
+    let inside = vec4(
+        step(rect.y, lc.y),
+        1.0 - step(rect.x + rect.z, lc.x),
+        1.0 - step(rect.y + rect.w, lc.y),
+        step(rect.x, lc.x),
+    );
+    let keep = mix(vec4(1.0), inside, j);
+    let g = j * JOIN_PAST;
+    let grown = vec4(rect.x - g.w, rect.y - g.x, rect.z + g.y + g.w, rect.w + g.x + g.z);
+    return keep.x * keep.y * keep.z * keep.w * coverage_x(grown, radii, x, p);
 }
 
 fn clip_coverage(clip: u32, p: vec2<f32>) -> f32 {
