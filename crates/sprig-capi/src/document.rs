@@ -3,14 +3,13 @@
 //! Positions given to and taken from a document are in the target's pixels, as given to `sprig_document_update`:
 //! CSS pixels times its scale. Strings returned by a document stay valid until the next call on it.
 
-use std::collections::HashMap;
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sprig::dom::NodeKind;
 use sprig::{
     Button, Damage, DensitySource, Document, DragData, DragItem, DragKind, Input, InputDistances, KeyEvent, KeyOutcome,
-    Modifiers, NodeId, PadAxis, PadButton, Pointer, PointerKind, Response, ScreenDensity, User, Viewport,
+    Modifiers, NodeId, PadAxis, PadButton, Pointer, PointerKind, Response, ScreenDensity, Template, User, Viewport,
 };
 
 use crate::ffi::{
@@ -32,12 +31,11 @@ pub struct SprigDocument {
     pub(crate) size: (u32, u32),
     pub(crate) scale: f32,
     /// Who input comes from.
-    user: User,
-    /// The nodes handed out, by handle less one.
-    nodes: Vec<NodeId>,
-    handles: HashMap<NodeId, SprigNode>,
+    pub(crate) user: User,
     /// The last string handed out.
-    out: String,
+    pub(crate) out: String,
+    /// The templates made, to find by their handles.
+    pub(crate) templates: Vec<Template>,
     /// The strings of the last dropped item handed out.
     item_out: [String; 4],
     poisoned: bool,
@@ -63,31 +61,18 @@ impl SprigDocument {
             size: (1, 1),
             scale: 1.0,
             user: User::FIRST,
-            nodes: Vec::new(),
-            handles: HashMap::new(),
             out: String::new(),
+            templates: Vec::new(),
             item_out: Default::default(),
             poisoned: false,
         }
     }
 
-    /// The handle of `node`, the same each time.
-    pub(crate) fn handle_of(&mut self, node: NodeId) -> SprigNode {
-        if let Some(&h) = self.handles.get(&node) {
-            return h;
-        }
-        self.nodes.push(node);
-        let h = self.nodes.len() as SprigNode;
-        self.handles.insert(node, h);
-        h
-    }
-
-    /// The node handle `h` stands for.
-    fn node(&self, h: SprigNode) -> Result<NodeId, Fail> {
-        h.checked_sub(1)
-            .and_then(|i| self.nodes.get(i as usize))
-            .copied()
-            .ok_or_else(|| Fail::range(format!("{h} isn't a node of this document")))
+    /// The live node handle `h` stands for.
+    pub(crate) fn node(&self, h: SprigNode) -> Result<NodeId, Fail> {
+        NodeId::from_bits(h)
+            .filter(|&n| self.doc.tree().get(n).is_some())
+            .ok_or_else(|| Fail::range(format!("{h:#x} isn't a node of this document (removed, or never one)")))
     }
 
     /// A position in target pixels, in CSS pixels.
@@ -96,17 +81,17 @@ impl SprigDocument {
     }
 
     /// Sends `input` from the document's user, and says what it did.
-    fn send(&mut self, input: Input<'_>) -> SprigResponse {
+    pub(crate) fn send(&mut self, input: Input<'_>) -> SprigResponse {
         let r = self.doc.input(self.user, input);
         self.response(r)
     }
 
-    fn response(&mut self, r: Response) -> SprigResponse {
+    pub(crate) fn response(&mut self, r: Response) -> SprigResponse {
         let (outcome, node) = outcome(r.outcome);
         SprigResponse {
             taken: r.taken,
             outcome,
-            node: node.map_or(SPRIG_NO_NODE, |n| self.handle_of(n)),
+            node: node.map_or(SPRIG_NO_NODE, handle_of),
             unscrolled_x: r.unscrolled.0 * self.scale,
             unscrolled_y: r.unscrolled.1 * self.scale,
         }
@@ -114,10 +99,17 @@ impl SprigDocument {
 }
 
 /// An element or text node of a document: a number the document hands out, the same for the same node, 0 for none.
-pub type SprigNode = u32;
+/// It stays the node's while the node is in the document; once the node is removed, the number names nothing (a
+/// call given it fails with [`SPRIG_ERROR_RANGE`](crate::ffi::SPRIG_ERROR_RANGE)), even after its place is reused.
+pub type SprigNode = u64;
 
 /// No node.
 pub const SPRIG_NO_NODE: SprigNode = 0;
+
+/// The handle of `node`: its id's bits, the same each time.
+pub(crate) fn handle_of(node: NodeId) -> SprigNode {
+    node.to_bits()
+}
 
 /// What a document's update changed, which a core redraws: nothing, some commands in place, a splice of commands
 /// out and in, or everything. A core does what each needs by itself; it's for a host's own decisions (whether to
@@ -298,7 +290,7 @@ fn pointer_kind_of(k: u32) -> Result<PointerKind, Fail> {
 }
 
 /// The response to give when an input fails: nothing taken.
-const FAILED: SprigResponse = SprigResponse {
+pub(crate) const FAILED: SprigResponse = SprigResponse {
     taken: false,
     outcome: SPRIG_OUTCOME_IGNORED,
     node: SPRIG_NO_NODE,
@@ -975,7 +967,7 @@ pub unsafe extern "C" fn sprig_document_element(doc: *mut SprigDocument, id: *co
     unsafe {
         with(doc, SPRIG_NO_NODE, |d| {
             let id = utf8(id, len, "id")?;
-            Ok(d.doc.element_by_id(id).map_or(SPRIG_NO_NODE, |n| d.handle_of(n)))
+            Ok(d.doc.element_by_id(id).map_or(SPRIG_NO_NODE, handle_of))
         })
     }
 }

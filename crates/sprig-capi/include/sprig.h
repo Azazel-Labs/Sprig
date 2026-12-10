@@ -58,7 +58,7 @@ extern "C" {
 
 // The version of the C API: it changes whenever a function, a struct or a constant does in a way that breaks a
 // program built against an older header. Compare it with `sprig_abi_version`.
-#define SPRIG_ABI_VERSION 1u
+#define SPRIG_ABI_VERSION 2u
 
 // ffi -----------------------------------------------------------------------------------------------------------------
 //
@@ -646,10 +646,12 @@ SPRIG_STATIC_ASSERT(sizeof(SprigPassItem) == 24, SprigPassItem_is_24_bytes);
 typedef struct SprigDocument SprigDocument;
 
 // An element or text node of a document: a number the document hands out, the same for the same node, 0 for none.
-typedef uint32_t SprigNode;
+// It stays the node's while the node is in the document; once the node is removed, the number names nothing (a
+// call given it fails with `SPRIG_ERROR_RANGE`), even after its place is reused.
+typedef uint64_t SprigNode;
 
 // No node.
-#define SPRIG_NO_NODE 0u
+#define SPRIG_NO_NODE 0ull
 
 // What a document's update changed, which a core redraws: nothing, some commands in place, a splice of commands
 // out and in, or everything. A core does what each needs by itself; it's for a host's own decisions (whether to
@@ -1201,6 +1203,389 @@ SprigStatus sprig_document_render_cpu(SprigDocument *doc, SprigImage *out);
 // `image` is null or an image from `sprig_document_render_cpu`, not freed before.
 void sprig_image_free(SprigImage *image);
 
+// tree ----------------------------------------------------------------------------------------------------------------
+//
+// Building a page without markup, and walking it: elements and text made, moved and removed, templates copied
+// in, and a node's parent, children and tag.
+//
+// Every edit is taken in by the next `sprig_document_update`. A node's handle stays its own until it's removed;
+// a removed node's handle (and its subtree's) then names nothing, and calls given it fail with
+// `SPRIG_ERROR_RANGE`.
+
+// An attribute for `sprig_document_create_element`: its name and value, each as many bytes as its length says
+// (or up to its first NUL byte, for `SPRIG_NUL`).
+typedef struct SprigAttr {
+    const char *name;
+    size_t name_len;
+    const char *value;
+    size_t value_len;
+} SprigAttr;
+
+// Markup parsed once by `sprig_document_template`, to copy into the page with
+// `sprig_document_insert_template`: 0 for none.
+typedef uint64_t SprigTemplate;
+
+// No template.
+#define SPRIG_NO_TEMPLATE 0ull
+
+// The page's `<body>`, where what's built goes, or `SPRIG_NO_NODE` when it has none.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigNode sprig_document_body(SprigDocument *doc);
+
+// Makes an element `tag` with the `count` attributes at `attrs`, puts it into `parent` before its child `before`
+// (`SPRIG_NO_NODE`: after its last child), and returns it; `SPRIG_NO_NODE` when it fails. Nothing is
+// parsed, and what's made is what `sprig_document_insert_html` makes of the same element: an `input` is a text
+// field. Names are lowercased.
+//
+// Safety:
+// `doc` is null or a live document; `tag` points to `len` readable bytes; `attrs` points to `count` readable
+// attributes (it may be null when `count` is 0), each pointing to readable strings.
+SprigNode sprig_document_create_element(
+    SprigDocument *doc,
+    SprigNode parent,
+    SprigNode before,
+    const char *tag,
+    size_t len,
+    const SprigAttr *attrs,
+    size_t count);
+
+// Makes a text node of `text`, puts it into `parent` before its child `before` (`SPRIG_NO_NODE`: after its last
+// child), and returns it; `SPRIG_NO_NODE` when it fails.
+//
+// Safety:
+// `doc` is null or a live document; `text` points to `len` readable bytes.
+SprigNode sprig_document_create_text(
+    SprigDocument *doc,
+    SprigNode parent,
+    SprigNode before,
+    const char *text,
+    size_t len);
+
+// Parses `html` and puts what it makes into `parent` before its child `before` (`SPRIG_NO_NODE`: after its last
+// child). Writes how many top-level nodes it made to `count`, and the first `cap` of them, in order, to `out`.
+// Markup errors are reported with the page's diagnostics; a `<style>` or `<link>` in it is reported and not
+// applied (add style sheets with `sprig_document_set_stylesheet`).
+//
+// Safety:
+// `doc` is null or a live document; `html` points to `len` readable bytes; `out` is null or has room for `cap`
+// nodes; `count` is null or writable.
+SprigStatus sprig_document_insert_html(
+    SprigDocument *doc,
+    SprigNode parent,
+    SprigNode before,
+    const char *html,
+    size_t len,
+    SprigNode *out,
+    size_t cap,
+    size_t *count);
+
+// Moves `node` and its subtree into `parent` before its child `before` (`SPRIG_NO_NODE`: after its last
+// child). It keeps its interaction state, and the users' pointers, presses and focus stay on what they were on.
+// Fails with `SPRIG_ERROR_STATE` for a move under itself, of the document node, or into a text node.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStatus sprig_document_move(SprigDocument *doc, SprigNode node, SprigNode parent, SprigNode before);
+
+// Removes `node` and its subtree from the page. Their handles name nothing after.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStatus sprig_document_remove(SprigDocument *doc, SprigNode node);
+
+// Puts a copy of `node` and its subtree into `parent` before its child `before` (`SPRIG_NO_NODE`: after its last
+// child), without any user's interaction state, and returns it; `SPRIG_NO_NODE` when it fails.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigNode sprig_document_insert_clone(SprigDocument *doc, SprigNode node, SprigNode parent, SprigNode before);
+
+// Parses `html`, which makes exactly one element, once, to copy into the page with
+// `sprig_document_insert_template` as often as wanted with no parsing. Returns `SPRIG_NO_TEMPLATE` when it
+// fails (`SPRIG_ERROR_STATE` unless it makes one element). Free it with `sprig_document_drop_template`.
+//
+// Safety:
+// `doc` is null or a live document; `html` points to `len` readable bytes.
+SprigTemplate sprig_document_template(SprigDocument *doc, const char *html, size_t len);
+
+// Puts a copy of `template` into `parent` before its child `before` (`SPRIG_NO_NODE`: after its last child),
+// and returns it; `SPRIG_NO_NODE` when it fails.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigNode sprig_document_insert_template(
+    SprigDocument *doc,
+    SprigTemplate template,
+    SprigNode parent,
+    SprigNode before);
+
+// Frees `template`. Copies of it already in the page stay.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStatus sprig_document_drop_template(SprigDocument *doc, SprigTemplate template);
+
+// The node `node` is in, or `SPRIG_NO_NODE` for the document node (and when it fails).
+//
+// Safety:
+// `doc` is null or a live document.
+SprigNode sprig_document_parent(SprigDocument *doc, SprigNode node);
+
+// The first node in `node`, or `SPRIG_NO_NODE` when it has none.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigNode sprig_document_first_child(SprigDocument *doc, SprigNode node);
+
+// The node after `node` in its parent, or `SPRIG_NO_NODE` when it's the last.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigNode sprig_document_next_sibling(SprigDocument *doc, SprigNode node);
+
+// An element's tag name, lowercase (`div`); empty for a text node or the document node. Valid until the next
+// call on the document.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStr sprig_document_tag(SprigDocument *doc, SprigNode node);
+
+// events --------------------------------------------------------------------------------------------------------------
+//
+// The event log: what input did to the page's elements, and where its keyframe animations got to, read once a
+// frame instead of acting on each `SprigResponse` as it comes.
+//
+// It's off until `sprig_document_set_event_log` turns it on. Each input adds what it did; read the events
+// between the input and the next `sprig_document_update`, which starts the next frame's list. Animation events
+// are the last update's, until the next.
+
+// A button or link was activated, by a click, a key or a gamepad.
+#define SPRIG_EVENT_ACTIVATED 0u
+
+// A text field's value changed.
+#define SPRIG_EVENT_EDITED 1u
+
+// Enter in a text field.
+#define SPRIG_EVENT_SUBMITTED 2u
+
+// The user's focus moved to the element.
+#define SPRIG_EVENT_FOCUSED 3u
+
+// The user's primary button (or a touch) went down on the element, at `x`, `y`.
+#define SPRIG_EVENT_PRESS 4u
+
+// The pointer moved to `x`, `y` with the button still down on what it pressed.
+#define SPRIG_EVENT_DRAG 5u
+
+// The press ended: let go, cancelled, or taken over by a scroll or a gesture. Whether it was a click is
+// `SPRIG_EVENT_ACTIVATED`'s to say.
+#define SPRIG_EVENT_RELEASE 6u
+
+// The element, `draggable`, started being dragged.
+#define SPRIG_EVENT_DRAG_START 7u
+
+// A drag came over this drop target, which takes it.
+#define SPRIG_EVENT_DRAG_ENTER 8u
+
+// A drag left this drop target, or ended without landing on it.
+#define SPRIG_EVENT_DRAG_LEAVE 9u
+
+// A drag was dropped on this drop target, at `x`, `y`: `sprig_document_dropped_item` has what it carried.
+#define SPRIG_EVENT_DROP 10u
+
+// The element's drag ended: `dropped` says whether on a target that took it.
+#define SPRIG_EVENT_DRAG_END 11u
+
+// Something newer than this header knows.
+#define SPRIG_EVENT_OTHER 255u
+
+// Something one user's input did to an element.
+typedef struct SprigEvent {
+    // The element. For a press, a drag and a release, the deepest element under the pointer when it went down;
+    // look up from it for what matters. It may have been removed since, and then names nothing.
+    SprigNode node;
+    // What happened: `SPRIG_EVENT_ACTIVATED` and the rest.
+    uint32_t kind;
+    // Whose input it was, from 1, as `sprig_document_set_input_user` numbers them.
+    uint32_t user;
+    // For `SPRIG_EVENT_PRESS`, `SPRIG_EVENT_DRAG` and `SPRIG_EVENT_DROP`, where, in target pixels.
+    float x;
+    float y;
+    // For `SPRIG_EVENT_DRAG_END`, 1 when it was dropped on a target that took it.
+    uint32_t dropped;
+} SprigEvent;
+
+// A keyframe animation started (its delay over).
+#define SPRIG_ANIMATION_START 0u
+
+// Another of its iterations began.
+#define SPRIG_ANIMATION_ITERATION 1u
+
+// It played to its end.
+#define SPRIG_ANIMATION_END 2u
+
+// It stopped before its end: the element's style no longer names it.
+#define SPRIG_ANIMATION_CANCEL 3u
+
+// Something newer than this header knows.
+#define SPRIG_ANIMATION_OTHER 255u
+
+// Where a keyframe animation got to, as CSS's `animationstart`, `animationiteration`, `animationend` and
+// `animationcancel`.
+typedef struct SprigAnimationEvent {
+    // The element it animates.
+    SprigNode node;
+    // What happened: `SPRIG_ANIMATION_START` and the rest.
+    uint32_t kind;
+    // Seconds of it played then, not counting its delay (CSS's `elapsedTime`).
+    float elapsed;
+    // Its `@keyframes` rule's name, `name_len` bytes followed by a NUL byte: valid until the next call on the
+    // document.
+    const char *name;
+    size_t name_len;
+} SprigAnimationEvent;
+
+SPRIG_STATIC_ASSERT(sizeof(SprigEvent) == 32, SprigEvent_is_32_bytes);
+SPRIG_STATIC_ASSERT(sizeof(SprigAnimationEvent) == 32, SprigAnimationEvent_is_32_bytes);
+
+// Turns the event log on or off. Turning it off drops what's logged.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStatus sprig_document_set_event_log(SprigDocument *doc, bool on);
+
+// How many events input logged since the last update.
+//
+// Safety:
+// `doc` is null or a live document.
+size_t sprig_document_event_count(SprigDocument *doc);
+
+// Writes event `index` (oldest first) of those logged since the last update to `out`. False when there's no
+// such event.
+//
+// Safety:
+// `doc` is null or a live document; `out` is null or writable.
+bool sprig_document_event(SprigDocument *doc, size_t index, SprigEvent *out);
+
+// How many animation events the last update reported.
+//
+// Safety:
+// `doc` is null or a live document.
+size_t sprig_document_animation_event_count(SprigDocument *doc);
+
+// Writes animation event `index` (oldest first) of the last update's to `out`; its name is valid until the next
+// call on the document. False when there's no such event.
+//
+// Safety:
+// `doc` is null or a live document; `out` is null or writable.
+bool sprig_document_animation_event(SprigDocument *doc, size_t index, SprigAnimationEvent *out);
+
+// text ----------------------------------------------------------------------------------------------------------------
+//
+// Fonts and typing: font faces added from memory, an input method's composition, the field the user types into
+// (for a system keyboard or a console's text prompt), and the mouse pointer to show.
+
+// Adds a font face, `data_len` bytes of a TrueType or OpenType file (copied), for `font-family: <family>`. A
+// static face has weight `weight` (400 is normal, 700 bold); a variable face with a `wght` axis gives its range
+// as `weight` to `max_weight`, and a static one gives 0 for `max_weight`. Fails with `SPRIG_ERROR_FORMAT`
+// when the data isn't a font.
+//
+// Safety:
+// `doc` is null or a live document; `family` points to `family_len` readable bytes; `data` to `data_len`.
+SprigStatus sprig_document_add_font(
+    SprigDocument *doc,
+    const char *family,
+    size_t family_len,
+    const uint8_t *data,
+    size_t data_len,
+    uint16_t weight,
+    uint16_t max_weight,
+    bool italic);
+
+// Whether font families are also looked for among the fonts installed on the machine, with the platform's
+// fallback fonts for characters the chosen font lacks. Off by default, so every machine draws a page the same.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStatus sprig_document_set_system_fonts(SprigDocument *doc, bool on);
+
+// An input method's composition: `text` shown in the field the user is editing, at the caret, not yet typed.
+// Its selected part is bytes `cursor_start` to `cursor_end` of `text`; `SPRIG_NUL` for `cursor_start` puts the
+// caret at its end. Each replaces the last; empty `text` takes it back, and `sprig_document_text` commits it.
+//
+// Safety:
+// `doc` is null or a live document; `text` points to `len` readable bytes.
+SprigResponse sprig_document_compose(
+    SprigDocument *doc,
+    const char *text,
+    size_t len,
+    size_t cursor_start,
+    size_t cursor_end);
+
+// A plain text field.
+#define SPRIG_FIELD_TEXT 0u
+
+// `type=search`.
+#define SPRIG_FIELD_SEARCH 1u
+
+// `type=email`.
+#define SPRIG_FIELD_EMAIL 2u
+
+// `type=url`.
+#define SPRIG_FIELD_URL 3u
+
+// `type=tel`.
+#define SPRIG_FIELD_TEL 4u
+
+// `type=number`.
+#define SPRIG_FIELD_NUMBER 5u
+
+// A password: keep the input method off and the keyboard from learning words.
+#define SPRIG_FIELD_PASSWORD 6u
+
+// Something newer than this header knows.
+#define SPRIG_FIELD_OTHER 255u
+
+// The field the user types into on the host's keyboard: see `sprig_document_text_input`.
+typedef struct SprigTextInput {
+    // The `input` element: `sprig_document_value` has what's in it.
+    SprigNode field;
+    // Its border box in target pixels, where its scroll containers have it: what a system keyboard keeps clear
+    // of.
+    SprigRect rect;
+    // The user's caret in target pixels, as the last update drew it: where an input method's candidates go.
+    SprigRect caret;
+    // What it takes: `SPRIG_FIELD_TEXT` and the rest.
+    uint32_t kind;
+} SprigTextInput;
+
+SPRIG_STATIC_ASSERT(sizeof(SprigTextInput) == 48, SprigTextInput_is_48_bytes);
+
+// Writes the field the document's user is typing into on the host's keyboard to `out`; false when they aren't
+// editing one (or type on Sprig's on-screen keyboard). While it's true, a host shows its system keyboard (or a
+// console's text prompt), and turns its input method on unless it's `SPRIG_FIELD_PASSWORD`.
+//
+// Safety:
+// `doc` is null or a live document; `out` is null or writable.
+bool sprig_document_text_input(SprigDocument *doc, SprigTextInput *out);
+
+// Puts `value` in the field the document's user is editing, all of it, as a system's text prompt returns it;
+// with `submit`, then submits it as Enter would.
+//
+// Safety:
+// `doc` is null or a live document; `value` points to `len` readable bytes.
+SprigResponse sprig_document_commit_text(SprigDocument *doc, const char *value, size_t len, bool submit);
+
+// The mouse pointer to show for the document's user, as CSS names it (`default`, `pointer`, `text`, ...): the
+// `cursor` of the element under their pointer, with `auto` worked out. Valid until the next call on the
+// document.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStr sprig_document_cursor(SprigDocument *doc);
+
 // render --------------------------------------------------------------------------------------------------------------
 //
 // The render core: a document's draw data, for a backend to upload and draw (see `records` for
@@ -1271,10 +1656,10 @@ typedef struct SprigPass {
 
 // Where the host draws a canvas, for `SPRIG_ITEM_HOST`.
 typedef struct SprigHostPlace {
-    // 1 when some of it shows; 0 when none does, and there's nothing to draw.
-    uint32_t visible;
     // The canvas element.
     SprigNode node;
+    // 1 when some of it shows; 0 when none does, and there's nothing to draw.
+    uint32_t visible;
     // The size of the target it's drawn in.
     uint32_t target_size[2];
     // The page pixel at the target's top-left corner.
@@ -1338,7 +1723,7 @@ typedef struct SprigAtlasStats {
 
 SPRIG_STATIC_ASSERT(sizeof(SprigSize) == 8, SprigSize_is_8_bytes);
 SPRIG_STATIC_ASSERT(sizeof(SprigPass) == 64, SprigPass_is_64_bytes);
-SPRIG_STATIC_ASSERT(sizeof(SprigHostPlace) == 72, SprigHostPlace_is_72_bytes);
+SPRIG_STATIC_ASSERT(sizeof(SprigHostPlace) == 80, SprigHostPlace_is_80_bytes);
 SPRIG_STATIC_ASSERT(sizeof(SprigEffectPlace) == 32, SprigEffectPlace_is_32_bytes);
 SPRIG_STATIC_ASSERT(sizeof(SprigColor) == 16, SprigColor_is_16_bytes);
 SPRIG_STATIC_ASSERT(sizeof(SprigView) == 16, SprigView_is_16_bytes);
@@ -1447,16 +1832,10 @@ SprigStatus sprig_core_pass(SprigCore *core, uint32_t pass, SprigPass *out);
 const SprigPassItem *sprig_core_pass_items(SprigCore *core, uint32_t pass, size_t *count);
 
 // Writes where the host draws canvas `host` of pass `pass` (a `SPRIG_ITEM_HOST` item's `index`) to `out`.
-// `doc`, the document drawn, gives the canvas' node; it may be null, which gives `SPRIG_NO_NODE`.
 //
 // Safety:
-// `core` is null or a live core; `doc` is null or a live document; `out` is null or writable.
-SprigStatus sprig_core_host_place(
-    SprigCore *core,
-    SprigDocument *doc,
-    uint32_t pass,
-    uint32_t host,
-    SprigHostPlace *out);
+// `core` is null or a live core; `out` is null or writable.
+SprigStatus sprig_core_host_place(SprigCore *core, uint32_t pass, uint32_t host, SprigHostPlace *out);
 
 // Writes where effect `effect` of pass `pass` (a `SPRIG_ITEM_EFFECT` item's `index`) draws to `out`.
 //

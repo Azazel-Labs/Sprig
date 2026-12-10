@@ -9,7 +9,7 @@
 use sprig::render::{PassItem, RenderCore};
 use sprig::{Damage, DisplayList};
 
-use crate::document::{SPRIG_NO_NODE, SprigDocument, SprigNode};
+use crate::document::{SprigDocument, SprigNode, handle_of};
 use crate::ffi::{Fail, Handle, SPRIG_ERROR_STATE, SprigStatus, free, guard, handle, put, with, with_status};
 use crate::records::{
     SPRIG_GLOBALS_STRIDE, SPRIG_ITEM_EFFECT, SPRIG_ITEM_HOST, SPRIG_ITEM_INSTANCES, SPRIG_ITEM_LAYER,
@@ -112,10 +112,10 @@ pub struct SprigPass {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SprigHostPlace {
-    /// 1 when some of it shows; 0 when none does, and there's nothing to draw.
-    pub visible: u32,
     /// The canvas element.
     pub node: SprigNode,
+    /// 1 when some of it shows; 0 when none does, and there's nothing to draw.
+    pub visible: u32,
     /// The size of the target it's drawn in.
     pub target_size: [u32; 2],
     /// The page pixel at the target's top-left corner.
@@ -187,7 +187,7 @@ pub struct SprigAtlasStats {
 
 const _: () = assert!(size_of::<SprigSize>() == 8);
 const _: () = assert!(size_of::<SprigPass>() == 64);
-const _: () = assert!(size_of::<SprigHostPlace>() == 72);
+const _: () = assert!(size_of::<SprigHostPlace>() == 80);
 const _: () = assert!(size_of::<SprigEffectPlace>() == 32);
 const _: () = assert!(size_of::<SprigColor>() == 16);
 const _: () = assert!(size_of::<SprigView>() == 16);
@@ -592,15 +592,13 @@ pub unsafe extern "C" fn sprig_core_pass_items(
 }
 
 /// Writes where the host draws canvas `host` of pass `pass` (a [`SPRIG_ITEM_HOST`] item's `index`) to `out`.
-/// `doc`, the document drawn, gives the canvas' node; it may be null, which gives [`SPRIG_NO_NODE`].
 ///
 /// # Safety
 ///
-/// `core` is null or a live core; `doc` is null or a live document; `out` is null or writable.
+/// `core` is null or a live core; `out` is null or writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sprig_core_host_place(
     core: *mut SprigCore,
-    doc: *mut SprigDocument,
     pass: u32,
     host: u32,
     out: *mut SprigHostPlace,
@@ -613,22 +611,15 @@ pub unsafe extern "C" fn sprig_core_host_place(
                 return Err(Fail::range(format!("pass {pass} has no canvas {host}")));
             }
             let place = match c.core.host_place(i, host as usize) {
-                Some(p) => {
-                    let node = if doc.is_null() {
-                        SPRIG_NO_NODE
-                    } else {
-                        handle(doc)?.handle_of(p.node)
-                    };
-                    SprigHostPlace {
-                        visible: 1,
-                        node,
-                        target_size: [p.target_size.0, p.target_size.1],
-                        origin: [p.origin.0, p.origin.1],
-                        rect: p.rect,
-                        radii: p.radii,
-                        scissor: p.scissor,
-                    }
-                }
+                Some(p) => SprigHostPlace {
+                    node: handle_of(p.node),
+                    visible: 1,
+                    target_size: [p.target_size.0, p.target_size.1],
+                    origin: [p.origin.0, p.origin.1],
+                    rect: p.rect,
+                    radii: p.radii,
+                    scissor: p.scissor,
+                },
                 None => SprigHostPlace::default(),
             };
             put(out, place);

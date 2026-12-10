@@ -537,7 +537,7 @@ fn passes_and_items_hang_together() {
         assert_eq!(sprig_core_pass(core, passes, &mut pass), SPRIG_ERROR_RANGE);
         assert!(sprig_core_pass_items(core, passes, &mut count).is_null());
         let mut host = std::mem::zeroed::<SprigHostPlace>();
-        assert_eq!(sprig_core_host_place(core, doc, 0, 0, &mut host), SPRIG_ERROR_RANGE);
+        assert_eq!(sprig_core_host_place(core, 0, 0, &mut host), SPRIG_ERROR_RANGE);
         let mut effect = std::mem::zeroed::<SprigEffectPlace>();
         assert_eq!(sprig_core_effect_place(core, 0, 0, &mut effect), SPRIG_ERROR_RANGE);
         assert_eq!(sprig_core_capacity(core, SPRIG_BUFFER_COUNT), 0);

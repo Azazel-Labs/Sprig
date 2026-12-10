@@ -42,6 +42,23 @@ instance index, so the engine's instance index has to include `firstInstance`: `
 `instance_index` in WGSL, `[[instance_id]]` plus base instance in Metal. D3D12's `SV_InstanceID` doesn't
 include it, so pass `first` in a root constant there.
 
+## Building and reading the page
+
+A C host isn't limited to markup. `sprig_document_create_element`, `sprig_document_create_text`,
+`sprig_document_insert_html`, `sprig_document_move` and `sprig_document_remove` build and change the tree;
+`sprig_document_template` and `sprig_document_insert_template` copy a parsed element in with no parsing, for
+lists. `sprig_document_parent`, `first_child`, `next_sibling` and `tag` walk it. A `SprigNode` is a 64-bit
+handle: it stays its node's while the node is in the page, and a removed node's handle fails with
+`SPRIG_ERROR_RANGE`, even after its slot is reused.
+
+Turn on the event log (`sprig_document_set_event_log`) to read what input did once a frame, with
+`sprig_document_event_count` and `sprig_document_event`, instead of acting on each `SprigResponse`;
+`sprig_document_animation_event` gives where keyframe animations got to. For typing, `sprig_document_text_input`
+says which field is being edited and where its caret is (for a system keyboard or an input method's candidate
+window), `sprig_document_compose` shows an input method's composition, and `sprig_document_commit_text` takes a
+console's text prompt. `sprig_document_add_font` adds a face from memory, and `sprig_document_cursor` names the
+mouse pointer to show.
+
 ## Gaps the Lumina port found
 
 Each gap is what got in the way, and what Sprig does about it. The plan is G3 in [design.md](design.md).

@@ -594,7 +594,7 @@ fixed as it's found.
 | **M2** | Style handles: typed `Decl` blocks applied at inline precedence, so a style set from Rust is parsed once, or never. |
 | **M3** | Typed `set_points` (plots) and `set_effect_input` (effect parameters), instead of numbers formatted to text. |
 | **M4** | Components as typed specs with named parts, not child-index paths; im takes a component set as the widgets do. |
-| **M5** | The C API builds trees and reads events: create, move, remove, templates, the event log. |
+| **M5** | Done in 0.70.0, with G2. The C API builds trees and reads events: create, move, remove, templates, the event log. |
 | **M6** | `css!` builds its rules as it compiles, rather than handing over text that's parsed again at run time. |
 | **L1** | The markup parser in a crate of its own (`sprig-markup`), `Document::from_html` behind a default `markup` feature, and a guide to writing a front end (`docs/frontends.md`) with a small one as its example. |
 | **L2** | Host content as a kind: a natural size, input in its own coordinates, backend textures as images. |
@@ -624,7 +624,7 @@ each.
 | | Work |
 |---|---|
 | **G1** | Done in 0.69.0. Positioning as CSS does it: an absolute box against its nearest positioned ancestor, `position: fixed` against the viewport, `z-index` with stacking contexts. |
-| **G2** | The C API catches up: build and remove trees, read events, add fonts, IME composition, engine textures as images (with M5 and L2). |
+| **G2** | Done in 0.70.0. The C API catches up: build, walk and remove trees, templates, the event log and animation events, fonts from memory, IME composition, the field being typed into, the mouse cursor. Node handles are generational, so a removed node's handle names nothing. Engine textures sampled as images wait for L2; an engine draws into a `<canvas>` slot today. |
 | **G3** | A paint shader any engine can use: the WGSL as Slang/HLSL from the C API, kept equal to it by a test, a binding-agnostic core, and the contract fixes the Lumina port found ([engines.md](engines.md)). |
 | **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). |
 | **G5** | Game art: `border-image` nine-slice, sprite-sheet regions as images, image tinting. |

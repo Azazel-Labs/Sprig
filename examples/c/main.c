@@ -1037,6 +1037,32 @@ int main(int argc, char **argv) {
     check(sprig_document_update(doc, WIDTH, HEIGHT, 1.0f) != SPRIG_DAMAGE_NONE, "a scroll redraws");
     frame(doc, core, "scroll the list");
 
+    /* Building without markup: a row made from a template, and the event log read once a frame. */
+    check_status(sprig_document_set_event_log(doc, true), "turn on the event log");
+    SprigNode list = sprig_document_element(doc, "list", SPRIG_NUL);
+    SprigTemplate row = sprig_document_template(doc, "<p class=\"row\">Made in C</p>", SPRIG_NUL);
+    check(row != SPRIG_NO_TEMPLATE, "make a template");
+    SprigNode made = sprig_document_insert_template(doc, row, list, sprig_document_first_child(doc, list));
+    check(made != SPRIG_NO_NODE && sprig_document_parent(doc, made) == list, "copy it into the list");
+    check_status(sprig_document_drop_template(doc, row), "drop the template");
+    sprig_document_update(doc, WIDTH, HEIGHT, 1.0f);
+    frame(doc, core, "insert a row");
+    middle(doc, "go", &x, &y);
+    sprig_document_pointer_down(doc, x, y, SPRIG_BUTTON_PRIMARY);
+    sprig_document_pointer_up(doc, x, y, SPRIG_BUTTON_PRIMARY);
+    int activated = 0;
+    for (size_t i = 0; i < sprig_document_event_count(doc); i++) {
+        SprigEvent e;
+        check(sprig_document_event(doc, i, &e), "read an event");
+        activated += e.kind == SPRIG_EVENT_ACTIVATED && e.node == go;
+    }
+    check(activated == 1, "the log has the click");
+    check_status(sprig_document_remove(doc, made), "remove the row");
+    check(sprig_document_parent(doc, made) == SPRIG_NO_NODE && sprig_last_status() == SPRIG_ERROR_RANGE,
+          "a removed node's handle names nothing");
+    sprig_document_update(doc, WIDTH, HEIGHT, 1.0f);
+    frame(doc, core, "remove the row");
+
     /* Twice the pixels: a new scale draws everything again. */
     sprig_document_update(doc, WIDTH * 2, HEIGHT * 2, 2.0f);
     frame(doc, core, "at scale 2");

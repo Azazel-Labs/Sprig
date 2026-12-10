@@ -757,7 +757,7 @@ input {
                         case SPRIG_ITEM_HOST:
                         {
                             SprigHostPlace Place;
-                            CheckStatus(sprig_core_host_place(Core, Doc, P, Item.index, &Place), "place a canvas");
+                            CheckStatus(sprig_core_host_place(Core, P, Item.index, &Place), "place a canvas");
                             if (Host && Place.visible)
                             {
                                 // The host's render pass goes between Sprig's.

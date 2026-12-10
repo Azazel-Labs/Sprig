@@ -23,6 +23,23 @@ impl NodeId {
     pub fn index(self) -> usize {
         self.index as usize
     }
+
+    /// The id as one number, never zero: its generation in the high 32 bits and its index in the low, for
+    /// handing across a boundary (a C API, a script) and taking back with [`NodeId::from_bits`].
+    #[inline]
+    pub fn to_bits(self) -> u64 {
+        (u64::from(self.generation.get()) << 32) | u64::from(self.index)
+    }
+
+    /// The id [`NodeId::to_bits`] made `bits` of, or `None` for zero. Any other number makes an id, which
+    /// [`Tree::get`] finds nothing for unless it's a live node's.
+    #[inline]
+    pub fn from_bits(bits: u64) -> Option<NodeId> {
+        Some(NodeId {
+            index: bits as u32,
+            generation: NonZeroU32::new((bits >> 32) as u32)?,
+        })
+    }
 }
 
 /// Which stages a change invalidated.
@@ -646,6 +663,13 @@ mod tests {
         assert!(t.get(a).is_none());
         assert_eq!(t.node(b).text(), Some("b"));
         assert_eq!(t.len(), 2);
+        assert_ne!(a.to_bits(), b.to_bits(), "the bits tell a reused slot apart");
+        assert_eq!(NodeId::from_bits(b.to_bits()), Some(b));
+        assert_eq!(NodeId::from_bits(a.to_bits()), Some(a));
+        assert!(t.get(NodeId::from_bits(a.to_bits()).unwrap()).is_none());
+        assert_ne!(r.to_bits(), 0);
+        assert_eq!(NodeId::from_bits(0), None);
+        assert_eq!(NodeId::from_bits(12), None, "no generation");
     }
 
     #[test]

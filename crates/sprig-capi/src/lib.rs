@@ -42,8 +42,14 @@ pub mod records;
 
 pub mod document;
 
+pub mod tree;
+
+pub mod events;
+
+pub mod text;
+
 pub mod render;
 
 /// The version of the C API: it changes whenever a function, a struct or a constant does in a way that breaks a
 /// program built against an older header. Compare it with [`sprig_abi_version`](ffi::sprig_abi_version).
-pub const SPRIG_ABI_VERSION: u32 = 1;
+pub const SPRIG_ABI_VERSION: u32 = 2;
