@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.92.0 — Border images without seams, and game and editor UI in the hero
+
+- **A border image's nine pieces meet without a seam.** Each piece was its own image, antialiased on all four
+  sides, so where two met at a fraction of a pixel or at an angle (a turned panel, a frame drawn at a width its
+  cut doesn't divide) each covered the pixels along the cut only partly and what was under the frame showed
+  through as a line at every cut. `Cmd::Image` now carries `joins`, the sides another image meets edge to edge.
+  A pixel on a joined side goes wholly to the piece its center is in, so the two split it between them exactly.
+  Only the frame's outer sides are antialiased. This holds on the GPU and in the CPU reference, and through
+  `space` and no-`fill` frames, whose gaps and open middles still end antialiased. In the C API, the image flags
+  in `aux1[2]` gain `SPRIG_IMAGE_JOIN_TOP` and the three after it.
+- **The README's picture shows textured and editor UI.** The pile now has these pieces:
+  - A quest panel framed by one small texture cut in nine.
+  - A MOBA ability bar made entirely of painted textures: a frame and the slots' frames cut in nine, icons from
+    one sprite sheet by `#xywh=`, a portrait in a gold ring, cooldowns swept by a conic gradient.
+  - An inspector window in the editor flavor's look, with a hierarchy tree, vector fields, a drag slider,
+    checkboxes, a color field and a combo.
+  
+  `scripts/hero-art.py` paints the textures.
+
 ## 0.91.1 — The HLSL shaders compile again
 
 0.91.0 wasn't released: the antialiased tile edge it added picked between vectors on a vector of bools, which
