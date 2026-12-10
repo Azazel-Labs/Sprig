@@ -1,9 +1,11 @@
 //! A cache for storing the results of layout computation
 
 use crate::RequestedAxis;
-use crate::geometry::Size;
+use crate::geometry::{Point, Size};
 use crate::style::AvailableSpace;
-use crate::tree::{CollapsibleMarginSet, LayoutInput, LayoutOutput, RunMode, SizingMode};
+use crate::tree::{
+    Baselines, CollapsibleMarginSet, LayoutInput, LayoutOutput, OofCandidates, OofPositioningArea, RunMode, SizingMode,
+};
 use core::sync::atomic::{AtomicU16, Ordering};
 
 /// The number of cache entries for each node in the tree
@@ -255,12 +257,88 @@ pub(crate) struct CacheEntry<T> {
     content: T,
 }
 
+/// A final layout entry: its key and the [`LayoutOutput`], with the output's options as flags, so that it takes 80
+/// bytes, not 96.
+#[derive(Debug, Clone, PartialEq)]
+struct FinalEntry {
+    /// The key for the entry
+    key: CacheKey,
+    /// The node's size
+    size: Size<f32>,
+    /// The first and last baselines, each set if its flag is
+    baselines: [f32; 2],
+    /// The collapsible top margin
+    top_margin: CollapsibleMarginSet,
+    /// The collapsible bottom margin
+    bottom_margin: CollapsibleMarginSet,
+    /// The out-of-flow candidates
+    oof_candidates: OofCandidates,
+    /// The positioning area, set if its flag is
+    oof_positioning_area: OofPositioningArea,
+    /// [`FinalEntry::FIRST`], [`FinalEntry::LAST`], [`FinalEntry::THROUGH`] and [`FinalEntry::AREA`]
+    flags: u8,
+}
+
+impl FinalEntry {
+    /// The output has a first baseline
+    const FIRST: u8 = 1;
+    /// The output has a last baseline
+    const LAST: u8 = 2;
+    /// Margins can collapse through the node
+    const THROUGH: u8 = 4;
+    /// The output has a positioning area
+    const AREA: u8 = 8;
+
+    /// The entry for `output`, stored under `key`
+    fn new(key: CacheKey, output: LayoutOutput) -> Self {
+        let flag = |set: bool, flag: u8| if set { flag } else { 0 };
+        Self {
+            key,
+            size: output.size,
+            baselines: [
+                output.baselines.first.unwrap_or(0.0),
+                output.baselines.last.unwrap_or(0.0),
+            ],
+            top_margin: output.top_margin,
+            bottom_margin: output.bottom_margin,
+            oof_candidates: output.oof_candidates,
+            oof_positioning_area: output.oof_positioning_area.unwrap_or(OofPositioningArea {
+                size: Size::ZERO,
+                offset: Point::ZERO,
+            }),
+            flags: flag(output.baselines.first.is_some(), Self::FIRST)
+                | flag(output.baselines.last.is_some(), Self::LAST)
+                | flag(output.margins_can_collapse_through, Self::THROUGH)
+                | flag(output.oof_positioning_area.is_some(), Self::AREA),
+        }
+    }
+
+    /// The stored output
+    fn output(&self) -> LayoutOutput {
+        let has = |flag: u8| self.flags & flag != 0;
+        LayoutOutput {
+            size: self.size,
+            baselines: Baselines {
+                first: has(Self::FIRST).then_some(self.baselines[0]),
+                last: has(Self::LAST).then_some(self.baselines[1]),
+            },
+            top_margin: self.top_margin,
+            bottom_margin: self.bottom_margin,
+            margins_can_collapse_through: has(Self::THROUGH),
+            oof_candidates: self.oof_candidates.clone(),
+            oof_positioning_area: has(Self::AREA).then_some(self.oof_positioning_area),
+        }
+    }
+}
+
+const _: () = assert!(size_of::<usize>() != 8 || size_of::<Option<FinalEntry>>() == 80 && size_of::<Cache>() == 176);
+
 /// A cache for caching the results of a sizing a Grid Item or Flexbox Item. Its measure entries past the first few
 /// are kept in the tree's [`CacheSpill`], which every call is given.
 #[derive(Debug)]
 pub struct Cache {
     /// The cache entry for the node's final layout
-    final_layout_entry: Option<CacheEntry<LayoutOutput>>,
+    final_layout_entry: Option<FinalEntry>,
     /// The cache entries for the node's preliminary size measurements: the first [`INLINE_ENTRIES`] here, the rest
     /// in block `more_entries` of the spill once one is stored there.
     measure_entries: [MeasureEntry; INLINE_ENTRIES],
@@ -339,7 +417,7 @@ impl Cache {
                 .final_layout_entry
                 .as_ref()
                 .filter(|entry| entry.key == key)
-                .map(|e| e.content.clone()),
+                .map(FinalEntry::output),
             RunMode::ComputeSize => {
                 for (index, entry) in self.entries(spill).enumerate() {
                     let Some(entry) = entry else { continue };
@@ -378,10 +456,7 @@ impl Cache {
         match input.run_mode {
             RunMode::PerformLayout => {
                 self.is_empty = false;
-                self.final_layout_entry = Some(CacheEntry {
-                    key,
-                    content: layout_output,
-                })
+                self.final_layout_entry = Some(FinalEntry::new(key, layout_output))
             }
             RunMode::ComputeSize => {
                 // Measure entries only store the size, and cache hits are reconstructed with
@@ -505,6 +580,53 @@ mod tests {
 
     fn output(width: f32) -> LayoutOutput {
         LayoutOutput::from_outer_size(Size { width, height: width })
+    }
+
+    #[test]
+    fn final_layouts_come_back_as_stored() {
+        let mut cache = Cache::new();
+        let mut spill = CacheSpill::new();
+        let layout = LayoutInput {
+            run_mode: RunMode::PerformLayout,
+            ..input(5.0)
+        };
+        let area = OofPositioningArea {
+            size: Size {
+                width: 3.0,
+                height: 4.0,
+            },
+            offset: Point { x: -1.0, y: 2.0 },
+        };
+        let outputs = [
+            output(5.0),
+            LayoutOutput {
+                baselines: Baselines {
+                    first: Some(0.0),
+                    last: None,
+                },
+                margins_can_collapse_through: true,
+                oof_positioning_area: Some(area),
+                ..output(5.0)
+            },
+            LayoutOutput {
+                baselines: Baselines {
+                    first: None,
+                    last: Some(-2.5),
+                },
+                top_margin: CollapsibleMarginSet::from_margin(3.0),
+                bottom_margin: CollapsibleMarginSet::from_margin(-1.0),
+                ..output(5.0)
+            },
+        ];
+        for stored in outputs {
+            cache.store(&mut spill, &layout, stored.clone());
+            assert_eq!(cache.get(&spill, &layout), Some(stored));
+        }
+        assert_eq!(
+            cache.get(&spill, &input(5.0)),
+            None,
+            "a measure isn't answered by the final layout"
+        );
     }
 
     #[test]
