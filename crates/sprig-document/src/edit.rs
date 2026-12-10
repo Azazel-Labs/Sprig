@@ -340,6 +340,7 @@ impl Document {
         if node == self.tree.root() {
             return Err(EditError::Root);
         }
+        self.select_content_changed(node);
         self.release_inside(node);
         // What's removed is let go of by the next update; its styles now, as its ids' slots may take new nodes.
         if let Some(parent) = self.tree.node(node).parent() {
@@ -397,6 +398,7 @@ impl Document {
         } else {
             self.splices.inserted.push(node);
         }
+        self.select_content_changed(node);
         let (svg, lottie) = (self.atoms.svg(), self.atoms.get("lottie"));
         let (mut svgs, mut lotties) = (false, false);
         if svg.is_some() || lottie.is_some() {

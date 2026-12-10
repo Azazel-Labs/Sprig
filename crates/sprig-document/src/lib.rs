@@ -63,6 +63,7 @@ mod clock;
 mod controls;
 mod density;
 mod drag;
+mod dropdown;
 mod dump;
 mod edit;
 mod events;
@@ -171,6 +172,7 @@ pub struct Document {
     fields: field::Fields,
     /// The checkboxes, radio buttons and sliders.
     controls: controls::Controls,
+    selects: dropdown::Selects,
     /// Each user's pointers, gamepad and the rest of their input.
     input: input::InputState,
     /// What input did, while it's logged.

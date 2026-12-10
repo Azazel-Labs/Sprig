@@ -2,6 +2,7 @@
 
 #![allow(unsafe_code)]
 
+use sprig_capi::controls::*;
 use sprig_capi::document::*;
 use sprig_capi::events::*;
 use sprig_capi::ffi::*;
@@ -349,6 +350,40 @@ fn checkboxes_radio_buttons_and_sliders() {
         assert!(!sprig_document_set_checked(doc, c, false));
         assert!(!sprig_document_set_checked(doc, s, true));
         assert_eq!(sprig_document_checked(doc, c), 0);
+        sprig_document_free(doc);
+    }
+}
+
+#[test]
+fn selects_choose_options() {
+    let doc = page(
+        r#"<body style="margin: 0"><select id="s" style="width: 100px"><option id="a" value="a">Apple</option>
+        <option id="b">Banana</option></select><p id="p">Text</p></body>"#,
+        1.0,
+    );
+    // SAFETY: `doc` is live, and the strings are nul-terminated.
+    unsafe {
+        let [s, a, b, p] = [c"s", c"a", c"b", c"p"].map(|id| sprig_document_element(doc, id.as_ptr(), SPRIG_NUL));
+        assert_eq!(sprig_document_selected_option(doc, s), a);
+        assert_eq!(sprig_document_selected_option(doc, p), SPRIG_NO_NODE);
+        assert_eq!(text(sprig_document_value(doc, s)), "a");
+        assert_eq!(sprig_document_is_open(doc, s), 0);
+        assert_eq!(sprig_document_is_open(doc, p), -1);
+
+        sprig_document_pointer_move(doc, 10.0, 8.0);
+        sprig_document_pointer_down(doc, 10.0, 8.0, SPRIG_BUTTON_PRIMARY);
+        let clicked = sprig_document_pointer_up(doc, 10.0, 8.0, SPRIG_BUTTON_PRIMARY);
+        assert_eq!(clicked.outcome, SPRIG_OUTCOME_PRESSED);
+        assert_eq!(sprig_document_is_open(doc, s), 1);
+
+        assert!(sprig_document_select_option(doc, b));
+        assert!(!sprig_document_select_option(doc, b));
+        assert!(!sprig_document_select_option(doc, p), "not an option");
+        assert_eq!(
+            text(sprig_document_value(doc, s)),
+            "Banana",
+            "an option with no value is its text"
+        );
         sprig_document_free(doc);
     }
 }

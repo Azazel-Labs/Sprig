@@ -187,6 +187,9 @@ impl Document {
         ) {
             self.field_attr_changed(node, name);
         }
+        if matches!(name, "selected" | "label" | "value" | "disabled") {
+            self.select_attr_changed(node, name);
+        }
         true
     }
 
@@ -217,6 +220,7 @@ impl Document {
             Some(svg) => self.svgs_changed.push(svg),
             None => self.texts_changed.push(node),
         }
+        self.select_content_changed(node);
         true
     }
 }

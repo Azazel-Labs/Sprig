@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.78.0 — Drop-down lists
+
+- **`<select>`** is a drop-down list of its `<option>`s, which `<optgroup>`s group under a heading (`label`).
+  - It shows its chosen option's `label` or text. The chosen one is the last with `selected`, or else the first
+    that isn't disabled, and it matches `:checked`.
+  - A click, Space or Enter opens its list (`:open`): fixed under it, or over it when there's no room below,
+    drawn above everything and outside its scroll containers' clips, and following it as the page scrolls. A
+    click on an option, or Enter on the highlighted one, chooses it; Escape, Tab or a press anywhere else closes
+    the list without choosing. Disabled options, and those in a disabled group, can't be chosen.
+  - Closed, the arrow keys choose the option before or after, and Home and End the first and last. Open, they
+    move the highlight (class `active`).
+  - Each choice is a `KeyOutcome::Edited` of the select. `Document::value` is the chosen option's `value` (or
+    its text), `set_value` chooses by value, and `selected_option`, `select_option` and `is_open` read and set
+    the choice. In C: `sprig_document_selected_option`, `sprig_document_select_option` and
+    `sprig_document_is_open`.
+  - Options added, removed or relabeled, and `selected` set, are taken in by the next update, an open list
+    included.
+  - The box, its arrow and its list are elements the user-agent stylesheet draws (`sprig-shown`, `sprig-arrow`,
+    `sprig-picker` with `sprig-option`s and `sprig-group`s), for a page to restyle.
+  - One choice at a time: `multiple` and `size` list boxes aren't there yet.
+- The C API's checkbox functions moved to the header's new controls section, with the select ones.
+
 ## 0.77.1 — Less memory per box
 
 - Boxes that draw no background, border, border image, shadow or backdrop skip working out their shape: Restyle

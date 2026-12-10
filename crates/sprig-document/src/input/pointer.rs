@@ -499,6 +499,8 @@ impl Document {
             return Response::over(over.is_some_and(|n| !self.fills_page(n)));
         }
         let origin = self.hit_test(p.x, p.y);
+        // An open select's list closes when a press lands outside it.
+        self.close_selects_outside(origin);
         let allowed = self.touch_action_of(origin);
         let t = &mut self.input.pointers.tracks[i];
         t.down = true;

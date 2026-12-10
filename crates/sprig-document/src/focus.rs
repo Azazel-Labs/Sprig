@@ -160,6 +160,7 @@ struct Tags {
     button: Option<sprig_dom::Atom>,
     input: Option<sprig_dom::Atom>,
     textarea: Option<sprig_dom::Atom>,
+    select: Option<sprig_dom::Atom>,
     href: Option<sprig_dom::Atom>,
     tabindex: Option<sprig_dom::Atom>,
     disabled: Option<sprig_dom::Atom>,
@@ -179,6 +180,7 @@ impl Document {
             button: a.get("button"),
             input: a.get("input"),
             textarea: a.get("textarea"),
+            select: a.get("select"),
             href: a.get("href"),
             tabindex: a.get("tabindex"),
             disabled: a.get("disabled"),
@@ -272,7 +274,11 @@ impl Document {
             }
         }
         let tag = Some(e.tag);
-        let native = tag == t.button || tag == t.input || tag == t.textarea || (tag == t.a && attr(t.href).is_some());
+        let native = tag == t.button
+            || tag == t.input
+            || tag == t.textarea
+            || tag == t.select
+            || (tag == t.a && attr(t.href).is_some());
         native.then_some(0)
     }
 
@@ -745,6 +751,12 @@ impl Document {
         let t = self.tags();
         let focused = self.focused(user);
         let focused_tag = focused.and_then(|n| self.tree.element(n)).map(|e| Some(e.tag));
+        // A select's keys choose its options, or work its open list.
+        if let Some(n) = focused
+            && let Some(out) = self.select_key(n, key)
+        {
+            return out;
+        }
         // A slider's keys move it; a radio button's arrows move the check, and the focus with it.
         if let Some(n) = focused
             && let Some(out) = self.control_key(n, key)

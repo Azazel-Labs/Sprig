@@ -32,7 +32,7 @@ head, title, meta, link, style, script, [hidden] { display: none }
 html, body, div, section, header, footer, nav, main, aside, article, form,
 ul, ol, li, p, h1, h2, h3, h4, h5, h6, hr { display: block }
 body { margin: 8px }
-html, button, input { user-select: none }
+html, button, input, select { user-select: none }
 p, h1, h2, h3, h4, h5, h6, li, label { user-select: text }
 p, ul, ol { margin: 1em 0 }
 ul, ol { padding-left: 40px }
@@ -98,6 +98,31 @@ input[type="checkbox"]:focus, input[type="radio"]:focus, input[type="range"]:foc
 input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible, input[type="range"]:focus-visible {
   outline: 2px solid #2f6fdf; outline-offset: 1px;
 }
+select {
+  display: flex; box-sizing: border-box; width: fit-content; min-width: 4em; align-items: center;
+  padding: 1px 6px; border: 1px solid #767676; border-radius: 3px; background-color: #fff; color: #000;
+  font-size: 13.333px; line-height: 1.2; cursor: default;
+}
+select:disabled { color: #6d6d6d; background-color: #f6f6f6; border-color: #c4c4c4 }
+select:focus { outline: none }
+select:focus-visible { outline: 2px solid #2f6fdf; outline-offset: 0 }
+select > option, select > optgroup { display: none }
+sprig-shown { display: block; flex: 1; overflow: hidden; white-space: pre; min-height: 1.2em; pointer-events: none }
+sprig-arrow {
+  display: block; flex: none; box-sizing: border-box; width: 6px; height: 6px; margin: -3px 1px 0 8px;
+  border: solid; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none;
+}
+sprig-picker {
+  display: block; position: fixed; left: 0; top: 0; z-index: 2147483647; box-sizing: border-box; max-height: 300px;
+  overflow-y: auto; padding: 2px 0; border: 1px solid #767676; border-radius: 3px; background-color: #fff;
+  color: #000; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); white-space: pre;
+}
+sprig-option, sprig-group { display: block; padding: 1px 6px; min-height: 1.2em }
+sprig-group { font-weight: bold }
+sprig-option.grouped { padding-left: 18px }
+sprig-option:hover { background-color: #dbe6fb }
+sprig-option.active { background-color: #2f6fdf; color: #fff }
+sprig-option[disabled] { color: #a0a0a0; background-color: transparent }
 sprig-text { display: block; position: relative; white-space: pre; min-height: 1.2em }
 sprig-caret, sprig-selection, sprig-preedit {
   position: absolute; left: 0; top: 0; bottom: 0; visibility: hidden; pointer-events: none;

@@ -45,6 +45,8 @@ pub mod document;
 
 pub mod tree;
 
+pub mod controls;
+
 pub mod events;
 
 pub mod text;

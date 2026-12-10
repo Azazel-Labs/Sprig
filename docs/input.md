@@ -85,6 +85,10 @@ libraries already have both; the bundled window maps winit's. Then send what the
 - On a focused slider, the arrows move it by its `step`, Page Up and Down by a tenth of its range, Home and End
   to its ends; on a radio button they move the check, and the focus, through its group. Space toggles a checkbox
   as it presses a button: on the way up. Each change is `Edited`.
+- On a focused select, the arrows choose the option before or after (skipping disabled ones), Home and End the
+  first and last; Space or Enter opens its list. Open, the arrows, Home and End move the highlighted option
+  (class `active`), Enter or Space chooses it (`Edited`), and Escape closes the list. Tab closes it and moves
+  the focus on.
 - Arrows move the focus by direction; Tab and Shift+Tab in order; Enter and Space activate. When the focus can't
   move, the arrows, Page Up and Down, Home, End and Space scroll the scroll container of the focus or the
   pointer (`Scrolled`). Otherwise they're `Ignored`, yours to scroll with.

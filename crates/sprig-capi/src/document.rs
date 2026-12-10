@@ -135,8 +135,10 @@ pub const SPRIG_OUTCOME_FOCUSED: u32 = 1;
 pub const SPRIG_OUTCOME_PRESSED: u32 = 2;
 /// The node, a button or link, was activated, as a click would: what that does is the host's to do.
 pub const SPRIG_OUTCOME_ACTIVATED: u32 = 3;
-/// The node's value, a text field's or range input's, changed, or the node, a checkbox or radio button, was checked
-/// or unchecked: [`sprig_document_value`] and [`sprig_document_checked`] have it.
+/// The node's value, a text field's or range input's, changed; the node, a checkbox or radio button, was checked
+/// or unchecked; or the node, a select, chose another option: [`sprig_document_value`],
+/// [`sprig_document_checked`](crate::controls::sprig_document_checked) and
+/// [`sprig_document_selected_option`](crate::controls::sprig_document_selected_option) have it.
 pub const SPRIG_OUTCOME_EDITED: u32 = 4;
 /// The caret or selection in the node, a text field, moved.
 pub const SPRIG_OUTCOME_CARET: u32 = 5;
@@ -1079,41 +1081,8 @@ pub unsafe extern "C" fn sprig_document_set_attr(
     }
 }
 
-/// Whether a checkbox or radio button is checked: 1 when it is, 0 when it isn't, -1 for a node that's neither.
-///
-/// # Safety
-///
-/// `doc` is null or a live document.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sprig_document_checked(doc: *mut SprigDocument, node: SprigNode) -> i32 {
-    // SAFETY: the caller promises `doc` is null or live.
-    unsafe {
-        with(doc, -1, |d| {
-            let n = d.node(node)?;
-            Ok(d.doc.checked(n).map_or(-1, i32::from))
-        })
-    }
-}
-
-/// Checks or unchecks a checkbox or radio button, as a script would; checking a radio button unchecks the others
-/// of its group. Returns whether it changed (false for a node that's neither).
-///
-/// # Safety
-///
-/// `doc` is null or a live document.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sprig_document_set_checked(doc: *mut SprigDocument, node: SprigNode, checked: bool) -> bool {
-    // SAFETY: the caller promises `doc` is null or live.
-    unsafe {
-        with(doc, false, |d| {
-            let n = d.node(node)?;
-            Ok(d.doc.set_checked(n, checked))
-        })
-    }
-}
-
 /// A text field's value, as typed; a range input's number, as text; a checkbox's or radio button's `value` (`on`
-/// without one). Empty for a node that's none of these. Valid until the next call on the document.
+/// without one); a select's chosen option's `value` (or its text). Empty for a node that's none of these. Valid until the next call on the document.
 ///
 /// # Safety
 ///

@@ -158,6 +158,18 @@ pub const ELEMENTS: &[ElementSpec] = &[
         "input",
         "Single-line text entry, edited by each user apart with their own caret and selection, from a physical keyboard or a built-in on-screen one (`value`, `placeholder`, `maxlength`, `type=\"password\"`); or a checkbox, radio button or slider (`type=\"checkbox\"`, `\"radio\"`, `\"range\"`, with `checked`, `name`, `min`, `max`, `step`)",
     ),
+    el(
+        "select",
+        "A drop-down list of its `option`s, showing the chosen one; a click, Space or Enter opens it (`:open`), the arrow keys choose (`disabled` turns it off)",
+    ),
+    el(
+        "option",
+        "A choice in a `select`, which shows its `label` or text and reports its `value` (or text); `selected` chooses it, and the chosen one matches `:checked`",
+    ),
+    el(
+        "optgroup",
+        "A group of a `select`'s options under a heading (`label`); `disabled` turns them all off",
+    ),
     planned("textarea", "Multi-line text entry", "M3"),
     planned("scene", "A Speedline .pvs scene (`src`)", "M5"),
     planned(
@@ -188,7 +200,15 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("rel", "Relation of a link element (`stylesheet`)"),
     (
         "value",
-        "Value of an input; setting it replaces what was typed, or moves a range input. A checkbox's or radio button's is only text, `on` when it's left out",
+        "Value of an input or option; setting it replaces what was typed, or moves a range input. A checkbox's or radio button's is only text, `on` when it's left out; an option's is its text when it's left out",
+    ),
+    (
+        "selected",
+        "Chooses an option of a select; when several have it, the last does",
+    ),
+    (
+        "label",
+        "What an option shows in place of its text; an optgroup's heading",
     ),
     (
         "checked",

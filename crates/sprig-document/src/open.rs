@@ -102,6 +102,7 @@ impl Document {
             users: Default::default(),
             fields: Default::default(),
             controls: Default::default(),
+            selects: Default::default(),
             input: Default::default(),
             events: Default::default(),
             drags: Default::default(),

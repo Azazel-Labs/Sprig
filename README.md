@@ -181,6 +181,14 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   `Document::checked`, `set_checked`, `value`, `set_value` and `range` read and set them, from C too. `:checked`
   matches, and the marks are elements (`sprig-check`, `sprig-track`, `sprig-fill`, `sprig-thumb`) a page
   restyles.
+- **Drop-down lists:** `<select>` with `<option>`s (`value`, `label`, `selected`, `disabled`) and `<optgroup>`s.
+  A click, Space or Enter opens its list (`:open`) under it, or over it when there's no room below, above
+  everything and outside its scroll containers' clips; a click on an option, or Enter, chooses it, and Escape,
+  Tab or a press elsewhere closes the list. Closed, the arrow keys, Home and End choose. Options added, removed
+  or relabeled are taken in. Each choice is `KeyOutcome::Edited`; `value`, `set_value`, `selected_option`,
+  `select_option` and `is_open` read and set it, from C too. The chosen option matches `:checked`, and the box,
+  arrow and list are elements (`sprig-shown`, `sprig-arrow`, `sprig-picker`, `sprig-option`, `sprig-group`) a
+  page restyles. One choice at a time: no `multiple` or `size` list boxes yet.
 - **Input:** `Document::input(user, Input)` takes every host's input and answers with what it did and what it
   left (taken or not, what was activated or edited, what scrolled past the page, a pinch). Mouse, touch (taps, drags that
   scroll and fling, two-finger pans and pinches, `touch-action`), pens (pressure, tilt, twist, the eraser), the

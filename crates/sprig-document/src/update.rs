@@ -5,6 +5,7 @@ use super::*;
 impl Document {
     /// Computes styles, lays out and paints, from scratch.
     pub fn frame(&mut self, viewport: Viewport) -> Frame {
+        self.sync_selects();
         self.run(viewport, false).0
     }
 
@@ -17,13 +18,17 @@ impl Document {
     pub fn update(&mut self, viewport: Viewport) -> Damage {
         self.next_frame_events();
         self.next_frame_drops();
-        let damage = self.update_pass(viewport);
-        // Carets and on-screen keyboards go where the text and fields were laid out: translates, painted by a
-        // second pass with nothing to restyle or lay out but a selection's width.
-        if !self.fields.placing() || !self.place_marks() {
-            return damage;
+        self.sync_selects();
+        let mut damage = self.update_pass(viewport);
+        // Carets and on-screen keyboards go where the text and fields were laid out, and an open select's list
+        // under it: translates, painted by a second pass with nothing to restyle or lay out but a selection's
+        // width.
+        let marks = self.fields.placing() && self.place_marks();
+        let pickers = self.selects.any_open() && self.place_pickers();
+        if marks || pickers {
+            damage = field::join(damage, self.update_pass(viewport));
         }
-        field::join(damage, self.update_pass(viewport))
+        damage
     }
 
     pub(crate) fn update_pass(&mut self, viewport: Viewport) -> Damage {

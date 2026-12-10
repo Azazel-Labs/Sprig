@@ -311,6 +311,7 @@ impl Document {
     /// before it joins the page, where its spans still point into it), and a text field until that type is
     /// built.
     pub(crate) fn find_fields(&mut self, root: NodeId, report: bool) {
+        self.find_selects(root);
         let Some(tag) = self.atoms.get("input") else { return };
         let inputs: Vec<NodeId> = self
             .tree
@@ -381,6 +382,7 @@ impl Document {
             }
         }
         self.forget_controls();
+        self.forget_selects();
     }
 
     fn field_index(&self, node: NodeId) -> Option<usize> {
@@ -516,6 +518,7 @@ impl Document {
             .find(|f| f.node == field)
             .map(|f| f.value.as_str())
             .or_else(|| self.control_value(field))
+            .or_else(|| self.select_value(field))
     }
 
     /// Replaces a text field's value, as a script would (control characters are left out, and `maxlength` isn't
@@ -523,6 +526,9 @@ impl Document {
     /// `max` and `step` (text that isn't a number is its default, halfway). Returns whether it changed.
     pub fn set_value(&mut self, field: NodeId, value: &str) -> bool {
         let Some(i) = self.field_index(field) else {
+            if let Some(changed) = self.set_select_value(field, value) {
+                return changed;
+            }
             return self.set_control_value_of(field, value);
         };
         let mut clean = String::with_capacity(value.len());
@@ -1109,6 +1115,9 @@ impl Document {
         while let Some(n) = at {
             if let Some(action) = self.os_key(user, n) {
                 return self.press_key(user, action);
+            }
+            if let Some(out) = self.activate_select(n) {
+                return out;
             }
             if let Some(out) = self.activate_control(n) {
                 return out;
