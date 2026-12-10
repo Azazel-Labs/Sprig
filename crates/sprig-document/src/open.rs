@@ -52,6 +52,10 @@ impl Document {
         let read_lottie = atoms.get("lottie").is_some_and(|tag| markup.read_tag(tag));
         let read_svg = atoms.svg().is_some_and(|tag| markup.read_tag(tag));
         let read_img = atoms.get("img").is_some_and(|tag| markup.read_tag(tag));
+        // The style sheet names these, so their atoms are always there: a page searches for them only with one.
+        let read_fields = ["input", "select", "textarea"]
+            .iter()
+            .any(|name| atoms.get(name).is_some_and(|tag| markup.read_tag(tag)));
         let tree = markup.tree;
         let lotties = if read_lottie {
             find_lotties(&tree, &atoms)
@@ -111,7 +115,9 @@ impl Document {
             selections: Default::default(),
             clipboard: None,
         };
-        doc.find_fields(doc.tree.root(), true);
+        if read_fields {
+            doc.find_fields(doc.tree.root(), true);
+        }
         doc
     }
 

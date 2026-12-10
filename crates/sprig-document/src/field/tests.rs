@@ -480,3 +480,23 @@ fn real_keyboards_type_while_the_on_screen_one_is_open() {
     assert!(!doc.keyboard_open(P1));
     assert_eq!(doc.focused(P1), Some(a));
 }
+
+#[test]
+fn pages_are_searched_for_fields_only_with_their_tags() {
+    // The style sheet names `input`, `select` and `textarea`, so their atoms are always there.
+    let mut doc = Document::from_html("p.html", r#"<body><p id="p">No fields</p></body></html>"#);
+    assert!(doc.fields.list.is_empty());
+    let body = doc.body().unwrap();
+    step(&mut doc, |doc| {
+        doc.insert_html(body, None, r#"<input id="a" value="later">"#).unwrap();
+    });
+    assert_eq!(doc.value(id(&doc, "a")), Some("later"));
+    for (html, value) in [
+        (r#"<input id="a" value="one">"#, "one"),
+        (r#"<textarea id="a">two</textarea>"#, "two"),
+        (r#"<select id="a"><option>three</option></select>"#, "three"),
+    ] {
+        let doc = Document::from_html("p.html", &format!("<body>{html}</body>"));
+        assert_eq!(doc.value(id(&doc, "a")), Some(value), "{html}");
+    }
+}
