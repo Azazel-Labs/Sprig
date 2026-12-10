@@ -60,9 +60,12 @@ pub(crate) const DEAD_GLYPHS: usize = 1 << 14;
 /// Empties `cmds`, keeping the paths that nothing else holds in `paths`. Only a path's command is moved out;
 /// the rest are dropped where they are.
 pub(crate) fn recycle_paths(paths: &mut lottie::Scratch, cmds: &mut Vec<Cmd>) {
-    for c in cmds.drain(..) {
-        paths.recycle_cmd(c);
+    for c in cmds.iter_mut() {
+        if matches!(c, Cmd::Path { .. } | Cmd::PushClipPath(_)) {
+            paths.recycle_cmd(std::mem::replace(c, Cmd::PopClip));
+        }
     }
+    cmds.clear();
 }
 
 /// Builds the display list of a laid-out page.
