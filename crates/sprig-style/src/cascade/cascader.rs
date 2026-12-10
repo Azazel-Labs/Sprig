@@ -231,15 +231,16 @@ impl<'a> Cascader<'a> {
             Some(&Some(m)) if !rematch && m.node == node => Some(m),
             _ => None,
         };
-        let own = match reuse {
-            Some(m) => {
-                s.matched.clear();
-                s.matched.extend_from_slice(&s.matched_sets[m.set as usize]);
-                m.own
+        // Rules reused are found by their set's index, and copied out only to make a style with.
+        let (own, set, copied) = match reuse {
+            Some(m) => (m.own, m.set, false),
+            None => {
+                let own = self.match_rules(node);
+                let set = self.scratch.matched_of[node.index()].map_or(NO_SET, |m| m.set);
+                (own, set, true)
             }
-            None => self.match_rules(node),
         };
-        self.styled(node, parent, own, styles, diags)
+        self.styled(node, parent, own, set, copied, styles, diags)
     }
 
     /// Whether an element has declarations of its own (see [`Matched::own`]).
@@ -308,13 +309,17 @@ impl<'a> Cascader<'a> {
         own
     }
 
-    /// The style of one element, given its parent's, its matched rules (in `matched`) and whether it has
-    /// declarations of its own (`own`): only then is the element itself read.
+    /// The style of one element, given its parent's, its matched rules (set `set` of `matched_sets`, or
+    /// [`NO_SET`]; in `matched` too when `copied`, and always without a set) and whether it has declarations of
+    /// its own (`own`): only then is the element itself read.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn styled(
         &mut self,
         node: NodeId,
         parent: StyleId,
         own: bool,
+        set: u32,
+        copied: bool,
         styles: &mut Styles,
         diags: &mut Vec<Diagnostic>,
     ) -> Styled {
@@ -335,7 +340,12 @@ impl<'a> Cascader<'a> {
             None
         } else if let Some(inline) = inline {
             let mut h = FastHasher::default();
-            s.matched.hash(&mut h);
+            // By the set's index when there's one: hashing and comparing it is cheaper than its rules.
+            if set == NO_SET {
+                s.matched.hash(&mut h);
+            } else {
+                set.hash(&mut h);
+            }
             // Most elements have no `style` attribute: they hash as they did before there was one to hash.
             if !inline.is_empty() {
                 inline.hash(&mut h);
@@ -348,15 +358,17 @@ impl<'a> Cascader<'a> {
                 s.shared.resize(SHARED_SLOTS, Shared::default());
             }
             s.shared_clock += 1;
-            let set = (hash as usize) % (SHARED_SLOTS / SHARED_WAYS) * SHARED_WAYS;
-            let ways = &mut s.shared[set..set + SHARED_WAYS];
+            let ways_at = (hash as usize) % (SHARED_SLOTS / SHARED_WAYS) * SHARED_WAYS;
+            let ways = &mut s.shared[ways_at..ways_at + SHARED_WAYS];
             let found = ways.iter_mut().find(|e| {
                 e.style.is_some()
                     && e.hash == hash
                     && e.parent == Some(parent)
                     && e.root == root
-                    && e.matched == s.matched
-                    && e.inline == inline
+                    && e.set == set
+                    && (set != NO_SET || e.matched == s.matched)
+                    && e.inline.len() == inline.len()
+                    && (inline.is_empty() || e.inline == inline)
             });
             if let Some(e) = found {
                 e.used = s.shared_clock;
@@ -369,13 +381,16 @@ impl<'a> Cascader<'a> {
             let way = (0..SHARED_WAYS)
                 .min_by_key(|&w| ways[w].style.as_ref().map_or(0, |_| ways[w].used))
                 .expect("a set has slots");
-            let slot = set + way;
+            let slot = ways_at + way;
             let e = &mut s.shared[slot];
             e.used = s.shared_clock;
             e.hash = hash;
             e.root = root;
+            e.set = set;
             e.matched.clear();
-            e.matched.extend_from_slice(&s.matched);
+            if set == NO_SET {
+                e.matched.extend_from_slice(&s.matched);
+            }
             e.inline.clear();
             e.inline.push_str(inline);
             let gone = [e.parent.replace(parent), e.style.take()];
@@ -387,6 +402,10 @@ impl<'a> Cascader<'a> {
         } else {
             None
         };
+        if !copied {
+            s.matched.clear();
+            s.matched.extend_from_slice(&s.matched_sets[set as usize]);
+        }
         // The parent's style is read while the rest of the store is written.
         let Styles {
             slab,

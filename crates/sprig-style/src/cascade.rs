@@ -215,6 +215,8 @@ struct Shared {
     hash: u64,
     parent: Option<StyleId>,
     root: (u32, u32),
+    /// The matched rules' set in `Scratch::matched_sets`, or [`NO_SET`] for rules kept in `matched` instead.
+    set: u32,
     matched: Vec<(u32, u32)>,
     /// The `style` attribute of the element the style was made for, empty without one: elements with the same
     /// inline declarations share a style too.
@@ -238,6 +240,9 @@ struct Matched {
 
 /// How many different sets of matched rules a document's styles keep (see `Scratch::matched_of`).
 const MATCHED_SETS: usize = 4096;
+
+/// No set of matched rules: more than [`MATCHED_SETS`] were kept.
+const NO_SET: u32 = u32::MAX;
 
 /// How many styles a run keeps to share, by the hash of what made them.
 const SHARED_SLOTS: usize = 64;
