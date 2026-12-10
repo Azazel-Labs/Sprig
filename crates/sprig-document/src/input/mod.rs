@@ -585,6 +585,8 @@ pub(crate) struct InputState {
     pads: [pad::Pad; USERS as usize],
     /// The text last copied or cut: see [`Document::copied`].
     pub(crate) copied: String,
+    /// Each user's modifier keys: see [`Document::modifiers`].
+    mods: [Modifiers; USERS as usize],
 }
 
 impl InputState {
@@ -598,14 +600,66 @@ impl Document {
     /// Takes an input event of `user`'s: see [`Input`] for each. The live frame (from the last
     /// [`Document::update`]) is what's hit; update again to see what changed.
     pub fn input(&mut self, user: User, input: Input<'_>) -> Response {
+        self.track_modifiers(user, &input);
         if !self.events.on {
             return self.dispatch(user, input);
         }
         let pressed = self.users[user.index()].press_target;
         let moved = matches!(input, Input::PointerMove(_));
+        // A navigation key going down is the focused element's, logged before what it does.
+        let key = match input {
+            Input::Key(k) if k.down => keys::action(k.key, k.code, k.mods),
+            Input::Nav { key, down: true, shift } => Some((key, shift)),
+            _ => None,
+        };
+        if let Some((key, shift)) = key
+            && let Some(node) = self.focused(user)
+        {
+            let kind = crate::EventKind::Key { key, shift };
+            self.events.events.push(crate::Event { user, node, kind });
+        }
         let r = self.dispatch(user, input);
+        if let Input::PointerDown {
+            pointer,
+            button: Button::Secondary,
+        } = input
+            && let Some(node) = self.hit_test(pointer.x, pointer.y)
+        {
+            let kind = crate::EventKind::ContextMenu {
+                x: pointer.x,
+                y: pointer.y,
+            };
+            self.events.events.push(crate::Event { user, node, kind });
+        }
         self.log_input(user, pressed, moved, &r);
         r
+    }
+
+    /// The modifier keys `user` holds, as their keyboard's last key said: for a click that a held Ctrl or Shift
+    /// changes (adding to a selection, or extending it). [`Modifiers::NONE`] for a host that sends only
+    /// [`Input::Nav`].
+    pub fn modifiers(&self, user: User) -> Modifiers {
+        self.input.mods[user.index()]
+    }
+
+    /// Keeps what [`Document::modifiers`] says: a key's modifiers, with the key itself when it's one of them.
+    fn track_modifiers(&mut self, user: User, input: &Input<'_>) {
+        let mods = &mut self.input.mods[user.index()];
+        match input {
+            Input::Key(k) => {
+                *mods = k.mods;
+                match k.key {
+                    "Shift" => mods.shift = k.down,
+                    "Control" => mods.ctrl = k.down,
+                    "Alt" => mods.alt = k.down,
+                    "Meta" | "OS" | "Super" => mods.meta = k.down,
+                    "AltGraph" => mods.alt_graph = k.down,
+                    _ => {}
+                }
+            }
+            Input::Blur => *mods = Modifiers::NONE,
+            _ => {}
+        }
     }
 
     fn dispatch(&mut self, user: User, input: Input<'_>) -> Response {

@@ -221,6 +221,10 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
         "dropzone",
         "Makes the element a drop target for what its list names: `files`, `text`, `url`, a MIME type, `.ext`, or a          `drag-type`; empty takes anything. Matches `:drop`, and `:drop(active)` under the drag",
     ),
+    (
+        "navkeys",
+        "`app` keeps the arrow keys, Home and End inside the element for the app: they don't move the focus or scroll, and come as key events (a tree or a menu moves the focus itself)",
+    ),
     ("title", "Tooltip text"),
     (
         "type",

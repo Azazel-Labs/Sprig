@@ -56,6 +56,14 @@ pub enum EventKind {
     Drop { x: f32, y: f32 },
     /// The element's drag ended, dropped on a target or not (let go over nothing that takes it, or Escape).
     DragEnd { dropped: bool },
+    /// A navigation key went down while the element had the user's focus, whatever the key then did: a widget
+    /// that moves through its own items (a tree, a menu, a list) acts on it. Inside an element with
+    /// `navkeys="app"`, the arrow keys, Home and End do nothing else. [`Document::modifiers`] has the modifier
+    /// keys held.
+    Key { key: crate::Key, shift: bool },
+    /// The user's secondary button (the right mouse button, a pen's barrel button) went down on the element, at
+    /// this point on the page: where a context menu opens.
+    ContextMenu { x: f32, y: f32 },
 }
 
 /// Where a keyframe animation got to: see [`Document::animation_events`]. As CSS's `animationstart`,
@@ -351,6 +359,71 @@ mod tests {
         doc.input(User::FIRST, Input::Text("c"));
         assert_eq!(im.read(&doc).len(), 1);
         assert_eq!(widgets.read(&doc).len(), 1);
+    }
+
+    #[test]
+    fn keys_go_to_the_focused_element() {
+        let mut doc = Document::from_html(
+            "keys.html",
+            "<body style='margin: 0'><div id=tree navkeys=app><button id=a>A</button><button id=b>B</button>             </div><button id=c>C</button></body>",
+        );
+        doc.update(viewport());
+        doc.set_event_log(true);
+        let (a, c) = (id(&doc, "a"), id(&doc, "c"));
+        doc.focus(User::FIRST, Some(a), crate::FocusFrom::Keyboard);
+        // Inside `navkeys="app"`, an arrow is the app's: logged, and the focus stays.
+        let r = doc.input(User::FIRST, Input::Key(crate::KeyEvent::down("ArrowDown", "ArrowDown")));
+        assert!(r.taken);
+        assert_eq!(doc.focused(User::FIRST), Some(a));
+        let key = |key, shift| EventKind::Key { key, shift };
+        assert_eq!(kinds(&drain(&mut doc)), vec![(a, key(crate::Key::Down, false))]);
+        // Outside, it's logged and moves the focus as before.
+        doc.focus(User::FIRST, Some(c), crate::FocusFrom::Keyboard);
+        doc.input(
+            User::FIRST,
+            Input::Nav {
+                key: crate::Key::Up,
+                down: true,
+                shift: false,
+            },
+        );
+        let events = drain(&mut doc);
+        assert_eq!(events[0].node, c);
+        assert_eq!(events[0].kind, key(crate::Key::Up, false));
+        assert_ne!(doc.focused(User::FIRST), Some(c));
+    }
+
+    #[test]
+    fn the_secondary_button_asks_for_a_context_menu() {
+        let mut doc = doc();
+        doc.set_event_log(true);
+        let b = id(&doc, "b");
+        doc.input(
+            User::FIRST,
+            Input::PointerDown {
+                pointer: Pointer::mouse(10.0, 10.0),
+                button: Button::Secondary,
+            },
+        );
+        let events = drain(&mut doc);
+        let at = doc.tree().node(b).first_child().unwrap();
+        assert!(events[0].node == b || events[0].node == at, "{events:?}");
+        assert_eq!(events[0].kind, EventKind::ContextMenu { x: 10.0, y: 10.0 });
+    }
+
+    #[test]
+    fn modifiers_follow_the_keys() {
+        let mut doc = doc();
+        let ctrl = crate::Modifiers::new(false, true, false, false);
+        assert_eq!(doc.modifiers(User::FIRST), crate::Modifiers::NONE);
+        doc.input(User::FIRST, Input::Key(crate::KeyEvent::down("Control", "ControlLeft")));
+        assert_eq!(doc.modifiers(User::FIRST), ctrl);
+        let up = crate::KeyEvent::down("Control", "ControlLeft").with_mods(ctrl);
+        doc.input(User::FIRST, Input::Key(crate::KeyEvent { down: false, ..up }));
+        assert_eq!(doc.modifiers(User::FIRST), crate::Modifiers::NONE);
+        doc.input(User::FIRST, Input::Key(crate::KeyEvent::down("Shift", "ShiftLeft")));
+        doc.input(User::FIRST, Input::Blur);
+        assert_eq!(doc.modifiers(User::FIRST), crate::Modifiers::NONE);
     }
 
     #[test]

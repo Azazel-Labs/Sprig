@@ -740,6 +740,12 @@ impl Document {
         let t = self.tags();
         let focused = self.focused(user);
         let focused_tag = focused.and_then(|n| self.tree.element(n)).map(|e| Some(e.tag));
+        // Inside `navkeys="app"`, these are the app's, as `EventKind::Key`s.
+        if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End)
+            && focused.is_some_and(|n| self.app_keys(n))
+        {
+            return KeyOutcome::Pressed;
+        }
         match key {
             Key::Tab => self
                 .focus_next(user, shift)
@@ -778,6 +784,21 @@ impl Document {
             | Key::Cut
             | Key::Paste => KeyOutcome::Ignored,
         }
+    }
+
+    /// Whether `node` is in an element with `navkeys="app"`, which keeps the arrow keys, Home and End for the app.
+    fn app_keys(&self, node: NodeId) -> bool {
+        let Some(name) = self.atoms.get("navkeys") else {
+            return false;
+        };
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if let Some(a) = self.tree.element(n).and_then(|e| e.attr(name)) {
+                return &*a.value == "app";
+            }
+            at = self.tree.node(n).parent();
+        }
+        false
     }
 
     /// Scrolls the nearest scroll container of `user`'s focus (or else of their pointer) that can move as `key`
