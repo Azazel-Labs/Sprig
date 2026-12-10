@@ -490,6 +490,9 @@ pub enum Cmd {
     /// is) each pixel a square of its color. See [`cpu::image_sampling`] for how it's sampled. Only `region` of the
     /// image is drawn (x, y, width, height in its pixels: a sprite on a sheet, a slice of a border image), as if it
     /// were all there is; its pixels are multiplied by `tint` (sRGB, straight alpha: `image-tint`), white for none.
+    /// `joins` are the sides of `shape` (top, right, bottom, left) another image meets edge to edge, as a border
+    /// image's pieces meet: a pixel there goes wholly to the one its center is in rather than each covering part of
+    /// it, which would leave a seam (cpu.rs `joined_coverage`); its other sides are antialiased.
     Image {
         image: Arc<sprig_image::Image>,
         region: [u32; 4],
@@ -497,6 +500,7 @@ pub enum Cmd {
         tile: Tile,
         shape: RRect,
         smooth: bool,
+        joins: [bool; 4],
     },
     /// A `canvas` element's content box, where the host draws (a game view, a 3D model, video) after what came
     /// before and under what comes after, inside the clips and layers that are open.
@@ -1056,6 +1060,7 @@ impl Cmd {
                 tile,
                 shape,
                 smooth,
+                joins,
             } => Cmd::Image {
                 image: image.clone(),
                 region: *region,
@@ -1067,6 +1072,7 @@ impl Cmd {
                 },
                 shape: rr(*shape),
                 smooth: *smooth,
+                joins: *joins,
             },
             Cmd::Effect {
                 node,

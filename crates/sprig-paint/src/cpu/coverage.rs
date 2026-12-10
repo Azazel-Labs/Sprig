@@ -191,6 +191,36 @@ pub(crate) fn coverage(s: &RRect, xf: &Xf, x: usize, y: usize) -> f32 {
     edge_coverage(d * len, [g[0] / len, g[1] / len])
 }
 
+/// How far past a joined side its rectangle is taken to reach, in its own units, so that side's antialiasing
+/// doesn't reach back to where it is (paint.wgsl `JOIN_PAST`).
+const JOIN_PAST: f32 = 1024.0;
+
+/// How much of device pixel (x, y) a rectangle in `xf`'s coordinates covers whose sides `joins` (top, right, bottom,
+/// left) meet another's edge to edge: each pixel there wholly the one's whose side its center is on, at or past the left and top
+/// sides and before the right and bottom ones, so two that meet split it between them; its other sides as
+/// [`coverage`] has them. As paint.wgsl's `joined_coverage`.
+pub(crate) fn joined_coverage(s: &RRect, joins: [bool; 4], xf: &Xf, x: usize, y: usize) -> f32 {
+    if joins == [false; 4] {
+        return coverage(s, xf, x, y);
+    }
+    let [lx, ly] = local(xf, x, y);
+    let r = s.rect;
+    let out = (joins[0] && ly < r.y)
+        || (joins[1] && lx >= r.x + r.w)
+        || (joins[2] && ly >= r.y + r.h)
+        || (joins[3] && lx < r.x);
+    if out {
+        return 0.0;
+    }
+    let past = joins.map(|j| if j { JOIN_PAST } else { 0.0 });
+    let mut grown = *s;
+    grown.rect.x -= past[3];
+    grown.rect.y -= past[0];
+    grown.rect.w += past[1] + past[3];
+    grown.rect.h += past[0] + past[2];
+    coverage(&grown, xf, x, y)
+}
+
 /// How much of a device pixel's square lies inside a straight edge `d` device pixels from its center (negative
 /// inside) whose outward normal is `n` (of length 1): the square seen along `n` spreads its area as a trapezoid,
 /// so this is where that trapezoid's area is cut. An edge along an axis gives `0.5 - d`; one at an angle spreads

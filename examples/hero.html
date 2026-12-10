@@ -51,37 +51,53 @@
     <div class="row"><span>HP 780 / 1000</span><span>MP 52</span></div>
   </div>
 
-  <div class="card tabs"><span class="on">Items</span><span>Skills</span><span>Map</span></div>
-
-  <div class="card loot">
-    <div class="slot"><i class="gem g1"></i><small>12</small></div>
-    <div class="slot"><i class="gem g2"></i></div>
-    <div class="slot"><i class="gem g3"></i><small>3</small></div>
-    <div class="slot"><i class="gem g4"></i></div>
-    <div class="slot sel"><i class="gem g5"></i><small>99</small></div>
-    <div class="slot"></div>
-  </div>
-
   <div class="card stat">
     <p class="k">FRAME</p>
-    <p class="v">0.4<small>ms</small></p>
+    <p class="v">0.4<small style="padding-left:0.25em">ms</small></p>
     <svg viewBox="0 0 118 26">
       <polyline points="0 20 14 18 28 21 42 12 56 15 70 8 84 11 98 5 118 7" fill="none" stroke="#1fc58e"
         stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
     </svg>
   </div>
 
-  <div class="card dial"><div class="donut"><span>72%</span></div><p>Downloading</p></div>
-
   <div class="card chat"><div class="who2"></div><p>gg, rematch?<small>2 new</small></p></div>
 
-  <div class="card controls">
-    <div class="line"><span>Volume</span><div class="slider"><i></i><b></b></div></div>
-    <div class="line"><span>Vsync</span><div class="switch"><b></b></div></div>
-    <div class="line"><span>Subtitles</span><div class="check">✓</div></div>
+  <!-- An editor window, in the editor flavor's dark and dense look. -->
+  <div class="ed">
+    <div class="ed-title"><svg viewBox="0 0 8 8"><path d="M1 2 L7 2 L4 6 Z" fill="currentColor"/></svg>Inspector<span>x</span></div>
+    <div class="ed-tabs"><span>Scene</span><span class="on">Player</span><span>Assets</span></div>
+    <div class="ed-body">
+      <div class="ed-tree">
+        <div><svg viewBox="0 0 8 8"><path d="M1 2 L7 2 L4 6 Z" fill="currentColor"/></svg>World</div>
+        <div class="i1"><svg viewBox="0 0 8 8"><path d="M2 1 L6 4 L2 7 Z" fill="currentColor"/></svg>Camera</div>
+        <div class="i1 sel"><svg viewBox="0 0 8 8"><path d="M1 2 L7 2 L4 6 Z" fill="currentColor"/></svg>Player</div>
+        <div class="i2"><svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="2" fill="currentColor"/></svg>Mesh</div>
+        <div class="i2"><svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="2" fill="currentColor"/></svg>Light</div>
+        <div class="i2"><svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="2" fill="currentColor"/></svg>Sword</div>
+        <div class="i1"><svg viewBox="0 0 8 8"><path d="M2 1 L6 4 L2 7 Z" fill="currentColor"/></svg>Enemies</div>
+      </div>
+      <div class="ed-props">
+        <div class="ed-row"><label>Position</label><span class="v3"><span><i class="ax">X</i>12.0</span><span><i class="ay">Y</i>0.5</span><span><i class="az">Z</i>-3.2</span></span></div>
+        <div class="ed-row"><label>Speed</label><span class="drag"><i></i><b></b><em>6.50</em></span></div>
+        <div class="ed-row"><label>Visible</label><span class="tick">✓</span><label class="also">Shadows</label><span class="tick off"></span></div>
+        <div class="ed-row"><label>Tint</label><span class="tint"><i></i>FF4F2B</span></div>
+        <div class="ed-row"><label>Layer</label><span class="combo">Characters<svg viewBox="0 0 8 8"><path d="M1 2 L7 2 L4 6 Z" fill="currentColor"/></svg></span></div>
+        <div class="ed-buttons"><span class="ed-btn on">Apply</span><span class="ed-btn">Revert</span></div>
+      </div>
+    </div>
   </div>
 
-  <div class="card search"><svg viewBox="0 0 18 18"><circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M12 12 L16 16" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>Search settings<i></i></div>
+  <!-- A game panel cut in nine from one small texture (border-image), and a button cut from another. -->
+  <div class="quest">
+    <p class="qk">NEW QUEST</p>
+    <p class="qt">The Lost Forge</p>
+    <p class="qd">Bring three embers to the smith.</p>
+    <div class="reward">
+      <div class="slot"><i class="gem g1"></i><small>3</small></div>
+      <div class="slot"><i class="gem g4"></i><small>50</small></div>
+      <div class="accept">ACCEPT</div>
+    </div>
+  </div>
 
   <div class="card menu">
     <div class="item on">
@@ -100,10 +116,22 @@
 
   <div class="glass">PAUSED<small>Press start</small></div>
 
-  <div class="card pick">
-    <div class="opt">Quality</div>
-    <div class="opt on">Ultra</div>
-    <div class="opt">High</div>
+  <!-- A MOBA's ability bar, all painted textures: a frame and the slots' frames cut in nine, the icons regions of
+       one sheet, a portrait in its ring. One ability and one spell are cooling down. -->
+  <div class="moba">
+    <div class="portrait"><i class="face"></i><i class="ring"></i><b>16</b></div>
+    <div class="abilities">
+        <div class="ab" style="background-image: url(&quot;moba-icons.png#xywh=0,0,80,80&quot;)"><i class="fr"></i><kbd>Q</kbd><small>40</small></div>
+        <div class="ab" style="background-image: url(&quot;moba-icons.png#xywh=80,0,80,80&quot;)"><i class="sweep"></i><em>4</em><i class="fr"></i><kbd>W</kbd><small>60</small></div>
+        <div class="ab" style="background-image: url(&quot;moba-icons.png#xywh=160,0,80,80&quot;)"><i class="fr"></i><kbd>E</kbd><small>35</small></div>
+        <div class="ab ult" style="background-image: url(&quot;moba-icons.png#xywh=240,0,80,80&quot;)"><i class="fr"></i><kbd>R</kbd><small>100</small></div>
+        <div class="spells">
+          <div class="sp" style="background-image: url(&quot;moba-icons.png#xywh=320,0,80,80&quot;)"><i class="fr"></i></div>
+          <div class="sp" style="background-image: url(&quot;moba-icons.png#xywh=400,0,80,80&quot;)"><i class="sweep"></i><i class="fr"></i></div>
+        </div>
+    </div>
+    <div class="vital hpv"><i></i><span>1840 / 2210</span></div>
+    <div class="vital mpv"><i></i><span>612 / 900</span></div>
   </div>
 
   <div class="play">PLAY</div>

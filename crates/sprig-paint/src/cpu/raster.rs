@@ -426,7 +426,8 @@ impl Raster {
                 tile,
                 shape,
                 smooth,
-            } => self.image(image, *region, *tint, tile, shape, *smooth),
+                joins,
+            } => self.image(image, *region, *tint, tile, shape, (*smooth, *joins)),
             // `render_with` draws canvases.
             Cmd::Host { .. } => {}
             Cmd::Effect { shape, scale, call, .. } => self.effect(shape, *scale, call),
@@ -654,7 +655,7 @@ impl Raster {
         tint: [u8; 4],
         tile: &Tile,
         shape: &RRect,
-        smooth: bool,
+        (smooth, joins): (bool, [bool; 4]),
     ) {
         if !(tile.size[0] > 0.0 && tile.size[1] > 0.0) {
             return;
@@ -669,7 +670,7 @@ impl Raster {
         let tint = tint_factors(tint);
         for y in reg.y0..reg.y1 {
             for x in reg.x0..reg.x1 {
-                let cov = coverage(shape, &xf, x, y);
+                let cov = joined_coverage(shape, joins, &xf, x, y);
                 if cov <= 0.0 {
                     continue;
                 }

@@ -104,12 +104,16 @@ fn a_border_image_stretches_its_nine_pieces() {
     assert_eq!(p[1].tile.size, [92.0, 4.0]);
     assert_eq!(p[4].shape, Rect::new(14.0, 24.0, 92.0, 52.0));
     assert!(p.iter().all(|p| p.tile.repeat == [false; 2]));
-    // Without `fill`, no middle.
+    // Each meets its neighbors edge to edge, so its pixels there aren't antialiased; the outer sides are.
+    assert_eq!(p[0].joins, [false, true, true, false]);
+    assert_eq!(p[1].joins, [false, true, true, true]);
+    assert_eq!(p[4].joins, [true; 4]);
+    assert_eq!(p[8].joins, [true, false, false, true]);
+    // Without `fill`, no middle, and the sides' inner edges meet nothing.
     let open = frame(8.0, [ImageWidth::Number(1.0); 4], [ImageRepeat::Stretch; 2], false);
-    assert_eq!(
-        cut(&open, (24, 24), Rect::new(0.0, 0.0, 100.0, 60.0), [4.0; 4]).len(),
-        8
-    );
+    let p = cut(&open, (24, 24), Rect::new(0.0, 0.0, 100.0, 60.0), [4.0; 4]);
+    assert_eq!(p.len(), 8);
+    assert_eq!(p[1].joins, [false, true, false, true]);
 }
 
 #[test]
@@ -148,6 +152,14 @@ fn border_image_sides_repeat_round_and_space() {
         .map(|p| p.shape.x)
         .collect();
     assert_eq!(xs.len(), 8);
+    // Spaced tiles meet nothing along the side; the corners meet only the sides down from them.
+    assert!(
+        spaced
+            .iter()
+            .filter(|p| p.part == [8, 0, 8, 8])
+            .all(|p| p.joins == [false; 4])
+    );
+    assert_eq!(spaced[0].joins, [false, false, true, false]);
     let gap = 5.0 / 9.0;
     assert!(
         (xs[0] - (10.0 + gap)).abs() < 1e-4 && (xs[1] - xs[0] - (10.0 + gap)).abs() < 1e-4,

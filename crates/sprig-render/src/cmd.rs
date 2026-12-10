@@ -416,7 +416,8 @@ impl Build {
                 tile,
                 shape,
                 smooth,
-            } => self.image(image, *region, *tint, tile, shape, *smooth, atlas),
+                joins,
+            } => self.image(image, *region, *tint, tile, shape, (*smooth, *joins), atlas),
             Cmd::Host { node, shape } => self.host(*node, shape),
             Cmd::Effect {
                 node,
@@ -429,7 +430,7 @@ impl Build {
 
     /// An image: its shape, filled with the level of it [`image_sampling`] picks, as large as the image atlas
     /// takes (a coarser level, for one bigger than its limit), sampled in paint.wgsl as [`image_color`] does: only
-    /// `region` of it, multiplied by `tint`.
+    /// `region` of it, multiplied by `tint`; its sides `joins` meets another image at, each pixel there wholly one's.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn image(
         &mut self,
@@ -438,7 +439,7 @@ impl Build {
         tint: [u8; 4],
         tile: &Tile,
         shape: &RRect,
-        smooth: bool,
+        (smooth, joins): (bool, [bool; 4]),
         atlas: &mut Atlas,
     ) {
         if !(tile.size[0] > 0.0 && tile.size[1] > 0.0) {
@@ -469,7 +470,8 @@ impl Build {
         let texels = s.texels;
         let flags = [0, IMAGE_NEAREST][usize::from(s.nearest)]
             | [0, IMAGE_REPEAT_X][usize::from(tile.repeat[0])]
-            | [0, IMAGE_REPEAT_Y][usize::from(tile.repeat[1])];
+            | [0, IMAGE_REPEAT_Y][usize::from(tile.repeat[1])]
+            | (0..4).filter(|&k| joins[k]).fold(0, |f, k| f | IMAGE_JOIN_TOP << k);
         let r = shape.rect;
         self.push(
             Instance {

@@ -804,3 +804,40 @@ fn border_images_draw_without_a_border() {
         "the 4 by 2 image cut 1 px in: corners, top and bottom"
     );
 }
+
+/// A border image's nine pieces meet without a seam: cut at fractions of a pixel, and turned so its cuts cross
+/// pixels at an angle, every pixel inside it is its image's color, none of what's under it showing between pieces.
+#[test]
+fn border_image_pieces_meet_without_seams() {
+    let blue = Arc::new(sprig_image::Image::from_rgba8(6, 6, [0, 0, 255, 255].repeat(36)).unwrap());
+    for turn in [0.0f32, 13.0, 45.0] {
+        let html = format!(
+            r#"<html><head><style>
+            body {{ margin: 0; height: 48px }}
+            #f {{ position: absolute; left: 6.3px; top: 7.6px; width: 23.3px; height: 17.7px;
+                border-image: url("b.png") 2 fill / 2.45px 3.3px 2.7px 1.6px repeat round;
+                transform: rotate({turn}deg) }}
+            </style></head><body><div id="f"></div></body></html>"#
+        );
+        let mut doc = Document::from_html("art.html", &html);
+        doc.load_images_with(|_| Err("not here".into()));
+        doc.set_image("b.png", blue.clone());
+        doc.update(viewport());
+        let image = doc.render_on_white(&doc.current().unwrap().clone(), 1.0);
+        // The box turns about its center: a pixel's center turned back, and taken in by one and a half pixels.
+        let (cx, cy, hw, hh) = (6.3 + 23.3 / 2.0, 7.6 + 17.7 / 2.0, 23.3 / 2.0 - 1.5, 17.7 / 2.0 - 1.5);
+        let (s, c) = turn.to_radians().sin_cos();
+        let mut inside = 0;
+        for y in 0..48u32 {
+            for x in 0..48u32 {
+                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                let (lx, ly) = (c * dx + s * dy, -s * dx + c * dy);
+                if lx.abs() < hw && ly.abs() < hh {
+                    inside += 1;
+                    assert_eq!(image.pixel(x, y), [0, 0, 255, 255], "{turn} deg at {x}, {y}");
+                }
+            }
+        }
+        assert!(inside > 200, "{inside}");
+    }
+}

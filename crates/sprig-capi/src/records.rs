@@ -273,6 +273,9 @@ pub const SPRIG_IMAGE_NEAREST: u32 = 1;
 pub const SPRIG_IMAGE_REPEAT_X: u32 = 2;
 /// An image's flag in `aux1[2]`: it repeats down.
 pub const SPRIG_IMAGE_REPEAT_Y: u32 = 4;
+/// An image's flag in `aux1[2]`: another image meets its top side edge to edge, each pixel there wholly the one's
+/// its center is in. Its right, bottom and left sides' flags follow, each the one before shifted left by one.
+pub const SPRIG_IMAGE_JOIN_TOP: u32 = 8;
 /// A transition record's flag in `head[0]`: it's a keyframe animation.
 pub const SPRIG_TRACK_ANIMATION: u32 = 1 << 16;
 

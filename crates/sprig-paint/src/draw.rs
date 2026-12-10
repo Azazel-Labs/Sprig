@@ -307,6 +307,7 @@ impl<'a> Builder<'a> {
                 tile,
                 shape: content,
                 smooth,
+                joins: [false; 4],
             });
             return;
         }
@@ -327,6 +328,7 @@ impl<'a> Builder<'a> {
             tile,
             shape,
             smooth,
+            joins: [false; 4],
         });
         if rounded {
             self.cmds.push(Cmd::PopClip);
@@ -1054,6 +1056,7 @@ impl<'a> Builder<'a> {
                                 tile,
                                 shape,
                                 smooth,
+                                joins: [false; 4],
                             });
                             continue;
                         }
@@ -1068,6 +1071,7 @@ impl<'a> Builder<'a> {
                             tile,
                             shape: RRect::new(inside, [0.0; 4]),
                             smooth,
+                            joins: [false; 4],
                         });
                         if rounded {
                             self.cmds.push(Cmd::PopClip);

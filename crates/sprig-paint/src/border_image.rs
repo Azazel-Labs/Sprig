@@ -6,14 +6,17 @@ use sprig_style::border_image::{BorderImage, ImageRepeat, ImageWidth, Outset, Sl
 
 /// The most tiles a `space` side is drawn with, one command each; past it, the side repeats instead.
 const MAX_SPACED: f32 = 64.0;
+/// How near a tile's side is to its piece's to be taken as on it.
+const ON: f32 = 1e-3;
 
-/// One piece of a border image: the part of its image (x, y, width, height in the sprite's pixels), and where
-/// it's drawn.
+/// One piece of a border image: the part of its image (x, y, width, height in the sprite's pixels), where it's
+/// drawn, and the sides of that (top, right, bottom, left) another piece meets edge to edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Piece {
     pub part: [u32; 4],
     pub tile: Tile,
     pub shape: Rect,
+    pub joins: [bool; 4],
 }
 
 /// An element's `image-tint` as an image command's tint: white for none.
@@ -85,31 +88,61 @@ pub(crate) fn pieces(
     // the middle row down as the left side does (or the right).
     let across = scale(wt, ct).or(scale(wb, cb));
     let down = scale(wl, cl).or(scale(wr, cr));
+    // Corners and the side columns and rows stretch; the middle ones follow `repeat`, their tiles scaled.
+    let xs: [Axis; 3] = std::array::from_fn(|col| {
+        let ((dx, dw), sw) = (dst_x[col], src_x[col].1);
+        match col {
+            1 => Axis::new(bi.repeat[0], dx, dw, across.map_or(sw, |s| sw * s)),
+            _ => Axis::stretch(dx, dw),
+        }
+    });
+    let ys: [Axis; 3] = std::array::from_fn(|row| {
+        let ((dy, dh), sh) = (dst_y[row], src_y[row].1);
+        match row {
+            1 => Axis::new(bi.repeat[1], dy, dh, down.map_or(sh, |s| sh * s)),
+            _ => Axis::stretch(dy, dh),
+        }
+    });
+    let drawn = |row: usize, col: usize| {
+        let (sw, sh, dw, dh) = (src_x[col].1, src_y[row].1, dst_x[col].1, dst_y[row].1);
+        !(row == 1 && col == 1 && !bi.fill) && sw > 0.0 && sh > 0.0 && dw > 0.0 && dh > 0.0
+    };
+    // Whether a piece's tiles reach its start and its end, along an axis: not when `space` leaves gaps there.
+    let reach = |a: &Axis, (d, len): (f32, f32)| {
+        let end = a.start + (a.count.max(1) - 1) as f32 * a.step + a.len;
+        (
+            a.repeat || (a.start - d).abs() < ON,
+            a.repeat || (end - (d + len)).abs() < ON,
+        )
+    };
     for (row, &(sy, sh)) in src_y.iter().enumerate() {
         for (col, &(sx, sw)) in src_x.iter().enumerate() {
-            if row == 1 && col == 1 && !bi.fill {
+            if !drawn(row, col) {
                 continue;
             }
             let ((dx, dw), (dy, dh)) = (dst_x[col], dst_y[row]);
-            if !(sw > 0.0 && sh > 0.0 && dw > 0.0 && dh > 0.0) {
-                continue;
-            }
             let part = [sx as u32, sy as u32, sw as u32, sh as u32];
-            // Corners and the side columns and rows stretch; the middle ones follow `repeat`, their tiles scaled.
-            let x = match col {
-                1 => Axis::new(bi.repeat[0], dx, dw, across.map_or(sw, |s| sw * s)),
-                _ => Axis::stretch(dx, dw),
-            };
-            let y = match row {
-                1 => Axis::new(bi.repeat[1], dy, dh, down.map_or(sh, |s| sh * s)),
-                _ => Axis::stretch(dy, dh),
-            };
+            let (x, y) = (xs[col], ys[row]);
+            // The sides a neighbor's tiles meet: where this piece's tile is at its edge, and the neighbor's
+            // reach back to it.
+            let meets = [
+                row > 0 && drawn(row - 1, col) && reach(&ys[row - 1], dst_y[row - 1]).1,
+                col < 2 && drawn(row, col + 1) && reach(&xs[col + 1], dst_x[col + 1]).0,
+                row < 2 && drawn(row + 1, col) && reach(&ys[row + 1], dst_y[row + 1]).0,
+                col > 0 && drawn(row, col - 1) && reach(&xs[col - 1], dst_x[col - 1]).1,
+            ];
             for i in 0..x.count {
                 for j in 0..y.count {
                     let (tx, ty) = (x.start + i as f32 * x.step, y.start + j as f32 * y.step);
                     // On an axis that repeats, the tile fills the piece; on one that doesn't, it shows only itself.
                     let (sx, sw) = if x.repeat { (dx, dw) } else { (tx, x.len) };
                     let (sy, sh) = if y.repeat { (dy, dh) } else { (ty, y.len) };
+                    let joins = [
+                        meets[0] && (sy - dy).abs() < ON,
+                        meets[1] && (sx + sw - (dx + dw)).abs() < ON,
+                        meets[2] && (sy + sh - (dy + dh)).abs() < ON,
+                        meets[3] && (sx - dx).abs() < ON,
+                    ];
                     emit(Piece {
                         part,
                         tile: Tile {
@@ -118,6 +151,7 @@ pub(crate) fn pieces(
                             repeat: [x.repeat, y.repeat],
                         },
                         shape: Rect::new(sx, sy, sw, sh),
+                        joins,
                     });
                 }
             }
@@ -214,6 +248,7 @@ impl Builder<'_> {
                     tile: p.tile,
                     shape: RRect::new(p.shape, [0.0; 4]),
                     smooth,
+                    joins: p.joins,
                 });
             }
         });

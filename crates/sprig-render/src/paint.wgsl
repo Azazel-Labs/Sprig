@@ -48,6 +48,13 @@ const LAYER_MATRIX: u32 = 1u;
 const IMAGE_NEAREST: u32 = 1u;
 const IMAGE_REPEAT_X: u32 = 2u;
 const IMAGE_REPEAT_Y: u32 = 4u;
+// Its sides another image meets edge to edge, from top to left (lib.rs `IMAGE_JOIN_TOP`).
+const IMAGE_JOIN_TOP: u32 = 8u;
+const IMAGE_JOIN_RIGHT: u32 = 16u;
+const IMAGE_JOIN_BOTTOM: u32 = 32u;
+const IMAGE_JOIN_LEFT: u32 = 64u;
+// How far past a joined side its rectangle is taken to reach (cpu.rs `JOIN_PAST`).
+const JOIN_PAST: f32 = 1024.0;
 const TAU: f32 = 6.2831855;
 
 struct Globals {
@@ -477,6 +484,28 @@ fn coverage_x(rect: vec4<f32>, radii: vec4<f32>, x: u32, p: vec2<f32>) -> f32 {
         return 0.0;
     }
     return edge_coverage(e.x * len, g / len);
+}
+
+// How much of device pixel p, its center at local point lc, an image's rectangle covers whose sides in flags meet
+// another's edge to edge: each pixel there wholly the one's whose side its center is on, at or past the left and top
+// sides and before the right and bottom ones, so two that meet split it between them (cpu.rs `joined_coverage`).
+fn joined_coverage(rect: vec4<f32>, radii: vec4<f32>, flags: u32, x: u32, p: vec2<f32>, lc: vec2<f32>) -> f32 {
+    let top = (flags & IMAGE_JOIN_TOP) != 0u;
+    let right = (flags & IMAGE_JOIN_RIGHT) != 0u;
+    let bottom = (flags & IMAGE_JOIN_BOTTOM) != 0u;
+    let left = (flags & IMAGE_JOIN_LEFT) != 0u;
+    if !(top || right || bottom || left) {
+        return coverage_x(rect, radii, x, p);
+    }
+    if (top && lc.y < rect.y) || (right && lc.x >= rect.x + rect.z) || (bottom && lc.y >= rect.y + rect.w)
+        || (left && lc.x < rect.x) {
+        return 0.0;
+    }
+    let t = select(0.0, JOIN_PAST, top);
+    let r = select(0.0, JOIN_PAST, right);
+    let b = select(0.0, JOIN_PAST, bottom);
+    let l = select(0.0, JOIN_PAST, left);
+    return coverage_x(vec4(rect.x - l, rect.y - t, rect.z + r + l, rect.w + t + b), radii, x, p);
 }
 
 fn clip_coverage(clip: u32, p: vec2<f32>) -> f32 {
@@ -969,7 +998,7 @@ fn shade(v: Varyings) -> vec4<f32> {
         }
         case IMAGE: {
             // Times its tint, sRGB with straight alpha in aux1.w's bytes, red lowest (cpu.rs `tint_factors`).
-            cov = coverage_x(v.rect, v.radii, x, p);
+            cov = joined_coverage(v.rect, v.radii, v.aux1.z, x, p, lc);
             let t = vec4<f32>(vec4(v.aux1.w & 0xffu, (v.aux1.w >> 8u) & 0xffu, (v.aux1.w >> 16u) & 0xffu, v.aux1.w >> 24u)) / 255.0;
             src = image_color(v, lc) * vec4(t.rgb * t.a, t.a);
         }

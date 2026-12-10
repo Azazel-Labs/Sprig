@@ -467,6 +467,10 @@ typedef uint32_t SprigBuffer;
 // An image's flag in `aux1[2]`: it repeats down.
 #define SPRIG_IMAGE_REPEAT_Y 4u
 
+// An image's flag in `aux1[2]`: another image meets its top side edge to edge, each pixel there wholly the one's
+// its center is in. Its right, bottom and left sides' flags follow, each the one before shifted left by one.
+#define SPRIG_IMAGE_JOIN_TOP 8u
+
 // A transition record's flag in `head[0]`: it's a keyframe animation.
 #define SPRIG_TRACK_ANIMATION (1u << 16)
 

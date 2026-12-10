@@ -144,6 +144,8 @@ const TILE_Y: u32 = 8;
 const IMAGE_NEAREST: u32 = 1;
 const IMAGE_REPEAT_X: u32 = 2;
 const IMAGE_REPEAT_Y: u32 = 4;
+/// An image's sides another meets edge to edge, after that, from top to left (`IMAGE_JOIN_TOP` in `paint.wgsl`).
+const IMAGE_JOIN_TOP: u32 = 8;
 /// Side of the glyph atlas texture to start with; it doubles when a page's masks don't fit, up to its budget's side
 /// (see [`RenderCore::set_atlas_budget`]).
 const ATLAS_SIZE: u32 = 2048;
