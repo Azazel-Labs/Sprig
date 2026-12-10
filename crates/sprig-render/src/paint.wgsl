@@ -661,12 +661,18 @@ fn tile_cut(aux1: vec4<u32>, param: f32, rect: vec4<f32>, x: u32, p: vec2<f32>) 
     let e = o + vec2(bitcast<f32>(aux1.w), param);
     let lo = rect.xy;
     let hi = rect.xy + rect.zw;
-    let keep = vec2((aux1.x & TILE_X) != 0u, (aux1.x & TILE_Y) != 0u);
-    let a = select(lo - 2.0, o, !keep & (o > lo + 1e-3));
-    let b = select(hi + 2.0, e, !keep & (e < hi - 1e-3));
-    if all(a == lo - 2.0) && all(b == hi + 2.0) {
+    // Scalar conditions only: HLSL has no ternary over vectors of bools.
+    let free_x = (aux1.x & TILE_X) == 0u;
+    let free_y = (aux1.x & TILE_Y) == 0u;
+    let cut_x0 = free_x && o.x > lo.x + 1e-3;
+    let cut_y0 = free_y && o.y > lo.y + 1e-3;
+    let cut_x1 = free_x && e.x < hi.x - 1e-3;
+    let cut_y1 = free_y && e.y < hi.y - 1e-3;
+    if !(cut_x0 || cut_y0 || cut_x1 || cut_y1) {
         return 1.0;
     }
+    let a = vec2(select(lo.x - 2.0, o.x, cut_x0), select(lo.y - 2.0, o.y, cut_y0));
+    let b = vec2(select(hi.x + 2.0, e.x, cut_x1), select(hi.y + 2.0, e.y, cut_y1));
     return coverage_x(vec4(a, max(b - a, vec2(0.0))), vec4(0.0), x, p);
 }
 
