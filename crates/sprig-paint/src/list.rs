@@ -464,9 +464,13 @@ pub enum Cmd {
     /// An image, its whole drawn in `tile` (repeated on the axes it repeats, drawn once on the others), showing
     /// only inside `shape`: an `img`'s content box, or a background's area. Through a transform, it's drawn
     /// in the transform's coordinates. Blended between its pixels when `smooth`, or else (drawn bigger than it
-    /// is) each pixel a square of its color. See [`cpu::image_sampling`] for how it's sampled.
+    /// is) each pixel a square of its color. See [`cpu::image_sampling`] for how it's sampled. Only `region` of the
+    /// image is drawn (x, y, width, height in its pixels: a sprite on a sheet, a slice of a border image), as if it
+    /// were all there is; its pixels are multiplied by `tint` (sRGB, straight alpha: `image-tint`), white for none.
     Image {
         image: Arc<sprig_image::Image>,
+        region: [u32; 4],
+        tint: [u8; 4],
         tile: Tile,
         shape: RRect,
         smooth: bool,
@@ -1024,11 +1028,15 @@ impl Cmd {
             },
             Cmd::Image {
                 image,
+                region,
+                tint,
                 tile,
                 shape,
                 smooth,
             } => Cmd::Image {
                 image: image.clone(),
+                region: *region,
+                tint: *tint,
                 tile: Tile {
                     origin: tile.origin.map(|v| v * s),
                     size: tile.size.map(|v| v * s),

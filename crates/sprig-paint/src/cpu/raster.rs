@@ -419,10 +419,12 @@ impl Raster {
             }
             Cmd::Image {
                 image,
+                region,
+                tint,
                 tile,
                 shape,
                 smooth,
-            } => self.image(image, tile, shape, *smooth),
+            } => self.image(image, *region, *tint, tile, shape, *smooth),
             // `render_with` draws canvases.
             Cmd::Host { .. } => {}
             Cmd::Effect { shape, scale, call, .. } => self.effect(shape, *scale, call),
@@ -633,7 +635,15 @@ impl Raster {
         }
     }
 
-    pub(crate) fn image(&mut self, image: &sprig_image::Image, tile: &Tile, shape: &RRect, smooth: bool) {
+    pub(crate) fn image(
+        &mut self,
+        image: &sprig_image::Image,
+        region: [u32; 4],
+        tint: [u8; 4],
+        tile: &Tile,
+        shape: &RRect,
+        smooth: bool,
+    ) {
         if !(tile.size[0] > 0.0 && tile.size[1] > 0.0) {
             return;
         }
@@ -642,16 +652,17 @@ impl Raster {
             return;
         };
         let xf = self.xf();
-        let s = image_sampling(image, tile, xf.scale, smooth);
+        let s = image_sampling(image, region, tile, xf.scale, smooth);
         let rgba = image.rgba(s.level);
+        let tint = tint_factors(tint);
         for y in reg.y0..reg.y1 {
             for x in reg.x0..reg.x1 {
                 let cov = coverage(shape, &xf, x, y);
                 if cov <= 0.0 {
                     continue;
                 }
-                let color = image_color(rgba, &s, tile, local(&xf, x, y));
-                self.put(x, y, color, cov);
+                let c = image_color(rgba, &s, tile, local(&xf, x, y));
+                self.put(x, y, std::array::from_fn(|k| c[k] * tint[k]), cov);
             }
         }
     }

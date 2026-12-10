@@ -297,6 +297,25 @@ pub const PROPERTIES: &[PropSpec] = &[
         "paint",
         "auto | smooth | high-quality | pixelated | crisp-edges",
     ),
+    p("image-tint", "paint", "none | <color>"),
+    p(
+        "border-image",
+        "paint",
+        "<'border-image-source'> || <'border-image-slice'> [/ <'border-image-width'> | / <'border-image-width'>? / <'border-image-outset'>]? || <'border-image-repeat'>",
+    ),
+    p("border-image-source", "paint", "none | <url> | <gradient>"),
+    p("border-image-slice", "paint", "[<number> | <percentage>]{1,4} && fill?"),
+    p(
+        "border-image-width",
+        "paint",
+        "[<length> | <percentage> | <number> | auto]{1,4}",
+    ),
+    p("border-image-outset", "paint", "[<length> | <number>]{1,4}"),
+    p(
+        "border-image-repeat",
+        "paint",
+        "[stretch | repeat | round | space]{1,2}",
+    ),
     // Interaction.
     inh("visibility", "interaction", "visible | hidden"),
     inh(

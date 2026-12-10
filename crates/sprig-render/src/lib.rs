@@ -76,7 +76,7 @@ use std::sync::Arc;
 
 use sprig_paint::cpu::{
     GlyphMask, MaskScratch, Xf, blur_mask, clip_key, clip_mask_with, glyph_mask, host_shape, image_sampling,
-    path_mask_with, round_px, snap_glyph, snap_glyph_x, snap_glyph_y, snap_path,
+    level_sampling, path_mask_with, round_px, snap_glyph, snap_glyph_x, snap_glyph_y, snap_path,
 };
 use sprig_paint::sprig_image::Image;
 use sprig_paint::vector::{self, MaskKey};

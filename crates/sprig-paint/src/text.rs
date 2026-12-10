@@ -376,7 +376,8 @@ pub(crate) fn span_decorated(style: &ComputedStyle) -> bool {
         || style.background_image.is_some()
         || !style.box_shadow.is_empty()
         || style.border_style.iter().any(|&s| s != BorderStyle::None)
-        || style.outline_style != BorderStyle::None;
+        || style.outline_style != BorderStyle::None
+        || style.border_image.as_deref().is_some_and(|b| b.shows());
     decorated && style.visibility == Visibility::Visible
 }
 

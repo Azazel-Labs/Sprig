@@ -5,6 +5,7 @@
 //! prints it.
 
 pub mod animation;
+pub mod border_image;
 mod calc;
 pub mod cascade;
 pub mod computed;

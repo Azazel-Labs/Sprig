@@ -1532,28 +1532,29 @@ float4 shade(Varyings v_3)
         case 11u: {
             const float _e639 = coverage_x(v_3.rect, v_3.radii, x_9, p_13);
             cov = _e639;
-            const float4 _e640 = image_color(v_3, _e32);
-            src = _e640;
+            float4 t_14 = (float4(uint4((v_3.aux1_.w & 255u), ((v_3.aux1_.w >> 8u) & 255u), ((v_3.aux1_.w >> 16u) & 255u), (v_3.aux1_.w >> 24u))) / (255.0).xxxx);
+            const float4 _e665 = image_color(v_3, _e32);
+            src = (_e665 * float4((t_14.xyz * t_14.w), t_14.w));
             break;
         }
         case 8u: {
             int2 texel_2 = naga_f2i32((p_13 - v_3.aux0_.xy));
-            const float _e647 = coverage(v_3.rect, v_3.radii, p_13);
-            cov = _e647;
-            const float4 _e648 = sprig_layer(texel_2);
-            src = _e648;
+            const float _e678 = coverage(v_3.rect, v_3.radii, p_13);
+            cov = _e678;
+            const float4 _e679 = sprig_layer(texel_2);
+            src = _e679;
             break;
         }
         default: {
             break;
         }
     }
-    float _e649 = cov;
-    const float _e654 = clip_coverage(v_3.head.z, p_13);
-    cov = (max(_e649, 0.0) * _e654);
-    float4 _e656 = src;
-    float _e657 = cov;
-    return (_e656 * _e657);
+    float _e680 = cov;
+    const float _e685 = clip_coverage(v_3.head.z, p_13);
+    cov = (max(_e680, 0.0) * _e685);
+    float4 _e687 = src;
+    float _e688 = cov;
+    return (_e687 * _e688);
 }
 
 float4 sprig_fragment(Varyings v_4)

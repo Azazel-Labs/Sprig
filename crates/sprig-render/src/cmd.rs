@@ -406,10 +406,12 @@ impl Build {
             }
             Cmd::Image {
                 image,
+                region,
+                tint,
                 tile,
                 shape,
                 smooth,
-            } => self.image(image, tile, shape, *smooth, atlas),
+            } => self.image(image, *region, *tint, tile, shape, *smooth, atlas),
             Cmd::Host { node, shape } => self.host(*node, shape),
             Cmd::Effect {
                 node,
@@ -421,17 +423,34 @@ impl Build {
     }
 
     /// An image: its shape, filled with the level of it [`image_sampling`] picks, as large as the image atlas
-    /// takes (a coarser level, for one bigger than its limit), sampled in paint.wgsl as [`image_color`] does.
-    pub(crate) fn image(&mut self, image: &Arc<Image>, tile: &Tile, shape: &RRect, smooth: bool, atlas: &mut Atlas) {
+    /// takes (a coarser level, for one bigger than its limit), sampled in paint.wgsl as [`image_color`] does: only
+    /// `region` of it, multiplied by `tint`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn image(
+        &mut self,
+        image: &Arc<Image>,
+        region: [u32; 4],
+        tint: [u8; 4],
+        tile: &Tile,
+        shape: &RRect,
+        smooth: bool,
+        atlas: &mut Atlas,
+    ) {
         if !(tile.size[0] > 0.0 && tile.size[1] > 0.0) {
             return;
         }
-        let mut s = image_sampling(image, tile, self.xf().scale, smooth);
+        let mut s = image_sampling(image, region, tile, self.xf().scale, smooth);
         let limit = atlas.images.limit;
-        while s.level + 1 < image.levels() && (s.size.0 > limit || s.size.1 > limit) {
-            s.level += 1;
-            s.size = image.level_size(s.level);
-            s.nearest = false;
+        let too_big = |level: u32| {
+            let (w, h) = image.level_size(level);
+            w > limit || h > limit
+        };
+        if s.level + 1 < image.levels() && too_big(s.level) {
+            let mut level = s.level + 1;
+            while level + 1 < image.levels() && too_big(level) {
+                level += 1;
+            }
+            s = level_sampling(image, region, tile, level, false);
         }
         let uv = match self.image_room(atlas, image, s.level) {
             Ok(uv) => uv,
@@ -441,7 +460,8 @@ impl Build {
             }
         };
         let (lw, lh) = s.size;
-        let texels = [lw as f32 / tile.size[0], lh as f32 / tile.size[1]];
+        let uv = uv + (s.offset.0 | s.offset.1 << 16);
+        let texels = s.texels;
         let flags = [0, IMAGE_NEAREST][usize::from(s.nearest)]
             | [0, IMAGE_REPEAT_X][usize::from(tile.repeat[0])]
             | [0, IMAGE_REPEAT_Y][usize::from(tile.repeat[1])];
@@ -452,7 +472,7 @@ impl Build {
                 rect: rect4(shape),
                 radii: shape.radii,
                 aux0: [tile.origin[0], tile.origin[1], texels[0], texels[1]],
-                aux1: [uv, lw | lh << 16, flags, 0],
+                aux1: [uv, lw | lh << 16, flags, u32::from_le_bytes(tint)],
                 ..Instance::default()
             },
             [r.x, r.y, r.right(), r.bottom()],

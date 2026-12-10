@@ -26,6 +26,14 @@ pub(crate) fn animations(s: &mut ComputedStyle) -> &mut Animations {
     Arc::make_mut(s.animations.get_or_insert_with(|| Arc::new(Animations::initial())))
 }
 
+/// The style's border image, to set one of its parts: made (from the initial one) if it has none, and its own.
+pub(crate) fn border_image(s: &mut ComputedStyle) -> &mut crate::border_image::BorderImage {
+    Arc::make_mut(
+        s.border_image
+            .get_or_insert_with(|| Arc::new(crate::border_image::BorderImage::initial())),
+    )
+}
+
 /// The style's transitions, to set one of: made (from the initial ones) if it has none, and its own.
 pub(crate) fn transitions(s: &mut ComputedStyle) -> &mut Transitions {
     Arc::make_mut(s.transitions.get_or_insert_with(|| Arc::new(Transitions::initial())))
@@ -195,6 +203,16 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::ObjectFit(v) => s.object_fit = *v,
         Decl::ObjectPosition(v) => s.object_position = *v,
         Decl::ImageRendering(v) => s.image_rendering = *v,
+        Decl::ImageTint(v) => s.image_tint = *v,
+        Decl::BorderImageSource(v) => {
+            if v.is_some() || s.border_image.is_some() {
+                border_image(s).source = v.clone();
+            }
+        }
+        Decl::BorderImageSlice(v, fill) => (border_image(s).slice, border_image(s).fill) = (*v, *fill),
+        Decl::BorderImageWidth(v) => border_image(s).width = *v,
+        Decl::BorderImageOutset(v) => border_image(s).outset = *v,
+        Decl::BorderImageRepeat(v) => border_image(s).repeat = *v,
         Decl::Cursor(v) => s.cursor = v.clone(),
         Decl::PointerEvents(v) => s.pointer_events = *v,
         Decl::UserSelect(v) => {

@@ -3,6 +3,7 @@ use sprig_dom::{SourceId, parse};
 use sprig_layout::Viewport;
 
 mod filter;
+mod game_art;
 
 /// A blurred mask keeps its coverage, spread three sigmas further each way, and is unchanged unblurred.
 #[test]

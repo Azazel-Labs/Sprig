@@ -23,6 +23,13 @@ fn table_names_are_unique_and_lowercase() {
 fn every_supported_property_parses_something() {
     let samples: &[(&str, &str)] = &[
         ("inset", "0"),
+        ("image-tint", "currentColor"),
+        ("border-image", "url(f.png) 8 fill / 4px round"),
+        ("border-image-source", "none"),
+        ("border-image-slice", "10% 4"),
+        ("border-image-width", "auto 2"),
+        ("border-image-outset", "1 2px"),
+        ("border-image-repeat", "space"),
         ("animation-play-state", "paused"),
         ("aspect-ratio", "16 / 9"),
         ("flex-flow", "column wrap"),
@@ -1060,4 +1067,74 @@ fn transitions() {
         parse_str("transition-timing-function", "linear(0, 0.5 50%, 1)"),
         Err(DeclError::UnsupportedValue { .. })
     ));
+}
+
+#[test]
+fn border_image_parses_its_parts_and_shorthand() {
+    use crate::border_image::{ImageRepeat as R, ImageWidth as W, Outset as O, Slice as S};
+    let url = |u: &str| Some(BgImage::Url(u.into()));
+    assert_eq!(
+        parse_str("border-image-slice", "fill 10% 4").unwrap(),
+        [Decl::BorderImageSlice(
+            [S::Percent(10.0), S::Number(4.0), S::Percent(10.0), S::Number(4.0)],
+            true
+        )]
+    );
+    assert_eq!(
+        parse_str("border-image-slice", "1 2 3 fill").unwrap(),
+        [Decl::BorderImageSlice(
+            [S::Number(1.0), S::Number(2.0), S::Number(3.0), S::Number(2.0)],
+            true
+        )]
+    );
+    assert_eq!(
+        parse_str("border-image-width", "auto 2 10%").unwrap(),
+        [Decl::BorderImageWidth([
+            W::Auto,
+            W::Number(2.0),
+            W::Length(Length::Percent(10.0)),
+            W::Number(2.0)
+        ])]
+    );
+    assert_eq!(
+        parse_str("border-image-repeat", "round").unwrap(),
+        [Decl::BorderImageRepeat([R::Round; 2])]
+    );
+    // The shorthand sets all five, in any order, with widths and outsets after the slice.
+    assert_eq!(
+        parse_str("border-image", "round url(f.png) 8 fill / 4px / 2").unwrap(),
+        [
+            Decl::BorderImageSource(url("f.png")),
+            Decl::BorderImageSlice([S::Number(8.0); 4], true),
+            Decl::BorderImageWidth([W::Length(Length::Px(4.0)); 4]),
+            Decl::BorderImageOutset([O::Number(2.0); 4]),
+            Decl::BorderImageRepeat([R::Round; 2]),
+        ]
+    );
+    let d = parse_str("border-image", "url('ui.png#xywh=0,0,24,24') 30% // 3px").unwrap();
+    assert_eq!(d[0], Decl::BorderImageSource(url("ui.png#xywh=0,0,24,24")));
+    assert_eq!(d[2], Decl::BorderImageWidth([W::Number(1.0); 4]));
+    assert_eq!(d[3], Decl::BorderImageOutset([O::Length(Length::Px(3.0)); 4]));
+    assert_eq!(d[4], Decl::BorderImageRepeat([R::Stretch; 2]));
+    assert_eq!(
+        parse_str("border-image", "none").unwrap()[0],
+        Decl::BorderImageSource(None)
+    );
+    for bad in [
+        "url(a.png) url(b.png)",
+        "url(a.png) / 4px",
+        "url(a.png) 8 /",
+        "url(a.png) -1",
+        "repeat stretch round",
+        "url(a.png) 8 / -2px",
+    ] {
+        assert!(parse_str("border-image", bad).is_err(), "{bad}");
+    }
+    assert!(parse_str("border-image-outset", "10%").is_err());
+    assert!(parse_str("border-image-slice", "1 2 3 4 5").is_err());
+    assert_eq!(parse_str("image-tint", "none").unwrap(), [Decl::ImageTint(None)]);
+    assert_eq!(
+        parse_str("image-tint", "#f00").unwrap(),
+        [Decl::ImageTint(Some(ColorValue::Color(Color::from_hex(0xff0000))))]
+    );
 }

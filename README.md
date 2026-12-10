@@ -214,6 +214,11 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   names beside it, and a host gives its own with
   `Document::load_image(src, bytes)` or `set_image(src, image)`. The GPU keeps images in an atlas of their own,
   held to a budget (`RenderCore::set_image_atlas_budget`, 64 MiB to begin with), made only once a page draws one.
+  For game art, `src="sheet.png#xywh=32,0,16,16"` (pixels or `percent:`) draws one region of a sprite sheet, which
+  is loaded once and shares its atlas space with every other region of it. `image-tint: <color>` multiplies an
+  image, a background image or a border image by a color (`currentColor` works). `border-image` and its longhands
+  draw nine-slice frames: the image is cut into corners, sides and a middle, and the sides and middle are
+  stretched, repeated, rounded or spaced.
   An `img` is a block for now, not inline.
 - **Text:** the `font` shorthand, `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`,
   `letter-spacing` (in svg text too), `text-transform` (`uppercase`, `lowercase`, `capitalize`, in svg text too), and `text-decoration`

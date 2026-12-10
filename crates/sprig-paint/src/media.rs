@@ -53,9 +53,9 @@ pub struct Media {
     pub playing: FastMap<NodeId, Playing>,
     /// The `img` elements whose `src` is loaded, with their image: what's drawn. Kept up to date with their
     /// attributes by whoever loads images.
-    pub images: FastMap<NodeId, Arc<sprig_image::Image>>,
+    pub images: FastMap<NodeId, Sprite>,
     /// Loaded images by the address that names them: what an `img`'s `src` and a `background-image`'s `url()`
-    /// name. Backgrounds whose image is missing draw nothing.
+    /// name, without a fragment (see [`Media::sprite`]). Backgrounds whose image is missing draw nothing.
     pub sources: FastMap<String, Arc<sprig_image::Image>>,
     /// Seconds since the animations started.
     pub time: f64,
@@ -102,6 +102,84 @@ pub struct Highlight {
     pub color: Color,
 }
 
+/// An image, or the region of one that an address's `#xywh=` fragment names: a sprite on a sheet. Drawn, it's as
+/// big as its region, and nothing of the image outside it shows (blending doesn't reach past it either).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sprite {
+    pub image: Arc<sprig_image::Image>,
+    /// The region in the image's pixels: x, y, width, height, inside the image and not empty.
+    pub region: [u32; 4],
+}
+
+impl Sprite {
+    /// All of `image`.
+    pub fn whole(image: Arc<sprig_image::Image>) -> Sprite {
+        let (w, h) = image.size();
+        Sprite {
+            image,
+            region: [0, 0, w, h],
+        }
+    }
+
+    /// The sprite that `src`'s fragment names in `image`: a media fragment's `xywh=x,y,w,h`, in pixels (or with
+    /// `pixel:`) or in percent of the image (with `percent:`), cut to the image. All of it, without a fragment or
+    /// with one that doesn't parse; `None` when the region is outside the image.
+    pub fn of(image: Arc<sprig_image::Image>, src: &str) -> Option<Sprite> {
+        let (w, h) = image.size();
+        let whole = Sprite::whole(image);
+        match src.split_once('#').and_then(|(_, f)| xywh(f, w, h)) {
+            Some(r) => whole.part(r),
+            None => Some(whole),
+        }
+    }
+
+    /// How big it's drawn at its natural size: its region's size.
+    #[inline]
+    pub fn size(&self) -> (u32, u32) {
+        (self.region[2], self.region[3])
+    }
+
+    /// Part of it: region `r` (x, y, width, height, from this one's corner) cut to this one; `None` when nothing's
+    /// left.
+    pub fn part(&self, r: [u32; 4]) -> Option<Sprite> {
+        let [x, y, w, h] = self.region;
+        let (x0, y0) = (r[0].min(w), r[1].min(h));
+        let (x1, y1) = (r[0].saturating_add(r[2]).min(w), r[1].saturating_add(r[3]).min(h));
+        (x1 > x0 && y1 > y0).then(|| Sprite {
+            image: Arc::clone(&self.image),
+            region: [x + x0, y + y0, x1 - x0, y1 - y0],
+        })
+    }
+}
+
+/// A media fragment's `xywh` region in an image `w` by `h`, rounded to pixels, if `fragment` has one that parses.
+fn xywh(fragment: &str, w: u32, h: u32) -> Option<[u32; 4]> {
+    let value = fragment.split('&').find_map(|p| p.strip_prefix("xywh="))?;
+    let (percent, value) = match value.split_once(':') {
+        Some(("pixel", v)) => (false, v),
+        Some(("percent", v)) => (true, v),
+        Some(_) => return None,
+        None => (false, value),
+    };
+    let mut n = [0.0f32; 4];
+    let mut parts = value.split(',');
+    for v in &mut n {
+        *v = parts.next()?.trim().parse().ok()?;
+        if !(v.is_finite() && *v >= 0.0) {
+            return None;
+        }
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    if percent {
+        for (v, s) in n.iter_mut().zip([w, h, w, h]) {
+            *v *= s as f32 / 100.0;
+        }
+    }
+    Some(n.map(|v| v.round() as u32))
+}
+
 /// What a `lottie` element plays: its animation, and whether it loops (its `loop` attribute isn't `false`).
 #[derive(Clone, Debug)]
 pub struct Playing {
@@ -110,6 +188,16 @@ pub struct Playing {
 }
 
 impl Media {
+    /// The sprite an address names: a loaded image's whole, or with a `#xywh=` fragment, the region of the image
+    /// its address before the `#` names (an image loaded under the whole address, `#` and all, comes first).
+    pub fn sprite(&self, src: &str) -> Option<Sprite> {
+        if let Some(image) = self.sources.get(src) {
+            return Some(Sprite::whole(Arc::clone(image)));
+        }
+        let (base, _) = src.split_once('#')?;
+        Sprite::of(Arc::clone(self.sources.get(base)?), src)
+    }
+
     /// How far a scroll container is scrolled.
     #[inline]
     pub fn scroll_offset(&self, node: NodeId) -> (f32, f32) {

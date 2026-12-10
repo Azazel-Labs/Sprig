@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.75.0 — Game art: sprites, tints and border images
+
+- **Sprites:** any image address takes a media fragment, `#xywh=x,y,w,h` (pixels, or `pixel:` / `percent:`), and
+  names that region of the file: `<img src="ui.png#xywh=32,0,16,16">`, `background: url("ui.png#xywh=0,16,8,8")`,
+  `border-image: url("ui.png#xywh=48,0,24,24") 8`. The file is loaded once for all its regions. A sprite is as big
+  as its region (an `img`'s natural size), and blending at its edges never reaches the next sprite on the sheet,
+  in any mip level.
+- **`image-tint: none | <color>`** multiplies an element's images (its `img`, background images and border image)
+  by a color: a hover flash, a team color, a disabled gray, or `currentColor` for one-color icons that follow the
+  text. It's set instantly; it doesn't transition yet.
+- **`border-image`** and its longhands (`-source`, `-slice` with `fill`, `-width`, `-outset`, `-repeat` with
+  `stretch`, `repeat`, `round` and `space`): a nine-slice frame drawn in place of the border whenever its image is
+  loaded, as CSS Backgrounds draws it. A gradient source is taken but not drawn yet.
+- `Cmd::Image` has the image's `region` and a `tint`. The paint shader takes the region through the atlas corner
+  and size it already had and the tint in the image instance's last word (`aux1.w`, rgba8), so hosts that build
+  their shader from Sprig's HLSL get both with no change; the instance layout and the C ABI are the same.
+- `Media::images` and `Media::sprite` give a `Sprite` (an image and its region) in place of a bare image.
+- The GPU matches the CPU on sprites (scaled, pixelated, tiled, from a smaller mip level), tints and every kind of
+  border image, at 1x, 1.5x and 2x.
+- Faster (from the cloud perf hunt): restyles share styles by their matched-rule set rather than comparing rules
+  (Restyle about 6% faster); fills and borders that only change color are recolored in place when patching (Restyle
+  about 17% faster); buffer writes are staged straight into mapped memory (Resize about 6% and Startup about 8%
+  faster); recycling a frame's commands touches only those holding paths (Resize about 2% faster).
+- `examples/godot`: Sprig pages in Godot 4.4+ through godot-rust (gdext), drawn on Godot's RenderingDevice with
+  the paint shader translated to SPIR-V; input, `backdrop-filter` (glass over the 3D scene through a
+  `SprigView.scene` SubViewport), and a self-test that checks 14 pages against the CPU renderer on Vulkan and D3D12.
+- G5 is done.
+
 ## 0.74.1 — One list-keeping helper
 
 - `ScaledList` (sprig-document, and the `sprig` facade): a front end's display list at its device scale, brought

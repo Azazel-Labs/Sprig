@@ -23,32 +23,76 @@ pub fn bilinear(mask: &GlyphMask, u: f32, v: f32) -> f32 {
 /// How an image command samples its image (see [`image_sampling`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageSampling {
-    /// The mip level it draws, and that level's size.
+    /// The mip level it draws, the region's corner and size in that level (see [`level_region`]), and the
+    /// level's width.
     pub level: u32,
+    pub offset: (u32, u32),
     pub size: (u32, u32),
+    pub pitch: u32,
     /// The level's texels a unit of the tile spans, across and down.
     pub texels: [f32; 2],
     /// Whether it takes the nearest texel, rather than blending the four around.
     pub nearest: bool,
 }
 
-/// How an image drawn in `tile` through a transform that scales by `scale` is sampled, as the GPU renderer
-/// samples it: from the mip level with at least one texel for each drawn pixel the less shrunk way
-/// ([`sprig_image::Image::level_for`]), blended bilinearly; or, when not `smooth` and drawn at its size or bigger,
-/// from the image itself, nearest.
-pub fn image_sampling(image: &sprig_image::Image, tile: &Tile, scale: f32, smooth: bool) -> ImageSampling {
-    let (w, h) = image.size();
+/// How `region` of an image (x, y, width, height in its pixels), drawn in `tile` through a transform that scales
+/// by `scale`, is sampled, as the GPU renderer samples it: from the mip level with at least one texel for each
+/// drawn pixel the less shrunk way ([`sprig_image::Image::level_for`]), blended bilinearly; or, when not `smooth`
+/// and drawn at its size or bigger, from the image itself, nearest.
+pub fn image_sampling(
+    image: &sprig_image::Image,
+    region: [u32; 4],
+    tile: &Tile,
+    scale: f32,
+    smooth: bool,
+) -> ImageSampling {
     let per = |n: u32, len: f32| n as f32 / (len * scale).abs();
-    let shrink = per(w, tile.size[0]).min(per(h, tile.size[1]));
+    let shrink = per(region[2], tile.size[0]).min(per(region[3], tile.size[1]));
     let nearest = !smooth && shrink <= 1.0;
     let level = if nearest { 0 } else { image.level_for(shrink) };
-    let size = image.level_size(level);
+    level_sampling(image, region, tile, level, nearest)
+}
+
+/// [`image_sampling`] from mip `level`.
+pub fn level_sampling(
+    image: &sprig_image::Image,
+    region: [u32; 4],
+    tile: &Tile,
+    level: u32,
+    nearest: bool,
+) -> ImageSampling {
+    let full = image.level_size(level);
+    let (offset, size) = level_region(region, level, full);
     ImageSampling {
         level,
+        offset,
         size,
+        pitch: full.0,
         texels: [size.0 as f32 / tile.size[0], size.1 as f32 / tile.size[1]],
         nearest,
     }
+}
+
+/// `region` (x, y, width, height in an image's pixels) in its mip `level`, which is `full` big: its corner and
+/// size there, each edge halved for each level and rounded to the nearest texel, never empty.
+pub fn level_region(region: [u32; 4], level: u32, full: (u32, u32)) -> ((u32, u32), (u32, u32)) {
+    let edge = |v: u32| ((u64::from(v) + ((1u64 << level) >> 1)) >> level) as u32;
+    let axis = |start: u32, len: u32, n: u32| {
+        let a = edge(start).min(n.saturating_sub(1));
+        let b = edge(start + len).clamp(a + 1, n.max(a + 1));
+        (a, b - a)
+    };
+    let (x, w) = axis(region[0], region[2], full.0);
+    let (y, h) = axis(region[1], region[3], full.1);
+    ((x, y), (w, h))
+}
+
+/// What an image's pixels are multiplied by for `tint` (sRGB, straight alpha), premultiplied, as paint.wgsl's
+/// `IMAGE` case does.
+pub fn tint_factors(tint: [u8; 4]) -> [f32; 4] {
+    let a = f32::from(tint[3]) / 255.0;
+    let c = |k: usize| f32::from(tint[k]) / 255.0 * a;
+    [c(0), c(1), c(2), a]
 }
 
 /// The premultiplied color an image shows at `p` in its tile's coordinates, from `rgba`, the level `s` samples
@@ -56,6 +100,7 @@ pub fn image_sampling(image: &sprig_image::Image, tile: &Tile, scale: f32, smoot
 /// they stop at the edge, so the level's edge pixels carry on past it. As paint.wgsl's `image_color`.
 pub fn image_color(rgba: &[u8], s: &ImageSampling, tile: &Tile, p: [f32; 2]) -> [f32; 4] {
     let (w, h) = (s.size.0 as i64, s.size.1 as i64);
+    let (ox, oy, pitch) = (s.offset.0 as i64, s.offset.1 as i64, s.pitch as i64);
     let u = (p[0] - tile.origin[0]) * s.texels[0];
     let v = (p[1] - tile.origin[1]) * s.texels[1];
     let fetch = |x: i64, y: i64| -> [f32; 4] {
@@ -69,7 +114,7 @@ pub fn image_color(rgba: &[u8], s: &ImageSampling, tile: &Tile, p: [f32; 2]) -> 
         } else {
             y.clamp(0, h - 1)
         };
-        let i = ((y * w + x) * 4) as usize;
+        let i = (((y + oy) * pitch + x + ox) * 4) as usize;
         std::array::from_fn(|k| f32::from(rgba[i + k]) / 255.0)
     };
     if s.nearest {

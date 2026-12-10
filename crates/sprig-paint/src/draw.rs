@@ -235,7 +235,7 @@ impl<'a> Builder<'a> {
         if self.media.images.is_empty() || style.visibility != Visibility::Visible {
             return;
         }
-        let Some(image) = self.media.images.get(&b.node) else {
+        let Some(sprite) = self.media.images.get(&b.node) else {
             return;
         };
         let ctx = self.ctx(style);
@@ -243,7 +243,7 @@ impl<'a> Builder<'a> {
             .inset(b.border)
             .inset(b.padding);
         let c = content.rect;
-        let (iw, ih) = (image.width() as f32, image.height() as f32);
+        let (iw, ih) = (sprite.size().0 as f32, sprite.size().1 as f32);
         if !(c.w > 0.0 && c.h > 0.0) {
             return;
         }
@@ -266,11 +266,13 @@ impl<'a> Builder<'a> {
             repeat: [false; 2],
         };
         let smooth = style.image_rendering == ImageRendering::Auto;
-        let image = image.clone();
+        let (image, region, tint) = (sprite.image.clone(), sprite.region, border_image::tint(style));
         let covers = dest.x <= c.x && dest.y <= c.y && dest.right() >= c.right() && dest.bottom() >= c.bottom();
         if covers {
             self.cmds.push(Cmd::Image {
                 image,
+                region,
+                tint,
                 tile,
                 shape: content,
                 smooth,
@@ -289,6 +291,8 @@ impl<'a> Builder<'a> {
         }
         self.cmds.push(Cmd::Image {
             image,
+            region,
+            tint,
             tile,
             shape,
             smooth,
@@ -461,10 +465,12 @@ impl<'a> Builder<'a> {
 
     /// Whether `node`'s element is of a kind that draws in its content box: an svg or a canvas. (A lottie plays
     /// in any element.)
-    /// How far outside its box element `style` may draw: its outline, its outer shadows, its text's shadows.
+    /// How far outside its box element `style` may draw: its outline, its outer shadows, its text's shadows, its
+    /// border image's outset.
     pub(crate) fn ink_outset(&self, style: &ComputedStyle) -> f32 {
         let outline = style.outline_style != BorderStyle::None;
-        if !outline && style.box_shadow.is_empty() && style.text_shadow.is_empty() {
+        let image = style.border_image.as_deref().filter(|b| b.shows());
+        if !outline && image.is_none() && style.box_shadow.is_empty() && style.text_shadow.is_empty() {
             return 0.0;
         }
         let ctx = self.ctx(style);
@@ -473,6 +479,13 @@ impl<'a> Builder<'a> {
         } else {
             0.0
         };
+        if let Some(bi) = image {
+            let border = map4([0, 1, 2, 3], |k| match style.border_style[k] {
+                BorderStyle::None => 0.0,
+                _ => px(style.border_width[k], &ctx).max(0.0),
+            });
+            out = border_image::outsets(bi, border, &ctx).into_iter().fold(out, f32::max);
+        }
         for s in style.box_shadow.iter().filter(|s| !s.inset) {
             let reach = px(s.x, &ctx).abs().max(px(s.y, &ctx).abs()) + px(s.blur, &ctx).max(0.0);
             out = out.max(reach + px(s.spread, &ctx).max(0.0));
@@ -933,10 +946,10 @@ impl<'a> Builder<'a> {
                         });
                     }
                     BgImage::Url(src) => {
-                        let Some(image) = self.media.sources.get(&**src) else {
+                        let Some(sprite) = self.media.sprite(src) else {
                             continue;
                         };
-                        let natural = (image.width() as f32, image.height() as f32);
+                        let natural = (sprite.size().0 as f32, sprite.size().1 as f32);
                         let Some((rect, repeat)) = layer_tile(style, k, area, ctx, Some(natural)) else {
                             continue;
                         };
@@ -945,7 +958,8 @@ impl<'a> Builder<'a> {
                             size: [rect.w, rect.h],
                             repeat,
                         };
-                        let image = Arc::clone(image);
+                        let (image, region) = (sprite.image, sprite.region);
+                        let tint = border_image::tint(style);
                         let smooth = style.image_rendering == ImageRendering::Auto;
                         // Drawn once on an axis it doesn't repeat on: only where the tile is.
                         let b = shape.rect;
@@ -964,6 +978,8 @@ impl<'a> Builder<'a> {
                         if inside == b {
                             self.cmds.push(Cmd::Image {
                                 image,
+                                region,
+                                tint,
                                 tile,
                                 shape,
                                 smooth,
@@ -976,6 +992,8 @@ impl<'a> Builder<'a> {
                         }
                         self.cmds.push(Cmd::Image {
                             image,
+                            region,
+                            tint,
                             tile,
                             shape: RRect::new(inside, [0.0; 4]),
                             smooth,
@@ -1000,6 +1018,9 @@ impl<'a> Builder<'a> {
                 color,
                 sigma: px(s.blur, ctx).max(0.0) / 2.0,
             });
+        }
+        if self.border_image(style, ctx, shape.rect, border) {
+            return;
         }
         if border.iter().any(|&w| w > 0.0) {
             let colors = map4(style.border_color, |c| c.resolve(current));

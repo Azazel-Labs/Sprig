@@ -240,8 +240,8 @@ fn find_tagged(tree: &Tree, atoms: &Atoms, name: &str) -> Vec<NodeId> {
 }
 
 /// An image's natural size in CSS pixels: a pixel of it to a pixel.
-fn natural_size(image: &sprig_image::Image) -> (f32, f32) {
-    (image.width() as f32, image.height() as f32)
+fn natural_size(sprite: &sprig_paint::Sprite) -> (f32, f32) {
+    (sprite.size().0 as f32, sprite.size().1 as f32)
 }
 
 /// [`Document::scroll_range`] in a layout.

@@ -10,6 +10,7 @@ pub use apply::*;
 pub use decl::*;
 pub use parse::*;
 pub use table::*;
+pub(crate) use values::take_url;
 use values::*;
 
 use std::sync::Arc;

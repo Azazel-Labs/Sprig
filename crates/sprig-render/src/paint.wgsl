@@ -587,8 +587,8 @@ fn color_matrix(m: Cold, c: vec4<f32>) -> vec4<f32> {
 }
 
 // An image's color at local point c: its tile's origin in aux0.xy and the level's texels to a unit of it in
-// aux0.zw, the level's atlas corner in aux1.x and its size in aux1.y (16 bits each), its flags in aux1.z
-// (cpu.rs `image_color`).
+// aux0.zw, the level's atlas corner in aux1.x and its size in aux1.y (16 bits each: the corner and size of the
+// image's region in that level), its flags in aux1.z (cpu.rs `image_color`).
 fn image_color(v: Varyings, c: vec2<f32>) -> vec4<f32> {
     let base = vec2<i32>(vec2(v.aux1.x & 0xffffu, v.aux1.x >> 16u));
     let size = vec2<i32>(vec2(v.aux1.y & 0xffffu, v.aux1.y >> 16u));
@@ -919,8 +919,10 @@ fn shade(v: Varyings) -> vec4<f32> {
             src = sprig_layer(vec2<i32>(p - v.rect.xy + v.radii.xy));
         }
         case IMAGE: {
+            // Times its tint, sRGB with straight alpha in aux1.w's bytes, red lowest (cpu.rs `tint_factors`).
             cov = coverage_x(v.rect, v.radii, x, p);
-            src = image_color(v, lc);
+            let t = vec4<f32>(vec4(v.aux1.w & 0xffu, (v.aux1.w >> 8u) & 0xffu, (v.aux1.w >> 16u) & 0xffu, v.aux1.w >> 24u)) / 255.0;
+            src = image_color(v, lc) * vec4(t.rgb * t.a, t.a);
         }
         case HOST: {
             // A canvas the host drew into a texture whose top-left corner is page pixel aux0.xy.

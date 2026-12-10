@@ -184,8 +184,10 @@ impl Document {
         Ok(warnings)
     }
 
-    /// Loads the images that `img` elements' `src` and `background-image`'s `url()` name and that aren't loaded
-    /// yet, relative to `dir`, reporting the ones that can't be read.
+    /// Loads the images that `img` elements' `src` and `background-image`'s and `border-image`'s `url()` name and
+    /// that aren't loaded yet, relative to `dir`, reporting the ones that can't be read. An address with a
+    /// `#xywh=` fragment names a region of the file before the `#` (see [`Media::sprite`]): the file is loaded
+    /// once for all its regions.
     pub fn load_images(&mut self, dir: &Path) {
         let mut linked = Vec::new();
         self.load_images_with(|src| {
@@ -203,6 +205,7 @@ impl Document {
     pub fn load_images_with(&mut self, mut read: impl FnMut(&str) -> Result<Vec<u8>, String>) {
         let mut srcs: Vec<(String, SourceId, Span)> = Vec::new();
         let mut want = |src: &str, source, span| {
+            let src = src.split_once('#').map_or(src, |(file, _)| file);
             if !self.media.sources.contains_key(src) && !srcs.iter().any(|(s, ..)| s == src) {
                 srcs.push((src.to_string(), source, span));
             }
@@ -215,12 +218,16 @@ impl Document {
         // Background images, in the sheets (whether a rule matches yet or not) and in inline styles.
         let urls = |decls: &[sprig_style::sheet::Declaration], want: &mut dyn FnMut(&str, Span)| {
             for d in decls {
-                if let Decl::BackgroundImage(Some(layers)) = &d.decl {
-                    for layer in layers.iter() {
-                        if let BgImage::Url(src) = layer {
-                            want(src, d.span);
+                match &d.decl {
+                    Decl::BackgroundImage(Some(layers)) => {
+                        for layer in layers.iter() {
+                            if let BgImage::Url(src) = layer {
+                                want(src, d.span);
+                            }
                         }
                     }
+                    Decl::BorderImageSource(Some(BgImage::Url(src))) => want(src, d.span),
+                    _ => {}
                 }
             }
         };
@@ -267,8 +274,9 @@ impl Document {
         Ok(())
     }
 
-    /// Sets (or replaces) the image that `img` elements with `src`, and backgrounds with `url(src)`, show: one
-    /// decoded already, or made from pixels ([`sprig_image::Image::from_rgba8`]), or shared with other documents.
+    /// Sets (or replaces) the image that `img` elements with `src`, and backgrounds and border images with
+    /// `url(src)`, show: one decoded already, or made from pixels ([`sprig_image::Image::from_rgba8`]), or shared
+    /// with other documents. Addresses that add a `#xywh=` fragment to `src` show regions of it.
     pub fn set_image(&mut self, src: &str, image: Arc<sprig_image::Image>) {
         let before = self.media.sources.insert(src.to_string(), image);
         if before.is_none_or(|b| !Arc::ptr_eq(&b, &self.media.sources[src])) {
@@ -286,17 +294,21 @@ impl Document {
         }
     }
 
-    /// Repaints the boxes whose background shows the image `src` names, at the next update.
+    /// Repaints the boxes whose background or border image shows the image `src` names (or a region of it), at
+    /// the next update.
     pub(crate) fn repaint_backgrounds(&mut self, src: &str) {
         let Some((frame, _)) = &self.current else {
             return;
         };
         let styles = &frame.styles;
+        let names = |u: &str| u == src || u.split_once('#').is_some_and(|(file, _)| file == src);
         let shows = |n: NodeId| {
-            styles
-                .get(n)
-                .and_then(|s| s.background_image.as_ref())
-                .is_some_and(|l| l.iter().any(|l| matches!(l, BgImage::Url(u) if &**u == src)))
+            styles.get(n).is_some_and(|s| {
+                s.background_image
+                    .as_ref()
+                    .is_some_and(|l| l.iter().any(|l| matches!(l, BgImage::Url(u) if names(u))))
+                    || s.border_image.as_ref().and_then(|b| b.url()).is_some_and(names)
+            })
         };
         let nodes = self.tree.descendants(self.tree.root()).filter(|&n| shows(n));
         self.repainted.extend(nodes);
@@ -311,13 +323,13 @@ impl Document {
         let mut shown = std::mem::take(&mut self.media.images);
         let before = std::mem::take(&mut shown);
         for &n in &self.imgs {
-            let image = self
+            let sprite = self
                 .tree
                 .element(n)
                 .and_then(|e| e.attr(src))
-                .and_then(|s| self.media.sources.get(s.value.as_str()));
-            if let Some(image) = image {
-                shown.insert(n, Arc::clone(image));
+                .and_then(|s| self.media.sprite(s.value.as_str()));
+            if let Some(sprite) = sprite {
+                shown.insert(n, sprite);
             }
         }
         let sizes = self.current.as_mut().map(|c| &mut c.0.styles.natural_sizes);

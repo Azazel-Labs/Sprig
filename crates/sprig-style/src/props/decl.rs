@@ -147,6 +147,15 @@ pub enum Decl {
     ObjectFit(ObjectFit),
     ObjectPosition((Length, Length)),
     ImageRendering(ImageRendering),
+    /// `None` for `none`.
+    ImageTint(Option<ColorValue>),
+    /// `None` for `none`.
+    BorderImageSource(Option<BgImage>),
+    /// The cuts, and whether the middle is drawn (`fill`).
+    BorderImageSlice([crate::border_image::Slice; 4], bool),
+    BorderImageWidth([crate::border_image::ImageWidth; 4]),
+    BorderImageOutset([crate::border_image::Outset; 4]),
+    BorderImageRepeat([crate::border_image::ImageRepeat; 2]),
     Cursor(Arc<str>),
     PointerEvents(PointerEvents),
     /// `None` for `auto`: the parent's.

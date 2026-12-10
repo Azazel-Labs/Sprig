@@ -8,6 +8,7 @@
 //! What a page draws from outside its markup (the Lottie animations of its `lottie` elements, and the clock they
 //! play by) comes in as [`Media`].
 
+mod border_image;
 mod builder;
 mod clip;
 pub mod cpu;

@@ -50,6 +50,9 @@ pub(crate) fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>)
         }};
     }
     let push = |out: &mut Vec<Decl>, d: Decl| out.push(d);
+    if name.starts_with("border-image") && crate::border_image::parse(name, i, out)? {
+        return Ok(());
+    }
     match name {
         "display" => {
             let d = match i.ident().map(lowercase).as_deref() {
@@ -1057,6 +1060,13 @@ pub(crate) fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>)
             Decl::ImageRendering(kw!("auto" => ImageRendering::Auto, "smooth" => ImageRendering::Auto,
             "high-quality" => ImageRendering::Auto, "pixelated" => ImageRendering::Pixelated,
             "crisp-edges" => ImageRendering::Pixelated)),
+        ),
+        "image-tint" => push(
+            out,
+            Decl::ImageTint(match i.eat_ident("none") {
+                true => None,
+                false => Some(i.color().ok_or(None)?),
+            }),
         ),
         "visibility" => push(
             out,

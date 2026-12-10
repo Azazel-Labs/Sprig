@@ -673,6 +673,8 @@ pub struct ComputedStyle {
     pub clip_path: ClipPathValue,
     pub mask: MaskValue,
     pub mask_type: MaskType,
+    /// `border-image-*`; `None` while they're all initial (none is drawn).
+    pub border_image: Option<Arc<crate::border_image::BorderImage>>,
     /// `transition-*`; `None` while they're all initial (nothing transitions).
     pub transitions: Option<Arc<crate::transition::Transitions>>,
     /// `animation-*`; `None` while they're all initial (nothing plays).
@@ -708,6 +710,9 @@ pub struct ComputedStyle {
     pub object_fit: ObjectFit,
     pub object_position: (Length, Length),
     pub image_rendering: ImageRendering,
+    /// `image-tint` (not inherited): the color an element's images (its `img`, background and border images) are
+    /// multiplied by; `None` for `none`.
+    pub image_tint: Option<ColorValue>,
     // Interaction.
     pub visibility: Visibility,
     pub cursor: Arc<str>,
@@ -811,6 +816,7 @@ impl ComputedStyle {
             clip_path: ClipPathValue::None,
             mask: MaskValue::None,
             mask_type: MaskType::Luminance,
+            border_image: None,
             transitions: None,
             animations: None,
             color: Color::BLACK,
@@ -833,6 +839,7 @@ impl ComputedStyle {
             object_fit: ObjectFit::Fill,
             object_position: (Length::Percent(50.0), Length::Percent(50.0)),
             image_rendering: ImageRendering::Auto,
+            image_tint: None,
             visibility: Visibility::Visible,
             cursor: Arc::from("auto"),
             pointer_events: PointerEvents::Auto,

@@ -726,3 +726,55 @@ fn svg_text_paints_and_patches() {
     step(&mut doc, |d| _ = d.set_text(word, "   "));
     step(&mut doc, |d| _ = d.set_attr(s, "style", Some("display: none")));
 }
+
+/// Sprites (`#xywh=` regions of one file), tints and border images: the file is loaded once, a sprite is its
+/// region's size, a border image draws in place of the border once it's loaded, and loading it repaints.
+#[test]
+fn sprites_tints_and_border_images_draw_from_one_file() {
+    let html = r#"<html><head><style>
+        body { margin: 0 }
+        img { image-rendering: pixelated }
+        #f { width: 20px; height: 10px; border: 3px solid #000; border-image: url("halves.png#xywh=0,0,4,2") 1 }
+        #t { image-tint: rgba(0, 255, 0, 0.5) }
+    </style></head><body>
+        <img id="l" src="halves.png#xywh=0,0,2,2"><img id="t" src="halves.png#xywh=2,0,2,2"><div id="f"></div>
+    </body></html>"#;
+    let mut doc = Document::from_html("art.html", html);
+    let mut asked = Vec::new();
+    doc.load_images_with(|src| {
+        asked.push(src.to_string());
+        Err("not here".into())
+    });
+    assert_eq!(asked, ["halves.png"]);
+    doc.update(viewport());
+    let cmds = |doc: &Document| doc.current().unwrap().display_list.cmds.clone();
+    // Not loaded: the border draws.
+    assert!(cmds(&doc).iter().any(|c| matches!(c, Cmd::Border { .. })));
+    assert_ne!(step(&mut doc, |d| d.set_image("halves.png", halves())), Damage::None);
+    let frame = doc.current().unwrap();
+    let rect = |id: &str| frame.layout.box_of(doc.element_by_id(id).unwrap()).unwrap().rect;
+    assert_eq!(
+        (rect("l").w, rect("l").h),
+        (2.0, 2.0),
+        "a sprite's natural size is its region's"
+    );
+    let (tx, ty) = (rect("t").x as u32, rect("t").y as u32);
+    let images: Vec<_> = cmds(&doc)
+        .into_iter()
+        .filter_map(|c| match c {
+            Cmd::Image { region, tint, .. } => Some((region, tint)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !cmds(&doc).iter().any(|c| matches!(c, Cmd::Border { .. })),
+        "the border image replaces it"
+    );
+    assert_eq!(images[0], ([0, 0, 2, 2], [255; 4]));
+    assert_eq!(images[1], ([2, 0, 2, 2], [0, 255, 0, 128]));
+    // The frame: the 4 by 2 image cut 1 px in has no middle row, so four corners, the top and the bottom.
+    assert_eq!(images.len(), 2 + 6);
+    let image = doc.render_on_white(&doc.current().unwrap().clone(), 1.0);
+    assert_eq!(image.pixel(0, 0), [255, 0, 0, 255]);
+    assert_eq!(image.pixel(tx, ty), [127, 127, 127, 255], "blue under half green");
+}
