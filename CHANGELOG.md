@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.85.3 — Combo boxes center their text
+
+- A combo box (the widgets' and components' picker) centers its choice up and down in its button, in every
+  flavor; it sat at the top.
+
 ## 0.85.2 — Inline images and icons
 
 - **An `img`, `svg`, `canvas` or `lottie` styled `display: inline` or `inline-block`** sits in its line of text
