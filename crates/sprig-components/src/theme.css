@@ -150,7 +150,7 @@ body.sp-root {
 .sp-toggle.on .sp-thumb { background: var(--sp-accent-text); transform: translateX(var(--sp-icon)); }
 
 /* Sliders, fields and plots: a control, then its label. */
-.sp-slider, .sp-field, .sp-plot, .sp-drag, .sp-vec, .sp-combo {
+.sp-slider, .sp-field, .sp-plot, .sp-drag, .sp-vec, .sp-combo, .sp-color {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -200,7 +200,7 @@ body.sp-root {
 /* A control whose label is left out: its control takes the row. */
 .nolabel > .sp-label { display: none; }
 .sp-slider > .sp-label, .sp-field > .sp-label, .sp-plot > .sp-label, .sp-drag > .sp-label, .sp-vec > .sp-label,
-.sp-combo > .sp-label {
+.sp-combo > .sp-label, .sp-color > .sp-label, .sp-listbox > .sp-label {
   width: 35%;
   flex-shrink: 0;
   color: var(--sp-muted);
@@ -698,3 +698,136 @@ body.sp-root {
 .sp-logline.debug { color: var(--sp-muted); }
 .sp-logline.warn { color: var(--sp-warn); }
 .sp-logline.error { color: var(--sp-danger); }
+
+/* Colors: a chip and the hex code, opening a picker of saturation and value, hue and opacity. */
+.sp-swatch {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  height: var(--sp-row);
+  padding: 0 8px 0 3px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-small);
+  background: var(--sp-raised);
+  color: var(--sp-text);
+  font-size: var(--sp-font-small);
+  text-align: left;
+}
+.sp-swatch:hover { background: var(--sp-hover); border-color: var(--sp-line-strong); }
+.sp-swatch:focus-visible { border-color: var(--sp-focus); }
+.sp-swatch > .sp-value { position: static; flex: 1; width: auto; height: auto; text-align: left; line-height: normal; }
+.sp-chip, .sp-strip { position: relative; flex-shrink: 0; overflow: hidden; }
+.sp-strip { background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+/* What shows through a see-through color: a checkerboard. */
+.sp-chip, .sp-strip.alpha { background: repeating-conic-gradient(#8a8a8a 0 25%, #c8c8c8 0 50%) 0 0 / 8px 8px; }
+.sp-chip { width: 32px; height: calc(var(--sp-row) - 8px); border-radius: 3px; }
+.sp-chip-fill, .sp-strip-fill { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.sp-picker.open { gap: 8px; width: 220px; padding: 8px; overflow: visible; }
+.sp-sv {
+  position: relative;
+  flex-shrink: 0;
+  height: 150px;
+  border-radius: var(--sp-radius-small);
+  background-image: linear-gradient(to top, #000, rgba(0, 0, 0, 0)), linear-gradient(to right, #fff, rgba(255, 255, 255, 0));
+  cursor: crosshair;
+}
+.sp-sv-thumb, .sp-strip-thumb {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+.sp-sv-thumb { width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 6px; }
+.sp-strip { height: 14px; border-radius: 3px; overflow: visible; }
+.sp-strip.alpha > .sp-strip-fill { border-radius: 3px; }
+.sp-strip-thumb { top: -2px; width: 8px; height: 18px; margin-left: -4px; border-radius: 3px; }
+.sp-picker .sp-vec > .sp-label, .sp-picker .sp-field > .sp-label { width: 28px; }
+.sp-color.no-alpha .sp-strip.alpha { display: none; }
+
+/* List boxes: a scrolling list of choices, one or many chosen. */
+.sp-listbox { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; }
+.sp-list {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  max-height: calc(var(--sp-row) * 7);
+  padding: 2px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-small);
+  background: var(--sp-field);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.sp-list > .sp-option { flex-shrink: 0; }
+.sp-list > .sp-option.on { background: var(--sp-select); color: var(--sp-strong); }
+.sp-list > .sp-option > .sp-mark { display: none; }
+
+/* Tables: headings that sort and size their columns over rows that scroll. */
+.sp-table {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 120px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-small);
+  background: var(--sp-field);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.sp-thead, .sp-tbody { width: var(--sp-cols, 100%); min-width: 100%; }
+.sp-thead { display: flex; flex-shrink: 0; background: var(--sp-raised); border-bottom: 1px solid var(--sp-line); }
+.sp-th { position: relative; display: flex; flex: none; box-sizing: border-box; }
+.sp-th-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  height: var(--sp-row);
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--sp-muted);
+  font-size: var(--sp-font-small);
+  font-weight: var(--sp-weight-strong);
+  text-align: left;
+}
+.sp-th-name > .sp-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-th.sortable > .sp-th-name:hover { background: var(--sp-hover); color: var(--sp-text); }
+.sp-sort { flex-shrink: 0; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; }
+.sp-th.asc .sp-sort { border-bottom: 5px solid var(--sp-accent); }
+.sp-th.desc .sp-sort { border-top: 5px solid var(--sp-accent); }
+.sp-grip {
+  position: absolute;
+  right: 0;
+  top: 4px;
+  box-sizing: border-box;
+  width: 6px;
+  height: calc(100% - 8px);
+  border-right: 1px solid var(--sp-line-strong);
+  cursor: col-resize;
+}
+.sp-th.held > .sp-grip { border-right: 3px solid var(--sp-accent); }
+.sp-tbody { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
+.sp-tr { display: flex; flex-shrink: 0; box-sizing: border-box; height: var(--sp-row); }
+.sp-tr:hover { background: var(--sp-hover); }
+.sp-tr.on { background: var(--sp-select); color: var(--sp-strong); }
+.sp-td {
+  display: flex;
+  align-items: center;
+  flex: none;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--sp-font-small);
+}
+.sp-td > .sp-label { overflow: hidden; text-overflow: ellipsis; }
+.sp-td > .sp-text { padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

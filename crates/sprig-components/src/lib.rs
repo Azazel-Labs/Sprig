@@ -27,17 +27,23 @@
 use sprig_document::{Document, EditError, NodeId, Template};
 
 mod behavior;
+mod color;
 mod controls;
 mod flavor;
 pub mod icons;
+mod lists;
 mod place;
 
 pub use behavior::{
     DRAG_THRESHOLD, DragSpec, Level, MIN_PANE, SEARCH_FROM, TOOLTIP_FRAMES, TreeMove, TreeRow, contains_folded,
     split_fraction, split_percent, tree_key,
 };
+pub use color::{along, hsv_kept, hsv_of, parse_hex, rgb_of, write_css, write_hex};
 pub use controls::*;
 pub use flavor::{FLAVOR_NAME, Flavor, set_flavor};
+pub use lists::{
+    Column, MIN_COLUMN, Sort, column_width, list_key, select_click, write_cell_style, write_column_widths,
+};
 pub use place::{place_popup, set_icon};
 
 /// The default theme: dark, with rounded corners and quick hover transitions. [`Kit::new`] adds it to the page as

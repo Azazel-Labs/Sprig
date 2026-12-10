@@ -64,7 +64,7 @@ impl Ui<'_> {
     }
 
     #[track_caller]
-    fn vector(&mut self, label: &str, value: &mut [f32], spec: DragSpec) -> Response {
+    pub(crate) fn vector(&mut self, label: &str, value: &mut [f32], spec: DragSpec) -> Response {
         let s = self.widget(Kind::Vec, Some(label));
         self.set_label(s, shown_part(label));
         let (mut changed, mut held) = (false, false);
@@ -167,7 +167,7 @@ impl Ui<'_> {
     /// while it's open. Choosing one, a press outside or Escape closes it. Returns what `build` did, if it ran.
     #[track_caller]
     pub fn combo_with<R>(&mut self, label: &str, preview: &str, build: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        self.combo_inner(label, preview, build).1
+        self.popup_inner(Kind::Combo, label, preview, build).1
     }
 
     /// A picker of `items`, setting `current` to the index of the one chosen. Past [`SEARCH_FROM`] items, its
@@ -200,7 +200,7 @@ impl Ui<'_> {
     ) -> Response {
         let preview = if *current < len { name(*current) } else { "" };
         let mut changed = false;
-        let (s, _) = self.combo_inner(label, preview, |ui| {
+        let (s, _) = self.popup_inner(Kind::Combo, label, preview, |ui| {
             let id = ui.cx.slots[ui.cx.stack.last().expect("a container is open").slot as usize].id;
             let mut filter = ui.cx.filters.remove(&id).unwrap_or_default();
             if len >= SEARCH_FROM {
@@ -238,9 +238,17 @@ impl Ui<'_> {
         self.response(s, false, changed)
     }
 
+    /// A widget of `kind` (a picker, or anything with its parts) showing `preview` on its button, which a click
+    /// opens and closes its popup with; `build` builds in the popup while it's open.
     #[track_caller]
-    fn combo_inner<R>(&mut self, label: &str, preview: &str, build: impl FnOnce(&mut Self) -> R) -> (u32, Option<R>) {
-        let s = self.widget(Kind::Combo, Some(label));
+    pub(crate) fn popup_inner<R>(
+        &mut self,
+        kind: Kind,
+        label: &str,
+        preview: &str,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> (u32, Option<R>) {
+        let s = self.widget(kind, Some(label));
         self.set_label(s, shown_part(label));
         let slot = self.slot(s);
         let (node, clicks, value) = (slot.node, slot.input.clicks, slot.value);

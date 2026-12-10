@@ -365,4 +365,138 @@ pub const CONTROLS: &[Component] = &[
     TOOLTIP,
     LOG,
     LOG_LINE,
+    COLOR,
+    COLOR_SQUARE,
+    COLOR_STRIP,
+    LIST_BOX,
+    TABLE,
+    TABLE_HEAD,
+    TABLE_HEADING,
+    TABLE_BODY,
+    TABLE_ROW,
+    TABLE_CELL,
 ];
+
+/// A color: a button (its handle) showing a chip of the color (its fill) and its hex code (its value), and a popup
+/// (its body) holding the picker, shown with the class `open` on the popup.
+pub const COLOR: Component = Component {
+    name: "color",
+    markup: concat!(
+        r#"<div class="sp-color"><button class="sp-swatch"><span class="sp-chip"><span class="sp-chip-fill"></span>"#,
+        r#"</span><span class="sp-value">_</span></button><div class="sp-popup sp-picker"></div>"#,
+        r#"<span class="sp-label">_</span></div>"#
+    ),
+    parts: Parts {
+        label: Some(&[2, 0]),
+        body: Some(&[1]),
+        value: Some(&[0, 1, 0]),
+        handle: Some(&[0]),
+        fill: Some(&[0, 0, 0]),
+        ..NONE
+    },
+};
+
+/// A color picker's square of saturation (across) and value (up), pressed and dragged (its handle): its
+/// background color is the hue's, and its thumb (its rail) sits at the color.
+pub const COLOR_SQUARE: Component = Component {
+    name: "color square",
+    markup: r#"<div class="sp-sv"><span class="sp-sv-thumb"></span></div>"#,
+    parts: Parts {
+        handle: Some(SELF),
+        rail: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// A color picker's strip of hue, or with the class `alpha` of opacity, pressed and dragged (its handle): its
+/// thumb (its rail) at the amount, over its fill (an opacity strip's gradient to the color).
+pub const COLOR_STRIP: Component = Component {
+    name: "color strip",
+    markup: r#"<div class="sp-strip"><span class="sp-strip-fill"></span><span class="sp-strip-thumb"></span></div>"#,
+    parts: Parts {
+        handle: Some(SELF),
+        fill: Some(&[0]),
+        rail: Some(&[1]),
+        ..NONE
+    },
+};
+
+/// A list box: a scrolling list (its body) of [`OPTION`]s, chosen with the class `on`, and a label. Its list
+/// has `navkeys="app"`: the arrow keys, Home and End come to its builder, which moves the selection.
+pub const LIST_BOX: Component = Component {
+    name: "list box",
+    markup: r#"<div class="sp-listbox"><div class="sp-list" navkeys="app"></div><span class="sp-label">_</span></div>"#,
+    parts: Parts {
+        label: Some(&[1, 0]),
+        body: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// A table: its [`TABLE_HEAD`] over its [`TABLE_BODY`], which scroll sideways together. Its style sets the
+/// columns' widths as custom properties (`--sp-c0` and on, and `--sp-cols` for all together), which its
+/// headings and cells take.
+pub const TABLE: Component = Component {
+    name: "table",
+    markup: r#"<div class="sp-table"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A table's row of headings ([`TABLE_HEADING`]s).
+pub const TABLE_HEAD: Component = Component {
+    name: "table head",
+    markup: r#"<div class="sp-thead"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A column's heading: a button with its name (its label) and an arrow shown sorted with the class `asc` or
+/// `desc`, and an edge (its handle) dragged to size the column.
+pub const TABLE_HEADING: Component = Component {
+    name: "table heading",
+    markup: concat!(
+        r#"<div class="sp-th"><button class="sp-th-name"><span class="sp-label">_</span><span class="sp-sort"></span>"#,
+        r#"</button><span class="sp-grip"></span></div>"#
+    ),
+    parts: Parts {
+        label: Some(&[0, 0, 0]),
+        handle: Some(&[1]),
+        ..NONE
+    },
+};
+
+/// A table's rows ([`TABLE_ROW`]s), scrolling up and down.
+pub const TABLE_BODY: Component = Component {
+    name: "table body",
+    markup: r#"<div class="sp-tbody"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A table's row of cells ([`TABLE_CELL`]s), selected with the class `on`.
+pub const TABLE_ROW: Component = Component {
+    name: "table row",
+    markup: r#"<div class="sp-tr"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A table's cell: its text (its label), or what's built in it (its body).
+pub const TABLE_CELL: Component = Component {
+    name: "table cell",
+    markup: r#"<div class="sp-td"><span class="sp-label">_</span></div>"#,
+    parts: Parts {
+        label: Some(&[0, 0]),
+        body: Some(SELF),
+        ..NONE
+    },
+};

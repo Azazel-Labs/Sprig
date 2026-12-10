@@ -1,9 +1,9 @@
 //! Every tool control, in whichever flavor is picked at the top: buttons and fields, pickers, menus, trees,
-//! tabs, splitters, property grids and logs. Each section is built with immediate mode, from plain Rust values.
+//! tabs, splitters, property grids, logs, colors, list boxes and tables. Each section is built with immediate mode, from plain Rust values.
 
 use sprig::Document;
 use sprig::components::icons;
-use sprig::im::{Context, DragSpec, Flavor, Level, Ui, set_flavor};
+use sprig::im::{Column, Context, DragSpec, Flavor, Level, Sort, Ui, set_flavor};
 
 const FLAVORS: &[(Flavor, &str)] = &[
     (Flavor::Editor, "Editor"),
@@ -42,6 +42,8 @@ const QUALITIES: &[(Quality, &str)] = &[
     (Quality::High, "High"),
     (Quality::Ultra, "Ultra"),
 ];
+
+const QUALITY_NAMES: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
 
 const FONTS: &[&str] = &[
     "Inter",
@@ -82,6 +84,13 @@ struct Gallery {
     selected: usize,
     tool: usize,
     log: Vec<(Level, String)>,
+    tint: [f32; 3],
+    pick: usize,
+    picks: Vec<bool>,
+    columns: Vec<Column>,
+    sort: Sort,
+    assets: Vec<(String, &'static str, u32)>,
+    asset: Option<usize>,
 }
 
 impl GalleryDemo {
@@ -116,6 +125,22 @@ impl GalleryDemo {
             selected: 1,
             tool: 0,
             log,
+            tint: [0.3, 0.6, 0.9],
+            pick: 2,
+            picks: vec![false, true, true, false, false, true],
+            columns: vec![
+                Column::new("Name", 140.0),
+                Column::new("Kind", 80.0),
+                Column::new("Size", 70.0),
+            ],
+            sort: Sort::default(),
+            assets: (0..500)
+                .map(|i| {
+                    let kind = ["Texture", "Mesh", "Sound", "Script"][i % 4];
+                    (format!("Asset {i:03}"), kind, (i as u32 * 7919) % 4096)
+                })
+                .collect(),
+            asset: None,
         };
         GalleryDemo { im, g }
     }
@@ -258,6 +283,46 @@ impl Gallery {
                 });
                 ui.panel("Log", |ui| {
                     ui.log("log", &self.log, |(level, text)| (*level, text.as_str()));
+                });
+                ui.panel("Colors", |ui| {
+                    ui.color("Color", &mut self.color);
+                    ui.color3("Tint", &mut self.tint);
+                });
+                ui.panel("List boxes", |ui| {
+                    ui.list_box("One", &mut self.pick, &QUALITY_NAMES);
+                    ui.list_box_multi("Many", &mut self.picks, &FONTS[..6]);
+                });
+                ui.panel("Table", |ui| {
+                    let sort = self.sort;
+                    let assets = &self.assets;
+                    ui.table(
+                        "assets",
+                        &mut self.columns,
+                        &mut self.sort,
+                        assets.len(),
+                        &mut self.asset,
+                        |ui, row, column| {
+                            let (name, kind, size) = &assets[row];
+                            match column {
+                                0 => ui.text(name),
+                                1 => ui.text(kind),
+                                _ => ui.text(format_args!("{size} KB")),
+                            };
+                        },
+                    );
+                    if self.sort != sort
+                        && let Some(c) = self.sort.column
+                    {
+                        let s = self.sort;
+                        self.asset = None;
+                        self.assets.sort_by(|a, b| {
+                            s.order(match c {
+                                0 => a.0.cmp(&b.0),
+                                1 => a.1.cmp(b.1),
+                                _ => a.2.cmp(&b.2),
+                            })
+                        });
+                    }
                 });
             });
             ui.status_bar(|ui| {

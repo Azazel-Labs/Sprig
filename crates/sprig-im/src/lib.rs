@@ -60,14 +60,18 @@ use sprig_hash::{FastHasher, FastMap, Packed};
 
 mod basic;
 mod classes;
+mod color;
 mod fields;
 mod kinds;
 mod layout;
+mod lists;
 mod log;
 mod menus;
 mod props;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_lists;
 #[cfg(test)]
 mod tests_tools;
 mod tree;
@@ -75,7 +79,7 @@ mod tree;
 use classes::ClassSets;
 use kinds::{KINDS, Kind, component_of, kind_name};
 pub use props::Inspect;
-pub use sprig_components::{DragSpec, Flavor, Level, SEARCH_FROM, set_flavor};
+pub use sprig_components::{Column, DragSpec, Flavor, Level, SEARCH_FROM, Sort, set_flavor};
 
 /// The default theme: dark, with rounded corners and quick hover transitions. [`Context::mount`] adds it to the
 /// page as the style sheet named [`sprig_components::THEME_NAME`]; replace it with [`Document::set_stylesheet`]
@@ -171,6 +175,8 @@ struct Stored {
     moved: bool,
     editing: bool,
     since: u64,
+    /// A color picker's hue, saturation and value, kept where its color has none of its own (a gray's hue).
+    hsv: [f32; 3],
 }
 
 /// A split being built: its slot, its first pane's once built, which way it splits and the first pane's share.
@@ -187,6 +193,8 @@ struct SplitAt {
 struct KeyPress {
     slot: Option<u32>,
     key: Key,
+    /// Shift was held: Shift and an arrow key extends a list's selection.
+    shift: bool,
     user: User,
 }
 
@@ -482,10 +490,11 @@ impl Context {
                 }
                 at = doc.tree().get(n).and_then(|n| n.parent());
             };
-            if let EventKind::Key { key, .. } = e.kind {
+            if let EventKind::Key { key, shift } = e.kind {
                 self.keys.push(KeyPress {
                     slot: found.map(|(s, _)| s),
                     key,
+                    shift,
                     user: e.user,
                 });
                 continue;

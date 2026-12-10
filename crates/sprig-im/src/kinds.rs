@@ -80,4 +80,14 @@ kinds! {
     Tooltip => c::TOOLTIP, "tooltip";
     Log => c::LOG, "log";
     LogLine => c::LOG_LINE, "log line";
+    Color => c::COLOR, "color";
+    ColorSquare => c::COLOR_SQUARE, "color square";
+    ColorStrip => c::COLOR_STRIP, "color strip";
+    ListBox => c::LIST_BOX, "list box";
+    Table => c::TABLE, "table";
+    TableHead => c::TABLE_HEAD, "table head";
+    TableHeading => c::TABLE_HEADING, "table heading";
+    TableBody => c::TABLE_BODY, "table body";
+    TableRow => c::TABLE_ROW, "table row";
+    TableCell => c::TABLE_CELL, "table cell";
 }

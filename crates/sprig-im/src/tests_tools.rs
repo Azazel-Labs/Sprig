@@ -7,7 +7,7 @@ use super::*;
 
 const PAGE: &str = r#"<html><head><style>body { margin: 0 }</style></head><body><div id="ui"></div></body></html>"#;
 
-fn viewport() -> Viewport {
+pub(super) fn viewport() -> Viewport {
     Viewport {
         width: 900.0,
         height: 600.0,
@@ -15,7 +15,7 @@ fn viewport() -> Viewport {
     }
 }
 
-fn mounted() -> (Document, Context) {
+pub(super) fn mounted() -> (Document, Context) {
     let mut doc = Document::from_html("tools.html", PAGE);
     let root = doc.element_by_id("ui").unwrap();
     let cx = Context::mount(&mut doc, root).unwrap();
@@ -25,25 +25,25 @@ fn mounted() -> (Document, Context) {
 }
 
 /// Updates the page, and checks the live frame draws as one of the same page from scratch.
-fn update(doc: &mut Document) -> Damage {
+pub(super) fn update(doc: &mut Document) -> Damage {
     let damage = doc.update(viewport());
     let live = doc.current().unwrap().display_list.clone();
     same(&live, &doc.frame(viewport()).display_list);
     damage
 }
 
-fn center(doc: &Document, n: NodeId) -> (f32, f32) {
+pub(super) fn center(doc: &Document, n: NodeId) -> (f32, f32) {
     let r = doc.drawn_rect(n).unwrap();
     (r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
-fn down(doc: &mut Document, (x, y): (f32, f32), button: Button) {
+pub(super) fn down(doc: &mut Document, (x, y): (f32, f32), button: Button) {
     let p = Pointer::mouse(x, y);
     doc.input(User::FIRST, Input::PointerMove(p));
     doc.input(User::FIRST, Input::PointerDown { pointer: p, button });
 }
 
-fn up(doc: &mut Document, (x, y): (f32, f32)) {
+pub(super) fn up(doc: &mut Document, (x, y): (f32, f32)) {
     let p = Pointer::mouse(x, y);
     doc.input(User::FIRST, Input::PointerMove(p));
     doc.input(
@@ -55,26 +55,26 @@ fn up(doc: &mut Document, (x, y): (f32, f32)) {
     );
 }
 
-fn click(doc: &mut Document, at: (f32, f32)) {
+pub(super) fn click(doc: &mut Document, at: (f32, f32)) {
     down(doc, at, Button::Primary);
     up(doc, at);
 }
 
-fn click_on(doc: &mut Document, n: NodeId) {
+pub(super) fn click_on(doc: &mut Document, n: NodeId) {
     let at = center(doc, n);
     click(doc, at);
 }
 
-fn hover_on(doc: &mut Document, n: NodeId) {
+pub(super) fn hover_on(doc: &mut Document, n: NodeId) {
     let at = center(doc, n);
     hover(doc, at);
 }
 
-fn hover(doc: &mut Document, (x, y): (f32, f32)) {
+pub(super) fn hover(doc: &mut Document, (x, y): (f32, f32)) {
     doc.input(User::FIRST, Input::PointerMove(Pointer::mouse(x, y)));
 }
 
-fn key(doc: &mut Document, key: Key) {
+pub(super) fn key(doc: &mut Document, key: Key) {
     doc.input(
         User::FIRST,
         Input::Nav {
@@ -93,13 +93,13 @@ fn key(doc: &mut Document, key: Key) {
     );
 }
 
-fn has_class(doc: &Document, n: NodeId, class: &str) -> bool {
+pub(super) fn has_class(doc: &Document, n: NodeId, class: &str) -> bool {
     let atom = doc.atoms().get(class);
     atom.is_some_and(|a| doc.tree().element(n).is_some_and(|e| e.has_class(a)))
 }
 
 /// The slot of widget element `n`.
-fn slot(cx: &Context, n: NodeId) -> &Slot {
+pub(super) fn slot(cx: &Context, n: NodeId) -> &Slot {
     &cx.slots[cx.by_node[&n].0 as usize]
 }
 
@@ -239,7 +239,7 @@ fn frame(doc: &mut Document, cx: &mut Context, t: &mut Tools) -> Nodes {
 }
 
 /// Checks two display lists are the same, showing where they part when they aren't.
-fn same(a: &sprig_document::DisplayList, b: &sprig_document::DisplayList) {
+pub(super) fn same(a: &sprig_document::DisplayList, b: &sprig_document::DisplayList) {
     if a == b {
         return;
     }
