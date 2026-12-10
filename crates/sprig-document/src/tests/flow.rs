@@ -542,3 +542,22 @@ fn grid_areas_place_items() {
     step(&mut doc, |d| assert!(d.set_class(g, "flip", false)));
     assert_eq!(rect(&doc, "m"), (100.0, 20.0, 200.0, 50.0));
 }
+
+/// `set_text` on an element sets its first text child's text, as the C API's does; on an element with no text,
+/// nothing changes.
+#[test]
+fn set_text_on_an_element_sets_its_text() {
+    let mut doc = Document::from_html(
+        "text.html",
+        "<html><body><h1 id='t'>Old</h1><div id='e'></div></body></html>",
+    );
+    doc.update(viewport());
+    let h1 = doc.element_by_id("t").unwrap();
+    assert!(doc.set_text(h1, "New title"));
+    assert!(!doc.set_text(h1, "New title"), "the same text again changes nothing");
+    let empty = doc.element_by_id("e").unwrap();
+    assert!(!doc.set_text(empty, "x"));
+    doc.update(viewport());
+    let text = doc.tree().children(h1).next().unwrap();
+    assert!(matches!(&doc.tree().get(text).unwrap().kind, NodeKind::Text(t) if &**t == "New title"));
+}

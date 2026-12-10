@@ -33,9 +33,9 @@ use std::time::{Duration, Instant, SystemTime};
 /// What a clipboard given in [`Options::clipboard`] implements.
 pub use sprig_document::Clipboard;
 use sprig_document::{
-    Button, Damage, DisplayList, Document, DragData, DragItem, FieldKind, FrameDelta, Gesture, Input as PageInput,
-    KeyEvent, KeyOutcome, KeyboardMode, Mirror, Modifiers, Pointer, PointerKind, Response, ScreenDensity, Severity,
-    User, Viewport,
+    Button, Damage, Document, DragData, DragItem, FieldKind, FrameDelta, Gesture, Input as PageInput, KeyEvent,
+    KeyOutcome, KeyboardMode, ListChange, Mirror, Modifiers, Pointer, PointerKind, Response, ScaledList, ScreenDensity,
+    Severity, User, Viewport,
 };
 use sprig_fx::effect::Effects;
 use sprig_wgpu::{ATLAS_BUDGET, IMAGE_ATLAS_BUDGET, Renderer, block_on, wgpu};
@@ -267,7 +267,7 @@ fn run_page(page: Page) -> Result<(), String> {
             page,
             app: None,
             gfx: None,
-            list: None,
+            list: ScaledList::new(),
             error: None,
         };
         let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
@@ -1165,7 +1165,7 @@ struct App {
     app: Option<FrameFn>,
     gfx: Option<Gfx>,
     /// The display list on the GPU, in device pixels, and the scale it was made at.
-    list: Option<(DisplayList, f32)>,
+    list: ScaledList,
     error: Option<String>,
 }
 
@@ -1176,30 +1176,24 @@ impl App {
         let Some(g) = &mut self.gfx else { return };
         let page = &mut self.page;
         if std::mem::take(&mut page.reloaded) {
-            self.list = None;
+            self.list.forget();
             g.renderer.forget_glyphs();
         }
         let damage = page.update(&mut self.app);
         let scale = page.scale;
         let frame = page.doc.current().expect("a frame after an update");
-        match (&damage, &mut self.list) {
+        match self.list.update(&frame.display_list, &damage, scale) {
             // Running transitions move with the clock alone.
-            (Damage::None, Some((_, s))) if *s == scale => g.renderer.set_time(frame.display_list.time),
-            (Damage::Paint(ranges), Some((list, s))) if *s == scale => {
-                list.patch_scaled(&frame.display_list, ranges, scale);
+            ListChange::Time(t) => g.renderer.set_time(t),
+            ListChange::Patch(list, ranges) => {
                 g.renderer
                     .patch(&g.device, &g.queue, list, ranges, page.doc.engine_mut());
             }
-            (Damage::Splice(edit), Some((list, s))) if *s == scale => {
-                list.splice_scaled(&frame.display_list, edit, scale);
+            ListChange::Splice(list, edit) => {
                 g.renderer
                     .splice(&g.device, &g.queue, list, edit, page.doc.engine_mut());
             }
-            _ => {
-                let list = frame.display_list.scaled(scale);
-                g.renderer.prepare(&g.device, &g.queue, &list, page.doc.engine_mut());
-                self.list = Some((list, scale));
-            }
+            ListChange::Full(list) => g.renderer.prepare(&g.device, &g.queue, list, page.doc.engine_mut()),
         }
         page.doc.give_back_damage(damage);
     }

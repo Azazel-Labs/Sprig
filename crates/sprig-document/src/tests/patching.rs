@@ -396,3 +396,38 @@ fn svg_roots_are_each_nodes_svg_root() {
         assert_eq!(got, want);
     }
 }
+
+/// A [`ScaledList`] kept across frames is what scaling each fresh frame gives: patched for a hover, made again
+/// for a new scale, and left alone (the clock only) when nothing changed.
+#[test]
+fn a_scaled_list_follows_the_frames() {
+    let html = r#"<html><head><style>
+        body { margin: 0 } .b { width: 80px; height: 30px; background: #ccc; border-radius: 6px }
+        .b:hover { background: #48f }
+    </style></head><body><div class="b" id="b">Hover</div><p>Text under it</p></body></html>"#;
+    let mut doc = Document::from_html("scaled.html", html);
+    let mut scaled = ScaledList::new();
+    let mut step = |doc: &mut Document, scale: f32| -> &'static str {
+        let damage = doc.update(viewport());
+        let frame = &doc.current().unwrap().display_list;
+        let kind = match scaled.update(frame, &damage, scale) {
+            ListChange::Time(_) => "time",
+            ListChange::Patch(..) => "patch",
+            ListChange::Splice(..) => "splice",
+            ListChange::Full(_) => "full",
+        };
+        let (list, s) = scaled.get().unwrap();
+        assert_eq!(s, scale);
+        assert_eq!(list.cmds, frame.scaled(scale).cmds, "after a {kind}");
+        doc.give_back_damage(damage);
+        kind
+    };
+    assert_eq!(step(&mut doc, 1.5), "full");
+    assert_eq!(step(&mut doc, 1.5), "time");
+    let b = doc.element_by_id("b").unwrap();
+    doc.set_hovered(User::FIRST, Some(b));
+    assert_eq!(step(&mut doc, 1.5), "patch");
+    assert_eq!(step(&mut doc, 2.0), "full");
+    doc.set_hovered(User::FIRST, None);
+    assert_eq!(step(&mut doc, 2.0), "patch");
+}

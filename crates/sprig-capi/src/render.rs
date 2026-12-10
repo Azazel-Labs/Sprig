@@ -7,7 +7,7 @@
 //! they point to as long.
 
 use sprig::render::{PassItem, RenderCore};
-use sprig::{Damage, DisplayList};
+use sprig::{Damage, ListChange, ScaledList};
 
 use crate::document::{SprigDocument, SprigNode, handle_of};
 use crate::ffi::{Fail, Handle, SPRIG_ERROR_STATE, SprigStatus, free, guard, handle, put, with, with_status};
@@ -22,7 +22,7 @@ use crate::records::{
 pub struct SprigCore {
     core: RenderCore,
     /// The display list drawn, in device pixels, and the scale it was made at.
-    list: Option<DisplayList>,
+    list: ScaledList,
     scale: f32,
     /// The document drawn (0 for none) and how many of its updates were seen.
     doc: u64,
@@ -223,7 +223,7 @@ pub extern "C" fn sprig_core_new(max_texture: u32) -> *mut SprigCore {
     guard(std::ptr::null_mut(), || {
         let core = SprigCore {
             core: RenderCore::new(max_texture.max(crate::records::SPRIG_ATLAS_PAGE)),
-            list: None,
+            list: ScaledList::new(),
             scale: 1.0,
             doc: 0,
             seen: 0,
@@ -281,7 +281,7 @@ pub unsafe extern "C" fn sprig_core_update(core: *mut SprigCore, doc: *mut Sprig
                 if c.doc != 0 {
                     c.core.forget_glyphs();
                 }
-                c.list = None;
+                c.list.forget();
             } else if c.seen == d.seq && c.core.is_prepared() {
                 return Ok(());
             }
@@ -292,21 +292,21 @@ pub unsafe extern "C" fn sprig_core_update(core: *mut SprigCore, doc: *mut Sprig
                 .doc
                 .current_with_engine()
                 .ok_or_else(|| Fail::new(SPRIG_ERROR_STATE, "no frame"))?;
-            match (&d.damage, c.list.as_mut().filter(|_| next)) {
-                (Some(Damage::None), Some(_)) => c.core.set_time(frame.display_list.time),
-                (Some(Damage::Paint(ranges)), Some(list)) => {
-                    list.patch_scaled(&frame.display_list, ranges, scale);
+            if !next {
+                c.list.forget();
+            }
+            match c
+                .list
+                .update(&frame.display_list, d.damage.as_ref().unwrap_or(&Damage::Full), scale)
+            {
+                ListChange::Time(t) => c.core.set_time(t),
+                ListChange::Patch(list, ranges) => {
                     c.core.patch(list, ranges, engine);
                 }
-                (Some(Damage::Splice(edit)), Some(list)) => {
-                    list.splice_scaled(&frame.display_list, edit, scale);
+                ListChange::Splice(list, edit) => {
                     c.core.splice(list, edit, engine);
                 }
-                _ => {
-                    let list = frame.display_list.scaled(scale);
-                    c.core.prepare(&list, engine);
-                    c.list = Some(list);
-                }
+                ListChange::Full(list) => c.core.prepare(list, engine),
             }
             c.doc = d.id;
             c.seen = d.seq;
@@ -943,7 +943,7 @@ pub unsafe extern "C" fn sprig_core_forget_glyphs(core: *mut SprigCore) -> Sprig
     unsafe {
         with_status(core, |c| {
             c.core.forget_glyphs();
-            c.list = None;
+            c.list.forget();
             c.seen = 0;
             Ok(())
         })

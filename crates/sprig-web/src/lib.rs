@@ -14,8 +14,8 @@
 
 use sprig::gpu::{Renderer, wgpu};
 use sprig::{
-    AnimationEvent, AnimationEventKind, Damage, DisplayList, Document, DragData, DragItem, Input, KeyOutcome,
-    KeyboardMode, Modifiers, Pointer, PointerKind, Response, ScreenDensity, User, Viewport,
+    AnimationEvent, AnimationEventKind, Damage, Document, DragData, DragItem, Input, KeyOutcome, KeyboardMode,
+    ListChange, Modifiers, Pointer, PointerKind, Response, ScaledList, ScreenDensity, User, Viewport,
 };
 
 #[path = "../../sprig-cli/src/samples.rs"]
@@ -350,7 +350,7 @@ impl Canvas {
 /// at, kept between frames as the native window keeps them.
 pub struct Screen {
     pub renderer: Renderer,
-    list: Option<(DisplayList, f32)>,
+    list: ScaledList,
 }
 
 impl Screen {
@@ -358,12 +358,15 @@ impl Screen {
         let mut renderer = Renderer::new(device, format);
         // The playground shows a page as a browser would, on white.
         renderer.set_backdrop(Some(wgpu::Color::WHITE));
-        Screen { renderer, list: None }
+        Screen {
+            renderer,
+            list: ScaledList::new(),
+        }
     }
 
     /// Lets go of what's on the GPU: a new page is coming.
     pub fn forget(&mut self) {
-        self.list = None;
+        self.list.forget();
         self.renderer.forget_glyphs();
     }
 
@@ -373,21 +376,15 @@ impl Screen {
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, page: &mut Page, damage: Damage, scale: f32) {
         let doc = &mut page.doc;
         let Some(frame) = doc.current() else { return };
-        match (&damage, &mut self.list) {
-            (Damage::None, Some((_, s))) if *s == scale => self.renderer.set_time(frame.display_list.time),
-            (Damage::Paint(ranges), Some((list, s))) if *s == scale => {
-                list.patch_scaled(&frame.display_list, ranges, scale);
+        match self.list.update(&frame.display_list, &damage, scale) {
+            ListChange::Time(t) => self.renderer.set_time(t),
+            ListChange::Patch(list, ranges) => {
                 self.renderer.patch(device, queue, list, ranges, doc.engine_mut());
             }
-            (Damage::Splice(edit), Some((list, s))) if *s == scale => {
-                list.splice_scaled(&frame.display_list, edit, scale);
+            ListChange::Splice(list, edit) => {
                 self.renderer.splice(device, queue, list, edit, doc.engine_mut());
             }
-            _ => {
-                let list = frame.display_list.scaled(scale);
-                self.renderer.prepare(device, queue, &list, doc.engine_mut());
-                self.list = Some((list, scale));
-            }
+            ListChange::Full(list) => self.renderer.prepare(device, queue, list, doc.engine_mut()),
         }
         doc.give_back_damage(damage);
     }

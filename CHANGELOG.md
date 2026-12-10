@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.74.1 — One list-keeping helper
+
+- `ScaledList` (sprig-document, and the `sprig` facade): a front end's display list at its device scale, brought
+  up to date by each frame's `Damage`. `update` says what the renderer does with the frame (`ListChange::Time`,
+  `Patch`, `Splice` or `Full`). sprig-host, the web playground and the C API used to work that out with three
+  copies of the same code; now they all use it, and so can an engine integration.
+- `Document::set_text` takes an element too, and sets its first text child's text, as the C API's
+  `sprig_document_set_text` does. Before, it did nothing for an element.
+
 ## 0.74.0 — Backdrop filters
 
 - `backdrop-filter` works, with the same functions as `filter`: what's under an element is filtered in its border

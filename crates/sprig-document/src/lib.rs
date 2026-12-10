@@ -47,6 +47,7 @@ pub use input::{
     Button, Clipboard, FieldKind, Gesture, Input, KeyEvent, Modifiers, PadAxis, PadButton, Pointer, PointerKind,
     Response, TextInput, WHEEL_LINE,
 };
+pub use scaled::{ListChange, ScaledList};
 pub use sprig_dom::{Diagnostic, ElementState, NodeId, Severity, SourceId, Sources, Span};
 pub use sprig_jobs::{Jobs, Pool, Serial};
 pub use sprig_layout::{BoxLayout, Item, LayoutResult, Layouter, Rect, Viewport};
@@ -70,6 +71,7 @@ mod focus;
 mod hit;
 mod input;
 mod open;
+mod scaled;
 mod select;
 mod svg;
 mod transition;

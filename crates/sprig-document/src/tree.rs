@@ -187,8 +187,18 @@ impl Document {
         true
     }
 
-    /// Replaces a text node's text. Returns whether it changed.
+    /// Replaces a text node's text, or an element's first text child's, as the C API's `sprig_document_set_text`
+    /// does. Returns whether it changed: false too for an element with no text in it.
     pub fn set_text(&mut self, node: NodeId, text: &str) -> bool {
+        let is_text = |tree: &Tree, n: NodeId| tree.get(n).is_some_and(|x| matches!(x.kind, NodeKind::Text(_)));
+        let node = if is_text(&self.tree, node) {
+            node
+        } else {
+            match self.tree.children(node).find(|&c| is_text(&self.tree, c)) {
+                Some(c) => c,
+                None => return false,
+            }
+        };
         let Some(n) = self.tree.get_mut(node) else { return false };
         match &mut n.kind {
             NodeKind::Text(t) if t != text => t.set(text),
