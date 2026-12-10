@@ -98,6 +98,8 @@ pub const INSTANCE_STRIDE: u64 = size_of::<Hot>() as u64;
 pub const GLOBALS_SIZE: u64 = size_of::<Globals>() as u64;
 
 const FILL: u32 = 0;
+/// How far from the page's origin, each way, the canvas color's instance reaches, in device pixels.
+const CANVAS_REACH: f32 = 1048576.0;
 const LINEAR: u32 = 1;
 const RADIAL: u32 = 2;
 const BORDER: u32 = 3;

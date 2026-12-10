@@ -1,5 +1,18 @@
 use super::*;
 
+/// Drawing a frame on white, as a browser shows a page: what these tests' pixels expect where nothing's drawn.
+trait OnWhite {
+    fn render_on_white(&mut self, frame: &Frame, scale: f32) -> Image;
+}
+
+impl OnWhite for Document {
+    fn render_on_white(&mut self, frame: &Frame, scale: f32) -> Image {
+        let mut image = self.render(frame, scale);
+        image.over(sprig_style::values::Color::WHITE);
+        image
+    }
+}
+
 mod animation;
 mod decor;
 mod flow;

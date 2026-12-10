@@ -315,7 +315,7 @@ pub enum Damage {
     /// Nothing: the last frame is still right.
     None,
     /// Only these commands changed, in place; the list kept its length and every other command (the canvas
-    /// color may have changed too). A range can take in a few unchanged transform commands between two that
+    /// color may have changed too, and when it changed alone there are no ranges). A range can take in a few unchanged transform commands between two that
     /// changed (the end of one group and the start of the next), to join them.
     Paint(Vec<Range<usize>>),
     /// Commands were taken out of the list and others put in (a scroll container's children sliding into and out

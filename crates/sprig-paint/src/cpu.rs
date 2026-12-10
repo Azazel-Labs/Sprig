@@ -30,6 +30,16 @@ pub struct Image {
 }
 
 impl Image {
+    /// The image over `backdrop`: what a page that's see-through ([`DisplayList::canvas`]) looks like on it.
+    pub fn over(&mut self, backdrop: Color) {
+        for p in self.pixels.as_chunks_mut::<4>().0 {
+            let c = |k: usize| f32::from(p[k]) / 255.0;
+            let o = over(Color::rgba(c(0), c(1), c(2), c(3)), backdrop);
+            let a = o.a.clamp(0.0, 1.0);
+            p.copy_from_slice(&[to8(o.r), to8(o.g), to8(o.b), to8(a)]);
+        }
+    }
+
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * self.width + x) * 4) as usize;
         [
@@ -98,6 +108,16 @@ pub fn render_with(
     image
 }
 
+/// `top` drawn over `under`, both straight.
+fn over(top: Color, under: Color) -> Color {
+    let a = top.a + under.a * (1.0 - top.a);
+    if a <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let mix = |t: f32, u: f32| (t * top.a + u * under.a * (1.0 - top.a)) / a;
+    Color::rgba(mix(top.r, under.r), mix(top.g, under.g), mix(top.b, under.b), a)
+}
+
 /// A list's size in whole device pixels, at least one each way.
 fn list_size(list: &DisplayList) -> (usize, usize) {
     (
@@ -114,7 +134,9 @@ fn list_size(list: &DisplayList) -> (usize, usize) {
 pub struct Renderer {
     raster: Raster,
     image: Image,
-    /// What the last list was drawn on, and at what time.
+    /// What the host's drawn under the page (see [`Renderer::set_backdrop`]); none is transparent.
+    backdrop: Option<Color>,
+    /// What the last list was drawn on (its canvas over the backdrop), and at what time.
     canvas: Option<Color>,
     time: f64,
     /// The pixels each of the last list's commands drew in, whatever the limit (none for what draws nothing, or
@@ -134,6 +156,12 @@ impl Renderer {
         Renderer::default()
     }
 
+    /// Draws each page over `backdrop`, which is transparent at first: where a page and its canvas
+    /// ([`DisplayList::canvas`]) are see-through, what's drawn shows the backdrop. A browser's is white.
+    pub fn set_backdrop(&mut self, backdrop: Color) {
+        self.backdrop = Some(backdrop);
+    }
+
     /// The last drawing.
     pub fn image(&self) -> &Image {
         &self.image
@@ -149,8 +177,9 @@ impl Renderer {
         changed: Option<&[Range<usize>]>,
     ) -> &Image {
         let (w, h) = list_size(list);
+        let base = over(list.canvas, self.backdrop.unwrap_or(Color::TRANSPARENT));
         let same = (self.image.width, self.image.height) == (w as u32, h as u32)
-            && self.canvas == Some(list.canvas)
+            && self.canvas == Some(base)
             && self.bounds.len() == list.cmds.len();
         let r = &mut self.raster;
         r.time = list.time;
@@ -164,7 +193,7 @@ impl Renderer {
             None => {
                 self.bounds.clear();
                 self.bounds.resize(list.cmds.len(), None);
-                r.start(w, h, list.canvas, Region::all(w, h));
+                r.start(w, h, base, Region::all(w, h));
                 for_each_drawn(list, |i, cmd| {
                     if draws(cmd) {
                         r.touched.set(None);
@@ -200,7 +229,7 @@ impl Renderer {
                 }
                 // Where what changed was and is now: what changed is drawn where nothing shows, to see where it
                 // reaches. Only clips and transforms are opened, as only they move or cut what's drawn.
-                r.start(w, h, list.canvas, Region::NONE);
+                r.start(w, h, base, Region::NONE);
                 self.open.clear();
                 let mut inside = 0;
                 let mut dirty: Option<Region> = None;
@@ -231,7 +260,7 @@ impl Renderer {
                 r.finish();
                 // Then all that reaches there, drawn there.
                 if let Some(dirty) = dirty {
-                    r.start(w, h, list.canvas, dirty);
+                    r.start(w, h, base, dirty);
                     for_each_drawn(list, |i, cmd| {
                         if !draws(cmd) || self.bounds[i].is_some_and(|b| b.meets(dirty)) {
                             r.cmd(cmd, &list.glyphs, engine);
@@ -242,7 +271,7 @@ impl Renderer {
                 }
             }
         }
-        self.canvas = Some(list.canvas);
+        self.canvas = Some(base);
         self.time = list.time;
         &self.image
     }

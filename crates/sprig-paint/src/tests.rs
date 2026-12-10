@@ -92,8 +92,39 @@ fn draw(body: &str, css: &str, w: f32, h: f32) -> (DisplayList, cpu::Image) {
     };
     let layout = sprig_layout::layout(&m.tree, &atoms, &styles, &mut engine, viewport);
     let list = build(&m.tree, &atoms, &styles, &layout, &mut engine, (w, h));
-    let image = cpu::render(&list, &mut engine);
+    // On white, as a browser draws a page.
+    let mut cpu = cpu::Renderer::new();
+    cpu.set_backdrop(Color::WHITE);
+    let image = cpu.render(&list, &mut engine, None).clone();
     (list, image)
+}
+
+#[test]
+fn a_page_without_a_background_is_see_through() {
+    let css = format!("{BASE} div {{ width: 10px; height: 10px; background: #ff0000 }}");
+    let (list, _) = draw("<div></div>", &css, 20.0, 20.0);
+    assert!(list.canvas.is_transparent());
+    let mut engine = TextEngine::new();
+    let img = cpu::render(&list, &mut engine);
+    assert_eq!(img.pixel(5, 5), [255, 0, 0, 255]);
+    assert_eq!(img.pixel(15, 15), [0, 0, 0, 0]);
+    // A canvas color half see-through is drawn as it is, over what's under the page.
+    let (list, _) = draw(
+        "",
+        &format!("{BASE} body {{ background: rgba(0, 0, 255, 0.5) }}"),
+        4.0,
+        4.0,
+    );
+    assert_eq!(list.canvas.to_hex(), "#0000ff80");
+    let img = cpu::render(&list, &mut engine);
+    assert_eq!(img.pixel(1, 1), [0, 0, 255, 128]);
+    let mut on_red = cpu::Renderer::new();
+    on_red.set_backdrop(Color::rgba(1.0, 0.0, 0.0, 1.0));
+    assert_eq!(on_red.render(&list, &mut engine, None).pixel(1, 1), [128, 0, 128, 255]);
+    // Afterward, from eight bits a channel: the half is 128 of 255, a little more.
+    let mut over = img.clone();
+    over.over(Color::rgba(1.0, 0.0, 0.0, 1.0));
+    assert_eq!(over.pixel(1, 1), [127, 0, 128, 255]);
 }
 
 const BASE: &str = "body { margin: 0 } ";

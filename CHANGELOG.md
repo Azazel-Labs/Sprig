@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.72.0 — See-through by default
+
+- A page with no `html` or `body` background is see-through: what's under it shows, an engine's frame or the
+  desktop. `DisplayList::canvas` is the root's or the body's background as it is, or transparent. Before, it was
+  laid over white.
+- A canvas color is the root pass's first instance, drawn over what the root target held, so a backend no longer
+  clears to it. A host drawing over its own frame now gets the page's background too, half see-through when it's
+  half see-through. Recoloring it writes four bytes.
+- `sprig_wgpu::Renderer::set_backdrop` clears the root target first. With none, the default, it's loaded. Sprig's
+  window, the playground, the CLI's PNGs and the benchmarks use white, as a browser does.
+- On the CPU, `cpu::render` is see-through too. `cpu::Renderer::set_backdrop` draws over a color, and
+  `Image::over` lays a finished image over one.
+- The C contract's step 4 loads the backend's own target or clears it to the host's backdrop. `sprig_core_canvas`
+  is the page's color, for a host that wants to know it. The C and Lumina examples follow.
+- Fixed: a change to the canvas color alone (the body's background, say) was `Damage::None`, so a GPU kept the old
+  color until something else changed. It's a `Damage::Paint` with no ranges now.
+
 ## 0.71.1 — Less for a C host to write
 
 - `sprig_key_name_glfw`, `sprig_key_name_sdl` and `sprig_key_name_win32` give the UI Events name of a key from

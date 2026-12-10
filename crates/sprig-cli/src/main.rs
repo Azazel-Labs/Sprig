@@ -279,7 +279,7 @@ fn run(args: Args) -> Result<ExitCode, String> {
                 }
                 _ => {
                     eprint!("{}", doc.render_diagnostics(&diagnostics));
-                    let image = if args.gpu {
+                    let mut image = if args.gpu {
                         let (device, queue) = sprig::gpu::headless_device().ok_or("no GPU adapter for --gpu")?;
                         let mut renderer =
                             sprig::gpu::Renderer::new(&device, sprig::gpu::wgpu::TextureFormat::Rgba8Unorm);
@@ -288,6 +288,8 @@ fn run(args: Args) -> Result<ExitCode, String> {
                     } else {
                         doc.render(&frame, args.scale)
                     };
+                    // On white, as a browser shows a page.
+                    image.over(sprig::style::values::Color::WHITE);
                     let out = args.out.clone().unwrap_or_else(|| page.with_extension("png"));
                     write_png(&out, image.width, image.height, &image.pixels)?;
                     eprintln!("wrote {} ({}x{})", out.display(), image.width, image.height);

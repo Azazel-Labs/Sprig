@@ -80,7 +80,7 @@ fn svg_draws_its_shapes() {
         .filter(|c| matches!(c, Cmd::Path { .. }))
         .count();
     assert_eq!(paths, 3);
-    let image = doc.render(&frame, 1.0);
+    let image = doc.render_on_white(&frame, 1.0);
     // The viewBox scales by 5: the red square fills the left half, the ring is drawn in the inherited
     // `currentColor` (the body's blue), and the triangle in the icon's green.
     assert_eq!(image.pixel(25, 175), [255, 0, 0, 255]);
@@ -185,7 +185,7 @@ fn svg_gradients_paint_and_patch() {
     doc.update(viewport());
     assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
     let frame = doc.frame(viewport());
-    let image = doc.render(&frame, 1.0);
+    let image = doc.render_on_white(&frame, 1.0);
     // Across each shape's own bounds; the second runs backward from the first's stops.
     let [r, _, b, _] = image.pixel(1, 5);
     assert!(r > 240 && b < 15, "{r} {b}");
@@ -208,7 +208,7 @@ fn svg_gradients_paint_and_patch() {
     step(&mut doc, |d| _ = d.set_attr(a, "stroke", Some("url(#back)")));
     step(&mut doc, |d| _ = d.set_attr(a, "fill", Some("#123456")));
     let frame = doc.current().unwrap().clone();
-    let image = doc.render(&frame, 1.0);
+    let image = doc.render_on_white(&frame, 1.0);
     assert_eq!(image.pixel(25, 5), [0x12, 0x34, 0x56, 255]);
 }
 
@@ -258,7 +258,7 @@ fn imgs_show_their_images_sized_and_fitted() {
     assert_eq!(height(&doc, "a"), 20.0);
     assert_eq!(height(&doc, "b"), 40.0);
     assert_eq!(height(&doc, "e"), 2.0);
-    let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+    let image = doc.render_on_white(&doc.current().unwrap().clone(), 1.0);
     assert_eq!(image.pixel(5, 10), [255, 0, 0, 255]);
     assert_eq!(image.pixel(35, 10), [0, 0, 255, 255]);
     // Contained, centered in its 40 by 40 box (from y 20): white above and below the image.
@@ -312,7 +312,7 @@ fn backgrounds_show_images_sized_placed_and_repeated() {
     );
     doc.update(viewport());
     let pixels = |doc: &mut Document, at: &[(u32, u32)]| {
-        let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+        let image = doc.render_on_white(&doc.current().unwrap().clone(), 1.0);
         at.iter().map(|&(x, y)| image.pixel(x, y)).collect::<Vec<_>>()
     };
     const R: [u8; 4] = [255, 0, 0, 255];
@@ -370,7 +370,7 @@ fn lottie_plays_by_the_clock() {
     let frame = doc.current().unwrap().clone();
     // Its children are fallback content, not laid out.
     assert!(frame.layout.texts.is_empty());
-    let image = doc.render(&frame, 1.0);
+    let image = doc.render_on_white(&frame, 1.0);
     // Twice its size in the 200 by 200 box: the square spans 0 to 40 across, 80 to 120 down.
     assert_eq!(image.pixel(20, 100), [255, 0, 0, 255]);
     assert_eq!(image.pixel(60, 100), [255, 255, 255, 255]);
@@ -381,7 +381,7 @@ fn lottie_plays_by_the_clock() {
     // Half way, the square has moved; only its command changes.
     let d = step(&mut doc, |d| d.set_time(0.5));
     assert!(matches!(d, Damage::Paint(ref r) if r.len() == 2), "{d:?}");
-    let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+    let image = doc.render_on_white(&doc.current().unwrap().clone(), 1.0);
     assert_eq!(image.pixel(100, 100), [255, 0, 0, 255]);
     assert_eq!(image.pixel(20, 100), [255, 255, 255, 255]);
     // The same time again repaints nothing.
@@ -390,7 +390,7 @@ fn lottie_plays_by_the_clock() {
     // Past the end, the first holds its last frame and the looping one goes round again.
     step(&mut doc, |d| d.set_time(1.25));
     assert!(doc.is_animating());
-    let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+    let image = doc.render_on_white(&doc.current().unwrap().clone(), 1.0);
     assert_eq!(image.pixel(179, 100), [255, 0, 0, 255]);
     assert_eq!(image.pixel(36, 225), [255, 0, 0, 255]);
     let wide = doc.element_by_id("wide").unwrap();
@@ -401,10 +401,10 @@ fn lottie_plays_by_the_clock() {
     // Another src plays what's loaded under it: nothing, until it's back.
     let l = doc.element_by_id("l").unwrap();
     step(&mut doc, |d| _ = d.set_attr(l, "src", Some("missing.json")));
-    let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+    let image = doc.render_on_white(&doc.current().unwrap().clone(), 1.0);
     assert_eq!(image.pixel(179, 100), [255, 255, 255, 255]);
     step(&mut doc, |d| _ = d.set_attr(l, "src", Some("slide.json")));
-    let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+    let image = doc.render_on_white(&doc.current().unwrap().clone(), 1.0);
     assert_eq!(image.pixel(179, 100), [255, 0, 0, 255]);
 
     // A new size refits it; a new animation replaces it.
@@ -413,7 +413,7 @@ fn lottie_plays_by_the_clock() {
         d.set_animation("slide.json", &SLIDE.replace("[1,0,0,1]", "[0,0,1,1]"))
             .unwrap();
     });
-    let image = doc.render(&doc.current().unwrap().clone(), 1.0);
+    let image = doc.render_on_white(&doc.current().unwrap().clone(), 1.0);
     assert_eq!(image.pixel(89, 100), [0, 0, 255, 255]);
 }
 
@@ -477,7 +477,7 @@ fn svg_paint_is_css() {
     doc.update(viewport());
     assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
     let frame = doc.frame(viewport());
-    let image = doc.render(&frame, 1.0);
+    let image = doc.render_on_white(&frame, 1.0);
     // Inherited from the svg's CSS; an attribute beats inheritance; an author rule beats the attribute.
     assert_eq!(image.pixel(15, 15), [0, 255, 0, 255]);
     assert_eq!(image.pixel(15, 45), [0, 0, 0, 255]);
@@ -496,7 +496,7 @@ fn svg_paint_is_css() {
         .unwrap();
     step(&mut doc, |doc| _ = doc.set_attr(rect, "stroke-width", Some("1")));
     let frame = doc.current().unwrap().clone();
-    let image = doc.render(&frame, 1.0);
+    let image = doc.render_on_white(&frame, 1.0);
     assert_eq!(image.pixel(5, 95), [255, 0, 255, 255]);
 }
 
@@ -539,7 +539,7 @@ fn clip_paths_and_uses_paint_and_patch() {
     doc.update(viewport());
     assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
     let frame = doc.frame(viewport());
-    let image = doc.render(&frame, 1.0);
+    let image = doc.render_on_white(&frame, 1.0);
     let white = [255, 255, 255, 255];
     // `circle(50%)` of a 40 pixel square is the circle in it.
     assert_eq!(image.pixel(20, 20), [255, 0, 0, 255]);
@@ -615,7 +615,7 @@ fn masks_paint_and_patch() {
     doc.update(viewport());
     assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
     let frame = doc.frame(viewport());
-    let image = doc.render(&frame, 1.0);
+    let image = doc.render_on_white(&frame, 1.0);
     let white = [255, 255, 255, 255];
     // A gradient's alpha fades the box out to the right.
     let left = image.pixel(1, 20);
@@ -692,7 +692,7 @@ fn svg_text_paints_and_patches() {
     doc.update(viewport());
     assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
     let frame = doc.frame(viewport());
-    let image = doc.render(&frame, 1.0);
+    let image = doc.render_on_white(&frame, 1.0);
     let any = |x0: u32, x1: u32, y0: u32, y1: u32, f: &dyn Fn([u8; 4]) -> bool| {
         (y0..y1).any(|y| (x0..x1).any(|x| f(image.pixel(x, y))))
     };

@@ -59,7 +59,7 @@ impl Page {
             app,
             sent_diagnostics: None,
             doc,
-            cpu: sprig::paint::cpu::Renderer::new(),
+            cpu: on_white(),
             cpu_scale: 0.0,
             unscrolled: (0.0, 0.0),
             animations: Vec::new(),
@@ -355,10 +355,10 @@ pub struct Screen {
 
 impl Screen {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Screen {
-        Screen {
-            renderer: Renderer::new(device, format),
-            list: None,
-        }
+        let mut renderer = Renderer::new(device, format);
+        // The playground shows a page as a browser would, on white.
+        renderer.set_backdrop(Some(wgpu::Color::WHITE));
+        Screen { renderer, list: None }
     }
 
     /// Lets go of what's on the GPU: a new page is coming.
@@ -440,3 +440,10 @@ pub fn draw_on_cpu<'a>(page: &'a mut Page, canvas: &Canvas, damage: &Damage) -> 
 
 #[cfg(test)]
 mod tests;
+
+/// A CPU renderer drawing pages on white, as a browser does.
+fn on_white() -> sprig::paint::cpu::Renderer {
+    let mut cpu = sprig::paint::cpu::Renderer::new();
+    cpu.set_backdrop(sprig::style::values::Color::WHITE);
+    cpu
+}

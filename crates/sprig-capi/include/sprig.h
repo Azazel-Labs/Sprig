@@ -141,9 +141,11 @@ SprigStatus sprig_last_status(void);
 // 3. makes a texture of each of `sprig_core_targets`' sizes for the layer passes to draw into, in the target
 //    format, after any update that rebuilt the passes (it may simply do so whenever the sizes change);
 // 4. draws the targets from the last to the first, then its own target (target 0): each is one render pass,
-//    begun and cleared at its start even when all it holds is a host canvas (a backend that opens a target at
-//    its first draw must still clear it), to transparent (target 0 to `sprig_core_canvas_premultiplied`), with
-//    the viewport the target's size from its top-left corner. In each, it draws the passes whose `target` it is,
+//    begun at its start even when all it holds is a host canvas, with the viewport the target's size from its
+//    top-left corner. A layer target is cleared to transparent (a backend that opens a target at its first draw
+//    must still clear it). Target 0 is loaded, so the page draws over what the engine drew there, or cleared to a
+//    backdrop of the host's own (white, as a browser's) when nothing is: the page's canvas color, when it has
+//    one, is pass 0's first instance, not a clear. In each, it draws the passes whose `target` it is,
 //    from the last pass to the first (pass 0 is target 0's only pass), each with its globals at
 //    `globals_offset`, and, for layer targets, the scissor its rectangle (`offset`, `size`). A pass draws its
 //    items in order:
@@ -1900,7 +1902,8 @@ SprigStatus sprig_core_host_place(SprigCore *core, uint32_t pass, uint32_t host,
 // `core` is null or a live core; `out` is null or writable.
 SprigStatus sprig_core_effect_place(SprigCore *core, uint32_t pass, uint32_t effect, SprigEffectPlace *out);
 
-// The color to clear the backend's own target to, premultiplied: the page's canvas.
+// The page's canvas color, premultiplied: its root's background, or its body's, or else transparent. It's drawn
+// as pass 0's first instance, over what the backend's own target held, so a backend needn't clear to it.
 //
 // Safety:
 // `core` is null or a live core.

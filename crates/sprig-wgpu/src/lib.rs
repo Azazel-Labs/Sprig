@@ -479,6 +479,8 @@ pub struct Renderer {
     pass_textures: Vec<Option<usize>>,
     /// By layer target ([`RenderCore::targets`]), its pool texture.
     target_textures: Vec<usize>,
+    /// What the root target is cleared to first, if anything (see [`Renderer::set_backdrop`]).
+    backdrop: Option<wgpu::Color>,
 }
 
 impl Renderer {
@@ -651,6 +653,7 @@ impl Renderer {
             pool_ids: 0,
             pass_textures: Vec::new(),
             target_textures: Vec::new(),
+            backdrop: None,
         }
     }
 
@@ -679,6 +682,14 @@ impl Renderer {
     /// How full the image atlas is: see [`RenderCore::image_atlas_stats`].
     pub fn image_atlas_stats(&self) -> AtlasStats {
         self.core.image_atlas_stats()
+    }
+
+    /// What the root target is cleared to before the page is drawn, premultiplied, as wgpu clears: none at
+    /// first, so the page draws over what the target holds, an engine's frame say, and shows it where it and its
+    /// canvas ([`RenderCore::canvas`]) are see-through. A window with nothing under the page clears it, to white
+    /// as a browser does, or to transparent for a window the desktop shows through.
+    pub fn set_backdrop(&mut self, backdrop: Option<wgpu::Color>) {
+        self.backdrop = backdrop;
     }
 
     /// Caps the texels the layers of a frame may have: see [`RenderCore::set_layer_budget`].
@@ -1074,23 +1085,22 @@ impl Renderer {
         let colors = &self.buffers[Buffer::Colors as usize].buffer;
         let effects = &self.buffers[Buffer::Effects as usize].buffer;
         let root_size = target.texture().size();
-        let canvas = self.core.canvas();
-        let canvas = wgpu::Color {
-            r: f64::from(canvas.r * canvas.a),
-            g: f64::from(canvas.g * canvas.a),
-            b: f64::from(canvas.b * canvas.a),
-            a: f64::from(canvas.a),
-        };
         // Deeper layers' targets come later: drawing from the last to the first, then the frame, finishes every
         // layer before the pass that composites it. A target is one render pass, whatever shares it.
         for t in (0..=self.target_textures.len()).rev() {
-            let (view, clear, size) = match t.checked_sub(1) {
+            // A layer's target starts clear; the root starts as the backdrop, or as it is. The canvas color is an
+            // instance of the root pass.
+            let (view, first, size) = match t.checked_sub(1) {
                 Some(k) => (
                     &self.pool[self.target_textures[k]].view,
-                    wgpu::Color::TRANSPARENT,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     Some(self.core.targets()[k]),
                 ),
-                None => (target, canvas, None),
+                None => (
+                    target,
+                    self.backdrop.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
+                    None,
+                ),
             };
             let begin = |encoder: &mut wgpu::CommandEncoder, load| {
                 let mut rp = encoder
@@ -1122,7 +1132,7 @@ impl Renderer {
                 rp
             };
             let mut rp: Option<wgpu::RenderPass<'static>> = None;
-            let mut load = wgpu::LoadOp::Clear(clear);
+            let mut load = first;
             for (i, pass) in self.core.passes().iter().enumerate().rev() {
                 let drawn = if i == 0 {
                     t == 0
@@ -1153,7 +1163,7 @@ impl Renderer {
                 };
                 match rp.as_mut() {
                     Some(rp) => enter(rp),
-                    // The first opens the target, clearing it.
+                    // The first opens the target, clearing it or loading it.
                     None => open(&mut rp, encoder),
                 }
                 for item in &pass.items {

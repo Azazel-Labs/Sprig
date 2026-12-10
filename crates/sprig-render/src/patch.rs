@@ -376,7 +376,11 @@ impl RenderCore {
         ranges: &[Range<usize>],
         engine: &mut dyn GlyphSource,
     ) -> bool {
-        if !self.prepared || self.records.len() != list.cmds.len() {
+        // A canvas color that comes or goes adds or takes away the first instance.
+        if !self.prepared
+            || self.records.len() != list.cmds.len()
+            || list.canvas.is_transparent() != self.canvas.is_transparent()
+        {
             return false;
         }
         // What a patch draws for the first time is mostly an animation's next frame.
@@ -853,7 +857,12 @@ impl RenderCore {
         } else {
             self.advance(list.time);
         }
-        self.canvas = list.canvas;
+        if list.canvas != self.canvas {
+            self.canvas = list.canvas;
+            self.cpu_colors[0] = pack(list.canvas);
+            self.write(Src::Colors, 0..1);
+            self.uploaded += 4;
+        }
         // A page that grew or shrank: the root pass covers it, and is its size when no view was set.
         if list.size != self.page {
             self.page = list.size;

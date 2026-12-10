@@ -311,6 +311,20 @@ impl Build {
         if b.prev.epoch != Some(atlas.epoch) {
             b.prev.records.clear();
         }
+        // A canvas color is the root pass's first instance, drawn over what the host drew under the page: a page
+        // without one is see-through. It reaches far past any page, the same whatever the page's size, so a view
+        // scrolled past an edge shows it and a page that grows needn't move it.
+        if !list.canvas.is_transparent() {
+            let (w, h) = (page[2] as f32, page[3] as f32);
+            let hot = Hot {
+                rect: [-CANVAS_REACH, -CANVAS_REACH, 2.0 * CANVAS_REACH, 2.0 * CANVAS_REACH],
+                kind: FILL,
+                clip: 0,
+                transform: 0,
+                more: 0,
+            };
+            b.place(hot, None, pack(list.canvas), [0.0, 0.0, w, h]);
+        }
         let pop_fade = Cmd::PopOpacity;
         for (i, cmd) in list.cmds.iter().enumerate() {
             // Past the budget, a layer is built as a fade: its contents draw in the pass it's in.

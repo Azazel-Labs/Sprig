@@ -667,7 +667,8 @@ pub unsafe extern "C" fn sprig_core_effect_place(
     }
 }
 
-/// The color to clear the backend's own target to, premultiplied: the page's canvas.
+/// The page's canvas color, premultiplied: its root's background, or its body's, or else transparent. It's drawn
+/// as pass 0's first instance, over what the backend's own target held, so a backend needn't clear to it.
 ///
 /// # Safety
 ///

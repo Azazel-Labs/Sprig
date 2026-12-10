@@ -325,7 +325,9 @@ impl RenderCore {
         self.layer_budget = texels;
     }
 
-    /// The color the root target is cleared to (straight alpha).
+    /// The page's canvas color (straight alpha): its root's background, or its body's, or else transparent. When
+    /// it isn't transparent, it's the root pass's first instance, so a backend draws it with the rest, over what
+    /// the root target held: it needn't clear to it.
     pub fn canvas(&self) -> Color {
         self.canvas
     }

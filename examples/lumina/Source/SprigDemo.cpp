@@ -623,8 +623,6 @@ input {
                 return;
             }
             const uint32 PassCount = sprig_core_pass_count(Core);
-            const SprigColor Canvas = sprig_core_canvas(Core);
-            const float RootClear[4] = { Canvas.r, Canvas.g, Canvas.b, Canvas.a };
 
             for (size_t T = Targets.size() + 1; T-- > 0;)
             {
@@ -636,8 +634,10 @@ input {
                 const RHI::FPipelineH Pipeline = Paint.For(Format);
 
                 bool bOpen = false;
+                // Over the engine's frame, the root is loaded; else, as every layer, cleared to transparent. The
+                // page's canvas color, when it has one, is an instance of pass 0.
                 RHI::ELoadOp Load = (bRoot && bOverlay) ? RHI::ELoadOp::Load : RHI::ELoadOp::Clear;
-                const float* Clear = bRoot ? RootClear : nullptr;
+                const float* Clear = nullptr;
                 RHI::FRect Scissor { 0, (int)Width, 0, (int)Height };
                 GPUPtr Globals = 0;
 

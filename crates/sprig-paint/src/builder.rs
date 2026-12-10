@@ -89,7 +89,7 @@ pub fn build_indexed(
 ) -> (DisplayList, PaintIndex) {
     let mut list = DisplayList {
         size: (0.0, 0.0),
-        canvas: Color::WHITE,
+        canvas: Color::TRANSPARENT,
         cmds: Vec::new(),
         glyphs: Vec::new(),
         time: 0.0,
@@ -282,7 +282,7 @@ pub fn rebuild(
 pub(crate) fn canvas_background(tree: &Tree, atoms: &Atoms, styles: &Styles) -> (Color, Option<NodeId>) {
     let tag = |n: NodeId, name: &str| tree.element(n).is_some_and(|e| Some(e.tag) == atoms.get(name));
     let Some(html) = tree.children(tree.root()).find(|&n| tag(n, "html")) else {
-        return (Color::WHITE, None);
+        return (Color::TRANSPARENT, None);
     };
     let bg = |n: NodeId| {
         styles
@@ -291,17 +291,12 @@ pub(crate) fn canvas_background(tree: &Tree, atoms: &Atoms, styles: &Styles) -> 
             .filter(|c| !c.is_transparent())
     };
     if let Some(c) = bg(html) {
-        return (over_white(c), Some(html));
+        return (c, Some(html));
     }
     if let Some(body) = tree.children(html).find(|&n| tag(n, "body"))
         && let Some(c) = bg(body)
     {
-        return (over_white(c), Some(body));
+        return (c, Some(body));
     }
-    (Color::WHITE, None)
-}
-
-pub(crate) fn over_white(c: Color) -> Color {
-    let a = c.a;
-    Color::rgba(c.r * a + (1.0 - a), c.g * a + (1.0 - a), c.b * a + (1.0 - a), 1.0)
+    (Color::TRANSPARENT, None)
 }

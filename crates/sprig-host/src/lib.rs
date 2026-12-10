@@ -1094,6 +1094,8 @@ impl Gfx {
         };
         surface.configure(&device, &config);
         let mut renderer = Renderer::new(&device, view_format);
+        // Nothing's under the page in a window of its own: it's on white, as in a browser.
+        renderer.set_backdrop(Some(wgpu::Color::WHITE));
         renderer.set_atlas_budget(options.atlas_budget);
         renderer.set_image_atlas_budget(options.image_atlas_budget);
         Ok(Gfx {

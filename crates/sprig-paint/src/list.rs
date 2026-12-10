@@ -480,7 +480,8 @@ pub enum Cmd {
 #[derive(Clone, Debug)]
 pub struct DisplayList {
     pub size: (f32, f32),
-    /// The canvas color under everything: the root's background, or the body's, or white.
+    /// The canvas color under everything: the root's background, or the body's, or else transparent, so what the
+    /// host drew under the page shows (a browser's white, an engine's frame).
     pub canvas: Color,
     pub cmds: Vec<Cmd>,
     /// The glyphs of every [`Cmd::Glyphs`] run, each run's in a [`GlyphRun`] of them; after a [`patch`], some
@@ -502,7 +503,7 @@ impl Default for DisplayList {
     fn default() -> DisplayList {
         DisplayList {
             size: (0.0, 0.0),
-            canvas: Color::WHITE,
+            canvas: Color::TRANSPARENT,
             cmds: Vec::new(),
             glyphs: Vec::new(),
             time: 0.0,

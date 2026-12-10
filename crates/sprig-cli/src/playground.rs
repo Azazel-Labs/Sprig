@@ -569,13 +569,15 @@ fn render(html: &str, params: &Params, gpu: Option<&mut Gpu>) -> Result<Rendered
     }
     let start = Instant::now();
     let on_gpu = gpu.is_some();
-    let image = match gpu {
+    let mut image = match gpu {
         Some(gpu) => gpu
             .renderer
             .render_image(&gpu.device, &gpu.queue, &frame.display_list, doc.engine_mut()),
         // Already scaled.
         None => doc.render(&frame, 1.0),
     };
+    // On white, as a browser shows a page.
+    image.over(sprig::style::values::Color::WHITE);
     let draw_ms = ms(start);
 
     let start = Instant::now();

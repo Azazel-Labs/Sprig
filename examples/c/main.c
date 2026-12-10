@@ -834,22 +834,19 @@ static Texture *target_texture(uint32_t target) {
 
 /* Step 4: draw. Targets from the last to the first, then the backend's own; in each, the passes that draw into
  * it from the last to the first, each with its uniforms; in each pass, its items in order. A GPU backend begins
- * one render pass per target here (load: clear), sets the viewport to the target's size and, per pass, binds
- * group 0 at dynamic offset globals_offset and sets the scissor; instances are a draw of four vertices per
- * instance, first..end, as a triangle strip. Returns the items drawn. */
+ * one render pass per target here (a layer's cleared, its own loaded or cleared to a backdrop), sets the
+ * viewport to the target's size and, per pass, binds group 0 at dynamic offset globals_offset and sets the
+ * scissor; instances are a draw of four vertices per instance, first..end, as a triangle strip. Returns the
+ * items drawn. */
 static unsigned backend_draw(SprigCore *core) {
     uint32_t passes = sprig_core_pass_count(core);
     unsigned drawn = 0;
     for (long target = (long)target_count; target >= 0; target--) {
         Texture *dst = target_texture((uint32_t)target);
+        /* Layers start transparent. The backend's own would be loaded, to draw over an engine's frame, or cleared
+         * to a backdrop of the host's; here nothing is under the page, so it starts transparent too. The page's
+         * canvas color, when it has one, is pass 0's first instance. */
         uint8_t clear[4] = {0, 0, 0, 0};
-        if (target == 0) {
-            SprigColor canvas = sprig_core_canvas(core); /* premultiplied already */
-            clear[0] = unorm(canvas.r);
-            clear[1] = unorm(canvas.g);
-            clear[2] = unorm(canvas.b);
-            clear[3] = unorm(canvas.a);
-        }
         for (size_t i = 0; i < (size_t)dst->width * dst->height; i++) {
             memcpy(dst->rgba + i * 4, clear, 4);
         }

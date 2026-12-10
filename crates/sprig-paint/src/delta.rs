@@ -49,7 +49,7 @@ impl Default for FrameDelta {
             full: true,
             len: 0,
             size: (0.0, 0.0),
-            canvas: Color::WHITE,
+            canvas: Color::TRANSPARENT,
             time: 0.0,
             ranges: Vec::new(),
             spliced: false,

@@ -21,7 +21,7 @@ fn keyframe_moves_scale_with_the_page() {
         doc.set_time(0.3);
         doc.update(viewport);
         let frame = doc.current().unwrap().clone();
-        doc.render(&frame, 2.0).pixels
+        doc.render_on_white(&frame, 2.0).pixels
     };
     let still = draw("transform: translate(40px, 10px) rotate(30deg)");
     assert!(
@@ -47,7 +47,7 @@ fn registered_effects_draw_from_custom_properties_set_live() {
     let draw = |doc: &mut Document| {
         doc.update(vp);
         let frame = doc.current().unwrap().clone();
-        doc.render(&frame, 1.0).pixels
+        doc.render_on_white(&frame, 1.0).pixels
     };
     let plain = draw(&mut doc);
     assert!(!doc.is_animating(), "no effect registered: nothing drawn");
@@ -77,7 +77,7 @@ fn registered_effects_draw_from_custom_properties_set_live() {
             .pixels
             .clone();
         assert!(
-            incremental == doc.render(&frame, 1.0).pixels,
+            incremental == doc.render_on_white(&frame, 1.0).pixels,
             "at {t}: as a fresh render"
         );
         assert!(last.as_ref() != Some(&incremental), "at {t}: a new frame");
@@ -161,7 +161,7 @@ fn effect_inputs_transition() {
             .pixels
             .clone();
         assert!(
-            incremental == doc.render(&frame, 1.0).pixels,
+            incremental == doc.render_on_white(&frame, 1.0).pixels,
             "at {t}: as a fresh render"
         );
     }
@@ -200,7 +200,7 @@ fn transitions_run_from_the_lists_time() {
     let (a, b) = (doc.element_by_id("a").unwrap(), doc.element_by_id("b").unwrap());
     let pixel = |doc: &mut Document, x, y| {
         let frame = doc.frame(viewport());
-        doc.render(&frame, 1.0).pixel(x, y)
+        doc.render_on_white(&frame, 1.0).pixel(x, y)
     };
     let props = |doc: &Document| doc.transitions().iter().map(|t| t.property).collect::<Vec<_>>();
     step(&mut doc, |d| _ = d.set_class(a, "on", true));
@@ -368,7 +368,7 @@ fn keyframe_animations_run_from_the_lists_time() {
     let (a, b) = (doc.element_by_id("a").unwrap(), doc.element_by_id("b").unwrap());
     let pixel = |doc: &mut Document, x, y| {
         let frame = doc.frame(viewport());
-        doc.render(&frame, 1.0).pixel(x, y)
+        doc.render_on_white(&frame, 1.0).pixel(x, y)
     };
     let of = |doc: &Document, n| {
         doc.transitions()
@@ -447,7 +447,7 @@ fn transform_transitions_run_from_the_lists_time() {
     let [a, b, c] = ["a", "b", "c"].map(|id| doc.element_by_id(id).unwrap());
     let pixel = |doc: &mut Document, x, y| {
         let frame = doc.frame(viewport());
-        doc.render(&frame, 1.0).pixel(x, y)
+        doc.render_on_white(&frame, 1.0).pixel(x, y)
     };
     let (white, red, blue, green) = ([255; 4], [255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]);
     let tied = |doc: &Document| {
@@ -511,7 +511,7 @@ fn transform_keyframes_run_from_the_lists_time() {
     let a = doc.element_by_id("a").unwrap();
     let pixel = |doc: &mut Document, x, y| {
         let frame = doc.frame(viewport());
-        doc.render(&frame, 1.0).pixel(x, y)
+        doc.render_on_white(&frame, 1.0).pixel(x, y)
     };
     let (white, red, blue) = ([255; 4], [255, 0, 0, 255], [0, 0, 255, 255]);
     let tied = |doc: &Document| {

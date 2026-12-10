@@ -91,7 +91,8 @@ fn cpu_drawings_redrawn_in_part_match_fresh_ones() {
             let drawn = draw_on_cpu(&mut page, &canvas, &damage).unwrap().clone();
             let mut list = page.doc.current().unwrap().display_list.scaled(canvas.scale);
             list.size = (canvas.width as f32, canvas.height as f32);
-            let fresh = sprig::paint::cpu::render(&list, page.doc.engine_mut());
+            // On white, as the page's renderer draws.
+            let fresh = on_white().render(&list, page.doc.engine_mut(), None).clone();
             assert!(drawn == fresh, "{name}, frame {frame}: {damage:?}");
         }
     }

@@ -371,6 +371,7 @@ impl Document {
             svgs_changed.sort_unstable();
             svgs_changed.dedup();
             svgs_changed.retain(|n| nodes.binary_search(n).is_err());
+            let canvas = frame.display_list.canvas;
             if let Some(ranges) = sprig_paint::patch(
                 &mut frame.display_list,
                 paint_index,
@@ -389,7 +390,8 @@ impl Document {
                     paint_index.give_back(ranges);
                     return Damage::Full;
                 }
-                return if ranges.is_empty() {
+                // A canvas color that changed alone is a patch of no commands.
+                return if ranges.is_empty() && frame.display_list.canvas == canvas {
                     Damage::None
                 } else {
                     Damage::Paint(ranges)

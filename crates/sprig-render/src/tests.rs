@@ -1123,3 +1123,67 @@ fn images_through_one_core_on_a_small_budget_draw_what_fresh_cores_do() {
     assert!(patched >= 2, "{patched} patched");
     assert!(core.image_atlas_stats().size <= 512);
 }
+
+#[test]
+fn a_canvas_color_recolored_gone_and_back_draws_what_a_fresh_core_does() {
+    // The body's background is the canvas color: the root pass's first instance, recolored in place, and taken
+    // away or added by a build.
+    let html = r#"<html><head><style>
+        body { margin: 0; background: #102030 }
+        body.blue { background: rgba(0, 0, 255, 0.5) }
+        body.none { background: transparent }
+        p { margin: 4px; color: white }
+    </style></head><body id="b"><p>Over the canvas</p><p>And more</p></body></html>"#;
+    let viewport = Viewport {
+        width: 200.0,
+        height: 120.0,
+        auto_height: false,
+    };
+    let mut doc = Document::from_html("canvas.html", html);
+    doc.update(viewport);
+    let body = doc.element_by_id("b").unwrap();
+    let mut core = RenderCore::new(4096);
+    let mut replay = Replay::default();
+    let dl = doc.current().unwrap().display_list.clone();
+    core.prepare(&dl, doc.engine_mut());
+    replay.apply(&mut core, "first");
+    assert_eq!(
+        core.cpu_hot[0].rect[0], -CANVAS_REACH,
+        "the canvas is the first instance"
+    );
+    let steps: [(&str, &[(&str, bool)]); 5] = [
+        ("blue", &[("blue", true)]),
+        ("none", &[("none", true)]),
+        ("blue again", &[("none", false)]),
+        ("dark", &[("blue", false)]),
+        ("none again", &[("none", true)]),
+    ];
+    for (step, classes) in steps {
+        for &(class, on) in classes {
+            doc.set_class(body, class, on);
+        }
+        let damage = doc.update(viewport);
+        let dl = doc.current().unwrap().display_list.clone();
+        match &damage {
+            Damage::Splice(edit) => _ = core.splice(&dl, edit, doc.engine_mut()),
+            Damage::Paint(ranges) => _ = core.patch(&dl, ranges, doc.engine_mut()),
+            Damage::Full => core.prepare(&dl, doc.engine_mut()),
+            Damage::None => {}
+        }
+        replay.apply(&mut core, step);
+        let mut fresh = RenderCore::new(4096);
+        std::mem::swap(&mut fresh.atlas, &mut core.atlas);
+        fresh.prepare(&dl, doc.engine_mut());
+        std::mem::swap(&mut fresh.atlas, &mut core.atlas);
+        assert_eq!(core.canvas(), dl.canvas, "{step}: {damage:?}");
+        assert!(
+            drawn(&core) == drawn(&fresh),
+            "{step}: {damage:?} isn't what a fresh core draws"
+        );
+    }
+    assert!(core.canvas().is_transparent());
+    assert!(
+        core.cpu_hot.iter().all(|h| h.rect[0] != -CANVAS_REACH),
+        "no canvas instance"
+    );
+}

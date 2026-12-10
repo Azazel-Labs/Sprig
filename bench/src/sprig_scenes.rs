@@ -27,7 +27,10 @@ pub(crate) struct Gpu {
 
 impl Gpu {
     fn renderer(&self) -> Renderer {
-        Renderer::new(&self.device, wgpu::TextureFormat::Rgba8Unorm)
+        let mut renderer = Renderer::new(&self.device, wgpu::TextureFormat::Rgba8Unorm);
+        // Cleared first, as the other libraries' frames are.
+        renderer.set_backdrop(Some(wgpu::Color::WHITE));
+        renderer
     }
 }
 
