@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.70.0 — The C API catches up
+
+- A C host builds the page without markup: `sprig_document_body`, `sprig_document_create_element` (with its
+  attributes as `SprigAttr`s), `sprig_document_create_text`, `sprig_document_insert_html`, `sprig_document_move`,
+  `sprig_document_remove` and `sprig_document_insert_clone`; `sprig_document_template`,
+  `sprig_document_insert_template` and `sprig_document_drop_template` copy a parsed element in with no parsing,
+  for lists. `sprig_document_parent`, `first_child`, `next_sibling` and `tag` walk the tree.
+- `SprigNode` is 64 bits, the node's generational id, and the C API's version is 2. A handle stays its node's
+  while the node is in the page; once removed, it names nothing and calls fail with `SPRIG_ERROR_RANGE`, even
+  after the node's slot is reused. Before, a document kept a table of every handle it had handed out, which only
+  grew. `sprig_core_host_place` no longer takes the document.
+- The event log from C: `sprig_document_set_event_log`, then `sprig_document_event_count` and
+  `sprig_document_event` (`SPRIG_EVENT_ACTIVATED`, `_PRESS`, `_DROP` and the rest, positions in target pixels)
+  once a frame; `sprig_document_animation_event` for where keyframe animations got to.
+- Fonts and typing from C: `sprig_document_add_font` takes a face from memory, static or variable;
+  `sprig_document_set_system_fonts`; `sprig_document_compose` for an input method's composition;
+  `sprig_document_text_input` for the field being edited, its kind and its caret, to place a system keyboard or a
+  candidate window; `sprig_document_commit_text` for a console's text prompt; and `sprig_document_cursor` for the
+  mouse pointer to show.
+- `NodeId::to_bits` and `NodeId::from_bits`, for handing a node across a boundary and taking it back.
+- docs/engines.md covers building and reading the page from C. Engine textures sampled as images wait for L2 in
+  docs/design.md; an engine draws into a `<canvas>` slot today.
+- Every Rust file is under 1500 lines, split into modules by what their parts do, and `scripts/long-files.py`
+  keeps it so in CI.
+
 ## 0.69.0 — Positioning as CSS does it
 
 - `position: static` is its own value again, and the initial one: a static box's insets do nothing, and it doesn't
