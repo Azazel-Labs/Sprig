@@ -740,3 +740,41 @@ fn system_fonts_draw_as_fresh_frames() {
     doc.update(viewport());
     assert_eq!(doc.current().unwrap().display_list, off, "off again draws as before");
 }
+
+#[test]
+fn scrollers_hidden_and_shown_match_fresh_frames() {
+    let rows: String = (0..20).map(|i| format!(r#"<div class="row">Row {i}</div>"#)).collect();
+    let html = format!(
+        r#"<html><head><style>
+        body {{ margin: 0; font-size: 14px }}
+        .list {{ height: 300px; overflow-y: auto }}
+        .row {{ height: 20px }}
+        .inner {{ height: 60px; overflow: auto }}
+        .gone {{ display: none }}
+    </style></head><body><div class="list"><div class="row">Head</div><div class="inner" id="inner">{rows}</div>{rows}</div></body></html>"#
+    );
+    let mut doc = Document::from_html("inner.html", &html);
+    doc.update(viewport());
+    let inner = doc.element_by_id("inner").unwrap();
+    // Hidden, the inner scroller takes its window with it; shown again, it has one again.
+    step(&mut doc, |d| _ = d.set_class(inner, "gone", true));
+    step(&mut doc, |d| _ = d.set_class(inner, "gone", false));
+    step(&mut doc, |d| _ = d.remove(inner));
+    // Fixed ones, laid out after the rest, the same.
+    let mut doc = Document::from_html(
+        "pop.html",
+        &format!(
+            r#"<html><head><style>body {{ margin: 0 }} .gone {{ display: none }} .pop {{ position: fixed; left: 0; top: 0; max-height: 50px; overflow: auto }}</style></head><body><nav><div><b>File</b><div class="pop" id="pop">{rows}</div></div><div><b>Edit</b><div class="pop gone" id="other">{rows}</div></div></nav></body></html>"#
+        ),
+    );
+    doc.update(viewport());
+    let (pop, other) = (doc.element_by_id("pop").unwrap(), doc.element_by_id("other").unwrap());
+    step(&mut doc, |d| _ = d.set_translate(pop, Some((30.0, 20.0))));
+    step(&mut doc, |d| _ = d.set_class(pop, "gone", true));
+    step(&mut doc, |d| _ = d.set_class(pop, "gone", false));
+    // One shown as the other is hidden, as a menu bar's menus are.
+    step(&mut doc, |d| {
+        d.set_class(pop, "gone", true);
+        d.set_class(other, "gone", false);
+    });
+}

@@ -716,6 +716,11 @@ fn diff(
     if u != nt.len() || s != text_seams.len() {
         return false;
     }
+    // A scroll container taken out (hidden, or removed) takes its window and what's in it: not a change a splice
+    // takes.
+    if index.windows.iter().any(|w| box_map[w.scroller as usize] == NO_CMD) {
+        return false;
+    }
     // The units, window by window: those kept, reaching where they do now; those added; whether each is drawn.
     map.resize(index.units.len(), NO_CMD);
     let mut next = seamed.iter().peekable();
