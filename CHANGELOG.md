@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.77.1 — Less memory per box
+
+- Boxes that draw no background, border, border image, shadow or backdrop skip working out their shape: Restyle
+  is about 3% faster.
+- Layout boxes (104 bytes, from 136), text leaves (184, from 200), layout caches (192, from 208) and DOM nodes
+  (152, from 160) take less memory: Scrolling uses about 4% less and Idle about 3% less.
+
 ## 0.77.0 — Checkboxes, radio buttons and sliders
 
 - **`<input type="checkbox">`, `type="radio"` and `type="range"`** are controls now, not text fields with a
