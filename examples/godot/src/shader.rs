@@ -18,6 +18,11 @@ pub fn effects() -> Result<Spirv, String> {
     translate(sprig::fx::SHADER_CORE, include_str!("fx_godot.wgsl"))
 }
 
+/// The blit that copies a scene into the root target, opaque.
+pub fn scene() -> Result<Spirv, String> {
+    translate("", include_str!("scene_godot.wgsl"))
+}
+
 /// The shader made of `math` and `bindings` (WGSL), whose entry points are `vs` and `fs`.
 fn translate(math: &str, bindings: &str) -> Result<Spirv, String> {
     let source = format!("{math}\n{bindings}");
@@ -59,7 +64,7 @@ fn stage(module: &naga::Module, name: &str, stage: naga::ShaderStage) -> Result<
 mod tests {
     #[test]
     fn the_shaders_translate() {
-        for spirv in [super::paint(), super::effects()] {
+        for spirv in [super::paint(), super::effects(), super::scene()] {
             let spirv = spirv.expect("the shader translates");
             // SPIR-V's magic number heads both stages.
             assert_eq!(spirv.vertex[0], 0x0723_0203);

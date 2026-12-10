@@ -19,8 +19,11 @@ use sprig::render::{Buffer, GLOBALS_STRIDE, PassItem, RenderCore};
 
 use crate::shader;
 
+mod backdrop;
+
 /// The usage of every render target, the root's and the layers': the same bits give the same framebuffer
-/// format, so one pipeline draws into all of them. Copying from it lets the selftest read the root back.
+/// format, so one pipeline draws into all of them. Copies from and to them are what backdrop filters take (and the
+/// selftest reads the root back).
 fn target_usage() -> TextureUsageBits {
     TextureUsageBits::SAMPLING_BIT
         | TextureUsageBits::COLOR_ATTACHMENT_BIT
@@ -89,6 +92,12 @@ pub struct Gpu {
     pub texture: Gd<Texture2Drd>,
     /// Canvas items skipped: Sprig leaves `<canvas>` to the host, and this host draws none.
     pub skipped_hosts: usize,
+    /// A texture on this device the root starts as each frame, instead of transparent: a SubViewport's picture,
+    /// for the page to draw over (and for `backdrop-filter` to see).
+    pub scene: Option<Rid>,
+    /// The scene blit, and its binding of the scene's texture.
+    blit: Program,
+    scene_set: Option<(Rid, Rid)>,
 }
 
 impl Gpu {
@@ -106,6 +115,11 @@ impl Gpu {
         };
         let effects = Program {
             shader: make_shader(&mut rd, shader::effects()?, "effects")?,
+            primitive: RenderPrimitive::TRIANGLES,
+            pipelines: Vec::new(),
+        };
+        let blit = Program {
+            shader: make_shader(&mut rd, shader::scene()?, "scene")?,
             primitive: RenderPrimitive::TRIANGLES,
             pipelines: Vec::new(),
         };
@@ -132,6 +146,9 @@ impl Gpu {
             max_texture,
             texture: Texture2Drd::new_gd(),
             skipped_hosts: 0,
+            scene: None,
+            blit,
+            scene_set: None,
         })
     }
 
@@ -354,15 +371,77 @@ impl Gpu {
         set
     }
 
-    /// The texture pass `pass` drew into, if it drew: None for an empty layer.
-    fn pass_texture(&self, core: &RenderCore, pass: usize) -> Option<Rid> {
+    /// The target pass `pass` draws into, if it draws: None for the root's pass and an empty layer.
+    fn pass_target(&self, core: &RenderCore, pass: usize) -> Option<&Target> {
         let p = core.passes().get(pass)?;
         let t = p.target.checked_sub(1).filter(|_| pass > 0 && p.composited)?;
-        Some(self.targets.get(t)?.texture)
+        self.targets.get(t)
+    }
+
+    /// The texture pass `pass` drew into, if it drew: None for an empty layer.
+    fn pass_texture(&self, core: &RenderCore, pass: usize) -> Option<Rid> {
+        self.pass_target(core, pass).map(|t| t.texture)
+    }
+
+    /// Target `t`: the root for 0, else `core.targets()[t - 1]`.
+    fn target(&self, t: usize) -> &Target {
+        match t {
+            0 => self.root.as_ref().expect("sized"),
+            _ => &self.targets[t - 1],
+        }
+    }
+
+    /// Opens a draw list on `framebuffer`, clearing it to transparent or keeping what it holds.
+    fn begin(&mut self, framebuffer: Rid, clear: bool) -> i64 {
+        let flags = if clear {
+            DrawFlags::CLEAR_COLOR_0
+        } else {
+            DrawFlags::DEFAULT_ALL
+        };
+        let clear = PackedColorArray::from(&[Color::from_rgba(0.0, 0.0, 0.0, 0.0)][..]);
+        self.rd
+            .draw_list_begin_ex(framebuffer)
+            .draw_flags(flags)
+            .clear_color_values(&clear)
+            .done()
+    }
+
+    /// Draws [`Gpu::scene`] into the root's open draw list `list`, for the page to draw over.
+    fn draw_scene(&mut self, list: i64, framebuffer: Rid) {
+        let Some(scene) = self.scene.filter(|s| s.is_valid()) else {
+            return;
+        };
+        if !self.rd.texture_is_valid(scene) {
+            return;
+        }
+        // The scene's texture is made again when the viewport is resized, and its binding with it.
+        let set = match self.scene_set {
+            Some((was, set)) if was == scene && self.rd.uniform_set_is_valid(set) => set,
+            old => {
+                if let Some((_, set)) = old
+                    && self.rd.uniform_set_is_valid(set)
+                {
+                    self.rd.free_rid(set);
+                }
+                let mut uniforms = Array::new();
+                uniforms.push(&uniform(UniformType::TEXTURE, 0, scene));
+                let set = self.rd.uniform_set_create(&uniforms, self.blit.shader, 0);
+                self.scene_set = Some((scene, set));
+                set
+            }
+        };
+        let blit = pipeline(&mut self.rd, &mut self.blit, framebuffer);
+        self.rd.draw_list_bind_render_pipeline(list, blit);
+        self.rd.draw_list_bind_uniform_set(list, set, 0);
+        self.rd
+            .draw_list_draw_ex(list, false, 1)
+            .procedural_vertex_count(3)
+            .done();
     }
 
     /// Steps 3 and 4: each target from the last to the first, then the root, each one draw list that clears it
-    /// to transparent, with the passes drawn into it from the last to the first.
+    /// to transparent (the root then gets [`Gpu::scene`] when there is one), with the passes drawn into it from
+    /// the last to the first. A backdrop closes the list for its copy and opens it again after.
     fn draw(&mut self, core: &RenderCore) {
         self.skipped_hosts = 0;
         let root_size = self.root.as_ref().map_or((1, 1), |r| r.size);
@@ -370,19 +449,13 @@ impl Gpu {
         let fx_set0 = self.fx_set0();
         let no_layer = self.layer_set(self.empty, self.empty);
         for t in (0..=self.targets.len()).rev() {
-            let framebuffer = match t {
-                0 => self.root.as_ref().expect("sized").framebuffer,
-                _ => self.targets[t - 1].framebuffer,
-            };
+            let framebuffer = self.target(t).framebuffer;
             let paint = pipeline(&mut self.rd, &mut self.paint, framebuffer);
             let fx = pipeline(&mut self.rd, &mut self.effects, framebuffer);
-            let clear = PackedColorArray::from(&[Color::from_rgba(0.0, 0.0, 0.0, 0.0)][..]);
-            let list = self
-                .rd
-                .draw_list_begin_ex(framebuffer)
-                .draw_flags(DrawFlags::CLEAR_COLOR_0)
-                .clear_color_values(&clear)
-                .done();
+            let mut list = self.begin(framebuffer, true);
+            if t == 0 {
+                self.draw_scene(list, framebuffer);
+            }
             if !core.is_prepared() {
                 self.rd.draw_list_end();
                 continue;
@@ -391,7 +464,8 @@ impl Gpu {
                 let drawn = if i == 0 {
                     t == 0
                 } else {
-                    t > 0 && pass.composited && pass.target == t
+                    // A backdrop's late passes draw when the pass under it gets there.
+                    t > 0 && pass.composited && !pass.late && pass.target == t
                 };
                 if !drawn {
                     continue;
@@ -402,7 +476,7 @@ impl Gpu {
                     let (w, h) = pass.size();
                     rect(pass.offset[0], pass.offset[1], w, h)
                 });
-                let enter = |rd: &mut Gd<RenderingDevice>| {
+                let enter = |rd: &mut Gd<RenderingDevice>, list: i64| {
                     rd.draw_list_bind_render_pipeline(list, paint);
                     rd.draw_list_bind_uniform_set(list, set0, 0);
                     match scissor {
@@ -410,7 +484,7 @@ impl Gpu {
                         None => rd.draw_list_disable_scissor(list),
                     }
                 };
-                enter(&mut self.rd);
+                enter(&mut self.rd, list);
                 for item in &pass.items {
                     match item {
                         PassItem::Instances(range) => {
@@ -447,7 +521,15 @@ impl Gpu {
                                 .procedural_vertex_count(6)
                                 .done();
                             // Back to the paint pipeline, with the pass's bindings and rectangle.
-                            enter(rd);
+                            enter(rd, list);
+                        }
+                        PassItem::Backdrop(k) => {
+                            // What's under it is drawn (the list is open, so a clearing target is cleared): the
+                            // list closes for the copy and the filter passes, and opens again over what it holds.
+                            self.rd.draw_list_end();
+                            self.draw_backdrop(core, t, i, *k, set0, no_layer);
+                            list = self.begin(framebuffer, false);
+                            enter(&mut self.rd, list);
                         }
                         PassItem::Host(_) => self.skipped_hosts += 1,
                     }
@@ -486,12 +568,13 @@ impl Drop for Gpu {
         let mut rids: Vec<Rid> = self.layer_sets.drain(..).map(|(_, s)| s).collect();
         rids.extend(self.set0.take());
         rids.extend(self.fx_set0.take());
+        rids.extend(self.scene_set.take().map(|(_, set)| set));
         for rid in rids {
             if self.rd.uniform_set_is_valid(rid) {
                 self.rd.free_rid(rid);
             }
         }
-        for program in [&mut self.paint, &mut self.effects] {
+        for program in [&mut self.paint, &mut self.effects, &mut self.blit] {
             for (_, p) in program.pipelines.drain(..) {
                 if self.rd.render_pipeline_is_valid(p) {
                     self.rd.free_rid(p);
@@ -510,7 +593,7 @@ impl Drop for Gpu {
                 self.rd.free_rid(rid);
             }
         }
-        for shader in [self.paint.shader, self.effects.shader] {
+        for shader in [self.paint.shader, self.effects.shader, self.blit.shader] {
             if shader.is_valid() {
                 self.rd.free_rid(shader);
             }

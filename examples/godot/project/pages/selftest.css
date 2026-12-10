@@ -30,3 +30,14 @@ h1 { margin: 0 0 12px; font-size: 22px; }
 .pic img { width: 96px; height: 96px; }
 .border { border: 4px dashed #c0392b; background: #fdf2e9; }
 .text { font-size: 16px; }
+/* Glass: what's under it, blurred and saturated, on the root and inside an isolated layer. */
+.glass {
+  position: absolute; left: 100px; top: 120px; width: 220px; height: 110px; border-radius: 14px;
+  display: flex; align-items: center; justify-content: center; font-size: 16px;
+  background: rgba(255, 255, 255, 0.5); backdrop-filter: blur(3px) saturate(1.6);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+}
+.frost {
+  position: absolute; left: 8px; top: 8px; width: 64px; height: 40px; border-radius: 8px;
+  background: rgba(255, 255, 255, 0.35); backdrop-filter: blur(3px);
+}

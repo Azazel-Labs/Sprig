@@ -4,7 +4,7 @@ use godot::classes::canvas_item::TextureFilter;
 use godot::classes::canvas_item_material::BlendMode;
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::notify::ControlNotification;
-use godot::classes::{CanvasItemMaterial, Control, IControl, InputEvent};
+use godot::classes::{CanvasItemMaterial, Control, IControl, InputEvent, RenderingServer, SubViewport};
 use godot::prelude::*;
 use sprig::{Input, KeyOutcome, NodeId, Pointer, User};
 
@@ -25,6 +25,10 @@ pub struct SprigView {
     /// The view's pixels per CSS pixel.
     #[export]
     zoom: f32,
+    /// A SubViewport (a 3D scene, say) the page is drawn over, kept the view's size. Its picture is the page's
+    /// backdrop, so `backdrop-filter` blurs it too. It's a frame behind: the view draws before the viewport does.
+    #[export]
+    scene: Option<Gd<SubViewport>>,
     open: Option<Page>,
     time: f64,
     /// The mouse's last place in CSS pixels, for when it leaves.
@@ -39,6 +43,7 @@ impl IControl for SprigView {
             page: GString::new(),
             gpu: true,
             zoom: 1.0,
+            scene: None,
             open: None,
             time: 0.0,
             mouse: (0.0, 0.0),
@@ -59,7 +64,11 @@ impl IControl for SprigView {
         let size = self.base().get_size();
         let size = (size.x.round().max(1.0) as u32, size.y.round().max(1.0) as u32);
         let (scale, time) = (self.scale(), self.time);
+        let scene = self.scene_texture(size);
         let Some(page) = self.open.as_mut() else { return };
+        if let Some(gpu) = page.gpu() {
+            gpu.scene = scene;
+        }
         page.frame(size, scale, time);
         let cursor = input::cursor_shape(page.doc.cursor(User::FIRST));
         let mut base = self.base_mut();
@@ -73,6 +82,11 @@ impl IControl for SprigView {
         };
         let size = self.base().get_size();
         let rect = Rect2::new(Vector2::ZERO, size);
+        // On the GPU the scene is in the page's texture; the CPU image goes over it.
+        let on_gpu = self.open.as_ref().is_some_and(Page::on_gpu);
+        if let Some(scene) = self.scene.as_ref().filter(|_| !on_gpu).and_then(|s| s.get_texture()) {
+            self.base_mut().draw_texture_rect(&scene, rect, false);
+        }
         self.base_mut().draw_texture_rect(&texture, rect, false);
     }
 
@@ -173,6 +187,18 @@ impl SprigView {
             return false;
         };
         page.doc.set_class(node, &class.to_string(), on)
+    }
+
+    /// The scene's picture on the RenderingDevice, after making the scene `size` pixels.
+    fn scene_texture(&mut self, size: (u32, u32)) -> Option<Rid> {
+        let scene = self.scene.as_mut()?;
+        let size = Vector2i::new(size.0 as i32, size.1 as i32);
+        if scene.get_size() != size {
+            scene.set_size(size);
+        }
+        let rid = scene.get_texture()?.get_rid();
+        let rd = RenderingServer::singleton().texture_get_rd_texture(rid);
+        rd.is_valid().then_some(rd)
     }
 
     fn scale(&self) -> f32 {

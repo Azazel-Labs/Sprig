@@ -7,7 +7,8 @@
   body { margin: 0; height: 100vh; font-family: sans-serif; color: #eef1ff; overflow: hidden; }
   .panel {
     position: absolute; left: 24px; top: 24px; width: 320px; padding: 20px; border-radius: 16px;
-    background: rgba(18, 22, 40, 0.82); border: 1px solid rgba(140, 160, 255, 0.35);
+    background: rgba(18, 22, 40, 0.62); border: 1px solid rgba(140, 160, 255, 0.35);
+    backdrop-filter: blur(6px);
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
   }
   h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: 1px; }
@@ -34,6 +35,13 @@
   .chip.blur { filter: blur(1px); }
   .chip.glow { filter: drop-shadow(0 0 4px #8f9dff); }
   .chip.gray { filter: grayscale(1); background: #d0482f; }
+  /* Glass over the cube: the 3D scene, blurred and saturated. */
+  .glass {
+    position: absolute; left: 50%; top: 56%; width: 320px; height: 72px; margin-left: -160px;
+    border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 15px;
+    background: rgba(255, 255, 255, 0.5); color: #1d2140; border: 1px solid rgba(255, 255, 255, 0.7);
+    backdrop-filter: blur(3px) saturate(1.6);
+  }
   .badge {
     position: absolute; right: 24px; bottom: 24px; padding: 10px 16px; border-radius: 12px;
     background: rgba(18, 22, 40, 0.7); transform: rotate(-4deg); font-size: 14px;
@@ -57,6 +65,7 @@
       <span class="chip gray">grayscale</span>
     </div>
   </div>
+  <div class="glass">backdrop-filter: blur(3px) saturate(1.6)</div>
   <div class="badge">Sprig + gdext</div>
 </body>
 </html>

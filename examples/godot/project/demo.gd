@@ -11,6 +11,6 @@ func _on_activated(id: String) -> void:
 			presses += 1
 			set_element_text("count", "Pressed %d %s" % [presses, "time" if presses == 1 else "times"])
 		"spin":
-			var cube := get_node("../../Cube")
+			var cube := get_node("../../Scene/Cube")
 			cube.spinning = not cube.spinning
 			set_element_class("spin", "on", cube.spinning)

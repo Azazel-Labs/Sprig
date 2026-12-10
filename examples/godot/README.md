@@ -5,8 +5,9 @@ Sprig pages in Godot 4, through [godot-rust](https://github.com/godot-rust/gdext
 and its CSS, forwards Godot's input to it and shows the page. Godot's own `RenderingDevice` draws it with
 Sprig's paint and effect shaders into a `Texture2DRD`. No wgpu.
 
-The example project draws a page over a 3D scene: a sky, a light and a spinning cube. The page's buttons are
-wired to GDScript through the `activated` signal.
+The example project draws a page over a 3D scene: a sky, a light and a spinning cube, rendered in a
+SubViewport the page is drawn over, so the page's glass (`backdrop-filter`) blurs the scene too. The page's
+buttons are wired to GDScript through the `activated` signal.
 
 ## Building and running
 
@@ -34,6 +35,7 @@ Add a `SprigView` to a scene and set its properties:
 | `page` | The HTML file. `res://` and `user://` paths work, and the page's stylesheets, images and animations load from beside it. |
 | `gpu` | Draw on the `RenderingDevice` (the default). Off, or when the device can't be had (the Compatibility renderer), the page is drawn by Sprig's CPU renderer into an `ImageTexture`. |
 | `zoom` | CSS pixels to device pixels. The page is laid out at the node's size divided by it. |
+| `scene` | Optional: a SubViewport the page is drawn over. The node keeps it the node's size. On the GPU its picture is copied into the page's texture first (opaque), so `backdrop-filter` sees it. It's a frame behind, because the node draws before the viewport renders. |
 
 From GDScript: `reload()`, `set_element_text(id, text)` and `set_element_class(id, class, on)`. The
 `activated(id)` signal fires when an element with an `id` is clicked or a form is submitted. See
@@ -58,7 +60,8 @@ check fails, it writes both frames as PNGs to `user://sprig-selftest/`.
 
 [selftest.html](project/pages/selftest.html) covers gradients (linear, radial, conic), an isolated layer
 and plain opacity, a rounded clip, transforms, a box shadow, a transition, `filter` (blur, drop-shadow,
-grayscale, sepia, hue-rotate, saturate, contrast), an image, inline SVG, a dashed border and styled text.
+grayscale, sepia, hue-rotate, saturate, contrast), `backdrop-filter` (over the page and inside an isolated
+layer), an image, inline SVG, a dashed border and styled text.
 
 ## How it's put together
 
@@ -68,17 +71,20 @@ grayscale, sepia, hue-rotate, saturate, contrast), an image, inline SVG, a dashe
 | [page.rs](src/page.rs) | Opens a document from Godot's file system, runs a frame, the CPU fallback |
 | [sync.rs](src/sync.rs) | Keeps a `RenderCore` in step with the document's damage: nothing, paint, splice or a full frame |
 | [gpu.rs](src/gpu.rs) | The `RenderingDevice` backend: buffers, atlases, layer targets, pipelines and passes |
+| [gpu/backdrop.rs](src/gpu/backdrop.rs) | `backdrop-filter`: the copy of what's under the box, and the filter passes after it |
 | [shader.rs](src/shader.rs) | Translates the shaders to SPIR-V with naga, one module a stage |
 | [paint_godot.wgsl](src/paint_godot.wgsl), [fx_godot.wgsl](src/fx_godot.wgsl) | Bindings for Sprig's shader math in Godot's model |
+| [scene_godot.wgsl](src/scene_godot.wgsl) | Copies the `scene` into the page's texture |
 | [input.rs](src/input.rs) | Godot input events, key names and cursors in Sprig's terms |
 | [selftest.rs](src/selftest.rs) | `SprigSelftest` |
 
 `RenderingDevice` has no dynamic uniform offsets and no base instance, so the bindings read every record from
 storage buffers, and each draw gets a 16-byte push constant with its first instance and its pass's globals
-slot. The shader math is Sprig's own (`sprig::render::PAINT_WGSL_CORE` and the effect equivalent). Only the
+slot. The shader math is Sprig's own (`sprig::render::SHADER_CORE` and `sprig::fx::SHADER_CORE`). Only the
 bindings are written here, so the two can't drift. Each frame copies only what Sprig lists as written:
 contiguous buffer writes go in one `buffer_update`, and atlas writes are packed into one staging texture and
-copied into place.
+copied into place. A backdrop closes the target's draw list, copies the region under the box with
+`texture_copy`, draws its filter passes, and opens the list again over what it holds.
 
 The node renders on the main thread, through the main `RenderingDevice`, in `_process`. That works with
 Godot's default thread model. With the render thread separate, the calls would have to move to

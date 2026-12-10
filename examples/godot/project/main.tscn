@@ -19,25 +19,28 @@ background_mode = 2
 sky = SubResource("Sky_sky")
 ambient_light_source = 3
 
-[node name="Main" type="Node3D"]
+[node name="Main" type="Node"]
 
-[node name="Environment" type="WorldEnvironment" parent="."]
+[node name="Scene" type="SubViewport" parent="."]
+render_target_update_mode = 4
+
+[node name="Environment" type="WorldEnvironment" parent="Scene"]
 environment = SubResource("Environment_main")
 
-[node name="Camera" type="Camera3D" parent="."]
+[node name="Camera" type="Camera3D" parent="Scene"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 3)
 
-[node name="Sun" type="DirectionalLight3D" parent="."]
+[node name="Sun" type="DirectionalLight3D" parent="Scene"]
 transform = Transform3D(0.866, -0.354, 0.354, 0, 0.707, 0.707, -0.5, -0.612, 0.612, 0, 2, 0)
 
-[node name="Cube" type="MeshInstance3D" parent="."]
+[node name="Cube" type="MeshInstance3D" parent="Scene"]
 mesh = SubResource("BoxMesh_cube")
 surface_material_override/0 = SubResource("Material_cube")
 script = ExtResource("1_spin")
 
 [node name="UI" type="CanvasLayer" parent="."]
 
-[node name="Page" type="SprigView" parent="UI"]
+[node name="Page" type="SprigView" parent="UI" node_paths=PackedStringArray("scene")]
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -45,5 +48,6 @@ grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("2_demo")
 page = "res://pages/demo.html"
+scene = NodePath("../../Scene")
 
 [connection signal="activated" from="UI/Page" to="UI/Page" method="_on_activated"]
