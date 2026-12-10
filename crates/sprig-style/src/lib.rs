@@ -10,6 +10,7 @@ mod calc;
 pub mod cascade;
 pub mod computed;
 pub mod props;
+mod recolor;
 pub mod selector;
 pub mod sheet;
 pub mod token;
@@ -18,6 +19,7 @@ pub mod values;
 
 pub use cascade::{CascadeInput, Feature, RestyleRoot, RuleIndex, StyleChange, Styles, compute, restyle, restyle_into};
 pub use computed::ComputedStyle;
+pub use recolor::only_colors_differ;
 pub use sheet::{Origin, StyleSheet, parse_inline, parse_sheet};
 
 use sprig_dom::Status;

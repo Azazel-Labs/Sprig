@@ -255,6 +255,7 @@ struct Diffed {
     new: StyleId,
     same: bool,
     layout: bool,
+    recolor: bool,
 }
 
 /// How many such changes a run remembers.
@@ -402,6 +403,9 @@ pub struct StyleChange {
     pub node: NodeId,
     /// Whether layout has to take it in: it [`affects_layout`], or the element started or stopped being rendered.
     pub layout: bool,
+    /// Whether only its colors changed ([`only_colors_differ`](crate::only_colors_differ)), so paint can rewrite
+    /// them in place. Never with `layout`.
+    pub recolor: bool,
 }
 
 /// Where [`restyle`] starts.

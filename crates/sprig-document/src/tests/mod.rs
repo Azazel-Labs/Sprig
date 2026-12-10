@@ -18,6 +18,7 @@ mod decor;
 mod flow;
 mod media;
 mod patching;
+mod recolor;
 mod restyle;
 mod scrolling;
 

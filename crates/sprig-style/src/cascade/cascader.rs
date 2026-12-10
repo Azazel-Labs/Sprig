@@ -1,6 +1,7 @@
 //! The cascader: matching rules to elements, sharing styles between alike elements, and diffing restyles.
 
 use super::*;
+use crate::only_colors_differ;
 
 /// Matches and cascades one element at a time.
 pub(crate) struct Cascader<'a> {
@@ -89,15 +90,16 @@ impl<'a> Cascader<'a> {
                 styles.root = root;
             }
             let old = styles.take(node);
-            let (same, layout) = match (old, styled) {
+            let (same, layout, recolor) = match (old, styled) {
                 (Some(o), Styled::Shared(id)) => self.diff(styles, o, id),
                 (Some(o), Styled::Fresh(_)) => {
                     let style = self.scratch.fresh.as_ref().expect("a fresh style");
                     let o = styles.style(o);
                     let same = o == style;
-                    (same, !same && affects_layout(o, style))
+                    let layout = !same && affects_layout(o, style);
+                    (same, layout, !same && !layout && only_colors_differ(o, style))
                 }
-                (None, _) => (false, true),
+                (None, _) => (false, true, false),
             };
             // A change of an element with transitions starts them from what it was.
             if !same
@@ -143,14 +145,18 @@ impl<'a> Cascader<'a> {
             styles.set(node, Some(new));
             if let Some(changes) = changes.as_deref_mut() {
                 if !same {
-                    changes.push(StyleChange { node, layout });
+                    changes.push(StyleChange { node, layout, recolor });
                 }
                 if hidden {
                     // Nothing under `display: none` is styled.
                     for d in self.tree.descendants(node).skip(1) {
                         if let Some(old) = styles.take(d) {
                             styles.release(old);
-                            changes.push(StyleChange { node: d, layout: true });
+                            changes.push(StyleChange {
+                                node: d,
+                                layout: true,
+                                recolor: false,
+                            });
                         }
                     }
                     continue;
@@ -185,25 +191,28 @@ impl<'a> Cascader<'a> {
     }
 
     /// Whether an element's `old` style is the same as the shared one it now has, and if not, whether the change
-    /// affects layout: remembered, since the elements sharing a style mostly had the same one before it too.
-    pub(crate) fn diff(&mut self, styles: &mut Styles, old: StyleId, new: StyleId) -> (bool, bool) {
+    /// affects layout and whether it's only of colors: remembered, since the elements sharing a style mostly had
+    /// the same one before it too.
+    pub(crate) fn diff(&mut self, styles: &mut Styles, old: StyleId, new: StyleId) -> (bool, bool, bool) {
         if old == new {
-            return (true, false);
+            return (true, false, false);
         }
         let s = &mut self.scratch;
         if let Some(d) = s.diffed.iter().find(|d| d.old == old && d.new == new) {
-            return (d.same, d.layout);
+            return (d.same, d.layout, d.recolor);
         }
         let (o, n) = (styles.style(old), styles.style(new));
         let same = o == n;
         let layout = !same && affects_layout(o, n);
+        let recolor = !same && !layout && only_colors_differ(o, n);
         let d = Diffed {
             old: styles.retain(old),
             new: styles.retain(new),
             same,
             layout,
+            recolor,
         };
-        let found = (d.same, d.layout);
+        let found = (d.same, d.layout, d.recolor);
         if s.diffed.len() < DIFFED {
             s.diffed.push(d);
         } else {

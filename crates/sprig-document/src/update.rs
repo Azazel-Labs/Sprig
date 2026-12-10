@@ -61,6 +61,7 @@ impl Document {
             repainted,
             moved,
             nodes,
+            recolored,
             texts,
             changes,
             path,
@@ -196,6 +197,12 @@ impl Document {
             || !translated.is_empty()
             || !repainted.is_empty()
             || transitioned;
+        // Boxes restyled in their colors alone, laid out where they were, are recolored in place (paint tells apart
+        // those a translate or a transition moved, which may give them a transform).
+        if !relayout && svgs_changed.is_empty() && scrolled.is_empty() {
+            recolored.extend(changes.iter().filter(|c| c.recolor).map(|c| c.node));
+            recolored.sort_unstable();
+        }
         nodes.append(translated);
         nodes.append(repainted);
         let mut patchable = true;
@@ -383,6 +390,7 @@ impl Document {
                 &mut frame.display_list,
                 paint_index,
                 nodes,
+                recolored,
                 svgs_changed,
                 texts,
                 &self.tree,

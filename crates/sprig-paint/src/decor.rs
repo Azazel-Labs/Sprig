@@ -51,6 +51,47 @@ pub(crate) fn shade(color: Color, darker: bool) -> Color {
     Color::rgba(color.r * scale, color.g * scale, color.b * scale, color.a)
 }
 
+/// The rings a border of `widths`, `colors` and `styles` per side (top, right, bottom, left) draws, outer then
+/// inner, each as its widths and side colors where it shows: a second inside the first where a side is double
+/// (thirds, with a gap) or a groove or ridge (halves shaded opposite ways). A ring shows where a side of it is
+/// wider than nothing and not transparent, or any color when `always` (its colors are transitioning).
+#[inline]
+pub(crate) fn rings(
+    widths: [f32; 4],
+    colors: [Color; 4],
+    styles: [BorderStyle; 4],
+    always: bool,
+) -> [Option<([f32; 4], [Color; 4])>; 2] {
+    use BorderStyle::{Double, Groove, Ridge};
+    let shows = |w: [f32; 4], c: [Color; 4]| {
+        w.iter()
+            .zip(c)
+            .any(|(&w, c)| w > 0.0 && (always || !c.is_transparent()))
+    };
+    let sides = [0, 1, 2, 3];
+    let outer = map4(sides, |i| match styles[i] {
+        Double => widths[i] / 3.0,
+        Groove | Ridge => widths[i] / 2.0,
+        _ => widths[i],
+    });
+    let outer_colors = map4(sides, |i| side_color(colors[i], styles[i], i, false));
+    let outer = shows(outer, outer_colors).then_some((outer, outer_colors));
+    if !styles
+        .iter()
+        .zip(widths)
+        .any(|(s, w)| w > 0.0 && matches!(s, Double | Groove | Ridge))
+    {
+        return [outer, None];
+    }
+    let inner = map4(sides, |i| match styles[i] {
+        Double => widths[i] / 3.0,
+        Groove | Ridge => widths[i] / 2.0,
+        _ => 0.0,
+    });
+    let inner_colors = map4(sides, |i| side_color(colors[i], styles[i], i, true));
+    [outer, shows(inner, inner_colors).then_some((inner, inner_colors))]
+}
+
 pub(crate) fn px(l: Length, ctx: &LengthCtx) -> f32 {
     l.to_px(ctx).unwrap_or(0.0)
 }

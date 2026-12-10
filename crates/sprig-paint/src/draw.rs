@@ -433,10 +433,7 @@ impl<'a> Builder<'a> {
     pub(crate) fn box_decor(&mut self, b: &BoxLayout, style: &ComputedStyle) {
         if style.visibility == Visibility::Visible {
             // Most boxes (a paragraph, a row) draw none of it: told apart before their shape is worked out.
-            if plain(style, b.border)
-                && !self.media.animates(b.node)
-                && (self.canvas_tag.is_none() || self.tree.element(b.node).map(|e| e.tag) != self.canvas_tag)
-            {
+            if self.bare(b, style) {
                 return;
             }
             let ctx = self.ctx(style);
@@ -457,6 +454,43 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+    }
+
+    /// Whether a visible box draws no decor at all: [`plain`], with no transition that may draw it, and not a
+    /// canvas (whose host slot is in its decor).
+    #[inline]
+    pub(crate) fn bare(&self, b: &BoxLayout, style: &ComputedStyle) -> bool {
+        plain(style, b.border)
+            && !self.media.animates(b.node)
+            && (self.canvas_tag.is_none() || self.tree.element(b.node).map(|e| e.tag) != self.canvas_tag)
+    }
+
+    /// The color of the background box `node` fills, if it fills one: not when it's transparent (unless it's
+    /// transitioning), nor when the canvas took it.
+    #[inline]
+    pub(crate) fn bg_fill(&self, node: NodeId, style: &ComputedStyle) -> Option<Color> {
+        let bg = style.background_color.resolve(style.color);
+        let bg_track = self.media.track(node, Animatable::BackgroundColor).is_some();
+        ((!bg.is_transparent() || bg_track) && self.propagated != Some(node)).then_some(bg)
+    }
+
+    /// The colors of box `node`'s border sides, and whether they're transitioning (when a ring is drawn even
+    /// where it's transparent now).
+    #[inline]
+    pub(crate) fn border_colors(&self, node: NodeId, style: &ComputedStyle) -> ([Color; 4], bool) {
+        let colors = map4(style.border_color, |c| c.resolve(style.color));
+        (colors, self.media.track(node, Animatable::BorderColor).is_some())
+    }
+
+    /// The width and color of the ring an outline draws, if it draws one (see [`Builder::outline`]).
+    #[inline]
+    pub(crate) fn outline_ring(style: &ComputedStyle, ctx: &LengthCtx) -> Option<(f32, Color)> {
+        if style.outline_style == BorderStyle::None {
+            return None;
+        }
+        let width = px(style.outline_width, ctx).max(0.0);
+        let color = style.outline_color.resolve(style.color);
+        (width > 0.0 && !color.is_transparent()).then_some((width, color))
     }
 
     /// A box's `PushFilter`, when its filter changes anything.
@@ -850,14 +884,9 @@ impl<'a> Builder<'a> {
     /// The outline around `shape` (a border box, or an inline element's line fragment): a ring outside it, its
     /// corners following the shape's.
     pub(crate) fn outline(&mut self, style: &ComputedStyle, ctx: &LengthCtx, shape: RRect) {
-        if style.outline_style == BorderStyle::None {
+        let Some((width, color)) = Self::outline_ring(style, ctx) else {
             return;
-        }
-        let width = px(style.outline_width, ctx).max(0.0);
-        let color = style.outline_color.resolve(style.color);
-        if width <= 0.0 || color.is_transparent() {
-            return;
-        }
+        };
         let outer = shape.outset(px(style.outline_offset, ctx) + width);
         self.border(outer, [width; 4], [color; 4], [style.outline_style; 4], false);
     }
@@ -873,24 +902,12 @@ impl<'a> Builder<'a> {
         styles: [BorderStyle; 4],
         always: bool,
     ) {
-        use BorderStyle::{Double, Groove, Ridge};
-        let shows = |w: [f32; 4], c: [Color; 4]| {
-            w.iter()
-                .zip(c)
-                .any(|(&w, c)| w > 0.0 && (always || !c.is_transparent()))
-        };
-        let sides = [0, 1, 2, 3];
-        let outer = map4(sides, |i| match styles[i] {
-            Double => widths[i] / 3.0,
-            Groove | Ridge => widths[i] / 2.0,
-            _ => widths[i],
-        });
-        let outer_colors = map4(sides, |i| side_color(colors[i], styles[i], i, false));
-        if shows(outer, outer_colors) {
+        let [outer, inner] = rings(widths, colors, styles, always);
+        if let Some((widths, colors)) = outer {
             self.cmds.push(Cmd::Border {
                 outer: shape,
-                widths: outer,
-                colors: Rgba8::pack4(outer_colors),
+                widths,
+                colors: Rgba8::pack4(colors),
                 dash: map4(styles, |s| match s {
                     BorderStyle::Dashed => Dash::Dashed,
                     BorderStyle::Dotted => Dash::Dotted,
@@ -898,29 +915,16 @@ impl<'a> Builder<'a> {
                 }),
             });
         }
-        if !styles
-            .iter()
-            .zip(widths)
-            .any(|(s, w)| w > 0.0 && matches!(s, Double | Groove | Ridge))
-        {
-            return;
-        }
-        let inset = map4(sides, |i| match styles[i] {
-            Double => widths[i] * 2.0 / 3.0,
-            Groove | Ridge => widths[i] / 2.0,
-            _ => widths[i],
-        });
-        let inner = map4(sides, |i| match styles[i] {
-            Double => widths[i] / 3.0,
-            Groove | Ridge => widths[i] / 2.0,
-            _ => 0.0,
-        });
-        let inner_colors = map4(sides, |i| side_color(colors[i], styles[i], i, true));
-        if shows(inner, inner_colors) {
+        if let Some((inner, colors)) = inner {
+            let inset = map4([0, 1, 2, 3], |i| match styles[i] {
+                BorderStyle::Double => widths[i] * 2.0 / 3.0,
+                BorderStyle::Groove | BorderStyle::Ridge => widths[i] / 2.0,
+                _ => widths[i],
+            });
             self.cmds.push(Cmd::Border {
                 outer: shape.inset(inset),
                 widths: inner,
-                colors: Rgba8::pack4(inner_colors),
+                colors: Rgba8::pack4(colors),
                 dash: [Dash::Solid; 4],
             });
         }
@@ -952,9 +956,7 @@ impl<'a> Builder<'a> {
                 clip_out: shape,
             });
         }
-        let bg = style.background_color.resolve(current);
-        let bg_track = self.media.track(node, Animatable::BackgroundColor).is_some();
-        if (!bg.is_transparent() || bg_track) && self.propagated != Some(node) {
+        if let Some(bg) = self.bg_fill(node, style) {
             self.cmds.push(Cmd::Fill {
                 shape,
                 paint: Paint::Solid(bg),
@@ -1058,8 +1060,7 @@ impl<'a> Builder<'a> {
             return;
         }
         if border.iter().any(|&w| w > 0.0) {
-            let colors = map4(style.border_color, |c| c.resolve(current));
-            let always = self.media.track(node, Animatable::BorderColor).is_some();
+            let (colors, always) = self.border_colors(node, style);
             self.border(shape, border, colors, style.border_style, always);
         }
     }
@@ -1068,7 +1069,7 @@ impl<'a> Builder<'a> {
 /// Whether a box with style `style` and `border` widths draws no shadow, background, border, border image or
 /// backdrop filter (with no transition running, which may draw a background or border that's transparent now).
 #[inline]
-fn plain(style: &ComputedStyle, border: [f32; 4]) -> bool {
+pub(crate) fn plain(style: &ComputedStyle, border: [f32; 4]) -> bool {
     style.box_shadow.is_empty()
         && style.background_image.is_none()
         && style.border_image.is_none()

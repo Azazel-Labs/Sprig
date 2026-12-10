@@ -5,7 +5,8 @@ use super::*;
 /// Repaints in place the boxes of `nodes` and the text they style, and the texts at `texts` (indices into the
 /// layout's texts), after changes to their styles or their layout; of the boxes of `redrawn`, none of them in
 /// `nodes`, it repaints only what they draw in their content box (an animation's frame, an svg's drawing), their
-/// style and box being as they were. The layout must have the same boxes and texts in the same order as the one
+/// style and box being as they were. Of `nodes`, those also in `recolored` (in order) changed only in their colors
+/// and were laid out where they were: their fills and borders are recolored in place. The layout must have the same boxes and texts in the same order as the one
 /// the list was built from. Returns the ranges of commands that changed, merged and
 /// in order. `None` means the change altered the list's shape (a box gained or lost a shadow, a layer or its
 /// paint, a clip moved, text gained a line, say) and it must be built again; nothing is changed then.
@@ -14,6 +15,7 @@ pub fn patch(
     list: &mut DisplayList,
     index: &mut PaintIndex,
     nodes: &[NodeId],
+    recolored: &[NodeId],
     redrawn: &[NodeId],
     texts: &[usize],
     tree: &Tree,
@@ -64,7 +66,7 @@ pub fn patch(
     let mut work = std::mem::take(&mut index.work);
     // A change that would draw other children of a scroll container than it does is a rebuild.
     let mut result = if b.windows_hold(index, nodes, texts) {
-        patch_with(&mut b, &mut work, list, index, nodes, redrawn, texts, canvas)
+        patch_with(&mut b, &mut work, list, index, nodes, recolored, redrawn, texts, canvas)
     } else {
         None
     };
@@ -192,6 +194,7 @@ pub(crate) fn patch_with(
     list: &mut DisplayList,
     index: &mut PaintIndex,
     nodes: &[NodeId],
+    recolored: &[NodeId],
     redrawn: &[NodeId],
     texts: &[usize],
     canvas: Color,
@@ -203,6 +206,7 @@ pub(crate) fn patch_with(
         edits,
         texts: redraw,
         recolors,
+        decor_colors,
         changed,
         marks,
         spare,
@@ -213,6 +217,7 @@ pub(crate) fn patch_with(
     lotties.clear();
     redraw.clear();
     recolors.clear();
+    decor_colors.clear();
     changed.clear();
     redraw.extend(texts.iter().map(|&t| (t as u32, true)));
     let texts = redraw;
@@ -250,6 +255,13 @@ pub(crate) fn patch_with(
             return None;
         }
         if !painted {
+            continue;
+        }
+        // Restyled in its colors alone, and where it was: its fills and borders take them in place.
+        if !recolored.is_empty()
+            && recolored.binary_search(&node).is_ok()
+            && b.recolor_box(list, bc, &layout.boxes[i], style, decor_colors)
+        {
             continue;
         }
         let ctx = b.ctx(style);
@@ -531,6 +543,7 @@ pub(crate) fn patch_with(
         });
         debug_assert!(drawn, "an animation that fit didn't draw");
     }
+    write_decor_colors(&mut list.cmds, decor_colors, changed);
     for &(at, color) in recolors.iter() {
         if let Cmd::Glyphs { color: c, .. } = &mut list.cmds[at]
             && *c != color

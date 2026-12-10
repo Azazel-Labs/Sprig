@@ -326,6 +326,8 @@ pub(crate) struct PatchWork {
     pub(crate) texts: Vec<(u32, bool)>,
     /// Glyph runs recolored in place: the command, and its new color.
     pub(crate) recolors: Vec<(usize, Color)>,
+    /// Boxes' fills and borders recolored in place: the command, and its new colors.
+    pub(crate) decor_colors: Vec<(usize, DecorColor)>,
     pub(crate) changed: Vec<Range<usize>>,
     /// Animations to draw over what they drew, once nothing else can fail: the box, and the origin it draws from.
     pub(crate) lotties: Vec<(usize, (f32, f32))>,
