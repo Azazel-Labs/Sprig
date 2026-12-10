@@ -95,8 +95,10 @@ fn size_mixed_cache_key(kd: Size<Option<f32>>, avs: Size<AvailableSpace>) -> u64
     (mixed_cache_key(kd.width, avs.width) as u64) << 32 | mixed_cache_key(kd.height, avs.height) as u64
 }
 
-/// Space-optimised cache key that packs bits into as small a size as possible
+/// Space-optimised cache key that packs bits into as small a size as possible: aligned to 4 bytes, so a measure
+/// entry (a key and a size) takes 28 bytes rather than 32.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(Rust, packed(4))]
 struct CacheKey {
     /// The initial cached size of the node itself
     kd_available_space: u64,
