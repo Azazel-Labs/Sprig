@@ -143,6 +143,9 @@ impl<'a> Cascader<'a> {
                 }
             };
             styles.set(node, Some(new));
+            if styles.style(new).generated.is_some() {
+                styles.generated.push(node);
+            }
             if let Some(changes) = changes.as_deref_mut() {
                 if !same {
                     changes.push(StyleChange { node, layout, recolor });
@@ -291,12 +294,14 @@ impl<'a> Cascader<'a> {
             let sel: &Selector = &rule.selectors[e.selector as usize];
             // A rule whose selectors match twice applies once, at its most specific selector; keys sort so the
             // later duplicate wins, which is the same declarations either way.
-            if last_rule == Some((e.sheet, e.rule)) {
+            // A rule for a pseudo-element joins the set with its kind in the rule's top bits.
+            let rule = e.rule | (sel.element as u32) << KIND_SHIFT;
+            if last_rule == Some((e.sheet, rule)) {
                 continue;
             }
             if matches(sel, tree, node, &self.ma) {
-                last_rule = Some((e.sheet, e.rule));
-                s.matched.push((e.sheet, e.rule));
+                last_rule = Some((e.sheet, rule));
+                s.matched.push((e.sheet, rule));
             }
         }
         // Kept for the next restyle, as one of the sets elements have.
@@ -455,18 +460,20 @@ impl<'a> Cascader<'a> {
             ..
         } = &mut self.scratch;
         let matched = &*matched;
-        let decls = || {
+        // The declarations of the rules for the element (kind 0) or for one of its pseudo-elements.
+        let decls_of = |kind: u32| {
             matched
                 .iter()
+                .filter(move |&&(_, r)| r >> KIND_SHIFT == kind)
                 .flat_map(|&(s, r)| {
                     let sheet = &sheets[s as usize];
-                    sheet.rules[r as usize]
+                    sheet.rules[(r & RULE_BITS) as usize]
                         .declarations
                         .iter()
                         .map(move |d| (sheet.source, d, true))
                 })
-                .chain(inline_decls.iter().map(|d| (source, d, false)))
         };
+        let decls = || decls_of(0).chain(inline_decls.iter().map(|d| (source, d, false)));
         let mut style = ComputedStyle::inherit(parent_style);
         // An svg element's presentation attributes come before every author rule, as if they were the first.
         if let Some(element) = element.filter(|_| svg) {
@@ -490,6 +497,56 @@ impl<'a> Cascader<'a> {
         cascade_into(&mut style, parent_style, decls, style_root, self.viewport, &mut work);
         style.finish_decorations();
         style.finish_overflow();
+        // `::before` and `::after` inherit from the element, and are kept in its style when they have content
+        // and are displayed.
+        if matched.iter().any(|&(_, r)| r >> KIND_SHIFT != 0) {
+            let mut generate = |kind: u32| {
+                if !matched.iter().any(|&(_, r)| r >> KIND_SHIFT == kind) {
+                    return None;
+                }
+                let mut pseudo = ComputedStyle::inherit(&style);
+                cascade_into(
+                    &mut pseudo,
+                    &style,
+                    || decls_of(kind),
+                    style_root,
+                    self.viewport,
+                    &mut work,
+                );
+                pseudo.finish_decorations();
+                pseudo.finish_overflow();
+                // Their styles are made with the element's, so nothing runs their transitions or animations yet.
+                if pseudo.transitions.is_some() || pseudo.animations.is_some() {
+                    let moving = decls_of(kind).rfind(|(_, d, _)| {
+                        matches!(
+                            d.decl,
+                            Decl::TransitionProperty(_) | Decl::TransitionDuration(_) | Decl::AnimationName(_)
+                        )
+                    });
+                    if let Some((src, d, _)) = moving {
+                        work.ctx.report(
+                            Diagnostic::warning(
+                                "unsupported-value",
+                                src,
+                                d.span,
+                                "`::before` and `::after` don't transition or animate yet",
+                            )
+                            .with_help(
+                                "transition or animate a real element, such as a `span` in place of the pseudo-element",
+                            ),
+                        );
+                    }
+                    pseudo.transitions = None;
+                    pseudo.animations = None;
+                }
+                (matches!(pseudo.content, Content::Parts(_)) && pseudo.display != Display::None).then_some(pseudo)
+            };
+            let before = generate(PseudoElement::Before as u32);
+            let after = generate(PseudoElement::After as u32);
+            if before.is_some() || after.is_some() {
+                style.generated = Some(Arc::new(Generated { before, after }));
+            }
+        }
         // Svg text doesn't draw decoration lines: one an svg element declares is reported.
         let none = DecorationLines::default();
         if in_svg && style.text_decoration_line != none {

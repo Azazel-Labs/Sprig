@@ -124,6 +124,40 @@ fn unquoted_url(text: &str, from: usize) -> Option<(Tok<'_>, usize)> {
     }
 }
 
+/// A string token's text with its escapes read: a backslash and up to six hex digits (and one whitespace after
+/// them) is that code point, a backslash before a newline is nothing, and before anything else is that character.
+pub fn unescape(s: &str) -> String {
+    if !s.contains('\\') {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let mut hex = String::new();
+        while hex.len() < 6
+            && let Some(&h) = chars.peek().filter(|h| h.is_ascii_hexdigit())
+        {
+            hex.push(h);
+            chars.next();
+        }
+        if hex.is_empty() {
+            match chars.next() {
+                Some('\n') | None => {}
+                Some(c) => out.push(c),
+            }
+            continue;
+        }
+        chars.next_if(|w| w.is_ascii_whitespace());
+        let code = u32::from_str_radix(&hex, 16).unwrap_or(0xfffd);
+        out.push(char::from_u32(code).filter(|&c| c != '\0').unwrap_or('\u{fffd}'));
+    }
+    out
+}
+
 /// Tokens of `text`, comments dropped. Spans are relative to `text`.
 pub fn tokenize(text: &str) -> Vec<Token<'_>> {
     let mut out = Vec::new();

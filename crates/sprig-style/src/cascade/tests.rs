@@ -549,3 +549,52 @@ fn shared_changes_are_told_as_alone() {
         assert!(got.iter().any(|c| c.layout) && got.iter().any(|c| !c.layout));
     }
 }
+
+#[test]
+fn before_and_after_styles_inherit_from_their_element() {
+    let mut d = doc(
+        r#"<p id="a" class="note">x</p><p id="b">y</p><p id="c" class="empty">z</p>"#,
+        r#"p { color: blue; font-size: 20px }
+        .note::before { content: "Note: " attr(data-x); font-weight: bold }
+        .note:after { content: "!"; display: none }
+        p::after { color: red }
+        .empty::before { content: none }"#,
+    );
+    let g = d.by_id("a").generated.clone().expect("a generated box");
+    let before = g.before.as_ref().expect("a ::before");
+    assert_eq!(before.font_weight, 700);
+    assert_eq!(before.font_size, 20.0);
+    assert_eq!(before.color, d.by_id("a").color);
+    assert_eq!(
+        before.content,
+        Content::Parts(
+            [
+                crate::computed::ContentPart::Text("Note: ".into()),
+                crate::computed::ContentPart::Attr("data-x".into()),
+            ]
+            .into()
+        )
+    );
+    // `display: none` and no content generate nothing; nor do the element's own declarations change.
+    assert!(g.after.is_none());
+    assert!(d.by_id("b").generated.is_none());
+    assert!(d.by_id("c").generated.is_none());
+    assert_eq!(d.by_id("a").font_weight, d.by_id("b").font_weight);
+    assert_same_as_unshared(&mut d);
+}
+
+#[test]
+fn restyled_pseudo_elements_match_a_fresh_cascade() {
+    let css = r#".on::after { content: "\2713  done"; color: green } p::before { content: "-" }"#;
+    let mut d = doc(r#"<p id="a">x</p>"#, css);
+    assert!(d.by_id("a").generated.as_ref().unwrap().after.is_none());
+    let changed = d.add_class("a", "on");
+    assert_eq!(changed, ["a"]);
+    let fresh = doc(r#"<p id="a" class="on">x</p>"#, css);
+    assert_eq!(d.by_id("a").generated, fresh.by_id("a").generated);
+    let after = fresh.by_id("a").generated.clone().unwrap().after.clone().unwrap();
+    assert_eq!(
+        after.content,
+        Content::Parts([crate::computed::ContentPart::Text("\u{2713} done".into())].into())
+    );
+}

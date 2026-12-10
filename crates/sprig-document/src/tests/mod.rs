@@ -16,6 +16,7 @@ impl OnWhite for Document {
 mod animation;
 mod decor;
 mod flow;
+mod generated;
 mod media;
 mod patching;
 mod recolor;

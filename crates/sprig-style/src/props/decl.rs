@@ -142,6 +142,7 @@ pub enum Decl {
     TextTransform(TextTransform),
     /// `normal` is 0.
     LetterSpacing(Length),
+    Content(Content),
     /// A keyword; a length or percentage is [`Decl::VerticalAlignLength`].
     VerticalAlign(VerticalAlign),
     /// A percentage is of the element's line height.

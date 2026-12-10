@@ -98,7 +98,8 @@ impl Document {
             }
             None
         }
-        search(frame, &self.media, frame.layout.root(), x, y, skip)
+        // A generated box is hit as its element.
+        search(frame, &self.media, frame.layout.root(), x, y, skip).map(|n| self.tree.outside_generated(n))
     }
 
     /// How far scroll container `node` is scrolled, `(x, y)`: how far its content is moved left and up.

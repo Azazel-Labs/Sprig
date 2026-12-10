@@ -312,6 +312,32 @@ pub enum VerticalAlign {
     Percent(f32),
 }
 
+/// A part of `content`: a string, or the value of one of the element's attributes, read when the content is made.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentPart {
+    Text(Arc<str>),
+    /// `attr(name)`: the attribute's value, or nothing without one.
+    Attr(Arc<str>),
+}
+
+/// `content`: what an element's `::before` or `::after` holds. With `normal` or `none` it isn't made.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Content {
+    #[default]
+    Normal,
+    None,
+    /// Its parts, one after the other (`""` is none, an empty box).
+    Parts(Arc<[ContentPart]>),
+}
+
+/// An element's `::before` and `::after` styles, each when it has content and is displayed: what they're made
+/// from. Kept in the element's style, so that what changes them changes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Generated {
+    pub before: Option<ComputedStyle>,
+    pub after: Option<ComputedStyle>,
+}
+
 /// `text-transform`: the case text is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextTransform {
@@ -801,6 +827,10 @@ pub struct ComputedStyle {
     pub svg: Arc<SvgPaint>,
     /// Custom properties (`--name`), inherited.
     pub custom: Arc<[(Arc<str>, Arc<str>)]>,
+    /// What a `::before` or `::after` holds (not inherited; read only of those).
+    pub content: Content,
+    /// The element's `::before` and `::after`, if it has either (not inherited).
+    pub generated: Option<Arc<Generated>>,
 }
 
 impl Default for ComputedStyle {
@@ -925,6 +955,8 @@ impl ComputedStyle {
             scrollbar_color: None,
             svg: Arc::new(SvgPaint::initial()),
             custom: Arc::from([]),
+            content: Content::Normal,
+            generated: None,
         }
     }
 
@@ -1118,4 +1150,6 @@ pub fn affects_layout(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         || a.text_transform != b.text_transform
         || a.letter_spacing != b.letter_spacing
         || a.vertical_align != b.vertical_align
+        || a.content != b.content
+        || a.generated != b.generated
 }

@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 
 use crate::atom::Atom;
 use crate::diag::Span;
-use sprig_hash::{Few, Packed, SmallString};
+use sprig_hash::{FastMap, Few, Packed, SmallString};
 
 /// A node's address in a [`Tree`]. Its generation is never zero, so an `Option<NodeId>` is no bigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -276,7 +276,14 @@ pub struct Tree {
     len: usize,
     /// How many of the live nodes are elements.
     elements: usize,
+    /// Elements' generated boxes, `::before` then `::after`: nodes whose parent is the element without being
+    /// among its children, so the document's own structure never has them (see [`Tree::rendered`]).
+    generated: FastMap<NodeId, [Option<NodeId>; 2]>,
 }
+
+/// An element's children with its generated boxes around them: [`Tree::rendered`].
+pub type Rendered<'a> =
+    std::iter::Chain<std::iter::Chain<std::option::IntoIter<NodeId>, Children<'a>>, std::option::IntoIter<NodeId>>;
 
 impl Default for Tree {
     fn default() -> Self {
@@ -301,6 +308,7 @@ impl Tree {
             },
             len: 0,
             elements: 0,
+            generated: FastMap::default(),
         };
         t.root = t.create(NodeKind::Document, Span::default());
         t
@@ -457,6 +465,19 @@ impl Tree {
             (n.parent, n.prev_sibling, n.next_sibling)
         };
         let Some(parent) = parent else { return };
+        // A generated box leaves its slot, not a list of children.
+        if !self.generated.is_empty()
+            && let Some(slots) = self.generated.get_mut(&parent)
+            && let Some(slot) = slots.iter_mut().find(|s| **s == Some(id))
+        {
+            *slot = None;
+            if *slots == [None, None] {
+                self.generated.remove(&parent);
+            }
+            self.node_mut(id).parent = None;
+            self.mark(parent, Dirty::LAYOUT | Dirty::PAINT);
+            return;
+        }
         match prev {
             Some(p) => self.node_mut(p).next_sibling = next,
             None => self.node_mut(parent).first_child = next,
@@ -479,6 +500,11 @@ impl Tree {
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
             stack.extend(self.children(n));
+            if !self.generated.is_empty()
+                && let Some(slots) = self.generated.remove(&n)
+            {
+                stack.extend(slots.into_iter().flatten());
+            }
             let slot = &mut self.slots[n.index as usize];
             if let Some(Node {
                 kind: NodeKind::Element(_),
@@ -523,6 +549,84 @@ impl Tree {
             self.append(copy, c_copy);
         }
         copy
+    }
+
+    /// Element `owner`'s generated boxes: its `::before` and its `::after`.
+    #[inline]
+    pub fn generated(&self, owner: NodeId) -> [Option<NodeId>; 2] {
+        if self.generated.is_empty() {
+            return [None, None];
+        }
+        self.generated.get(&owner).copied().unwrap_or_default()
+    }
+
+    /// Makes detached node `node` element `owner`'s `::before` (`which` 0) or `::after` (1): its parent is the
+    /// element, but it's in none of its lists of children. The slot must be empty.
+    pub fn set_generated(&mut self, owner: NodeId, which: usize, node: NodeId) {
+        self.detach(node);
+        let slots = self.generated.entry(owner).or_default();
+        assert!(slots[which].is_none(), "a generated box's slot is taken");
+        slots[which] = Some(node);
+        self.node_mut(node).parent = Some(owner);
+        self.mark(owner, Dirty::LAYOUT | Dirty::PAINT);
+    }
+
+    /// Whether any element has generated boxes.
+    pub fn has_generated(&self) -> bool {
+        !self.generated.is_empty()
+    }
+
+    /// The elements with generated boxes, in no order.
+    pub fn generated_owners(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.generated.keys().copied()
+    }
+
+    /// Whether `id` is a generated box (see [`Tree::set_generated`]).
+    pub fn is_generated(&self, id: NodeId) -> bool {
+        !self.generated.is_empty()
+            && self
+                .get(id)
+                .and_then(|n| n.parent)
+                .is_some_and(|p| self.generated(p).contains(&Some(id)))
+    }
+
+    /// `id`, or the element whose generated box it's in: what stands for it to anything outside layout and paint
+    /// (a pointer over a `::before` is over its element).
+    pub fn outside_generated(&self, id: NodeId) -> NodeId {
+        if self.generated.is_empty() {
+            return id;
+        }
+        std::iter::once(id)
+            .chain(self.ancestors(id))
+            .find(|&n| self.is_generated(n))
+            .and_then(|g| self.node(g).parent)
+            .unwrap_or(id)
+    }
+
+    /// What's rendered in element `id`, in order: its `::before`, its children and its `::after`.
+    #[inline]
+    pub fn rendered(&self, id: NodeId) -> Rendered<'_> {
+        let [before, after] = self.generated(id);
+        before.into_iter().chain(self.children(id)).chain(after)
+    }
+
+    /// What's rendered after `id` in its parent (see [`Tree::rendered`]): its next sibling, with the parent's
+    /// generated boxes first and last.
+    #[inline]
+    pub fn next_rendered(&self, id: NodeId) -> Option<NodeId> {
+        let n = self.node(id);
+        if self.generated.is_empty() {
+            return n.next_sibling;
+        }
+        let Some(p) = n.parent else { return n.next_sibling };
+        let [before, after] = self.generated(p);
+        if before == Some(id) {
+            self.node(p).first_child.or(after)
+        } else if after == Some(id) {
+            None
+        } else {
+            n.next_sibling.or(after)
+        }
     }
 
     /// Whether `id` is `ancestor` or under it.
@@ -689,5 +793,35 @@ mod tests {
         assert_eq!(order, ids);
         assert_eq!(t.descendants(ids[0]).count(), 3);
         assert_eq!(t.ancestors(ids[2]).collect::<Vec<_>>(), [ids[0], r]);
+    }
+
+    #[test]
+    fn generated_boxes_are_rendered_but_never_children() {
+        let mut t = Tree::new();
+        let r = t.root();
+        let [owner, child, before, inner, after] = ["o", "c", "b", "i", "a"].map(|s| text(&mut t, s));
+        t.append(r, owner);
+        t.append(owner, child);
+        t.set_generated(owner, 0, before);
+        t.append(before, inner);
+        t.set_generated(owner, 1, after);
+        assert_eq!(t.children(owner).collect::<Vec<_>>(), [child]);
+        assert_eq!(t.rendered(owner).collect::<Vec<_>>(), [before, child, after]);
+        let walked: Vec<_> = std::iter::successors(Some(before), |&n| t.next_rendered(n)).collect();
+        assert_eq!(walked, [before, child, after]);
+        assert_eq!(t.descendants(r).skip(1).collect::<Vec<_>>(), [owner, child]);
+        assert_eq!(t.descendants(before).collect::<Vec<_>>(), [before, inner]);
+        assert!(t.is_generated(before) && !t.is_generated(inner) && !t.is_generated(child));
+        assert_eq!(t.outside_generated(inner), owner);
+        assert_eq!(t.outside_generated(child), child);
+        // Taking one away leaves the children as they were.
+        t.remove(after);
+        assert_eq!(t.rendered(owner).collect::<Vec<_>>(), [before, child]);
+        assert_eq!(t.children(owner).collect::<Vec<_>>(), [child]);
+        // Removing the element frees its generated boxes too.
+        let live = t.len();
+        t.remove(owner);
+        assert_eq!(t.len(), live - 4);
+        assert!(t.get(inner).is_none() && !t.has_generated());
     }
 }

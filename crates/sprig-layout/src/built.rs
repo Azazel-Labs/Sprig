@@ -232,7 +232,7 @@ impl Built {
             );
             let collapses = matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap);
             kids.clear();
-            for child in tree.children(p) {
+            for child in tree.rendered(p) {
                 if let NodeKind::Text(t) = &tree.node(child).kind {
                     if !collapses || !t.bytes().all(|c| c.is_ascii_whitespace()) {
                         ok = false;

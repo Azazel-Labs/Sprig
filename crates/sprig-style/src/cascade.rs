@@ -11,12 +11,16 @@ use std::sync::Arc;
 
 use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
 
-use crate::computed::{ComputedStyle, DecorationLines, Display, Float, affects_layout};
+use crate::computed::{ComputedStyle, Content, DecorationLines, Display, Float, Generated, affects_layout};
 use crate::props::{self, Decl};
-use crate::selector::{MatchAtoms, Selector, matches};
+use crate::selector::{MatchAtoms, PseudoElement, Selector, matches};
 use crate::sheet::{Declaration, InlineScratch, Origin, StyleSheet, decl_error, parse_inline_into};
 use crate::token::{Tok, tokenize};
 use crate::values::Root;
+
+/// A matched rule's index keeps the [`PseudoElement`] its selector styles above this bit.
+const KIND_SHIFT: u32 = 30;
+const RULE_BITS: u32 = (1 << KIND_SHIFT) - 1;
 
 /// Where a rule's selector is, plus what orders it.
 #[derive(Clone, Copy, Debug)]
@@ -153,6 +157,9 @@ pub struct Styles {
     /// Replaced elements' natural sizes in CSS pixels (an `img`'s image), set by whoever loads what they show:
     /// layout sizes them by these where CSS and their attributes leave it to them.
     pub natural_sizes: FastMap<NodeId, (f32, f32)>,
+    /// The elements styled with `::before` or `::after` boxes ([`ComputedStyle::generated`]) since the caller
+    /// last took them: what makes the boxes takes them and gives each its style with [`Styles::set_own`].
+    pub generated: Vec<NodeId>,
     /// Diagnostics already reported, so restyling doesn't report them again.
     seen: FastSet<(SourceId, u32, &'static str)>,
     /// What a restyle keeps for the next.
@@ -356,6 +363,27 @@ impl Styles {
         if let Some(old) = self.take(node) {
             self.release(old);
         }
+    }
+
+    /// Gives node `node` (a generated box, which the cascade doesn't style) `style`. Returns whether it's
+    /// different from the style it had, and if so whether the change [`affects_layout`] and whether it's only of
+    /// colors, as a [`StyleChange`] tells.
+    pub fn set_own(&mut self, node: NodeId, style: &ComputedStyle) -> (bool, bool, bool) {
+        let old = self.id(node);
+        if let Some(o) = old {
+            let o = self.style(o);
+            if o == style {
+                return (false, false, false);
+            }
+            let layout = affects_layout(o, style);
+            let recolor = !layout && crate::only_colors_differ(o, style);
+            let id = self.replace(old, style.clone());
+            self.set(node, Some(id));
+            return (true, layout, recolor);
+        }
+        let id = self.add(style.clone());
+        self.set(node, Some(id));
+        (true, true, false)
     }
 
     fn take(&mut self, node: NodeId) -> Option<StyleId> {

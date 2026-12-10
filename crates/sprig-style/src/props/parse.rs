@@ -979,6 +979,48 @@ pub(crate) fn parse_into(name: &str, i: &mut Input<'_, '_>, out: &mut Vec<Decl>)
             };
             push(out, Decl::LetterSpacing(v));
         }
+        "content" => {
+            let content = if i.eat_ident("normal") {
+                Content::Normal
+            } else if i.eat_ident("none") {
+                Content::None
+            } else {
+                let mut parts = Vec::new();
+                while let Some(t) = i.peek() {
+                    match t {
+                        Tok::Str(s) => {
+                            i.pos += 1;
+                            parts.push(ContentPart::Text(unescape(s).into()));
+                        }
+                        Tok::Function(f) if f.eq_ignore_ascii_case("attr") => {
+                            i.pos += 1;
+                            let mut args = i.args().ok_or(None)?;
+                            let name = args.ident().ok_or(None)?;
+                            if !args.at_end() {
+                                return Err(None);
+                            }
+                            parts.push(ContentPart::Attr(lowercase(name).as_str().into()));
+                        }
+                        Tok::Ident(q) if q.to_ascii_lowercase().ends_with("quote") => {
+                            return Err(Some(DeclError::UnsupportedValue {
+                                reason: "quotes aren't supported in `content`; write the quote marks as a string",
+                            }));
+                        }
+                        Tok::Function(f) if f.eq_ignore_ascii_case("counter") || f.eq_ignore_ascii_case("counters") => {
+                            return Err(Some(DeclError::UnsupportedValue {
+                                reason: "counters aren't supported in `content`",
+                            }));
+                        }
+                        _ => return Err(None),
+                    }
+                }
+                if parts.is_empty() {
+                    return Err(None);
+                }
+                Content::Parts(parts.into())
+            };
+            push(out, Decl::Content(content));
+        }
         "vertical-align" => {
             let d = if matches!(i.peek(), Some(Tok::Ident(_))) {
                 Decl::VerticalAlign(kw!("baseline" => VerticalAlign::Baseline, "sub" => VerticalAlign::Sub,

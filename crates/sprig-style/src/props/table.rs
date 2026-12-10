@@ -281,6 +281,7 @@ pub const PROPERTIES: &[PropSpec] = &[
         "baseline | sub | super | text-top | text-bottom | middle | top | bottom | <length> | <percentage>",
     ),
     inh("text-transform", "text", "none | uppercase | lowercase | capitalize"),
+    p("content", "text", "normal | none | [<string> | attr(<name>)]+"),
     p(
         "text-decoration",
         "text",
@@ -399,7 +400,6 @@ pub const PROPERTIES: &[PropSpec] = &[
     p("animation-fill-mode", "motion", "[none | forwards | backwards | both]#"),
     p("animation-play-state", "motion", "[running | paused]#"),
     // Planned.
-    later("content", "text", "normal | none | <string>+", "M6"),
     later("perspective", "paint", "none | <length>", "M6"),
     later("perspective-origin", "paint", "<position>", "M6"),
     later("transform-style", "paint", "flat | preserve-3d", "M6"),

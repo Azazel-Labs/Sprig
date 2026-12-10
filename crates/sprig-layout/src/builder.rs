@@ -233,7 +233,7 @@ impl Builder<'_> {
         let base = self.kids.len();
         let mut run: Option<(NodeId, NodeId)> = None;
         let mut blocks = false;
-        for child in self.tree.children(node) {
+        for child in self.tree.rendered(node) {
             if replaced {
                 break;
             }
@@ -384,7 +384,7 @@ impl Builder<'_> {
         let leaf = self.built.leaves.len();
         let mut next = Some(run.0);
         while let Some(n) = next {
-            next = (n != run.1).then(|| self.tree.node(n).next_sibling()).flatten();
+            next = (n != run.1).then(|| self.tree.next_rendered(n)).flatten();
             if self.in_run(owner, n) {
                 self.mark(n, leaf as u32);
             }
@@ -440,7 +440,7 @@ impl Builder<'_> {
         b.clear();
         let mut next = Some(run.0);
         while let Some(n) = next {
-            next = (n != run.1).then(|| self.tree.node(n).next_sibling()).flatten();
+            next = (n != run.1).then(|| self.tree.next_rendered(n)).flatten();
             if self.in_run(owner, n) {
                 self.inline(n, owner, &mut b);
             }
@@ -577,7 +577,7 @@ impl Builder<'_> {
         {
             return;
         }
-        for child in self.tree.children(node) {
+        for child in self.tree.rendered(node) {
             self.mark(child, leaf);
         }
     }
@@ -621,7 +621,7 @@ impl Builder<'_> {
                 if before != 0.0 {
                     b.edge(false, before);
                 }
-                for child in self.tree.children(node) {
+                for child in self.tree.rendered(node) {
                     self.inline(child, node, b);
                 }
                 if after != 0.0 {

@@ -29,6 +29,12 @@ h1 { font-size: 20px; margin: 0 0 16px }
 .top { vertical-align: top }
 .math { font-family: serif; font-style: italic }
 .tag { padding: 1px 6px; margin: 0 2px; border-radius: 4px; background: #e6ecfd; color: #2c4bb8 }
+.note::before { content: "Note: "; font-weight: 700; color: #2c4bb8 }
+.req::after { content: " *"; color: #d0453b }
+.count::after { content: attr(data-count); margin-left: 4px; padding: 0 6px; border-radius: 8px; background: #5b7cf0;
+                color: #fff; font-size: 11px }
+.rule::before { content: ""; display: block; height: 3px; margin-bottom: 8px; border-radius: 2px;
+                background: linear-gradient(90deg, #f7a24b, #e2537a) }
 code { padding: 1px 5px; border: 1px solid #d9dce6; border-radius: 4px; background: #f6f7fa; font-size: 13px }
 </style>
 </head>
@@ -57,6 +63,11 @@ code { padding: 1px 5px; border: 1px solid #d9dce6; border-radius: 4px; backgrou
     Tagged <span class="tag">design</span><span class="tag">layout</span> and
     <span class="tag">a longer tag that wraps onto the next line</span>; call <code>layout()</code> after
     <code>restyle()</code>, not before.
+  </div>
+  <div class="card narrow rule">
+    <span class="note">the bar, label and badges here come from <code>::before</code> and <code>::after</code>.</span>
+    Fill in your email<span class="req"></span>. Inbox<span class="count" data-count="12"></span>,
+    drafts<span class="count" data-count="3"></span>.
   </div>
 </div>
 </body>

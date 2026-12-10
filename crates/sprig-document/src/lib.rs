@@ -70,6 +70,7 @@ mod events;
 mod extent;
 mod field;
 mod focus;
+mod generated;
 mod hit;
 mod input;
 mod keep;

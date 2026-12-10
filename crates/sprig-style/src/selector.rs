@@ -252,6 +252,17 @@ pub struct Compound {
     pub pseudos: Vec<Pseudo>,
 }
 
+/// The box a selector styles: the element it matches, or one generated inside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PseudoElement {
+    #[default]
+    None = 0,
+    /// `::before`, generated as the element's first child.
+    Before = 1,
+    /// `::after`, generated as its last.
+    After = 2,
+}
+
 /// A complex selector, stored right to left: `parts[0]` is the subject, and `parts[i].1` says how `parts[i + 1]`
 /// relates to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,6 +270,8 @@ pub struct Selector {
     pub parts: Vec<(Compound, Combinator)>,
     /// (ids, classes + attributes + pseudo-classes, types), packed so larger compares as more specific.
     pub specificity: u32,
+    /// What it styles: the subject itself, or its `::before` or `::after`.
+    pub element: PseudoElement,
 }
 
 impl Selector {
@@ -307,8 +320,16 @@ fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, Selector
     let mut pending: Option<Combinator> = None;
     let mut i = 0;
     let (mut ids, mut classes, mut types) = (0u32, 0u32, 0u32);
+    let mut element = PseudoElement::None;
     while i < toks.len() {
         let t = toks[i];
+        if element != PseudoElement::None {
+            return Err(err(
+                t.span,
+                "a pseudo-element must end its selector",
+                Some("put pseudo-classes before it: `a:hover::before`"),
+            ));
+        }
         match t.tok {
             Tok::Whitespace | Tok::Delim('>') => {
                 let is_child = t.tok == Tok::Delim('>');
@@ -363,11 +384,30 @@ fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, Selector
                 _ => return Err(err(t.span, "`.` must be followed by a class name", None)),
             },
             Tok::Colon => {
-                if toks.get(i + 1).map(|t| t.tok) == Some(Tok::Colon) {
+                // `::before` and `::after`, and their one-colon spellings from before there were two.
+                let double = toks.get(i + 1).map(|t| t.tok) == Some(Tok::Colon);
+                let at = i + 1 + double as usize;
+                let named = match toks.get(at).map(|t| t.tok) {
+                    Some(Tok::Ident(n)) if n.eq_ignore_ascii_case("before") => Some(PseudoElement::Before),
+                    Some(Tok::Ident(n)) if n.eq_ignore_ascii_case("after") => Some(PseudoElement::After),
+                    _ => None,
+                };
+                if let Some(e) = named {
+                    element = e;
+                    types += 1;
+                    i = at + 1;
+                    cur_empty = false;
+                    continue;
+                }
+                if double {
+                    let name = match toks.get(at).map(|t| t.tok) {
+                        Some(Tok::Ident(n) | Tok::Function(n)) => format!("`::{}`", n.to_ascii_lowercase()),
+                        _ => "that pseudo-element".to_owned(),
+                    };
                     return Err(err(
                         t.span,
-                        "pseudo-elements (`::`) aren't supported",
-                        Some("use a real element for the content"),
+                        format!("{name} isn't a pseudo-element Sprig supports"),
+                        Some("Sprig supports ::before and ::after; use a real element for anything else"),
                     ));
                 }
                 let (name, span) = match toks.get(i + 1) {
@@ -526,6 +566,7 @@ fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, Selector
     Ok(Selector {
         parts,
         specificity: (ids.min(1023) << 20) | (classes.min(1023) << 10) | types.min(1023),
+        element,
     })
 }
 
@@ -787,14 +828,33 @@ mod tests {
     }
 
     #[test]
+    fn pseudo_elements_end_a_selector_and_count_as_a_type() {
+        let mut a = Atoms::default();
+        let one = sel("a.x:hover::before", &mut a).unwrap();
+        assert_eq!(one[0].element, PseudoElement::Before);
+        assert_eq!(one[0].specificity, (2 << 10) | 2);
+        assert_eq!(sel("p:after", &mut a).unwrap()[0].element, PseudoElement::After);
+        let bare = sel("::AFTER", &mut a).unwrap();
+        assert_eq!(bare[0].element, PseudoElement::After);
+        assert_eq!(bare[0].subject(), &Compound::default());
+        assert_eq!(sel("p", &mut a).unwrap()[0].element, PseudoElement::None);
+    }
+
+    #[test]
     fn refuses_with_reasons() {
         let mut a = Atoms::default();
         assert!(sel("a + b", &mut a).unwrap_err().message.contains("sibling"));
         assert!(
-            sel("p::before", &mut a)
+            sel("p::placeholder", &mut a)
                 .unwrap_err()
                 .message
-                .contains("pseudo-elements")
+                .contains("isn't a pseudo-element")
+        );
+        assert!(
+            sel("p::before:hover", &mut a)
+                .unwrap_err()
+                .message
+                .contains("must end its selector")
         );
         assert!(
             sel("li:nth-child(2 of .x)", &mut a)

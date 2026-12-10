@@ -128,6 +128,22 @@ impl Document {
                 changes,
             );
         }
+        // Generated boxes follow their elements' new styles; one made or taken away is a splice.
+        if !frame.styles.generated.is_empty() || self.tree.has_generated() {
+            let restyled: Vec<NodeId> = changes.iter().map(|c| c.node).collect();
+            generated::sync(
+                &mut self.tree,
+                &mut self.atoms,
+                &mut frame.styles,
+                &restyled,
+                Some(generated::Changed {
+                    splices: &mut self.splices,
+                    changes,
+                    texts: texts_changed,
+                }),
+            );
+        }
+        let spliced = !self.splices.is_empty();
         // Keyframe animations start, change or stop with the styles, and end with the clock; so do transitions.
         // The boxes whose drawing that changes (painted or not, in a layer or not) are painted again.
         let animated = (!changes.is_empty() || !self.animating.idle(&self.media))
@@ -518,6 +534,8 @@ impl Document {
             &mut diagnostics,
         );
         let mut styles = styles;
+        let owners: Vec<NodeId> = self.tree.generated_owners().collect();
+        generated::sync(&mut self.tree, &mut self.atoms, &mut styles, &owners, None);
         styles
             .natural_sizes
             .extend(self.media.images.iter().map(|(&n, image)| (n, natural_size(image))));

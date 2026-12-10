@@ -39,7 +39,7 @@ impl Splices {
         self.moved.clear();
     }
 
-    fn parent(&mut self, p: NodeId) {
+    pub(crate) fn parent(&mut self, p: NodeId) {
         if self.parents.last() != Some(&p) {
             self.parents.push(p);
         }
@@ -365,10 +365,22 @@ impl Document {
         let (svg, lottie) = (self.atoms.svg(), self.atoms.get("lottie"));
         let (mut svgs, mut lotties) = (false, false);
         let mut styles = self.current.as_mut().map(|c| &mut c.0.styles);
+        let generated = self.tree.has_generated();
         for n in self.tree.descendants(node) {
             self.splices.removed.push(n);
             if let Some(styles) = styles.as_deref_mut() {
                 styles.forget(n);
+            }
+            // Its generated boxes go with it.
+            if generated {
+                for g in self.tree.generated(n).into_iter().flatten() {
+                    for d in self.tree.descendants(g) {
+                        self.splices.removed.push(d);
+                        if let Some(styles) = styles.as_deref_mut() {
+                            styles.forget(d);
+                        }
+                    }
+                }
             }
             if let Some(e) = self.tree.element(n) {
                 svgs |= Some(e.tag) == svg;

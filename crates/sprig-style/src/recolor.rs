@@ -110,6 +110,8 @@ pub fn only_colors_differ(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         scrollbar_color,
         svg,
         custom: _,
+        content,
+        generated,
     } = a;
     *display == b.display
         && *position == b.position
@@ -207,6 +209,8 @@ pub fn only_colors_differ(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && *scrollbar_width == b.scrollbar_width
         && *scrollbar_color == b.scrollbar_color
         && *svg == b.svg
+        && *content == b.content
+        && *generated == b.generated
 }
 
 #[cfg(test)]
