@@ -2,6 +2,8 @@
 
 ## 0.81.0 — Data binding in markup
 
+0.80.0 wasn't released, as its checks failed: its text areas come out in this release.
+
 - **`sprig_bind::Model`** lets a page's markup say what it binds. Name values (`Model::value`), records whose fields
   markup reads (`Model::record`) and lists (`Model::list`, of any `Record`), then `Model::bind` a subtree:
   - `{{expr}}` in text shows the expression.
