@@ -17,6 +17,9 @@ What it shows:
   dashes and glow. It draws at the root and inside a clipped, filtered opacity layer; the button uses lightning.
 - Triangle antialiasing, enabled by default: switch between hard edges and analytic coverage, and adjust its
   transition width from 0.5 to 2 target pixels. This applies to the host's background triangle and its canvas.
+- An engine render target sampled by a rounded markup image through a 64-bit texture key, with no atlas copy
+  or readback during normal rendering. The same scene updates on the GPU every frame.
+- Direct typed effect inputs: the AA width control also sets the custom effect's radius without editing CSS.
 
 `Source/Scene.slang` draws the host's triangle. The AA mode draws a padded quad, computes signed distances
 to the triangle edges in target pixels, and blends premultiplied coverage over the backdrop. Padding lets
@@ -33,6 +36,10 @@ The UI comparison draws over opaque black in both renderers, preserving additive
 straight-alpha image cannot encode, and requires both root and offscreen effect draws. `CustomEffect.h`
 shows the registration, reach and paint callbacks. `SprigFx.slang` binds Sprig's shared effect math to Lumina;
 effect draws restore the paint pipeline and scissor before later UI items.
+The self-test also compares the engine image against an independent CPU scene reference and requires an
+external texture draw. `FSprigBackend::TextureSources` maps keys to borrowed bindless slots; the host keeps
+the texture alive and finishes rendering it before Sprig samples it. Rebuild against the new 32-byte
+`SprigPassItem` ABI when updating this example.
 
 ## Building
 

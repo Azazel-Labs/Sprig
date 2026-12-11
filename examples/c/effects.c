@@ -65,12 +65,23 @@ int main(void) {
     assert(sprig_core_update(core, doc) == SPRIG_OK);
     animated = image_hash(doc);
     assert(first != animated);
+    {
+        SprigNode dot = sprig_document_element(doc, "dot", SPRIG_NUL);
+        SprigStr radius = {"radius", SPRIG_NUL};
+        SprigEffectValue value = {17.0f, 0};
+        assert(sprig_document_set_effect_input(doc, dot, name, radius, SPRIG_EFFECT_LENGTH, value) == SPRIG_OK);
+        assert(sprig_document_update(doc, 200, 160, 2.0f) != SPRIG_DAMAGE_ERROR);
+        assert(image_hash(doc) != animated);
+        assert(sprig_document_clear_effect_input(doc, dot, name, radius) == SPRIG_OK);
+        assert(sprig_document_update(doc, 200, 160, 2.0f) != SPRIG_DAMAGE_ERROR);
+        assert(image_hash(doc) == animated);
+    }
     assert(sprig_document_unregister_effect(doc, "pulse", SPRIG_NUL));
     assert(sprig_document_update(doc, 200, 160, 2.0f) != SPRIG_DAMAGE_ERROR);
     assert(image_hash(doc) != animated);
     sprig_document_free(doc);
     sprig_core_free(core);
     assert(released == 1);
-    puts("Custom C effect: CSS inputs, animation, CPU rendering and final release passed.");
+    puts("Custom C effect: CSS and typed inputs, animation, CPU rendering and final release passed.");
     return 0;
 }

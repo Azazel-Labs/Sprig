@@ -63,6 +63,18 @@ impl RenderCore {
         {
             return None;
         }
+        // External image draws have their own texture binding and are rebuilt across structural splices.
+        if self
+            .passes
+            .iter()
+            .any(|p| p.items.iter().any(|i| matches!(i, PassItem::Image(_, _))))
+            || added
+                .iter()
+                .flat_map(|r| &list.cmds[r.clone()])
+                .any(|c| matches!(c, Cmd::Image { image, .. } if image.texture_key().is_some()))
+        {
+            return None;
+        }
         // A canvas or effect cut leaves a slot behind: a build drops it.
         if self.hosts.iter().any(|h| cut.iter().any(|r| r.contains(&h.cmd))) {
             return None;
@@ -213,6 +225,7 @@ impl RenderCore {
                     _ => (first, b.hot.len() as u32 - first),
                 };
                 work.records.push(CmdRecord {
+                    external: false,
                     first,
                     count,
                     clip,
@@ -379,6 +392,18 @@ impl RenderCore {
         ranges: &[Range<usize>],
         engine: &mut dyn GlyphSource,
     ) -> bool {
+        // A changed image can change its texture binding even when its instance bytes stay identical.
+        // Other commands, including transforms around external images, retain their incremental path.
+        for r in ranges {
+            for i in r.clone() {
+                if matches!(list.cmds.get(i), Some(Cmd::Image { image, .. }) if image.texture_key().is_some()) {
+                    return false;
+                }
+                if self.records.get(i).is_some_and(|r| r.external) {
+                    return false;
+                }
+            }
+        }
         // A canvas color that comes or goes adds or takes away the first instance.
         if !self.prepared
             || self.records.len() != list.cmds.len()

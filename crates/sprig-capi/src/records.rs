@@ -27,6 +27,8 @@
 //!
 //!    - [`SPRIG_ITEM_INSTANCES`]: instances `first` to `end` of the paint pipeline, with a 1 by 1 texture as
 //!      both the layer and the mask texture;
+//!    - [`SPRIG_ITEM_IMAGE`]: instances `first` to `end`, with the host texture named by `texture` as the image
+//!      source. Restore the image atlas afterwards. It uses the same paint shader and premultiplied blending;
 //!    - [`SPRIG_ITEM_LAYER`]: instance `first` alone, with pass `pass`'s target texture as the layer texture
 //!      (skipped when that pass has no texture: it isn't composited);
 //!    - [`SPRIG_ITEM_MASKED`]: instance `first` alone, with pass `pass`'s target texture as the layer texture and
@@ -511,6 +513,8 @@ pub const SPRIG_ITEM_HOST: u32 = 3;
 pub const SPRIG_ITEM_EFFECT: u32 = 4;
 /// A backdrop filter: a copy of the target under it, filtered.
 pub const SPRIG_ITEM_BACKDROP: u32 = 5;
+/// Draw `first..end` using `texture` as the image texture, then restore the image atlas.
+pub const SPRIG_ITEM_IMAGE: u32 = 6;
 /// No pass: a masked composite whose mask drew nothing.
 pub const SPRIG_NO_PASS: u32 = u32::MAX;
 
@@ -533,6 +537,8 @@ pub struct SprigPassItem {
     pub first: u32,
     /// One past the last instance it draws.
     pub end: u32,
+    /// For SPRIG_ITEM_IMAGE, the opaque nonzero key passed to sprig_document_set_image_texture; else zero.
+    pub texture: u64,
 }
 
-const _: () = assert!(size_of::<SprigPassItem>() == 24);
+const _: () = assert!(size_of::<SprigPassItem>() == 32);

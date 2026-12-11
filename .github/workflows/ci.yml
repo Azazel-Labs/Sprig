@@ -111,19 +111,27 @@ jobs:
       - run: cargo build --release --locked -p sprig-capi
       - name: Compile the header as C++
         run: echo '#include "sprig.h"' | g++ -x c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsyntax-only -Icrates/sprig-capi/include -
-      - name: Build and run the C example with gcc and clang
+      - name: Build and run C99 and C23 examples with gcc and clang
         run: |
           for cc in gcc clang; do
-            "$cc" -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/c/main.c -Icrates/sprig-capi/include \
-              target/release/libsprig_capi.a -lpthread -ldl -lm -o "$RUNNER_TEMP/sprig-c-$cc"
-            mkdir -p "$RUNNER_TEMP/frames-$cc"
-            "$RUNNER_TEMP/sprig-c-$cc" "$RUNNER_TEMP/frames-$cc"
-            "$cc" -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/c/immediate.c -Icrates/sprig-capi/include \
-              target/release/libsprig_capi.a -lpthread -ldl -lm -o "$RUNNER_TEMP/sprig-im-$cc"
-            "$RUNNER_TEMP/sprig-im-$cc"
-            "$cc" -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/c/effects.c -Icrates/sprig-capi/include \
-              target/release/libsprig_capi.a -lpthread -ldl -lm -o "$RUNNER_TEMP/sprig-fx-$cc"
-            "$RUNNER_TEMP/sprig-fx-$cc"
+            for standard in c99 c23; do
+              # Older runner compilers spell their C23 mode c2x.
+              flag="-std=$standard"
+              if ! echo 'int main(void) { return 0; }' | "$cc" "$flag" -x c -fsyntax-only - 2>/dev/null; then
+                test "$standard" = c23
+                flag=-std=c2x
+              fi
+              "$cc" "$flag" -O2 -Wall -Wextra -Werror -pedantic examples/c/main.c -Icrates/sprig-capi/include \
+                target/release/libsprig_capi.a -lpthread -ldl -lm -o "$RUNNER_TEMP/sprig-c-$cc"
+              mkdir -p "$RUNNER_TEMP/frames-$cc"
+              "$RUNNER_TEMP/sprig-c-$cc" "$RUNNER_TEMP/frames-$cc"
+              "$cc" "$flag" -O2 -Wall -Wextra -Werror -pedantic examples/c/immediate.c -Icrates/sprig-capi/include \
+                target/release/libsprig_capi.a -lpthread -ldl -lm -o "$RUNNER_TEMP/sprig-im-$cc"
+              "$RUNNER_TEMP/sprig-im-$cc"
+              "$cc" "$flag" -O2 -Wall -Wextra -Werror -pedantic examples/c/effects.c -Icrates/sprig-capi/include \
+                target/release/libsprig_capi.a -lpthread -ldl -lm -o "$RUNNER_TEMP/sprig-fx-$cc"
+              "$RUNNER_TEMP/sprig-fx-$cc"
+            done
           done
           g++ -x c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsyntax-only \
             examples/c/immediate.c -Icrates/sprig-capi/include

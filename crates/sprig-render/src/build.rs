@@ -399,6 +399,7 @@ impl Build {
                 _ => (0, [0.0; 2]),
             };
             b.records.push(CmdRecord {
+                external: matches!(cmd, Cmd::Image { image, .. } if image.texture_key().is_some()),
                 first,
                 count,
                 clip,

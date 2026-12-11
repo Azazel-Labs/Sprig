@@ -12,7 +12,8 @@ impl Document {
     /// Carries what users did on `old`, an earlier version of this page, into this one, for a live reload that
     /// loses nothing: how far each scroll container is scrolled, each user's focus and their caret and selection
     /// in the field they're editing, what's been typed into text fields and text areas, checkboxes and radio
-    /// buttons checked, sliders' values and selects' choices. Call it before this document's first update.
+    /// buttons checked, sliders' values and selects' choices, and compatible host effect inputs (register the
+    /// effects first). Call it before this document's first update.
     ///
     /// Elements are matched by `id`, or else by their place under the nearest element with one (the second `li`
     /// of the first `ul`). What markup sets that the new version changed is the new version's: a field whose
@@ -80,6 +81,14 @@ impl Document {
         }
         self.let_go_of_domain(old);
 
+        // Host values follow matching elements where the new document has a compatible registration.
+        for (&n, entries) in &old.media.effect_inputs {
+            if let Some(to) = find(n) {
+                for input in entries {
+                    let _ = self.set_effect_input(to, &input.effect, &input.param, Some(input.value));
+                }
+            }
+        }
         // Scroll offsets: fitted to the new version's ranges at its first update.
         for (&n, &offset) in &old.media.scroll {
             if let Some(to) = find(n) {

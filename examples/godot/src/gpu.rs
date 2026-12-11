@@ -532,6 +532,9 @@ impl Gpu {
                             enter(&mut self.rd, list);
                         }
                         PassItem::Host(_) => self.skipped_hosts += 1,
+                        PassItem::Image(_, _) => panic!(
+                            "Godot's adapter has no external image registration; use decoded images or the wgpu/Lumina texture hook"
+                        ),
                     }
                 }
             }

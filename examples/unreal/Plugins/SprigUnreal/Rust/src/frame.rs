@@ -190,6 +190,7 @@ pub fn encode_passes(core: &RenderCore) -> Vec<u32> {
         for item in &p.items {
             out.extend(match *item {
                 PassItem::Instances(ref r) => [ITEM_INSTANCES, r.start, r.end, 0],
+                PassItem::Image(_, _) => panic!("Unreal's adapter has no external image registration; use decoded images or the wgpu/Lumina texture hook"),
                 PassItem::Layer(pass, first) => [ITEM_LAYER, pass as u32, first, 0],
                 PassItem::Masked(pass, mask, first) => {
                     [ITEM_MASKED, pass as u32, mask.map_or(NO_PASS, |m| m as u32), first]

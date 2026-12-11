@@ -123,7 +123,8 @@ next frame. A panic poisons both context and document. Recreate the context afte
 removing its root; a context is deliberately tied to the original document.
 
 [`examples/c/immediate.c`](../examples/c/immediate.c) is an executable mixed markup/immediate-mode example,
-compiled and run as C99 with gcc and clang in CI, and syntax-checked as C++11. The
+compiled and run in C99 and C23 modes with gcc and clang in CI (older compilers spell C23 `c2x`), and
+syntax-checked as C++11. The public header remains usable by all three. The
 [Lumina demo](../examples/lumina/README.md) uses the same API to control host triangle AA alongside markup.
 
 ### Retained markup from C
@@ -149,6 +150,13 @@ mouse pointer to show.
 An element styled `effect: orbit` invokes the effect registered as `orbit`; a parameter called `speed` reads
 `--orbit-speed`. Number, CSS length and color inputs support cascading and transitions, with defaults copied
 from registration. Inputs arrive in registration order. Colors are straight-alpha RGBA8, red in the low byte.
+
+Hosts can set inputs directly with `sprig_document_set_effect_input(doc, node, effect, param, kind, value)`.
+Kinds must match registration; lengths are CSS pixels and nonfinite numbers fail without changing the input.
+An override is local to the element, takes precedence over CSS and its transition, and repaints without
+restyling or layout. `sprig_document_clear_effect_input` restores the current CSS input, including a running
+transition. Rust uses `Document::set_effect_input` with `Value` or `None`. No-op writes do no work. Replacing
+or removing a registration clears its overrides; live reload carries compatible inputs to matching elements.
 
 The reach callback declares how far beyond the element's border box the effect may draw, including glow.
 The paint callback receives the box, corner radii, time, stable element seed and resolved inputs. It emits
@@ -182,6 +190,30 @@ For each `SPRIG_ITEM_EFFECT`, it reads `sprig_core_effect_place`, binds the effe
 uniform offset, sets its scissor, then draws six vertices per instance as a triangle list. It restores the
 paint pipeline and pass scissor afterwards. The self-test requires root and layered effect draws and compares
 their pixels with the CPU renderer. CSS filters use the paint pipeline; they are separate from registered effects.
+
+### Engine textures as images
+
+`sprig_document_set_image_texture` associates an image address with a nonzero 64-bit host key and dimensions.
+Markup can use it in `<img src="engine://preview">`, backgrounds, sprite fragments and nine-slice borders.
+The render core emits `SPRIG_ITEM_IMAGE` with that key and an instance range. Bind the named texture as the
+image texture (`sprig_image_texel`, group 0 binding 6 in wgpu), draw the range, then restore the image atlas.
+All existing image sampling, tinting, clipping, transforms and layer composition still apply.
+
+The host owns the texture and synchronizes writes before Sprig samples it. Supply a single-sample 2D texture
+of the declared size, premultiplied sRGB-encoded colors through a non-sRGB view; resolve MSAA first. Do not
+sample the current render target. Contents can change each frame without a document update, atlas copy or
+GPU readback. Resize by replacing the image source and backend binding together. Missing keys must produce
+a backend diagnostic. Optional RGBA8 reference pixels support CPU rendering; otherwise CPU output is
+transparent. External images sample mip zero on both paths. Changes to an external image command and
+structural splices involving external images rebuild GPU draw data; transform-only patches still work.
+
+Rust constructs `Image::external` or adds a key to a CPU reference with `Image::with_texture`. wgpu's
+`Renderer::set_texture` binds the key and retains the texture handle; removing a binding restores the CPU
+reference. Lumina uses a key-to-bindless-slot map and demonstrates an animated render target inside markup.
+For a wgpu resize, register the new texture under a new key, replace the image source with that key and size,
+prepare the updated document, then remove the old binding. This keeps in-flight frames on their old texture.
+The Godot and Unreal adapters do not expose this registration yet; their ordinary image paths are unchanged.
+The C pass item is now 32 bytes and includes `uint64_t texture`: rebuild all C/C++ backends against `sprig.h`.
 
 ## Gaps the Lumina port found
 

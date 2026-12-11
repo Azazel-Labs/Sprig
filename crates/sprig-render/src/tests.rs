@@ -634,6 +634,10 @@ fn drawn_with(core: &RenderCore, atlas: Option<&AtlasReplay>) -> Vec<Vec<u32>> {
                     );
                 }
                 PassItem::Layer(c, i) => out.push([vec![u32::MAX - 1, c as u32], instance(i)].concat()),
+                PassItem::Image(ref image, i) => {
+                    let key = image.texture_key().unwrap();
+                    out.push([vec![u32::MAX - 6, key as u32, (key >> 32) as u32], instance(i)].concat());
+                }
                 PassItem::Masked(c, m, i) => {
                     let m = m.map_or(u32::MAX, |m| m as u32);
                     out.push([vec![u32::MAX - 2, c as u32, m], instance(i)].concat());

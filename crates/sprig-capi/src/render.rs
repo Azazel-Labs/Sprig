@@ -12,8 +12,9 @@ use sprig::{Damage, ListChange, ScaledList};
 use crate::document::{SprigDocument, SprigNode, handle_of};
 use crate::ffi::{Fail, Handle, SPRIG_ERROR_STATE, SprigStatus, free, guard, handle, put, with, with_status};
 use crate::records::{
-    SPRIG_GLOBALS_STRIDE, SPRIG_ITEM_BACKDROP, SPRIG_ITEM_EFFECT, SPRIG_ITEM_HOST, SPRIG_ITEM_INSTANCES,
-    SPRIG_ITEM_LAYER, SPRIG_ITEM_MASKED, SPRIG_NO_PASS, SprigBuffer, SprigPassItem, buffer_number, buffer_of,
+    SPRIG_GLOBALS_STRIDE, SPRIG_ITEM_BACKDROP, SPRIG_ITEM_EFFECT, SPRIG_ITEM_HOST, SPRIG_ITEM_IMAGE,
+    SPRIG_ITEM_INSTANCES, SPRIG_ITEM_LAYER, SPRIG_ITEM_MASKED, SPRIG_NO_PASS, SprigBuffer, SprigPassItem,
+    buffer_number, buffer_of,
 };
 
 /// The render core: the draw data of a document's frames, kept up to date by [`sprig_core_update`]. It owns no GPU
@@ -579,6 +580,13 @@ pub unsafe extern "C" fn sprig_core_pass_items(
                     ..SprigPassItem::default()
                 };
                 match *item {
+                    PassItem::Image(ref image, instance) => SprigPassItem {
+                        kind: SPRIG_ITEM_IMAGE,
+                        first: instance,
+                        end: instance + 1,
+                        texture: image.texture_key().expect("external texture"),
+                        ..none
+                    },
                     PassItem::Instances(ref r) => SprigPassItem {
                         kind: SPRIG_ITEM_INSTANCES,
                         first: r.start,

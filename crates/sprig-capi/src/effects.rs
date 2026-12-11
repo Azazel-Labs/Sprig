@@ -6,7 +6,7 @@
 use std::ffi::c_char;
 use std::ffi::c_void;
 
-use crate::document::{SprigDocument, SprigRect};
+use crate::document::{SprigDocument, SprigNode, SprigRect};
 use crate::effect_shapes::{SprigFx, color, finite, pack};
 use crate::ffi::{Fail, SPRIG_OK, SprigStatus, SprigStr, utf8, with, with_status};
 use crate::immediate_widgets::{slice, string};
@@ -35,6 +35,76 @@ pub struct SprigEffectParam {
     pub name: SprigStr,
     pub kind: u32,
     pub default_value: SprigEffectValue,
+}
+
+/// Sets a host override for one element's effect input. It takes precedence over CSS and its transitions,
+/// without inheriting to children. Lengths are CSS pixels, colors are straight RGBA8 (red in the low byte).
+/// `kind` must match the registered parameter. An invalid input leaves the document untouched.
+/// Replacing/unregistering an effect clears its overrides. Live reload keeps compatible overrides by element.
+/// # Safety
+/// `doc` is live and exclusive; the string views are readable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_document_set_effect_input(
+    doc: *mut SprigDocument,
+    node: SprigNode,
+    effect: SprigStr,
+    param: SprigStr,
+    kind: u32,
+    value: SprigEffectValue,
+) -> SprigStatus {
+    // SAFETY: the caller lends the document and readable string views for this call.
+    unsafe {
+        with_status(doc, |d| {
+            let node = d.node(node)?;
+            let effect = string(effect)?;
+            let param = string(param)?;
+            let p = d
+                .doc
+                .effects()
+                .get(effect)
+                .and_then(|e| e.params().iter().find(|p| &*p.name == param))
+                .ok_or_else(|| Fail::range("unknown effect or parameter"))?;
+            let expected = match p.kind {
+                sprig::fx::effect::Kind::Number => SPRIG_EFFECT_NUMBER,
+                sprig::fx::effect::Kind::Length => SPRIG_EFFECT_LENGTH,
+                sprig::fx::effect::Kind::Color => SPRIG_EFFECT_COLOR,
+            };
+            if kind != expected {
+                return Err(Fail::range("effect input kind does not match registration"));
+            }
+            let value = if kind == SPRIG_EFFECT_COLOR {
+                Value::Color(color(value.color))
+            } else {
+                Value::Number(value.number)
+            };
+            d.doc
+                .set_effect_input(node, effect, param, Some(value))
+                .map_err(|e| Fail::range(e.to_string()))?;
+            Ok(())
+        })
+    }
+}
+
+/// Clears a host override, restoring the current CSS input or default at the next update.
+/// # Safety
+/// `doc` is live and exclusive; the string views are readable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_document_clear_effect_input(
+    doc: *mut SprigDocument,
+    node: SprigNode,
+    effect: SprigStr,
+    param: SprigStr,
+) -> SprigStatus {
+    // SAFETY: the caller lends the document and readable string views for this call.
+    unsafe {
+        with_status(doc, |d| {
+            let node = d.node(node)?;
+            d.doc
+                .set_effect_input(node, string(effect)?, string(param)?, None)
+                .map_err(|e| Fail::range(e.to_string()))?;
+            Ok(())
+        })
+    }
 }
 
 /// Borrowed paint inputs. Rect and radii are in page CSS pixels; draw using the rect's origin.

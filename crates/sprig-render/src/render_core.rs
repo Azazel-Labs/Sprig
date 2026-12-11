@@ -510,7 +510,11 @@ impl RenderCore {
                 let (instance, content, mask) = match *item {
                     PassItem::Layer(c, i) => (i, c, None),
                     PassItem::Masked(c, m, i) => (i, c, m),
-                    PassItem::Host(_) | PassItem::Effect(_) | PassItem::Instances(_) | PassItem::Backdrop(_) => {
+                    PassItem::Host(_)
+                    | PassItem::Effect(_)
+                    | PassItem::Instances(_)
+                    | PassItem::Image(_, _)
+                    | PassItem::Backdrop(_) => {
                         continue;
                     }
                 };

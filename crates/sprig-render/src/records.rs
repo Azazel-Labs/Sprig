@@ -430,6 +430,8 @@ pub(crate) type Bounds = [f32; 4];
 /// Where one display-list command's instances went, so [`RenderCore::patch`] can rewrite them.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CmdRecord {
+    /// An image with a host texture binding; changing it rebuilds the pass item as well as its instance.
+    pub(crate) external: bool,
     /// Its first instance, and how many (a `PushLayer`'s is its layer's composite, if it drew).
     pub(crate) first: u32,
     pub(crate) count: u32,

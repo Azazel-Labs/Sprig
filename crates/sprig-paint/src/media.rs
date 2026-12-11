@@ -76,9 +76,19 @@ pub struct Media {
     pub highlights: Vec<Highlight>,
     /// The effects elements can name with `effect`, registered by the host.
     pub effects: sprig_fx::effect::Effects,
+    /// Host input overrides, local to each element. Values are validated against registered parameters.
+    pub effect_inputs: FastMap<NodeId, Vec<EffectInput>>,
     /// The running transitions of effects' inputs, in order of element and custom property, one at most for
     /// each: an element's effect is drawn with them (see [`sprig_fx::effect::Call::ramped`]).
     pub ramps: Vec<ParamRamp>,
+}
+
+/// A host value that takes precedence over an effect's CSS input and its transition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectInput {
+    pub effect: Arc<str>,
+    pub param: Arc<str>,
+    pub value: sprig_fx::effect::Value,
 }
 
 /// A transition of an effect's input, for one element: the custom property it's read from, the value it's headed
@@ -188,6 +198,15 @@ pub struct Playing {
 }
 
 impl Media {
+    /// A host override for one parameter, if present.
+    pub fn effect_input(&self, node: NodeId, effect: &str, param: &str) -> Option<sprig_fx::effect::Value> {
+        self.effect_inputs
+            .get(&node)?
+            .iter()
+            .find(|v| &*v.effect == effect && &*v.param == param)
+            .map(|v| v.value)
+    }
+
     /// The sprite an address names: a loaded image's whole, or with a `#xywh=` fragment, the region of the image
     /// its address before the `#` names (an image loaded under the whole address, `#` and all, comes first).
     pub fn sprite(&self, src: &str) -> Option<Sprite> {

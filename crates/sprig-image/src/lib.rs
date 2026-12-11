@@ -101,6 +101,8 @@ impl std::error::Error for Error {}
 enum Source {
     /// Premultiplied RGBA8, in the first of [`Image::cache`].
     Rgba,
+    /// No CPU pixels: a texture supplied by the rendering host.
+    External,
     /// GPU blocks: the levels the file had, at least the first.
     Blocks {
         format: Format,
@@ -117,6 +119,7 @@ pub struct Image {
     width: u32,
     height: u32,
     source: Source,
+    texture: Option<u64>,
     /// Each mip level's premultiplied RGBA8, made the first time it's asked for.
     cache: Box<[OnceLock<Box<[u8]>>]>,
 }
@@ -143,8 +146,35 @@ impl Image {
             width,
             height,
             source,
+            texture: None,
             cache: (0..chain(width, height)).map(|_| OnceLock::new()).collect(),
         }
+    }
+
+    /// An engine texture, identified by an opaque nonzero host key. GPU backends bind the host's texture;
+    /// CPU rendering is transparent unless a reference image is provided with [`Image::with_texture`].
+    /// The texture is single-sampled, with premultiplied, sRGB-encoded RGBA values and a non-sRGB view.
+    /// Its dimensions must match. Sprig does not own the texture or synchronize host writes to it.
+    pub fn external(width: u32, height: u32, key: u64) -> Result<Image, Error> {
+        check(width, height)?;
+        Image::new(width, height, Source::External).with_texture(key)
+    }
+
+    /// Uses this image as the CPU reference for a host texture. GPU rendering reads mip zero of the host
+    /// texture directly, without atlas copies. The reference must have the same size and content for parity.
+    pub fn with_texture(mut self, key: u64) -> Result<Image, Error> {
+        if key == 0 {
+            return Err(Error::Malformed("an external texture key must be nonzero"));
+        }
+        self.texture = Some(key);
+        // External textures use mip zero on every backend; references must use the same sampling.
+        self.cache = self.cache.into_vec().into_iter().take(1).collect();
+        Ok(self)
+    }
+
+    /// The opaque host texture key, if this is an external image.
+    pub fn texture_key(&self) -> Option<u64> {
+        self.texture
     }
 
     /// An image of straight-alpha RGBA8 pixels, rows top to bottom.
@@ -272,7 +302,7 @@ impl Image {
     /// Its block format, for one made of blocks.
     pub fn format(&self) -> Option<Format> {
         match &self.source {
-            Source::Rgba => None,
+            Source::Rgba | Source::External => None,
             Source::Blocks { format, .. } => Some(*format),
         }
     }
@@ -281,7 +311,7 @@ impl Image {
     /// them compressed on the GPU.
     pub fn blocks_at(&self, level: u32) -> Option<&[u8]> {
         match &self.source {
-            Source::Rgba => None,
+            Source::Rgba | Source::External => None,
             Source::Blocks { levels, .. } => levels.get(level as usize).map(|l| &l[..]),
         }
     }
@@ -310,6 +340,9 @@ impl Image {
 
     fn make(&self, level: u32) -> Box<[u8]> {
         let (w, h) = self.level_size(level);
+        if matches!(self.source, Source::External) {
+            return vec![0; w as usize * h as usize * 4].into_boxed_slice();
+        }
         if let Source::Blocks {
             format,
             levels,

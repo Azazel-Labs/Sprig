@@ -458,7 +458,11 @@ impl Build {
             }
             s = level_sampling(image, region, tile, level, false);
         }
-        let uv = match self.image_room(atlas, image, s.level) {
+        let uv = match if image.texture_key().is_some() {
+            Ok(0)
+        } else {
+            self.image_room(atlas, image, s.level)
+        } {
             Ok(uv) => uv,
             Err(()) => {
                 self.images_full = true;
@@ -473,6 +477,7 @@ impl Build {
             | [0, IMAGE_REPEAT_Y][usize::from(tile.repeat[1])]
             | (0..4).filter(|&k| joins[k]).fold(0, |f, k| f | IMAGE_JOIN_TOP << k);
         let r = shape.rect;
+        let instance = self.hot.len() as u32;
         self.push(
             Instance {
                 kind: IMAGE,
@@ -484,6 +489,9 @@ impl Build {
             },
             [r.x, r.y, r.right(), r.bottom()],
         );
+        if image.texture_key().is_some() && self.patch.is_none() {
+            self.composite(PassItem::Image(Arc::clone(image), instance), instance);
+        }
     }
 
     /// A glyph run drawn from its glyphs' distance fields (see [`sprig_text::draws_from_fields`]), as the CPU's

@@ -60,6 +60,91 @@ unsafe extern "C" fn release(data: *mut c_void) {
 }
 const PAGE: &CStr = c"<body style='margin:0'><div style='width:80px;height:40px;effect:custom;--custom-speed:2;--custom-radius:6px;--custom-color:#112233'></div><div style='width:80px;height:40px;effect:custom;--custom-speed:2;--custom-radius:6px;--custom-color:#112233'></div></body>";
 
+#[test]
+fn typed_inputs_reach_c_callbacks_and_validate_kinds() {
+    // SAFETY: strings and callback data live through their calls; the document is used exclusively.
+    unsafe {
+        let doc = sprig_document_from_html(
+            c"<div id='x' style='width:80px;height:40px;effect:custom'></div>".as_ptr(),
+            SPRIG_NUL,
+        );
+        let audit = Arc::new(Audit::default());
+        assert_eq!(register(doc, audit.clone(), false), SPRIG_OK);
+        let node = sprig_document_element(doc, c"x".as_ptr(), SPRIG_NUL);
+        for (param, kind, value) in [
+            (
+                c"speed",
+                SPRIG_EFFECT_NUMBER,
+                SprigEffectValue { number: 2.0, color: 0 },
+            ),
+            (
+                c"radius",
+                SPRIG_EFFECT_LENGTH,
+                SprigEffectValue { number: 6.0, color: 0 },
+            ),
+            (
+                c"color",
+                SPRIG_EFFECT_COLOR,
+                SprigEffectValue {
+                    number: 0.0,
+                    color: 0xff332211,
+                },
+            ),
+        ] {
+            assert_eq!(
+                sprig_document_set_effect_input(doc, node, s(c"custom"), s(param), kind, value),
+                SPRIG_OK
+            );
+        }
+        assert_eq!(
+            sprig_document_set_effect_input(
+                doc,
+                node,
+                s(c"custom"),
+                s(c"radius"),
+                SPRIG_EFFECT_NUMBER,
+                SprigEffectValue { number: 10.0, color: 0 }
+            ),
+            SPRIG_ERROR_RANGE
+        );
+        assert_eq!(
+            sprig_document_set_effect_input(
+                doc,
+                node,
+                s(c"custom"),
+                s(c"speed"),
+                SPRIG_EFFECT_NUMBER,
+                SprigEffectValue {
+                    number: f32::INFINITY,
+                    color: 0
+                }
+            ),
+            SPRIG_ERROR_RANGE
+        );
+        assert_ne!(sprig_document_update(doc, 100, 60, 1.0), SPRIG_DAMAGE_ERROR);
+        let mut image = SprigImage {
+            width: 0,
+            height: 0,
+            pixels: ptr::null_mut(),
+            len: 0,
+        };
+        assert_eq!(sprig_document_render_cpu_over(doc, 0xff000000, &mut image), SPRIG_OK);
+        assert!(audit.paints.load(Ordering::Relaxed) > 0);
+        assert_eq!(audit.bad_inputs.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            sprig_document_clear_effect_input(doc, node, s(c"custom"), s(c"speed")),
+            SPRIG_OK
+        );
+        assert_eq!(
+            sprig_document_clear_effect_input(doc, node, s(c"custom"), s(c"missing")),
+            SPRIG_ERROR_RANGE
+        );
+        sprig_image_free(&mut image);
+        sprig_document_free(doc);
+        assert_eq!(audit.releases.load(Ordering::Relaxed), 1);
+    }
+}
+
 unsafe extern "C" fn additive(fx: *mut SprigFx, _: *const SprigEffectFrame, _: *mut c_void) -> SprigStatus {
     // SAFETY: the host lends this builder during the paint callback.
     unsafe {

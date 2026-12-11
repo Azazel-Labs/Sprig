@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.96.0 — Typed effect inputs and engine textures
+
+- Rust and C hosts can set per-element numeric, pixel-length and color effect inputs directly, without CSS
+  parsing or layout. Overrides take precedence over CSS transitions, can be cleared, and survive compatible
+  live reloads. Invalid writes leave the input unchanged; repeated writes do no work.
+- Engine textures can be named by image addresses and used by markup images, backgrounds, sprites and
+  nine-slice borders. The shared render core emits texture-bound image draws; wgpu and Lumina sample the host
+  texture directly. Texture contents can change without a document update, atlas copy or GPU readback.
+- **C ABI change:** `SprigPassItem` grows from 24 to 32 bytes with a 64-bit texture key and gains
+  `SPRIG_ITEM_IMAGE`. Recompile backends against the generated header and implement the new draw item before
+  registering external images. Godot and Unreal do not expose external texture registration yet.
+- Lumina demonstrates an animated engine render target in a rounded markup image, alongside typed custom
+  effect inputs. GPU/CPU tests cover live texture updates, references, clipping, tint, repeats and nine-slice
+  composition. The existing C examples now compile and run in C99 and C23 modes in CI, with C++11 checks too.
+
 ## 0.95.0 — CSS line heights
 
 - Glyphux 0.13.0 lets explicit line heights be smaller than the font's ascent and descent, including zero.

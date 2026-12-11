@@ -685,7 +685,7 @@ fixed as it's found.
 | **M5** | Done in 0.70.0, with G2. The C API builds trees and reads events: create, move, remove, templates, the event log. |
 | **M6** | `css!` builds its rules as it compiles, rather than handing over text that's parsed again at run time. |
 | **L1** | The markup parser in a crate of its own (`sprig-markup`), `Document::from_html` behind a default `markup` feature, and a guide to writing a front end (`docs/frontends.md`) with a small one as its example. |
-| **L2** | Host content as a kind: a natural size, input in its own coordinates, backend textures as images. |
+| **L2** | Host content as a kind: a natural size, input in its own coordinates. Backend textures as images are available through the C API, wgpu and Lumina in 0.96.0; see G21. |
 | **L3** | A root element, rather than assuming `html` and `body`. |
 
 The README and this document then lead with the core and its front ends, CSS conventions styling all of them,
@@ -712,7 +712,7 @@ each.
 | | Work |
 |---|---|
 | **G1** | Done in 0.69.0. Positioning as CSS does it: an absolute box against its nearest positioned ancestor, `position: fixed` against the viewport, `z-index` with stacking contexts. |
-| **G2** | Done in 0.70.0. The C API catches up: build, walk and remove trees, templates, the event log and animation events, fonts from memory, IME composition, the field being typed into, the mouse cursor. Node handles are generational, so a removed node's handle names nothing. Engine textures sampled as images wait for L2; an engine draws into a `<canvas>` slot today. |
+| **G2** | Done in 0.70.0. The C API catches up: build, walk and remove trees, templates, the event log and animation events, fonts from memory, IME composition, the field being typed into, the mouse cursor. Node handles are generational, so a removed node's handle names nothing. Engine textures sampled as images follow in 0.96.0 (G21); canvas slots remain available for direct host drawing. |
 | **G3** | Done in 0.72.1. A paint shader any engine can use: the WGSL as Slang/HLSL from the C API, kept equal to it by a test, a binding-agnostic core, and the contract fixes the Lumina port found ([engines.md](engines.md)). The shader and the contract's wording are done in 0.71.0: naga translates the math to HLSL, and an engine writes only its bindings. Key names, wheel lines, density from a native window and the canvas' target came in 0.71.1, see-through by default (S4) in 0.72.0, and a C example that draws canvases, flat and rounded, in 0.72.1. |
 | **G4** | `filter` and `backdrop-filter` as passes the size of the element (see M6). Done: `filter` in 0.73.0 (see Filters): a blur is two passes, color functions one matrix on the composite, and a drop shadow one pass more. `backdrop-filter` in 0.74.0, a copy of all that's in the target under the element, filtered. |
 | **G5** | Done in 0.75.0. Game art: `border-image` nine-slice (every repeat mode, `fill`, widths and outsets), sprite-sheet regions as images (`#xywh=` media fragments on any image address), image tinting (`image-tint`). An image command draws a region of its image, so a sprite is never copied out of its sheet. Since 0.92 a border image's pieces meet without seams: a side one piece shares with another gives each pixel there wholly to the piece its center is in, and only the frame's outer sides are antialiased. |
@@ -739,7 +739,7 @@ pass after it:
 | **G18** | Animation breadth: `box-shadow`, `border-radius`, `filter`, gradient stops and `text-shadow` transition and animate, as GPU tracks where the record holds them; `::before` and `::after` transition and animate as elements do. Layout properties stay out: FLIP is the plan for those. |
 | **G19** | 3D transforms (see M6): `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility`, as 4x4 matrices in the transform records, so a card flip costs what a 2D move does. |
 | **G20** | Game text: `-webkit-text-stroke` outlines (from the distance field where the text is MSDF, a widened coverage otherwise), and `nav-up`, `nav-down`, `nav-left` and `nav-right` to fix a d-pad route where distance-based focus picks wrongly. |
-| **G21** | Engine textures as images (L2): an engine's GPU texture, render target or material named by an image address, through a texture-source hook in the C API, and a reference D3D12 backend over `sprig.h`. |
+| **G21** | Engine textures pulled forward in 0.96.0 (L2): image addresses name opaque host texture keys through the C API, with direct sampling by wgpu and Lumina, optional CPU references, sprite fragments, tint, backgrounds and nine-slice borders. Typed host effect inputs also bypass CSS string updates. The reference D3D12 backend and texture hooks in the Godot/Unreal adapters remain. |
 
 Smaller ones, taken alongside: edges that meet where no border hides what's under them (two boxes side by side
 on a turned card, a see-through fill against a border), where each shape's own coverage lets what's under them

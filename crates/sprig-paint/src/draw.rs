@@ -863,12 +863,17 @@ impl<'a> Builder<'a> {
         let e = self.media.effects.get(name)?;
         let seed = sprig_fx::effect::seed(node.index() as u32);
         let call = e.call(seed, |i, property| {
-            e.params()[i].parse(style.custom_property(property)?, ctx, style.color)
+            self.media
+                .effect_input(node, name, &e.params()[i].name)
+                .or_else(|| e.params()[i].parse(style.custom_property(property)?, ctx, style.color))
         });
         if self.media.ramps.is_empty() {
             return Some(call);
         }
         let ramps = (0..e.params().len()).filter_map(|i| {
+            if self.media.effect_input(node, name, &e.params()[i].name).is_some() {
+                return None;
+            }
             self.media
                 .ramp(node, e.property(i))
                 .map(|k| (i, self.media.ramps[k].ramp))

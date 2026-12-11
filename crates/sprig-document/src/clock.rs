@@ -80,7 +80,8 @@ impl Document {
 
     /// Registers `effect` as `name`, for `effect: <name>` in a page's styles, replacing one registered as that
     /// before. Its parameters are custom properties, `--<name>-<param>`: set in style sheets, inherited, and set
-    /// live like any style (an inline style, a class). The next update draws the page anew.
+    /// live like any style (an inline style, a class), or overridden by [`Document::set_effect_input`].
+    /// Replacing a registration clears its host input overrides. The next update draws the page anew.
     ///
     /// ```
     /// # use sprig_document::Document;
@@ -92,6 +93,7 @@ impl Document {
     /// assert!(doc.effects().get("lightning").is_some());
     /// ```
     pub fn register_effect(&mut self, name: &str, effect: impl sprig_fx::effect::Effect) {
+        self.forget_effect_inputs(name);
         self.media.effects.register(name, effect);
         self.current = None;
     }
@@ -101,16 +103,18 @@ impl Document {
     pub fn unregister_effect(&mut self, name: &str) -> bool {
         let had = self.media.effects.unregister(name);
         if had {
+            self.forget_effect_inputs(name);
             self.current = None;
         }
         had
     }
 
     /// Registers every effect in `effects` in place of those registered before: a host's set, given to each
-    /// document it opens. The next update draws the page anew.
+    /// document it opens. Changing registries clears host input overrides. The next update draws the page anew.
     pub fn set_effects(&mut self, effects: sprig_fx::effect::Effects) {
         if !sprig_fx::effect::Effects::same(&self.media.effects, &effects) {
             self.media.effects = effects;
+            self.media.effect_inputs.clear();
             self.current = None;
         }
     }

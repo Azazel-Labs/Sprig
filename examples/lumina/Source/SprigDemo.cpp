@@ -40,6 +40,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -182,9 +183,11 @@ input {
   <div id="tools"></div>
   <div class="effects">
     <div>Custom C++ effect</div>
-    <div class="fx"></div>
+    <div id="host-effect" class="fx"></div>
     <div class="fxclip"><div class="fx fxlayer"></div></div>
     <div>Clipping + filtered opacity layer</div>
+    <div>Engine render target as an image</div>
+    <img src="engine://preview" style="width:192px;height:144px;border-radius:14px;opacity:0.85">
   </div>
 </div>
 </body>
@@ -445,6 +448,9 @@ input {
         FPipelineSet Effects;
         uint32 RootEffects = 0;
         uint32 LayerEffects = 0;
+        uint32 TextureDraws = 0;
+        // Borrowed bindless slots. The engine owns and synchronizes the textures.
+        std::unordered_map<uint64, uint32> TextureSources;
 
         // The host's drawing for a <canvas>, called between Sprig's render passes with none open.
         using FHostDraw = void (*)(void* User, RHI::FCmdListH CL, RHI::FTextureH Target, EFormat Format,
@@ -645,6 +651,7 @@ input {
             }
             const uint32 PassCount = sprig_core_pass_count(Core);
             RootEffects = LayerEffects = 0;
+            TextureDraws = 0;
 
             for (size_t T = Targets.size() + 1; T-- > 0;)
             {
@@ -682,7 +689,7 @@ input {
                         bOpen = false;
                     }
                 };
-                auto Args = [&](uint32 Layer, uint32 MaskLayer)
+                auto Args = [&](uint32 Layer, uint32 MaskLayer, uint32 Image = UINT32_MAX)
                 {
                     FSprigArgs A;
                     A.Instances = Buffers[SPRIG_BUFFER_INSTANCES].Gpu;
@@ -693,7 +700,7 @@ input {
                     A.Xforms = Buffers[SPRIG_BUFFER_XFORMS].Gpu;
                     A.Globals = Globals;
                     A.Atlas = Atlas.Slot;
-                    A.Images = Images.Slot;
+                    A.Images = Image == UINT32_MAX ? Images.Slot : Image;
                     A.Layer = Layer;
                     A.MaskLayer = MaskLayer;
                     return RHI::CopyTransient(A);
@@ -793,6 +800,15 @@ input {
                                 Open();
                                 RHI::CmdDraw(CL, Args(Empty.Slot, Empty.Slot), 4, Item.end - Item.first, 0, Item.first);
                             }
+                            break;
+                        }
+                        case SPRIG_ITEM_IMAGE:
+                        {
+                            const auto Source = TextureSources.find(Item.texture);
+                            Check(Source != TextureSources.end(), "resolve engine texture key");
+                            Open();
+                            RHI::CmdDraw(CL, Args(Empty.Slot, Empty.Slot, Source->second), 4, Item.end - Item.first, 0, Item.first);
+                            ++TextureDraws;
                             break;
                         }
                         case SPRIG_ITEM_LAYER:
@@ -1153,6 +1169,13 @@ input {
         Check(Doc != nullptr, "make the document");
         CheckStatus(CustomEffect::Register(Doc), "register the C++ orbit effect");
         CheckStatus(sprig_document_register_lightning(Doc, "lightning", SPRIG_NUL), "register lightning");
+        constexpr uint64 PreviewKey = 0x100000001ull;
+        FTexture Preview = MakeTexture(128, 96, EFormat::RGBA8_UNORM,
+            RHI::EImageUsageFlags::Sampled | RHI::EImageUsageFlags::ColorAttachment, "Engine preview");
+        Sprig.TextureSources[PreviewKey] = Preview.Slot;
+        CheckStatus(sprig_document_set_image_texture(Doc, {"engine://preview", SPRIG_NUL}, 128, 96, PreviewKey, nullptr, 0),
+            "register engine texture source");
+        const SprigNode HostEffect = sprig_document_element(Doc, "host-effect", SPRIG_NUL);
         SprigCore* Core = sprig_core_new(8192);
         Check(Core != nullptr, "make the core");
         const SprigStr Problems = sprig_document_diagnostics(Doc);
@@ -1200,6 +1223,15 @@ input {
             Host.Time = (float)Time;
             CheckStatus(sprig_document_set_time(Doc, Time), "set the time");
             CheckStatus(sprig_im_frame(Immediate, Doc, BuildTools, &Scene), "build immediate UI");
+            CheckStatus(sprig_document_set_effect_input(Doc, HostEffect, {"orbit", SPRIG_NUL}, {"radius", SPRIG_NUL},
+                SPRIG_EFFECT_LENGTH, {Scene.AAWidth * 5.0f, 0}), "set typed effect radius");
+            // The live demo never reads its GPU target back. Self-test supplies an independent CPU reference.
+            if (bSelfTest)
+            {
+                const auto Reference = SceneReference::Render(128, 96, Host.Time, Scene.Antialias ? Scene.AAWidth : 0.0f);
+                CheckStatus(sprig_document_set_image_texture(Doc, {"engine://preview", SPRIG_NUL}, 128, 96, PreviewKey,
+                    Reference.data(), Reference.size()), "set engine texture CPU reference");
+            }
             const SprigDamage Damage = sprig_document_update(Doc, Extent.x, Extent.y, Scale);
             Check(Damage != SPRIG_DAMAGE_ERROR, "update the document");
             CheckStatus(sprig_core_update(Core, Doc), "update the core");
@@ -1207,6 +1239,11 @@ input {
             const RHI::FCmdListH CL = RHI::OpenCommandList();
             RHI::CmdSetTextureHeap(CL, RHI::GetGlobalHeap());
             const uint64 Uploaded = Sprig.Upload(CL, Core);
+            BeginPass(CL, Preview.Texture, 128, 96, RHI::ELoadOp::Clear, nullptr);
+            const RHI::FRect PreviewRect {0, 128, 0, 96};
+            Scene.Draw(CL, EFormat::RGBA8_UNORM, Host.Time, PreviewRect, PreviewRect, true);
+            RHI::CmdEndRenderPass(CL);
+            RHI::Barriers::RasterToRaster(CL);
             if (Frame == 0)
             {
                 std::printf("first frame: %u passes, %llu bytes uploaded\n", sprig_core_pass_count(Core),
@@ -1291,6 +1328,8 @@ input {
                 }
                 std::printf("Effect draws: %u root, %u layered\n", Sprig.RootEffects, Sprig.LayerEffects);
                 if (!Sprig.RootEffects || !Sprig.LayerEffects) Result = 1;
+                std::printf("Engine texture draws: %u\n", Sprig.TextureDraws);
+                if (!Sprig.TextureDraws) Result = 1;
                 bDone = Frame == 4;
             }
             if (bAutoClose && Seconds > 6.0)
@@ -1303,6 +1342,7 @@ input {
         Compare.Free();
         Shot.Free();
         for (auto& Triangle : Triangles) Triangle.Free();
+        FreeTexture(Preview);
         Sprig.Shutdown();
         Scene.Pipelines.Shutdown();
         sprig_core_free(Core);

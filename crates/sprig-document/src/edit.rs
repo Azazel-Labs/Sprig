@@ -393,6 +393,7 @@ impl Document {
         let live = |n: &NodeId| tree.get(*n).is_some();
         self.media.scroll.retain(|n, _| live(n));
         self.media.translate.retain(|n, _| live(n));
+        self.media.effect_inputs.retain(|n, _| live(n));
         self.media.tracks.retain(|t| live(&t.node));
         self.animating.retain(live);
         self.restyle.retain(|r| live(&r.node));

@@ -45,6 +45,8 @@ impl Document {
         work.translated.sort_unstable();
         work.translated.dedup();
         std::mem::swap(&mut self.repainted, &mut work.repainted);
+        work.repainted.sort_unstable();
+        work.repainted.dedup();
         let damage = self.update_with(viewport, &mut work);
         work.clear();
         self.work = work;
@@ -218,7 +220,12 @@ impl Document {
         // Boxes restyled in their colors alone, laid out where they were, are recolored in place (paint tells apart
         // those a translate or a transition moved, which may give them a transform).
         if !relayout && svgs_changed.is_empty() && scrolled.is_empty() {
-            recolored.extend(changes.iter().filter(|c| c.recolor).map(|c| c.node));
+            recolored.extend(
+                changes
+                    .iter()
+                    .filter(|c| c.recolor && repainted.binary_search(&c.node).is_err())
+                    .map(|c| c.node),
+            );
             recolored.sort_unstable();
         }
         nodes.append(translated);

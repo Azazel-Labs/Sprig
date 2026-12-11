@@ -24,6 +24,7 @@ use std::ops::Range;
 
 mod backdrop;
 mod capture;
+mod external;
 mod fx;
 #[cfg(not(target_arch = "wasm32"))]
 mod headless;
@@ -150,6 +151,8 @@ pub struct Renderer {
     atlas: AtlasTexture,
     /// The image atlas, made when the first image is drawn.
     images: Option<AtlasTexture>,
+    textures: std::collections::BTreeMap<u64, wgpu::Texture>,
+    external: std::collections::BTreeMap<u64, external::ExternalTexture>,
     pool: Vec<PoolTexture>,
     /// The id the next pool texture gets.
     pool_ids: u64,
@@ -313,6 +316,8 @@ impl Renderer {
         Renderer {
             atlas: AtlasTexture::new(device, core.atlas_size()),
             images: None,
+            textures: Default::default(),
+            external: Default::default(),
             core,
             pipeline,
             format,
@@ -504,6 +509,9 @@ impl Renderer {
         if rebind {
             self.bind(device);
         }
+        if passes {
+            self.sync_external(device, queue);
+        }
         self.flush();
         if passes {
             self.pass_textures(device);
@@ -585,8 +593,32 @@ impl Renderer {
 
     /// Makes the bind group of the paint buffers and the atlas again, after a buffer was replaced.
     fn bind(&mut self, device: &wgpu::Device) {
+        self.bind0 = Some(self.paint_bind(device, self.images.as_ref().map_or(&self.empty_view, |t| &t.view)));
+        let replacements: Vec<_> = self
+            .external
+            .iter()
+            .map(|(&id, t)| (id, self.paint_bind(device, &t.view)))
+            .collect();
+        for (id, bind) in replacements {
+            self.external.get_mut(&id).expect("existing texture").bind = bind;
+        }
+        self.fx_bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sprig fx"),
+            layout: &self.fx_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.buffers[Buffer::EffectGlobals as usize].buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(FX_GLOBALS_SIZE),
+                }),
+            }],
+        }));
+    }
+
+    fn paint_bind(&self, device: &wgpu::Device, image: &wgpu::TextureView) -> wgpu::BindGroup {
         let buffer = |b: Buffer| self.buffers[b as usize].buffer.as_entire_binding();
-        self.bind0 = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sprig paint"),
             layout: &self.layout0,
             entries: &[
@@ -620,24 +652,10 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(
-                        self.images.as_ref().map_or(&self.empty_view, |t| &t.view),
-                    ),
+                    resource: wgpu::BindingResource::TextureView(image),
                 },
             ],
-        }));
-        self.fx_bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sprig fx"),
-            layout: &self.fx_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &self.buffers[Buffer::EffectGlobals as usize].buffer,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(FX_GLOBALS_SIZE),
-                }),
-            }],
-        }));
+        })
     }
 
     /// Sets the size of the target [`Renderer::render`] draws into and the page pixel at its top-left corner.
@@ -849,6 +867,14 @@ impl Renderer {
                 }
                 for item in &pass.items {
                     match item {
+                        PassItem::Image(image, instance) => {
+                            open(&mut rp, encoder);
+                            let rp = rp.as_mut().expect("open");
+                            let texture = &self.external[&image.id()];
+                            rp.set_bind_group(0, &texture.bind, &[(i as u64 * GLOBALS_STRIDE) as u32]);
+                            rp.draw(0..4, *instance..*instance + 1);
+                            enter(rp);
+                        }
                         PassItem::Instances(range) => {
                             open(&mut rp, encoder);
                             let rp = rp.as_mut().expect("open");

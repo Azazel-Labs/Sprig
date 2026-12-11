@@ -37,6 +37,10 @@ impl Pass {
 pub enum PassItem {
     /// These instances, with an empty texture at group 1.
     Instances(Range<u32>),
+    /// An image instance whose image source is the host texture named by `image.texture_key()`.
+    /// Bind that texture in place of the image atlas, draw the instance, then restore the atlas binding.
+    /// The image retains an optional CPU reference, for backends without the host binding.
+    Image(Arc<Image>, u32),
     /// The composite of a child layer or masked canvas: its pass index, and its compositing instance.
     Layer(usize, u32),
     /// The composite of what a mask masks: its pass, the mask's pass (none when the mask drew nothing), and the
@@ -311,7 +315,11 @@ pub(crate) fn place_passes(
             let (c, m) = match *item {
                 PassItem::Layer(c, _) => (c, None),
                 PassItem::Masked(c, m, _) => (c, m),
-                PassItem::Host(_) | PassItem::Effect(_) | PassItem::Instances(_) | PassItem::Backdrop(_) => continue,
+                PassItem::Host(_)
+                | PassItem::Effect(_)
+                | PassItem::Instances(_)
+                | PassItem::Image(_, _)
+                | PassItem::Backdrop(_) => continue,
             };
             for c in std::iter::once(c).chain(m) {
                 if depths[c] < d {

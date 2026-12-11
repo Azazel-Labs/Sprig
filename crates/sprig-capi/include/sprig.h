@@ -153,6 +153,8 @@ SprigStatus sprig_last_status(void);
 //
 //    - `SPRIG_ITEM_INSTANCES`: instances `first` to `end` of the paint pipeline, with a 1 by 1 texture as
 //      both the layer and the mask texture;
+//    - `SPRIG_ITEM_IMAGE`: instances `first` to `end`, with the host texture named by `texture` as the image
+//      source. Restore the image atlas afterwards. It uses the same paint shader and premultiplied blending;
 //    - `SPRIG_ITEM_LAYER`: instance `first` alone, with pass `pass`'s target texture as the layer texture
 //      (skipped when that pass has no texture: it isn't composited);
 //    - `SPRIG_ITEM_MASKED`: instance `first` alone, with pass `pass`'s target texture as the layer texture and
@@ -663,6 +665,9 @@ SPRIG_STATIC_ASSERT(sizeof(SprigFxGlobals) == 32, SprigFxGlobals_is_32_bytes);
 // A backdrop filter: a copy of the target under it, filtered.
 #define SPRIG_ITEM_BACKDROP 5u
 
+// Draw `first..end` using `texture` as the image texture, then restore the image atlas.
+#define SPRIG_ITEM_IMAGE 6u
+
 // No pass: a masked composite whose mask drew nothing.
 #define SPRIG_NO_PASS 0xffffffffu
 
@@ -683,9 +688,11 @@ typedef struct SprigPassItem {
     uint32_t first;
     // One past the last instance it draws.
     uint32_t end;
+    // For SPRIG_ITEM_IMAGE, the opaque nonzero key passed to sprig_document_set_image_texture; else zero.
+    uint64_t texture;
 } SprigPassItem;
 
-SPRIG_STATIC_ASSERT(sizeof(SprigPassItem) == 24, SprigPassItem_is_24_bytes);
+SPRIG_STATIC_ASSERT(sizeof(SprigPassItem) == 32, SprigPassItem_is_32_bytes);
 
 // document ------------------------------------------------------------------------------------------------------------
 //
@@ -991,6 +998,30 @@ SprigStatus sprig_document_render_cpu_over(SprigDocument *doc, uint32_t backgrou
 // Safety:
 // `image` is null or an image from `sprig_document_render_cpu` or `sprig_document_render_cpu_over`, not freed before.
 void sprig_image_free(SprigImage *image);
+
+// textures ------------------------------------------------------------------------------------------------------------
+//
+// Engine-owned texture sources for markup images, backgrounds and nine-slice borders.
+
+// Associates an image address with an opaque nonzero host texture key and its dimensions. All img/src,
+// background-image/url and border-image references use it, including sprite fragments. SPRIG_ITEM_IMAGE
+// draws name this key: bind its texture in place of the image atlas, draw, then restore the atlas.
+// The texture must be single-sampled 2D, the given dimensions, with premultiplied sRGB-encoded RGBA and a
+// non-sRGB view. The host owns its lifetime, synchronizes writes before draws, and resolves MSAA first.
+// Updating texture contents needs no document update. Resize by replacing the source and binding together.
+// Optional straight-alpha RGBA8 reference pixels are copied for CPU rendering; pass null and zero for
+// transparent CPU output. No GPU readback or atlas upload occurs. Unknown texture keys must be reported by
+// the host backend. This changes the pass-item ABI: recompile backends against the generated header.
+// Safety:
+// `doc` is live and exclusive; src and reference bytes are readable for this call.
+SprigStatus sprig_document_set_image_texture(
+    SprigDocument *doc,
+    SprigStr src,
+    uint32_t width,
+    uint32_t height,
+    uint64_t texture,
+    const uint8_t *reference,
+    size_t reference_len);
 
 // input ---------------------------------------------------------------------------------------------------------------
 //
@@ -2616,6 +2647,25 @@ typedef struct SprigEffectParam {
     uint32_t kind;
     SprigEffectValue default_value;
 } SprigEffectParam;
+
+// Sets a host override for one element's effect input. It takes precedence over CSS and its transitions,
+// without inheriting to children. Lengths are CSS pixels, colors are straight RGBA8 (red in the low byte).
+// `kind` must match the registered parameter. An invalid input leaves the document untouched.
+// Replacing/unregistering an effect clears its overrides. Live reload keeps compatible overrides by element.
+// Safety:
+// `doc` is live and exclusive; the string views are readable for this call.
+SprigStatus sprig_document_set_effect_input(
+    SprigDocument *doc,
+    SprigNode node,
+    SprigStr effect,
+    SprigStr param,
+    uint32_t kind,
+    SprigEffectValue value);
+
+// Clears a host override, restoring the current CSS input or default at the next update.
+// Safety:
+// `doc` is live and exclusive; the string views are readable for this call.
+SprigStatus sprig_document_clear_effect_input(SprigDocument *doc, SprigNode node, SprigStr effect, SprigStr param);
 
 // Borrowed paint inputs. Rect and radii are in page CSS pixels; draw using the rect's origin.
 typedef struct SprigEffectFrame {
