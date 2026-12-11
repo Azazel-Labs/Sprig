@@ -9,6 +9,10 @@ use sprig_dom::{Atom, Atoms, ElementState, NodeId, NodeKind, Span, Tree, USERS};
 
 use crate::token::{Tok, Token, lowercase};
 
+mod logical;
+pub use logical::Logical;
+pub(crate) use logical::SubjectKey;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combinator {
     Descendant,
@@ -141,6 +145,9 @@ pub fn pseudo_classes() -> impl Iterator<Item = &'static str> {
         "focus-by()",
         "focus-visible-by()",
         "focus-within-by()",
+        "not()",
+        "is()",
+        "where()",
     ])
 }
 
@@ -250,6 +257,10 @@ pub struct Compound {
     pub classes: Vec<Atom>,
     pub attrs: Vec<AttrSel>,
     pub pseudos: Vec<Pseudo>,
+    /// Logical pseudo-classes, whose arguments test this same element.
+    pub logical: Vec<Logical>,
+    /// Two distinct IDs in one compound cannot both match.
+    pub impossible: bool,
 }
 
 /// The box a selector styles: the element it matches, or one generated inside it.
@@ -295,21 +306,29 @@ fn err(span: Span, message: impl Into<String>, help: Option<&str>) -> SelectorEr
     }
 }
 
-/// Parses a comma-separated selector list.
+/// Parses a comma-separated selector list. For diagnostics on branches discarded by `:is()` and `:where()`,
+/// use [`parse_list_reported`].
 pub fn parse_list(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Vec<Selector>, SelectorError> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    for (i, t) in toks.iter().enumerate() {
-        if t.tok == Tok::Comma {
-            out.push(parse_one(&toks[start..i], atoms)?);
-            start = i + 1;
-        }
-    }
-    out.push(parse_one(&toks[start..], atoms)?);
-    Ok(out)
+    parse_list_reported(toks, atoms, &mut Vec::new())
 }
 
-fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, SelectorError> {
+/// Parses a selector list, also reporting branches discarded by forgiving `:is()` and `:where()` lists.
+pub fn parse_list_reported(
+    toks: &[Token<'_>],
+    atoms: &mut Atoms,
+    warnings: &mut Vec<SelectorError>,
+) -> Result<Vec<Selector>, SelectorError> {
+    logical::items(toks)
+        .map(|part| parse_one(part, atoms, 0, warnings))
+        .collect()
+}
+
+fn parse_one(
+    toks: &[Token<'_>],
+    atoms: &mut Atoms,
+    depth: u32,
+    warnings: &mut Vec<SelectorError>,
+) -> Result<Selector, SelectorError> {
     let toks = trim_ws(toks);
     let Some(first) = toks.first() else {
         return Err(err(Span::default(), "empty selector", Some("remove the extra comma")));
@@ -372,7 +391,9 @@ fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, Selector
                 }
             }
             Tok::Hash(name) => {
-                cur.id = Some(atoms.intern(name));
+                let id = atoms.intern(name);
+                cur.impossible |= cur.id.is_some_and(|old| old != id);
+                cur.id = Some(id);
                 ids += 1;
             }
             Tok::Delim('.') => match toks.get(i + 1).map(|t| t.tok) {
@@ -420,6 +441,18 @@ fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, Selector
                         span,
                     }) => {
                         let n = n.to_ascii_lowercase();
+                        if matches!(n.as_str(), "not" | "is" | "where") {
+                            let close = logical::close(toks, i + 1)?;
+                            let (logic, specificity) =
+                                logical::parse(&n, &toks[i + 2..close], *span, atoms, depth, warnings)?;
+                            ids += specificity >> 20;
+                            classes += (specificity >> 10) & 1023;
+                            types += specificity & 1023;
+                            cur.logical.push(logic);
+                            i = close + 1;
+                            cur_empty = false;
+                            continue;
+                        }
                         if n == "drop" {
                             // `:drop(active)`, the target a drag would land on; `:drop(valid)`, any that takes it.
                             let close = toks[i..]
@@ -506,7 +539,9 @@ fn parse_one(toks: &[Token<'_>], atoms: &mut Atoms) -> Result<Selector, Selector
                         return Err(err(
                             *span,
                             format!("`:{n}()` isn't supported"),
-                            Some("functional pseudo-classes aren't supported"),
+                            Some(
+                                "use :not(), :is() or :where() with compound selectors, or a supported state or position test",
+                            ),
                         ));
                     }
                     _ => return Err(err(t.span, "`:` must be followed by a pseudo-class", None)),
@@ -747,6 +782,9 @@ fn element_siblings(tree: &Tree, node: NodeId, forward: bool) -> bool {
 }
 
 fn compound_matches(c: &Compound, tree: &Tree, node: NodeId, ma: &MatchAtoms) -> bool {
+    if c.impossible {
+        return false;
+    }
     let n = tree.node(node);
     let Some(e) = n.element() else { return false };
     if c.tag.is_some_and(|t| t != e.tag) {
@@ -805,7 +843,7 @@ fn compound_matches(c: &Compound, tree: &Tree, node: NodeId, ma: &MatchAtoms) ->
             return false;
         }
     }
-    true
+    c.logical.iter().all(|logic| logic.matches(tree, node, ma))
 }
 
 #[cfg(test)]

@@ -128,7 +128,9 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   and `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:disabled`, `:enabled`, `:placeholder-shown`, `:first-child`,
   `:last-child`, `:only-child`, `:nth-child(2n+1)`, `:nth-last-child()`, `:nth-of-type()`, `:nth-last-of-type()`,
   `:first-of-type`, `:last-of-type`, `:only-of-type`, `:root`; and for one of up to eight users (players at one screen), `:hover-by(n)`,
-  `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)`. `::before` and `::after`
+  `:active-by(n)`, `:focus-by(n)`, `:focus-visible-by(n)` and `:focus-within-by(n)`. `:not()`, `:is()` and
+  `:where()` take lists of compound selectors, including nested functions; `:where()` adds no specificity.
+  `::before` and `::after`
   generate boxes from `content` (strings and `attr()`), laid out and styled like a first and last child.
 - **Layout:** `display: block | flow-root | flex | grid | inline-block | inline-flex | inline-grid | none` (inline boxes sit on their line's baseline), sizes (with `fit-content` and `stretch`) and limits, `box-sizing`, margins, padding, gaps, every
   flex and alignment property (with `safe` and `unsafe`, and `flex-wrap: balance` with `flex-line-count`), grid templates with `repeat()`, `minmax()` and `fr`, named lines and areas (`grid-template-areas`, `grid-template`,

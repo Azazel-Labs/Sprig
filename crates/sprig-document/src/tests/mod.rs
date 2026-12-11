@@ -20,6 +20,7 @@ mod flow;
 mod generated;
 mod geometry;
 mod line_height;
+mod logical;
 mod media;
 mod patching;
 mod recolor;

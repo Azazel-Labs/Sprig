@@ -137,6 +137,15 @@ child (`a > b`) combinators, selector lists, and the pseudo-classes `:hover`, `:
 The structural pseudo-classes cost less: a child coming, going or moving restyles its parent's subtree, and only
 while some rule uses one.
 
+`:not()`, `:is()` and `:where()` accept lists of compound selectors, with nesting up to 32 levels. `:not()`
+and `:is()` take the specificity of their most specific argument, whether it matched or not; `:where()` adds
+none. `:is()` and `:where()` discard invalid arguments while keeping valid ones, with a diagnostic for each
+discarded argument; an invalid argument invalidates the whole `:not()` rule. Arguments cannot contain
+combinators or pseudo-elements. These functions can appear in any compound, including before `::before` or
+`::after`. Changes to nested class, ID, attribute, interaction and structural tests invalidate the same elements
+as ordinary selector tests. Positive alternatives retain the class/ID/type rule index; negation uses no such
+shortcut unless another part of the compound provides one.
+
 ### Properties
 
 | Group | Properties |
@@ -741,7 +750,7 @@ pass after it:
 |---|---|
 | **G15** | Done in 0.95.0. Glyphux 0.13.0 uses the requested line height even below the font's ascent plus descent. Negative half-leading places the baseline as CSS specifies, including zero-height lines. Ink bounds and incremental damage follow glyphs beyond their line boxes; CPU and GPU regression tests cover the overflow. |
 | **G16** | Done in 0.97.0. Every supported property accepts `inherit`, `initial`, `unset`, and `revert` as `unset`. Shorthands expand in cascade order, custom properties reset or inherit, and explicit inheritance preserves computed lengths through font changes and viewport resizes. Keywords work in inline styles, SVG presentation attributes, generated content and keyframes too. |
-| **G17** | `:not()`, `:is()` and `:where()` with compound arguments (specificity as CSS has it, `:where()` adding none). Sibling combinators stay out, on purpose (see Selectors). |
+| **G17** | Done in 0.98.0. `:not()`, `:is()` and `:where()` accept nested compound selector lists with CSS specificity, forgiving `:is()`/`:where()` lists and diagnostics for discarded branches. Indexing and incremental invalidation include nested tests. Sibling combinators stay out, on purpose (see Selectors). |
 | **G18** | Animation breadth: `box-shadow`, `border-radius`, `filter`, gradient stops and `text-shadow` transition and animate, as GPU tracks where the record holds them; `::before` and `::after` transition and animate as elements do. Layout properties stay out: FLIP is the plan for those. |
 | **G19** | 3D transforms (see M6): `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility`, as 4x4 matrices in the transform records, so a card flip costs what a 2D move does. |
 | **G20** | Game text: `-webkit-text-stroke` outlines (from the distance field where the text is MSDF, a widened coverage otherwise), and `nav-up`, `nav-down`, `nav-left` and `nav-right` to fix a d-pad route where distance-based focus picks wrongly. |

@@ -13,7 +13,7 @@ use sprig_dom::{Atom, Atoms, Diagnostic, NodeId, NodeKind, SourceId, Tree};
 
 use crate::computed::{ComputedStyle, Content, DecorationLines, Display, Float, Generated, affects_layout};
 use crate::props::{self, Decl};
-use crate::selector::{MatchAtoms, PseudoElement, Selector, matches};
+use crate::selector::{MatchAtoms, PseudoElement, Selector, SubjectKey, matches};
 use crate::sheet::{Declaration, InlineScratch, Origin, StyleSheet, decl_error, parse_inline_into};
 use crate::token::{Tok, tokenize};
 use crate::values::Root;
@@ -66,6 +66,7 @@ impl RuleIndex {
     pub fn new(sheets: &[StyleSheet]) -> RuleIndex {
         let mut index = RuleIndex::default();
         let mut order = 0u32;
+        let mut keys = Vec::new();
         for (si, sheet) in sheets.iter().enumerate() {
             let origin = match sheet.origin {
                 Origin::UserAgent => 0,
@@ -81,25 +82,29 @@ impl RuleIndex {
                         key: (origin, sel.specificity, order),
                     };
                     for (compound, _) in sel.parts.iter().skip(1) {
-                        index.ancestor_classes.extend(compound.classes.iter().copied());
-                        index.ancestor_ids.extend(compound.id);
-                        index.ancestor_attrs.extend(compound.attrs.iter().map(|a| a.name));
-                        index.ancestor_states |= compound.pseudos.iter().any(|p| p.is_state());
-                        index.positional_ancestors |= compound.pseudos.iter().any(|p| p.is_structural());
+                        compound.visit(&mut |c| {
+                            index.ancestor_classes.extend(c.classes.iter().copied());
+                            index.ancestor_ids.extend(c.id);
+                            index.ancestor_attrs.extend(c.attrs.iter().map(|a| a.name));
+                            index.ancestor_states |= c.pseudos.iter().any(|p| p.is_state());
+                            index.positional_ancestors |= c.pseudos.iter().any(|p| p.is_structural());
+                        });
                     }
-                    index.positional |= sel
-                        .parts
-                        .iter()
-                        .any(|(compound, _)| compound.pseudos.iter().any(|p| p.is_structural()));
+                    for (c, _) in &sel.parts {
+                        c.visit(&mut |c| index.positional |= c.pseudos.iter().any(|p| p.is_structural()));
+                    }
                     let s = sel.subject();
-                    if let Some(id) = s.id {
-                        index.by_id.entry(id).or_default().push(e);
-                    } else if let Some(&c) = s.classes.first() {
-                        index.by_class.entry(c).or_default().push(e);
-                    } else if let Some(t) = s.tag {
-                        index.by_tag.entry(t).or_default().push(e);
-                    } else {
+                    keys.clear();
+                    if !s.candidate_keys(&mut keys) {
                         index.universal.push(e);
+                    } else {
+                        for key in &keys {
+                            match *key {
+                                SubjectKey::Id(id) => index.by_id.entry(id).or_default().push(e),
+                                SubjectKey::Class(c) => index.by_class.entry(c).or_default().push(e),
+                                SubjectKey::Tag(t) => index.by_tag.entry(t).or_default().push(e),
+                            }
+                        }
                     }
                 }
             }

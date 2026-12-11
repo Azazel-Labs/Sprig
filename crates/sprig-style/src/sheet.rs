@@ -125,7 +125,8 @@ pub fn parse_sheet(
                     );
                 }
                 let body = &toks[open + 1..close.min(toks.len())];
-                match selector::parse_list(&toks[start..open], atoms) {
+                let mut selector_warnings = Vec::new();
+                match selector::parse_list_reported(&toks[start..open], atoms, &mut selector_warnings) {
                     Ok(selectors) => {
                         let declarations = parse_block(text, body, source, base, diags);
                         rules.push(Rule {
@@ -149,6 +150,16 @@ pub fn parse_sheet(
                         d.help = e.help;
                         diags.push(d);
                     }
+                }
+                for e in selector_warnings {
+                    let mut d = Diagnostic::error(
+                        "discarded-selector",
+                        source,
+                        at(e.span),
+                        format!("{}; this branch of :is() or :where() is ignored", e.message),
+                    );
+                    d.help = e.help;
+                    diags.push(d);
                 }
                 i = close + 1;
             }

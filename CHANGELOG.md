@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.98.0 — Logical selectors
+
+- `:not()`, `:is()` and `:where()` take compound selector lists, including nested functions, attributes,
+  structural tests and per-user interaction states. `:is()` and `:not()` use the most specific argument;
+  `:where()` adds no specificity.
+- Forgiving `:is()` and `:where()` lists keep valid branches and report discarded ones. `:not()` rejects
+  an invalid argument list. Combinators and pseudo-elements remain outside these functions.
+- Nested class, ID, attribute and state changes restyle the right descendants. Structural edits and generated
+  content match fresh frames; positive alternatives stay indexed by class, ID or type. Compounds containing
+  two different IDs correctly match nothing.
+
 ## 0.97.0 — CSS-wide keywords
 
 - Every supported CSS property accepts `inherit`, `initial` and `unset`, including shorthands, inline styles,
