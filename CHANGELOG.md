@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.94.0 — Immediate UI and custom effects from C
+
+- C and C++ hosts can build immediate-mode UI beside retained markup in the same document. The API includes
+  text and numeric fields, menus, trees, layouts, virtualized tables and logs, stable widget IDs, scoped callbacks
+  and growable UTF-8 strings. Markup gains live value editing, attribute/text reads, themes, scrolling and hit tests.
+- Custom effects can be registered through C with typed CSS inputs, reach and paint callbacks, and explicit host
+  data lifetime. Shape builders expose antialiased lines, tapered polylines, discs, rings, arcs, pies and rounded
+  rectangles with gradients, dashes, feathering, glow and additive light. Registrations survive C live reload.
+  Built-in lightning is available too. CPU rendering over a specified backdrop preserves additive light.
+- Lumina now replays effect draws using Sprig's shared shader math, including offscreen layers and animated
+  updates. Its demo combines markup, immediate UI and custom C++ effects. Host triangles have switchable analytic
+  AA with an adjustable width. The GPU self-test checks two animation times and hard/antialiased triangles.
+- New C99 examples and regression tests cover mixed UI input, virtualized collections, custom effects, callback
+  failures, host-data release and live reload. The generated header and integration guide document the contracts.
+
 ## 0.93.1 — Smaller modules, with the same behavior
 
 - Split the six Rust files nearest the 1500-line limit by responsibility: the window host, GPU uploads and

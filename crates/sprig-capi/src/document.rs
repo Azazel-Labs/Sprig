@@ -249,7 +249,8 @@ pub unsafe extern "C" fn sprig_document_open(path: *const c_char, len: usize) ->
 /// For live reload: carries what users did in `old`, an earlier version of the same page, over to `doc`, a new
 /// one not updated yet. Scrolled places, focus, the text selection, and what's been typed, checked and picked
 /// come along; elements are matched by `id`, or by their place under the nearest element with one. A control
-/// whose markup changed keeps the new markup's value. Free `old` after.
+/// whose markup changed keeps the new markup's value. Registered effects are shared with the new page,
+/// replacing its registrations; their host data is released after the last referencing page/frame. Free `old` after.
 ///
 /// # Safety
 ///
@@ -267,6 +268,7 @@ pub unsafe extern "C" fn sprig_document_keep_state_from(
         with_status(doc, |d| {
             let old = handle(old)?;
             d.doc.keep_state_from(&old.doc);
+            d.doc.set_effects(old.doc.effects().clone());
             Ok(())
         })
     }
@@ -747,11 +749,49 @@ pub unsafe extern "C" fn sprig_document_render_cpu(doc: *mut SprigDocument, out:
     }
 }
 
+/// Draws the last frame over a backdrop, composed before drawing rather than after image export.
+/// `background` is straight-alpha RGBA8, red in the low byte. An opaque backdrop preserves additive
+/// effect light that cannot be represented by straight-alpha RGBA8 over transparency. Free with sprig_image_free.
+///
+/// # Safety
+/// `doc` is null or live and exclusively used; `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_document_render_cpu_over(
+    doc: *mut SprigDocument,
+    background: u32,
+    out: *mut SprigImage,
+) -> SprigStatus {
+    // SAFETY: the caller provides a live exclusive document and writable output.
+    unsafe {
+        with_status(doc, |d| {
+            if out.is_null() {
+                return Err(Fail::null("out"));
+            }
+            let scale = d.scale;
+            let (frame, engine) = d.doc.current_with_engine().ok_or_else(not_updated)?;
+            let mut renderer = sprig::paint::cpu::Renderer::new();
+            renderer.set_backdrop(crate::effect_shapes::color(background));
+            let image = renderer.render(&frame.display_list.scaled(scale), engine, None);
+            let pixels = Box::into_raw(image.pixels.clone().into_boxed_slice());
+            put(
+                out,
+                SprigImage {
+                    width: image.width,
+                    height: image.height,
+                    pixels: pixels.cast::<u8>(),
+                    len: pixels.len(),
+                },
+            );
+            Ok(())
+        })
+    }
+}
+
 /// Frees an image's pixels and empties it. Null, or an empty image, does nothing.
 ///
 /// # Safety
 ///
-/// `image` is null or an image from [`sprig_document_render_cpu`], not freed before.
+/// `image` is null or an image from [`sprig_document_render_cpu`] or [`sprig_document_render_cpu_over`], not freed before.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sprig_image_free(image: *mut SprigImage) {
     status(|| {

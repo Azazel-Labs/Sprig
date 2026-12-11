@@ -30,9 +30,9 @@ pub const SPRIG_ERROR_FORMAT: SprigStatus = 7;
 /// A string length that means the string ends at its first NUL byte, for C strings.
 pub const SPRIG_NUL: usize = usize::MAX;
 
-/// UTF-8 text Sprig owns: `len` bytes from `ptr`, followed by a NUL byte (not counted) so it can be used as a C
-/// string too. Each function that returns one says how long it stays valid. An empty string may have a null
-/// `ptr`.
+/// A UTF-8 view: `len` bytes from `ptr`. As an input, it borrows the host's bytes for the call; `SPRIG_NUL`
+/// reads up to a NUL terminator. Returned views belong to Sprig and include a NUL byte after `len` bytes.
+/// Each returning function says how long they stay valid. An empty view may have a null `ptr`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct SprigStr {
@@ -108,12 +108,17 @@ fn remember_panic(payload: &(dyn std::any::Any + Send)) -> SprigStatus {
 }
 
 /// Runs `f`, catching a panic. A failure or a panic becomes the thread's last failure, and its status the error.
-fn run<T>(f: impl FnOnce() -> Result<T, Fail>) -> Result<T, SprigStatus> {
+pub(crate) fn run<T>(f: impl FnOnce() -> Result<T, Fail>) -> Result<T, SprigStatus> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => Err(remember(e)),
         Err(payload) => Err(remember_panic(&*payload)),
     }
+}
+
+/// Propagates a nested boundary failure without losing its diagnostic.
+pub(crate) fn last_failure(status: SprigStatus) -> Fail {
+    LAST.with(|last| Fail::new(status, last.borrow().1.trim_end_matches('\0')))
 }
 
 /// Runs `f`, catching a panic: what it returns, or `fail` after a failure or a panic.

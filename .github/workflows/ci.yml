@@ -118,7 +118,17 @@ jobs:
               target/release/libsprig_capi.a -lpthread -ldl -lm -o "$RUNNER_TEMP/sprig-c-$cc"
             mkdir -p "$RUNNER_TEMP/frames-$cc"
             "$RUNNER_TEMP/sprig-c-$cc" "$RUNNER_TEMP/frames-$cc"
+            "$cc" -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/c/immediate.c -Icrates/sprig-capi/include \
+              target/release/libsprig_capi.a -lpthread -ldl -lm -o "$RUNNER_TEMP/sprig-im-$cc"
+            "$RUNNER_TEMP/sprig-im-$cc"
+            "$cc" -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/c/effects.c -Icrates/sprig-capi/include \
+              target/release/libsprig_capi.a -lpthread -ldl -lm -o "$RUNNER_TEMP/sprig-fx-$cc"
+            "$RUNNER_TEMP/sprig-fx-$cc"
           done
+          g++ -x c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsyntax-only \
+            examples/c/immediate.c -Icrates/sprig-capi/include
+          g++ -x c++ -std=c++11 -Wall -Wextra -Werror -pedantic -fsyntax-only \
+            examples/c/effects.c -Icrates/sprig-capi/include
       - uses: actions/upload-artifact@v7
         if: always()
         with:

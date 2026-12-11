@@ -98,9 +98,9 @@ typedef uint32_t SprigStatus;
 // A string length that means the string ends at its first NUL byte, for C strings.
 #define SPRIG_NUL SIZE_MAX
 
-// UTF-8 text Sprig owns: `len` bytes from `ptr`, followed by a NUL byte (not counted) so it can be used as a C
-// string too. Each function that returns one says how long it stays valid. An empty string may have a null
-// `ptr`.
+// A UTF-8 view: `len` bytes from `ptr`. As an input, it borrows the host's bytes for the call; `SPRIG_NUL`
+// reads up to a NUL terminator. Returned views belong to Sprig and include a NUL byte after `len` bytes.
+// Each returning function says how long they stay valid. An empty view may have a null `ptr`.
 typedef struct SprigStr {
     const char *ptr;
     size_t len;
@@ -813,7 +813,8 @@ SprigDocument *sprig_document_open(const char *path, size_t len);
 // For live reload: carries what users did in `old`, an earlier version of the same page, over to `doc`, a new
 // one not updated yet. Scrolled places, focus, the text selection, and what's been typed, checked and picked
 // come along; elements are matched by `id`, or by their place under the nearest element with one. A control
-// whose markup changed keeps the new markup's value. Free `old` after.
+// whose markup changed keeps the new markup's value. Registered effects are shared with the new page,
+// replacing its registrations; their host data is released after the last referencing page/frame. Free `old` after.
 //
 // Safety:
 // `doc` and `old` are null or live, different documents.
@@ -977,10 +978,18 @@ typedef struct SprigImage {
 // `doc` is null or a live document; `out` is null or writable.
 SprigStatus sprig_document_render_cpu(SprigDocument *doc, SprigImage *out);
 
+// Draws the last frame over a backdrop, composed before drawing rather than after image export.
+// `background` is straight-alpha RGBA8, red in the low byte. An opaque backdrop preserves additive
+// effect light that cannot be represented by straight-alpha RGBA8 over transparency. Free with sprig_image_free.
+//
+// Safety:
+// `doc` is null or live and exclusively used; `out` is null or writable.
+SprigStatus sprig_document_render_cpu_over(SprigDocument *doc, uint32_t background, SprigImage *out);
+
 // Frees an image's pixels and empties it. Null, or an empty image, does nothing.
 //
 // Safety:
-// `image` is null or an image from `sprig_document_render_cpu`, not freed before.
+// `image` is null or an image from `sprig_document_render_cpu` or `sprig_document_render_cpu_over`, not freed before.
 void sprig_image_free(SprigImage *image);
 
 // input ---------------------------------------------------------------------------------------------------------------
@@ -1837,6 +1846,838 @@ SprigStr sprig_key_name_win32(uint32_t vk);
 // Safety:
 // `source` is null or writable.
 float sprig_screen_density_for_window(void *window, uint32_t *source);
+
+// strings -------------------------------------------------------------------------------------------------------------
+//
+// Growable UTF-8 strings owned by the host, for immediate-mode text fields. No fixed buffer or truncation.
+
+// A growable UTF-8 value. The host owns it and frees it with `sprig_string_free`.
+typedef struct SprigString SprigString;
+
+// Copies UTF-8 into a new growable string, or returns null on failure.
+//
+// Safety:
+// `text` points to `len` readable bytes, or is NUL-terminated when `len` is `SPRIG_NUL`.
+SprigString *sprig_string_new(const char *text, size_t len);
+
+// Frees a string; null does nothing.
+//
+// Safety:
+// `text` is null or a live string not in use by another call.
+void sprig_string_free(SprigString *text);
+
+// Copies a new UTF-8 value into the string.
+//
+// Safety:
+// `text` is null or live and exclusively used; `value` points to `len` readable bytes (or `SPRIG_NUL`).
+SprigStatus sprig_string_set(SprigString *text, const char *value, size_t len);
+
+// A NUL-terminated copy of the value, valid until the next get or free on this string.
+//
+// Safety:
+// `text` is null or a live string used by this call alone.
+SprigStr sprig_string_get(SprigString *text);
+
+// immediate -----------------------------------------------------------------------------------------------------------
+//
+// ImGui-style UI through the same retained document, CSS, input, focus and renderer as markup.
+//
+// Mount a context in a dedicated element, send input to its document, call `sprig_im_frame` each frame,
+// then update the document and render core. A callback builds widgets in order; container callbacks nest
+// them. Stable labels (`##id`, `###id`) and scopes identify widgets. Omitted widgets are removed.
+//
+// Callbacks are synchronous. Only the `SprigUi` passed to the current callback may be used, only on this
+// thread, and only until it returns. Do not call document, context, or render-core functions on this page
+// from a callback: use the UI functions. Do not throw C++ exceptions or longjmp through Sprig. Inputs and
+// values are borrowed only for their call; no host string or value pointer is retained.
+
+// A context tied to the document and root it was created for. Free it before freeing that document.
+// Freeing it leaves its last widgets in the document; removing its root removes those widgets.
+typedef struct SprigIm SprigIm;
+
+// A borrowed frame builder, valid only during the callback that receives it. Never free or retain it.
+typedef struct SprigUi SprigUi;
+
+// Builds a frame or a container. Null is rejected. `data` is the host's own pointer, passed unchanged.
+typedef void (*SprigBuild)(SprigUi *ui, void *data);
+
+// What a widget did with input since the previous frame. A zero node means the call failed.
+typedef struct SprigUiResponse {
+    SprigNode node;
+    bool clicked;
+    bool changed;
+    bool hovered;
+    bool held;
+    bool submitted;
+} SprigUiResponse;
+
+// Mounts in `root`, replacing its children and installing the component theme. Other markup stays intact.
+// A zero root mounts in the body. Returns null on failure; a root must be an element.
+//
+// Safety:
+// `doc` is null or a live document exclusively used during this call.
+SprigIm *sprig_im_new(SprigDocument *doc, SprigNode root);
+
+// Frees a context; null does nothing. Its document and its last widgets remain alive.
+//
+// Safety:
+// `im` is null or live and not inside a frame or another call.
+void sprig_im_free(SprigIm *im);
+
+// Builds a frame on the context's original document. Returns the first widget error, if any; subsequent
+// widget calls in that frame do nothing. An error can leave partial edits; rebuild the next frame. A panic
+// poisons both handles. Duplicate IDs are available through `sprig_im_problems`.
+//
+// Safety:
+// Both handles are null or live and exclusively used. The callback obeys the module's borrowing contract.
+SprigStatus sprig_im_frame(SprigIm *im, SprigDocument *doc, SprigBuild build, void *data);
+
+// Duplicate widget IDs in the last frame, empty when there are none. Valid until the next call on `im`.
+//
+// Safety:
+// `im` is null or a live context outside its frame callback.
+SprigStr sprig_im_problems(SprigIm *im);
+
+// immediate_widgets ---------------------------------------------------------------------------------------------------
+//
+// Immediate-mode widgets: the same components and behavior as `sprig::im`.
+// All string arguments are borrowed UTF-8 views; `SPRIG_NUL` reads a NUL-terminated string.
+
+// Numeric field sensitivity, bounds (infinity means unbounded), and decimal places (0 to 9).
+typedef struct SprigDragSpec {
+    double speed;
+    double min;
+    double max;
+    uint32_t decimals;
+} SprigDragSpec;
+
+// Default drag settings: speed 0.01, unbounded, three decimal places.
+SprigDragSpec sprig_ui_drag_defaults(void);
+
+// A text label.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_text(SprigUi *ui, SprigStr text);
+
+// A button; clicked is true when activated.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_button(SprigUi *ui, SprigStr text);
+
+// Markup inside the immediate UI, reparsed only when it changes.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_html(SprigUi *ui, SprigStr text);
+
+// A checkbox; updates the host boolean from input.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_checkbox(SprigUi *ui, SprigStr label, bool *current);
+
+// A toggle; updates the host boolean from input.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_toggle(SprigUi *ui, SprigStr label, bool *current);
+
+// A radio button that selects choice.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_radio(SprigUi *ui, SprigStr label, int32_t *current, int32_t choice);
+
+// A slider with finite, ordered bounds.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_slider(SprigUi *ui, SprigStr label, float *current, float min, float max);
+
+// A progress bar, clamped to 0 through 1.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_progress(SprigUi *ui, float fraction);
+
+// Empty vertical space in CSS pixels.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_space(SprigUi *ui, float height);
+
+// A separator.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_separator(SprigUi *ui);
+
+// A growable UTF-8 field. Read its value after the frame with sprig_string_get.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_input_text(SprigUi *ui, SprigStr label, SprigString *text);
+
+// A growable UTF-8 field. Read its value after the frame with sprig_string_get.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_search(SprigUi *ui, SprigStr label, SprigString *text);
+
+// A numeric field: drag to scrub, click to type.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_drag(SprigUi *ui, SprigStr label, float *current, SprigDragSpec spec);
+
+// A numeric field: drag to scrub, click to type.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_drag_int(SprigUi *ui, SprigStr label, int32_t *current, SprigDragSpec spec);
+
+// 2 writable floats: a vector of numeric fields.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_vec2(SprigUi *ui, SprigStr label, float *current, SprigDragSpec spec);
+
+// 3 writable floats: a vector of numeric fields.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_vec3(SprigUi *ui, SprigStr label, float *current, SprigDragSpec spec);
+
+// 4 writable floats: a vector of numeric fields.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_vec4(SprigUi *ui, SprigStr label, float *current, SprigDragSpec spec);
+
+// 3 writable floats: a color picker in 0..1 channels.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_color3(SprigUi *ui, SprigStr label, float *current);
+
+// 4 writable floats: a color picker in 0..1 channels.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_color(SprigUi *ui, SprigStr label, float *current);
+
+// A line plot of finite values.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_plot_lines(SprigUi *ui, SprigStr label, const float *points, size_t count);
+
+// Select one item by index; an empty item list is allowed.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_combo(SprigUi *ui, SprigStr label, size_t *current, const SprigStr *items, size_t count);
+
+// Select one item by index; an empty item list is allowed.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_list_box(SprigUi *ui, SprigStr label, size_t *current, const SprigStr *items, size_t count);
+
+// Select one item by index; an empty item list is allowed.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_tabs(SprigUi *ui, SprigStr label, size_t *current, const SprigStr *items, size_t count);
+
+// An option inside a custom combo.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_option(SprigUi *ui, SprigStr label, bool selected);
+
+// A toolbar button.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_tool(SprigUi *ui, SprigStr label, bool on);
+
+// A menu action, with an optional shortcut label.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_menu_item(SprigUi *ui, SprigStr label, SprigStr shortcut);
+
+// A menu action that toggles a boolean.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_menu_check(SprigUi *ui, SprigStr label, SprigStr shortcut, bool *current);
+
+// immediate_layout ----------------------------------------------------------------------------------------------------
+//
+// Containers, stable IDs and styling for the C immediate-mode builder.
+
+// Configures the next widget.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_class(SprigUi *ui, SprigStr classes);
+
+// Configures the next widget.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_icon(SprigUi *ui, SprigStr icon);
+
+// Configures the next widget.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_id(SprigUi *ui, uint64_t id);
+
+// Configures the next widget.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_default_open(SprigUi *ui);
+
+// Configures the next widget.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_at(SprigUi *ui, float x, float y);
+
+// A separator between toolbar groups.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_tool_separator(SprigUi *ui);
+
+// Builds a row; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_row(SprigUi *ui, SprigBuild build, void *data);
+
+// Builds a group; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_group(SprigUi *ui, SprigBuild build, void *data);
+
+// Builds a app; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_app(SprigUi *ui, SprigBuild build, void *data);
+
+// Builds a pane; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_pane(SprigUi *ui, SprigBuild build, void *data);
+
+// Builds a toolbar; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_toolbar(SprigUi *ui, SprigBuild build, void *data);
+
+// Builds a status bar; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_status_bar(SprigUi *ui, SprigBuild build, void *data);
+
+// Builds a menu bar; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_menu_bar(SprigUi *ui, SprigBuild build, void *data);
+
+// Builds a props; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_props(SprigUi *ui, SprigBuild build, void *data);
+
+// Builds a grid; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_grid(SprigUi *ui, uint16_t columns, SprigBuild build, void *data);
+
+// Builds a scope; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_scope(SprigUi *ui, uint64_t id, SprigBuild build, void *data);
+
+// Builds a window; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_window(SprigUi *ui, SprigStr label, SprigBuild build, void *data);
+
+// Builds a panel; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_panel(SprigUi *ui, SprigStr label, SprigBuild build, void *data);
+
+// Builds a collapsing; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_collapsing(SprigUi *ui, SprigStr label, SprigBuild build, void *data);
+
+// Builds a tree node; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_tree_node(SprigUi *ui, SprigStr label, SprigBuild build, void *data);
+
+// Builds a prop; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_prop(SprigUi *ui, SprigStr label, SprigBuild build, void *data);
+
+// Builds a prop group; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_prop_group(SprigUi *ui, SprigStr label, SprigBuild build, void *data);
+
+// Builds a tree view; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_tree_view(SprigUi *ui, SprigStr label, SprigBuild build, void *data);
+
+// Builds a menu; the callback is called only when its contents are visible.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_menu(SprigUi *ui, SprigStr label, SprigBuild build, void *data);
+
+// Two panes separated by a draggable splitter; fraction is updated in place.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_split_h(SprigUi *ui, SprigStr id, float *fraction, SprigBuild build, void *data);
+
+// Two panes separated by a draggable splitter; fraction is updated in place.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_split_v(SprigUi *ui, SprigStr id, float *fraction, SprigBuild build, void *data);
+
+// A custom combo popup.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_combo_with(SprigUi *ui, SprigStr label, SprigStr preview, SprigBuild build, void *data);
+
+// A selectable tree row; children are built only while expanded.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigUiResponse sprig_ui_tree_item(SprigUi *ui, SprigStr label, bool selected, bool leaf, SprigBuild build, void *data);
+
+// A context menu attached to a node in this document.
+//
+// Safety:
+// `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
+// pointers are aligned and exclusively writable for the call. No pointers are retained.
+SprigStatus sprig_ui_context_menu(SprigUi *ui, SprigNode on, SprigBuild build, void *data);
+
+// immediate_collections -----------------------------------------------------------------------------------------------
+//
+// Multi-selection, virtualized tables and logs. Table callbacks build only visible cells.
+
+// No selected row or sort column.
+#define SPRIG_NO_SELECTION SIZE_MAX
+
+// A table column. Its width is in CSS pixels and changes when its divider is dragged.
+typedef struct SprigColumn {
+    SprigStr name;
+    float width;
+    bool sortable;
+} SprigColumn;
+
+// Sorting requested by a table header. The host orders its rows; the table only updates this request.
+typedef struct SprigSort {
+    size_t column;
+    bool descending;
+} SprigSort;
+
+// Builds one visible cell, with the same scoped-builder contract as SprigBuild.
+typedef void (*SprigCellBuild)(SprigUi *ui, size_t row, size_t column, void *data);
+
+// A multi-select list. `selected` has one writable bool for each item, updated by mouse and keyboard.
+//
+// Safety:
+// `ui` is the current callback's builder. Items and strings are readable and selections exclusively writable
+// for count elements. No pointers are retained.
+SprigUiResponse sprig_ui_list_box_multi(
+    SprigUi *ui,
+    SprigStr label,
+    bool *selected,
+    const SprigStr *items,
+    size_t count);
+
+// A virtualized table. Give it a height with CSS. `selected` and `sort.column` use SPRIG_NO_SELECTION for
+// none. Column widths, sort and selection are updated in place; data belongs to the host. Each visible
+// cell is built by `build`, which must not access the borrowed columns, sort or selected pointers.
+//
+// Safety:
+// `ui` is scoped to the callback; columns are count readable/writable records with readable names; sort
+// and selected are exclusively writable. The callback follows SprigBuild's rules and retains no pointers.
+SprigUiResponse sprig_ui_table(
+    SprigUi *ui,
+    SprigStr id,
+    SprigColumn *columns,
+    size_t count,
+    SprigSort *sort,
+    size_t rows,
+    size_t *selected,
+    SprigCellBuild build,
+    void *data);
+
+// Debug log level.
+#define SPRIG_LOG_DEBUG 0u
+
+// Informational log level.
+#define SPRIG_LOG_INFO 1u
+
+// Warning log level.
+#define SPRIG_LOG_WARN 2u
+
+// Error log level.
+#define SPRIG_LOG_ERROR 3u
+
+// One borrowed log line. Text and level are read and validated when the line is visible.
+typedef struct SprigLogLine {
+    uint32_t level;
+    SprigStr text;
+} SprigLogLine;
+
+// A virtualized log; only visible text is read. Give it a height with CSS. A log scrolled to its end follows
+// incoming lines. The host keeps the array and text alive for this call only.
+//
+// Safety:
+// `ui` is the current callback's builder; lines has count readable records with readable string views.
+SprigStatus sprig_ui_log(SprigUi *ui, SprigStr id, const SprigLogLine *lines, size_t count);
+
+// markup --------------------------------------------------------------------------------------------------------------
+//
+// Reading and driving markup from a C host: values, attributes, text, scrolling and component themes.
+// These calls share the document used by immediate mode. Change markup outside its owned root.
+
+// Sets a field or control's value (including textarea, slider and select), returning whether it changed.
+// Unlike changing a value attribute, this changes the live edited value. A non-value node is an error.
+//
+// Safety:
+// `doc` is null or live and exclusively used; `text` is readable for `len` bytes (or `SPRIG_NUL`).
+bool sprig_document_set_value(SprigDocument *doc, SprigNode node, const char *text, size_t len);
+
+// Reads an element's attribute. A null result pointer means absent; an empty attribute has a nonnull
+// pointer and length zero. The result lasts until the next call on the document.
+//
+// Safety:
+// `doc` is null or live and exclusively used; `name` is readable for `len` bytes (or `SPRIG_NUL`).
+SprigStr sprig_document_attr(SprigDocument *doc, SprigNode node, const char *name, size_t len);
+
+// Concatenates a node's descendant text in document order (including the node itself if it is text).
+// Does not serialize tags or read a field's edited value; use sprig_document_value for that.
+// The result lasts until the next call on the document.
+//
+// Safety:
+// `doc` is null or a live document exclusively used during this call.
+SprigStr sprig_document_text_content(SprigDocument *doc, SprigNode node);
+
+// Installs the shared component theme and a flavor: base, editor, editor-light, app, app-dark or hud.
+// Markup using the component classes can share the immediate-mode UI's styling.
+//
+// Safety:
+// `doc` is null or live and exclusively used; `name` is readable for `len` bytes (or `SPRIG_NUL`).
+SprigStatus sprig_document_set_theme(SprigDocument *doc, const char *name, size_t len);
+
+// Scrolls a laid-out container to a target-pixel offset, clamped to its scroll range. Returns whether it
+// changed. Update before the first call and after any change, as with other document edits.
+//
+// Safety:
+// `doc` is null or a live document exclusively used during this call.
+bool sprig_document_scroll_to(SprigDocument *doc, SprigNode node, float x, float y);
+
+// Reads a node's scroll offset in target pixels. `x` and `y` must be writable.
+//
+// Safety:
+// `doc` is null or live and exclusively used; output pointers are null or writable floats.
+SprigStatus sprig_document_scroll_offset(SprigDocument *doc, SprigNode node, float *x, float *y);
+
+// Hit tests the last updated frame at a position in target pixels; zero means no element.
+//
+// Safety:
+// `doc` is null or a live document exclusively used during this call.
+SprigNode sprig_document_hit_test(SprigDocument *doc, float x, float y);
+
+// effect_shapes -------------------------------------------------------------------------------------------------------
+//
+// Shapes for a custom effect's paint callback. All edges use Sprig's analytic antialiasing.
+// Coordinates are page CSS pixels; include the frame's rect origin. Feather adds to the one-pixel edge ramp.
+
+// Borrowed shape builder, valid only on the thread and inside the paint callback receiving it.
+// Never free or retain it. The first failed shape stops further shape work in this callback.
+typedef struct SprigFx SprigFx;
+
+// A point in page CSS pixels.
+typedef struct SprigFxPoint {
+    float x;
+    float y;
+} SprigFxPoint;
+
+// Color and coverage for a fill, or a stroke's paint. Colors are straight-alpha RGBA8, red in the low byte.
+// Zero initialization gives transparent paint; set color and leave gradient false for a solid color.
+typedef struct SprigFxPaint {
+    uint32_t color;
+    // Edge color for discs/pies, end color for lines/polylines; ignored when gradient is false.
+    uint32_t end_color;
+    float glow_radius;
+    float glow_strength;
+    float feather;
+    bool gradient;
+    bool additive;
+} SprigFxPaint;
+
+// Round stroke cap.
+#define SPRIG_FX_CAP_ROUND 0u
+
+// Flat stroke cap.
+#define SPRIG_FX_CAP_BUTT 1u
+
+// Square stroke cap extending half a width past the endpoint.
+#define SPRIG_FX_CAP_SQUARE 2u
+
+// Stroke settings. Zero dash lengths disable dashes. Rings, arcs and rectangle outlines ignore dashes
+// and gradients, as the Rust shape API does. Width, glow and feather are nonnegative CSS pixels.
+typedef struct SprigFxStroke {
+    SprigFxPaint paint;
+    float width;
+    uint32_t cap;
+    float dash_on;
+    float dash_off;
+    float dash_phase;
+} SprigFxStroke;
+
+// Adds a stroked line.
+// Safety:
+// `fx` is null or the current paint callback's builder, exclusively used during the call.
+SprigStatus sprig_fx_line(SprigFx *fx, SprigFxPoint a, SprigFxPoint b, SprigFxStroke stroke);
+
+// Adds a polyline with round joins; closed joins the last point to the first. Optional widths has one
+// nonnegative width per point; null uses stroke.width. Dashes and gradients run along the whole line.
+// Safety:
+// `fx` is scoped to the callback. points is readable for count records; widths is null or count floats.
+SprigStatus sprig_fx_polyline(
+    SprigFx *fx,
+    const SprigFxPoint *points,
+    const float *widths,
+    size_t count,
+    bool closed,
+    SprigFxStroke stroke);
+
+// Adds a filled disc.
+// Safety:
+// `fx` is null or the current paint callback's builder, exclusively used during the call.
+SprigStatus sprig_fx_disc(SprigFx *fx, SprigFxPoint center, float radius, SprigFxPaint paint);
+
+// Adds a circle outline.
+// Safety:
+// `fx` is null or the current paint callback's builder, exclusively used during the call.
+SprigStatus sprig_fx_ring(SprigFx *fx, SprigFxPoint center, float radius, SprigFxStroke stroke);
+
+// Adds an arc; angles are radians, clockwise with +y down.
+// Safety:
+// `fx` is null or the current paint callback's builder, exclusively used during the call.
+SprigStatus sprig_fx_arc(
+    SprigFx *fx,
+    SprigFxPoint center,
+    float radius,
+    float start,
+    float sweep,
+    SprigFxStroke stroke);
+
+// Adds a filled pie; angles are radians, clockwise with +y down.
+// Safety:
+// `fx` is null or the current paint callback's builder, exclusively used during the call.
+SprigStatus sprig_fx_pie(SprigFx *fx, SprigFxPoint center, float radius, float start, float sweep, SprigFxPaint paint);
+
+// Adds a rounded rectangle fill, from its top-left origin and nonnegative size.
+// Safety:
+// `fx` is null or the current paint callback's builder, exclusively used during the call.
+SprigStatus sprig_fx_rect(SprigFx *fx, SprigFxPoint origin, SprigFxPoint size, float radius, SprigFxPaint paint);
+
+// Adds a rounded rectangle outline centered on its edge.
+// Safety:
+// `fx` is null or the current paint callback's builder, exclusively used during the call.
+SprigStatus sprig_fx_rect_stroke(
+    SprigFx *fx,
+    SprigFxPoint origin,
+    SprigFxPoint size,
+    float radius,
+    SprigFxStroke stroke);
+
+// effects -------------------------------------------------------------------------------------------------------------
+//
+// Named effects for markup and immediate-mode HTML islands, including effects authored in C or C++.
+// Callbacks must be deterministic and thread-safe: they can run on any thread, concurrently, and more
+// than once per frame (including CPU rendering). They may call sprig_fx_* during paint, but must not
+// re-enter document/core functions, retain borrowed arguments, throw exceptions or longjmp across Rust.
+
+// Unitless number parameter.
+#define SPRIG_EFFECT_NUMBER 0u
+
+// CSS length parameter, resolved to page CSS pixels.
+#define SPRIG_EFFECT_LENGTH 1u
+
+// CSS color parameter, resolved to straight-alpha RGBA8 with red in the low byte.
+#define SPRIG_EFFECT_COLOR 2u
+
+// One resolved input, in registration order. Only the member selected by the parameter kind is used.
+typedef struct SprigEffectValue {
+    float number;
+    uint32_t color;
+} SprigEffectValue;
+
+// A typed CSS input. Effect "orbit" with parameter "speed" reads --orbit-speed, including transitions.
+// Names and defaults are copied on registration; names must be distinct ASCII identifiers.
+typedef struct SprigEffectParam {
+    SprigStr name;
+    uint32_t kind;
+    SprigEffectValue default_value;
+} SprigEffectParam;
+
+// Borrowed paint inputs. Rect and radii are in page CSS pixels; draw using the rect's origin.
+typedef struct SprigEffectFrame {
+    SprigRect rect;
+    // Top-left, top-right, bottom-right, bottom-left circular radii.
+    float radii[4];
+    double time;
+    uint32_t seed;
+    const SprigEffectValue *inputs;
+    size_t input_count;
+} SprigEffectFrame;
+
+// Maximum distance past the element's border box the effect draws, in CSS pixels, including glow.
+// Must return a finite nonnegative value. Inputs are borrowed only until this callback returns.
+typedef float (*SprigEffectReach)(const SprigEffectValue *inputs, size_t count, void *data);
+
+// Builds shapes and returns SPRIG_OK on success. Arguments are borrowed only for this callback.
+typedef SprigStatus (*SprigEffectPaint)(SprigFx *fx, const SprigEffectFrame *frame, void *data);
+
+// Optional final release of host data. Called once when the last registration/frame reference dies,
+// possibly on another thread, after all callbacks using it have returned. Never unwind through Rust.
+typedef void (*SprigEffectRelease)(void *data);
+
+// Registers a host-authored effect under an ASCII identifier, replacing any previous registration.
+// Both reach and paint are required. Params and their names are copied. After successful registration,
+// data belongs to this registration until release; a rejected registration does not call release.
+// If release is null, the host must keep data alive until every document/core/frame referencing it is freed.
+// Registrations survive live-reload state transfer. Unregistering does not invalidate outstanding frames.
+//
+// Invalid callback results or failed shape calls poison the invoking document/core and return
+// SPRIG_ERROR_PANIC from that outer C call; no panic unwinds through the host callback.
+//
+// Safety:
+// doc is null or live and exclusive. Name and params are readable for their lengths. Callbacks and data
+// remain live until release and obey this module's deterministic, concurrent, thread-safe callback contract.
+SprigStatus sprig_document_register_effect(
+    SprigDocument *doc,
+    SprigStr name,
+    const SprigEffectParam *params,
+    size_t count,
+    SprigEffectReach reach,
+    SprigEffectPaint paint,
+    SprigEffectRelease release,
+    void *data);
+
+// Registers Sprig's lightning under `name`, replacing any effect registered there before. An element
+// styled `effect: name` draws it. Its custom properties start with `--name-`: color, core, arcs, strikes,
+// rate, reach, span, aura, width, glow and brightness. For example, register "lightning", then use
+// `effect: lightning; --lightning-color: gold; --lightning-reach: 8px`.
+//
+// Call before updating the page. The CPU renderer handles it; a GPU host must replay SPRIG_ITEM_EFFECT
+// with the effect shader and sprig_core_effect_place. Registration survives live-reload state transfer.
+//
+// Safety:
+// `doc` is null or live and exclusively used; `name` is readable for `len` bytes (or `SPRIG_NUL`).
+SprigStatus sprig_document_register_lightning(SprigDocument *doc, const char *name, size_t len);
+
+// Removes the named effect, returning whether it was registered. Update the page afterwards.
+//
+// Safety:
+// `doc` is null or live and exclusively used; `name` is readable for `len` bytes (or `SPRIG_NUL`).
+bool sprig_document_unregister_effect(SprigDocument *doc, const char *name, size_t len);
 
 // render --------------------------------------------------------------------------------------------------------------
 //

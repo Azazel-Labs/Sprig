@@ -12,9 +12,27 @@ What it shows:
 - The page's `<canvas>` with Lumina drawing inside it, between Sprig's passes, clipped to its rounded corners.
 - Layers, a mask, gradients, text, a hover transition and a keyframe animation, all through the one pipeline.
 - Lumina's window input forwarded to the page: pointer, wheel, keys and text. Density comes from the OS.
+- A C immediate-mode panel mounted beside the markup, using the same document, input and renderer.
+- A custom C++ effect registered through the C API, with typed CSS inputs, antialiased shapes, gradients,
+  dashes and glow. It draws at the root and inside a clipped, filtered opacity layer; the button uses lightning.
+- Triangle antialiasing, enabled by default: switch between hard edges and analytic coverage, and adjust its
+  transition width from 0.5 to 2 target pixels. This applies to the host's background triangle and its canvas.
 
-`-selftest` renders one frame offscreen as well and compares it with Sprig's CPU renderer. It writes
+`Source/Scene.slang` draws the host's triangle. The AA mode draws a padded quad, computes signed distances
+to the triangle edges in target pixels, and blends premultiplied coverage over the backdrop. Padding lets
+the outside half of the edge contribute, unlike fading only the fragments inside a rasterized triangle.
+It needs no multisampled targets and works inside Sprig's rounded canvas layers. Sprig's own UI edges
+already use its paint shader's antialiasing; this switch controls only the host's drawing.
+
+`-selftest` renders at two fixed times offscreen and compares both with Sprig's CPU renderer, including
+time-only effect updates. It writes the last frame's
 `sprig-gpu.ppm`, `sprig-cpu.ppm` and `sprig-shot.ppm`, and exits non-zero if the frames differ.
+It also compares hard triangles and 0.5/2-pixel AA against a CPU reference, writing `triangle-hard.ppm`,
+`triangle-aa-half.ppm` and `triangle-aa-wide.ppm`. A mismatch or a missing AA fringe fails the self-test.
+The UI comparison draws over opaque black in both renderers, preserving additive light that a transparent
+straight-alpha image cannot encode, and requires both root and offscreen effect draws. `CustomEffect.h`
+shows the registration, reach and paint callbacks. `SprigFx.slang` binds Sprig's shared effect math to Lumina;
+effect draws restore the paint pipeline and scissor before later UI items.
 
 ## Building
 
@@ -23,6 +41,9 @@ What it shows:
 3. Set `SPRIG_ROOT` to the Sprig checkout. Without it, the build looks for Sprig beside the engine's folder.
 4. Run `LuminaBuild.bat Build SprigDemo -Configuration=Development`, then
    `Binaries\Windows64\SprigDemo-Editor-Development.exe [-selftest]`.
+
+For iteration with `cargo build -p sprig-capi`, set `SPRIG_PROFILE=debug` before building the demo. The default
+is `release`. `Scene.slang`, `SprigPaint.slang` and `SprigFx.slang` are copied beside the executable by the build rules.
 
 ## What integrating took
 

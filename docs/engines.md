@@ -15,8 +15,8 @@ Sprig's C API (`sprig.h`) splits the work like this:
 - **The engine owns:** every GPU object. Each frame it copies the writes Sprig lists into its buffers and
   textures, then draws the passes with Sprig's paint shader, in its own render passes, between its own.
 
-The Lumina host is one C++ file of about 1,200 lines. That includes the demo's scene, input, the density query
-and a self-test against Sprig's CPU renderer. The backend part (uploads, targets, passes) is about 400 lines.
+The Lumina host includes the demo's scene, input, the density query and a self-test against Sprig's CPU renderer.
+Its backend uploads Sprig's buffers, manages targets and replays paint, effect and host-canvas draws.
 Its shader is Sprig's own paint math, from the C API, with 80 lines of Slang that bind it. Until 0.71 it was
 a 900-line hand port of the WGSL.
 
@@ -74,6 +74,60 @@ viewport.
 
 ## Building and reading the page
 
+### C API coverage
+
+| Area | Available to C and C++ |
+|---|---|
+| Markup | HTML/CSS loading, named style sheets, diagnostics, live-reload state transfer, images and fonts |
+| Tree and values | Create, insert, clone, template, move and remove nodes; traverse; read attributes/text; edit live field values |
+| Interaction | Pointer, wheel, key, gamepad, IME, focus domains, control state, event and animation logs, hit tests and scrolling |
+| Immediate mode | `SprigIm` and scoped `SprigUi` callbacks: text, buttons, checkboxes, radio/toggle, sliders, text/search fields, numeric/vector/color fields, lists, tables, logs, menus, trees, layouts and markup islands |
+| Rendering | Incremental core uploads and passes, CPU images, shaders and host canvases, including rounded-layer compositing |
+| Effects | Register custom C/C++ callbacks with typed CSS inputs; emit antialiased shapes with gradients, dashes and glow; register built-in lightning |
+
+Both front ends share one document, CSS, input and renderer. No Dear ImGui dependency is needed. Rust's typed
+`Inspect` helpers, declarative widget macros and data-binding closures are not C abstractions; C hosts use
+explicit widgets, node edits and event handling. Custom effects can be authored in either language.
+
+### Immediate mode from C
+
+Create a dedicated markup element for the immediate UI, then mount it with `sprig_im_new(doc, root)`.
+Mounting takes over that element's children; the rest of the markup is preserved. A zero root takes over
+the body's children. `sprig_document_set_theme` installs the shared component theme and a named flavor.
+
+```c
+static void controls(SprigUi *ui, void *data) {
+    bool *enabled = (bool *)data;
+    SprigStr label = { "Enabled", SPRIG_NUL };
+    sprig_ui_checkbox(ui, label, enabled);
+}
+
+/* Once: im = sprig_im_new(doc, sprig_document_element(doc, "tools", SPRIG_NUL)); */
+/* Each frame: send input first, build, then update the document and render core. */
+sprig_im_frame(im, doc, controls, &enabled);
+sprig_document_update(doc, width, height, scale);
+sprig_core_update(core, doc);
+```
+
+Container functions (`sprig_ui_panel`, `window`, `row`, `grid`, `menu`, `split_h`, etc.) invoke nested callbacks
+synchronously. A builder is valid only in the callback receiving it. Inside callbacks use `sprig_ui_*`;
+do not re-enter document/context/core functions on the borrowed page, retain the builder, throw an exception,
+or longjmp across Rust. Values and strings are borrowed only for each call. Text fields take `SprigString`,
+a growable UTF-8 buffer owned by the host, so typing cannot overflow or truncate a fixed C buffer.
+
+Widget responses carry their node and clicked/changed/hovered/held/submitted flags. Labels support `##` and
+`###` IDs; `sprig_ui_id` and `scope` identify changing/reordered content. Unchanged frames make no document
+edits; omitted widgets disappear. `sprig_im_problems` reports duplicate IDs. A failed widget stops further
+widget work in that frame and `sprig_im_frame` returns the failure. Edits already made remain; rebuild on the
+next frame. A panic poisons both context and document. Recreate the context after replacing its document or
+removing its root; a context is deliberately tied to the original document.
+
+[`examples/c/immediate.c`](../examples/c/immediate.c) is an executable mixed markup/immediate-mode example,
+compiled and run as C99 with gcc and clang in CI, and syntax-checked as C++11. The
+[Lumina demo](../examples/lumina/README.md) uses the same API to control host triangle AA alongside markup.
+
+### Retained markup from C
+
 A C host isn't limited to markup. `sprig_document_create_element`, `sprig_document_create_text`,
 `sprig_document_insert_html`, `sprig_document_move` and `sprig_document_remove` build and change the tree;
 `sprig_document_template` and `sprig_document_insert_template` copy a parsed element in with no parsing, for
@@ -89,6 +143,46 @@ window), `sprig_document_compose` shows an input method's composition, and `spri
 console's text prompt. `sprig_document_add_font` adds a face from memory, and `sprig_document_cursor` names the
 mouse pointer to show.
 
+### Custom effects from C and C++
+
+`sprig_document_register_effect` registers a name, typed parameters, a reach callback and a paint callback.
+An element styled `effect: orbit` invokes the effect registered as `orbit`; a parameter called `speed` reads
+`--orbit-speed`. Number, CSS length and color inputs support cascading and transitions, with defaults copied
+from registration. Inputs arrive in registration order. Colors are straight-alpha RGBA8, red in the low byte.
+
+The reach callback declares how far beyond the element's border box the effect may draw, including glow.
+The paint callback receives the box, corner radii, time, stable element seed and resolved inputs. It emits
+lines, tapered polylines, discs, rings, arcs, pies and rounded rectangles through `sprig_fx_*`. Those shapes
+use Sprig's shared CPU/GPU math, with analytic AA, optional feather, gradients, dashes, glow and additive light.
+Coordinates are page CSS pixels: add the frame's rectangle origin to local coordinates. The render core
+handles target scale, placement, clipping and layers. `sprig_document_register_lightning` also exposes Sprig's
+built-in lightning, configured through its CSS parameters.
+
+Callbacks must be deterministic and safe to call concurrently from any thread. They may run more than once
+per displayed frame, including CPU rendering. Paint may call `sprig_fx_*`; callbacks must not re-enter a
+document or core, retain borrowed frame/builder/input pointers, throw C++ exceptions or longjmp through Rust.
+A failed shape, failed paint callback or invalid reach poisons the invoking handle with `SPRIG_ERROR_PANIC`.
+
+Registration copies parameter names/defaults and takes ownership of host data on success. Its optional release
+callback runs once after the last referencing document or frame lets go, possibly on another thread.
+Replacing or unregistering an effect does not invalidate old frames. `sprig_document_keep_state_from` shares
+registrations into the replacement page; it replaces any registrations already there. Without a release
+callback, keep host data alive until all referencing documents and cores have been freed.
+
+[`examples/c/effects.c`](../examples/c/effects.c) is a standalone C99 example tested in CI.
+[`CustomEffect.h`](../examples/lumina/Source/CustomEffect.h) is the Lumina demo's C++ effect, exercising all the
+shape functions, typed CSS parameters, animation and a filtered opacity layer.
+
+For CPU thumbnails or comparisons involving additive light, use `sprig_document_render_cpu_over` with an
+opaque background. It composes the background before drawing; exporting onto transparent straight-alpha
+RGBA8 first loses light brighter than alpha, which cannot be recovered by compositing that image later.
+
+Lumina compiles `sprig_fx_shader_hlsl()` with [`SprigFx.slang`](../examples/lumina/Source/SprigFx.slang).
+For each `SPRIG_ITEM_EFFECT`, it reads `sprig_core_effect_place`, binds the effect records and that placement's
+uniform offset, sets its scissor, then draws six vertices per instance as a triangle list. It restores the
+paint pipeline and pass scissor afterwards. The self-test requires root and layered effect draws and compares
+their pixels with the CPU renderer. CSS filters use the paint pipeline; they are separate from registered effects.
+
 ## Gaps the Lumina port found
 
 Each gap is what got in the way, and what Sprig does about it. The plan is G3 in [design.md](design.md).
@@ -101,7 +195,7 @@ Each gap is what got in the way, and what Sprig does about it. The plan is G3 in
 | The root is always cleared | The contract clears the root to the canvas color. An engine overlaying UI on its frame has to load instead, and the canvas color then can't be drawn at all. | Done in 0.72.0 (S4): see-through by default. The root is loaded, or cleared to a backdrop of the host's own, and a canvas color, when there is one, is pass 0's first instance, drawn over what's there. |
 | A pass with only a canvas | A backend that opens a target at its first draw never clears a pass whose only item is the host's canvas. The canvas showed last frame's pixels. | Done. The header says to open each target at its start, and since 0.72.1 the C example draws two canvases, a flat one in its own target and a rounded one in a layer. |
 | Layer formats | The root is the engine's format (BGRA8 in Lumina). Layers are RGBA8, and the host draws its canvas into whichever one Sprig hands it, so it needs a pipeline for each format. | Done in 0.71.1. `SprigHostPlace::target` says which target the canvas is drawn in, 0 for the backend's own, so the host picks its pipeline by it. |
-| Effects | `SPRIG_ITEM_EFFECT` needs the effect shader, which is WGSL only. The Lumina host skips them. | The effect math is HLSL too since 0.71.0 (`sprig_fx_shader_hlsl`). The Lumina host doesn't draw effects yet. |
+| Effects | Lumina had no bindings or pipeline for `SPRIG_ITEM_EFFECT`, even after HLSL became available. | Implemented: shared effect math with Lumina bindings, correct instance ranges, per-effect uniforms/scissors, and paint-state restoration. Custom C/C++ registration and a layered GPU/CPU test exercise it. |
 | Screen density | Sprig's OS density code (EDID and display APIs) is in Rust in `sprig-host`. A C host has to write its own (Lumina: `GetDeviceCaps`). | Done in 0.71.1 for Windows. `sprig_screen_density_for_window(HWND)` runs the same code, now in `sprig-screen`. Other systems give unknown for now. |
 | Keys and wheels | The host maps its key codes to UI Events names and guesses a wheel notch's pixels. | Done in 0.71.1. `sprig_key_name_glfw`, `sprig_key_name_sdl` and `sprig_key_name_win32`, and `sprig_document_wheel_lines` (`SPRIG_WHEEL_LINE`, 40 CSS px a line). |
 | GLFW inside the engine | Lumina links GLFW statically inside its runtime DLL. A host calling GLFW directly gets a second, uninitialized copy. | Nothing for Sprig to fix, but a reason the density helper takes a native window handle, not a GLFW one. |

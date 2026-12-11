@@ -3,12 +3,12 @@
 // Sprig's C API (sprig.h) hands a backend draw data: nine buffers of records, a mask atlas, an image atlas, layer
 // targets and a list of passes. This host is that backend, written against Lumina's RHI: the buffers are RHI::Malloc
 // memory reached by device address, the textures sit in Lumina's bindless heap, and every draw takes one root block
-// (FSprigArgs) naming them. The shader is Sprig's paint math (sprig_shader_hlsl) with SprigPaint.slang's bindings.
+// (FSprigArgs) naming them. Paint and effects use Sprig's shared math with SprigPaint.slang/SprigFx.slang bindings.
 // Lumina's own drawing goes under the page (a backdrop and a spinning triangle) and inside it (the page's
 // <canvas>), between Sprig's passes.
 //
 //   SprigDemo-Editor-Development.exe            the window
-//   SprigDemo-Editor-Development.exe -selftest  renders one frame offscreen as well, compares it with Sprig's CPU
+//   SprigDemo-Editor-Development.exe -selftest  renders two fixed times offscreen, compares with Sprig's CPU
 //                                               renderer, writes sprig-gpu.ppm, sprig-cpu.ppm and sprig-shot.ppm,
 //                                               and exits non-zero if they differ
 
@@ -27,6 +27,8 @@
 #include "TaskSystem/TaskSystem.h"
 
 #include <sprig.h>
+#include "SceneReference.h"
+#include "CustomEffect.h"
 
 #include <chrono>
 #include <cmath>
@@ -69,65 +71,31 @@ namespace
     };
     static_assert(sizeof(FSprigArgs) == 72, "FSprigArgs matches the shader");
 
+    struct FSprigFxArgs { GPUPtr Instances; GPUPtr Globals; };
+    static_assert(sizeof(FSprigFxArgs) == 16, "FSprigFxArgs matches SprigFx.slang");
+
     // Lumina's own content: a backdrop quad (Mode 0) and a spinning triangle (Mode 1).
     struct FSceneArgs
     {
         float  Time   = 0.0f;
         float  Aspect = 1.0f;
         uint32 Mode   = 0;
-        uint32 Pad    = 0;
+        float  AA     = 1.0f;
+        float  Width  = 1.0f;
+        float  Height = 1.0f;
+        float  Pad0   = 0.0f;
+        float  Pad1   = 0.0f;
     };
-
-    constexpr const char* kSceneShader = R"SLANG(
-        struct FRootConstants { uint64_t Args; uint64_t SceneRoot; uint64_t SceneData; uint64_t Instances; uint64_t Lights; };
-        [[vk::push_constant]] FRootConstants Root;
-
-        struct FSceneArgs { float Time; float Aspect; uint Mode; uint Pad; };
-
-        struct FVertexOut
-        {
-            float4 Position : SV_Position;
-            float3 Color    : COLOR;
-        };
-
-        [shader("vertex")]
-        FVertexOut VSMain(uint VertexID : SV_VulkanVertexID)
-        {
-            FSceneArgs* A = (FSceneArgs*)Root.Args;
-            FVertexOut Out;
-            if (A->Mode == 0u)
-            {
-                float2 c = float2(float(VertexID & 1u), float(VertexID >> 1u));
-                Out.Position = float4(c * 2.0 - 1.0, 0.5, 1.0);
-                Out.Color = lerp(float3(0.05, 0.08, 0.14), float3(0.16, 0.05, 0.20), c.y);
-            }
-            else
-            {
-                float a = A->Time + float(VertexID) * 2.0943951;
-                float2 p = float2(sin(a), -cos(a)) * 0.75;
-                p.x /= A->Aspect;
-                Out.Position = float4(p, 0.5, 1.0);
-                float3 Colors[3] = { float3(1.0, 0.25, 0.3), float3(0.3, 1.0, 0.45), float3(0.3, 0.45, 1.0) };
-                Out.Color = Colors[min(VertexID, 2u)];
-            }
-            return Out;
-        }
-
-        [shader("fragment")]
-        float4 PSMain(FVertexOut In) : SV_Target
-        {
-            return float4(In.Color, 1.0);
-        }
-    )SLANG";
+    static_assert(sizeof(FSceneArgs) == 32, "FSceneArgs matches Scene.slang");
 
     constexpr const char* kPage = R"HTML(<!doctype html>
 <html>
 <head>
 <style>
 html, body { background: transparent; margin: 0; }
-body { font-family: sans-serif; color: #e8ecf4; padding: 28px; }
+body { font-family: sans-serif; color: #e8ecf4; padding: 28px; display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
 .panel {
-  width: 440px; padding: 20px; border-radius: 16px;
+  width: 440px; flex-shrink: 0; padding: 20px; border-radius: 16px;
   background: rgba(18, 22, 34, 0.86);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.6);
@@ -170,6 +138,13 @@ input {
   mask-image: linear-gradient(to bottom, black 65%, transparent);
 }
 .list div { padding: 4px 10px; font-size: 13px; border-bottom: 1px solid #1c2232; }
+#sidebar { width: 300px; flex-shrink: 0; }
+#tools { width: 300px; }
+.effects { margin-top: 24px; padding: 12px; background: #141c30; }
+.fx { width: 230px; height: 80px; effect: orbit; --orbit-color: #72dfef; --orbit-radius: 7px; }
+.fxclip { width: 260px; height: 76px; overflow: hidden; border-radius: 14px; margin-top: 10px; filter: blur(0.5px); }
+.fxlayer { opacity: 0.65; margin-left: -18px; --orbit-color: #ffcc66; }
+#go { effect: lightning; --lightning-reach: 3px; --lightning-glow: 3px; --lightning-arcs: 2; --lightning-strikes: 0; }
 #status { margin-top: 10px; font-size: 13px; color: #6be3c7; }
 </style>
 </head>
@@ -202,6 +177,15 @@ input {
     <div>And device addresses</div>
   </div>
   <div id="status">Not pressed yet</div>
+</div>
+<div id="sidebar">
+  <div id="tools"></div>
+  <div class="effects">
+    <div>Custom C++ effect</div>
+    <div class="fx"></div>
+    <div class="fxclip"><div class="fx fxlayer"></div></div>
+    <div>Clipping + filtered opacity layer</div>
+  </div>
 </div>
 </body>
 </html>
@@ -274,11 +258,12 @@ input {
     {
     public:
         bool Compile(const std::string& Source, const char* Vertex, const char* Fragment, const char* Name,
-                     bool bPremultipliedBlend)
+                     bool bPremultipliedBlend, RHI::ETopology InTopology = RHI::ETopology::TriangleStrip)
         {
             VertexEntry = Vertex;
             FragmentEntry = Fragment;
             bBlend = bPremultipliedBlend;
+            Topology = InTopology;
             DebugName = Name;
             const std::string VertexName = std::string(Name) + ".Vertex";
             const std::string FragmentName = std::string(Name) + ".Fragment";
@@ -312,7 +297,7 @@ input {
                 };
             }
             RHI::FRasterDesc Raster;
-            Raster.Topology = RHI::ETopology::TriangleStrip;
+            Raster.Topology = Topology;
             Raster.ColorTargets = TSpan<const RHI::FColorTarget>(&ColorTarget, 1);
             Raster.DebugName = DebugName;
             const RHI::FPipelineH Pipeline = RHI::CreateGraphicsPipeline(
@@ -346,6 +331,7 @@ input {
         const char*         FragmentEntry = "";
         const char*         DebugName = "";
         bool                bBlend = false;
+        RHI::ETopology      Topology = RHI::ETopology::TriangleStrip;
         std::vector<FEntry> Entries;
     };
 
@@ -381,6 +367,8 @@ input {
     {
     public:
         FPipelineSet Pipelines;
+        bool Antialias = true;
+        float AAWidth = 1.0f;
 
         // Draws inside an open render pass: the backdrop, then the triangle.
         void Draw(RHI::FCmdListH CL, EFormat Format, float Time, const RHI::FRect& Viewport,
@@ -389,14 +377,31 @@ input {
             RHI::CmdSetViewport(CL, Viewport);
             RHI::CmdSetScissor(CL, Scissor);
             RHI::CmdSetPipeline(CL, Pipelines.For(Format));
-            const float Aspect = float(Viewport.MaxX - Viewport.MinX) / float(std::max(Viewport.MaxY - Viewport.MinY, 1));
-            RHI::CmdDraw(CL, RHI::CopyTransient(FSceneArgs{ Time, Aspect, 0, 0 }), 4, 1, 0, 0);
+            const float Width = float(std::max(Viewport.MaxX - Viewport.MinX, 1));
+            const float Height = float(std::max(Viewport.MaxY - Viewport.MinY, 1));
+            const float Aspect = Width / Height;
+            RHI::CmdDraw(CL, RHI::CopyTransient(FSceneArgs{ Time, Aspect, 0, AAWidth, Width, Height }), 4, 1, 0, 0);
             if (bTriangle)
             {
-                RHI::CmdDraw(CL, RHI::CopyTransient(FSceneArgs{ Time, Aspect, 1, 0 }), 3, 1, 0, 0);
+                RHI::CmdDraw(CL, RHI::CopyTransient(FSceneArgs{ Time, Aspect, Antialias ? 2u : 1u, AAWidth, Width, Height }), Antialias ? 4 : 3, 1, 0, 0);
             }
         }
     };
+
+    // A second front end on the same document: plain C ABI calls, with the markup panel left intact.
+    void BuildToolControls(SprigUi* UI, void* Data)
+    {
+        FScene& Scene = *static_cast<FScene*>(Data);
+        sprig_ui_text(UI, SprigStr{ "Host triangle drawing", SPRIG_NUL });
+        sprig_ui_checkbox(UI, SprigStr{ "Antialias edges", SPRIG_NUL }, &Scene.Antialias);
+        sprig_ui_slider(UI, SprigStr{ "AA width (pixels)", SPRIG_NUL }, &Scene.AAWidth, 0.5f, 2.0f);
+        sprig_ui_text(UI, SprigStr{ "Markup and immediate UI share this page.", SPRIG_NUL });
+    }
+
+    void BuildTools(SprigUi* UI, void* Data)
+    {
+        sprig_ui_panel(UI, SprigStr{ "Drawing controls", SPRIG_NUL }, BuildToolControls, Data);
+    }
 
     struct FTexture
     {
@@ -437,7 +442,9 @@ input {
     {
     public:
         FPipelineSet Paint;
-        uint32       Unsupported = 0;     // items this backend skips: effects
+        FPipelineSet Effects;
+        uint32 RootEffects = 0;
+        uint32 LayerEffects = 0;
 
         // The host's drawing for a <canvas>, called between Sprig's render passes with none open.
         using FHostDraw = void (*)(void* User, RHI::FCmdListH CL, RHI::FTextureH Target, EFormat Format,
@@ -462,6 +469,7 @@ input {
             }
             Targets.clear();
             Paint.Shutdown();
+            Effects.Shutdown();
         }
 
         // Steps 1 to 3 of the contract: buffers and atlases big enough, the writes copied, a texture per target.
@@ -636,6 +644,7 @@ input {
                 return;
             }
             const uint32 PassCount = sprig_core_pass_count(Core);
+            RootEffects = LayerEffects = 0;
 
             for (size_t T = Targets.size() + 1; T-- > 0;)
             {
@@ -860,10 +869,32 @@ input {
                             }
                             break;
                         }
-                        default:
-                            // SPRIG_ITEM_EFFECT: the effect pipeline isn't ported (sprig_fx_shader_wgsl is WGSL only).
-                            ++Unsupported;
+                        case SPRIG_ITEM_EFFECT:
+                        {
+                            SprigEffectPlace Place {};
+                            CheckStatus(sprig_core_effect_place(Core, P, Item.index, &Place), "place an effect");
+                            // Bound the scissor to this target too, including a root resized since preparation.
+                            const uint32 X = std::min(Place.scissor[0], Width);
+                            const uint32 Y = std::min(Place.scissor[1], Height);
+                            const uint32 W = std::min(Place.scissor[2], Width - X);
+                            const uint32 H = std::min(Place.scissor[3], Height - Y);
+                            if (Place.visible && Place.end > Place.first && W && H)
+                            {
+                                Open();
+                                RHI::CmdSetPipeline(CL, Effects.For(Format));
+                                RHI::CmdSetScissor(CL, RHI::FRect{ (int)X, (int)(X + W), (int)Y, (int)(Y + H) });
+                                const FSprigFxArgs A { Buffers[SPRIG_BUFFER_EFFECTS].Gpu,
+                                    Buffers[SPRIG_BUFFER_EFFECT_GLOBALS].Gpu + Place.globals_offset };
+                                RHI::CmdDraw(CL, RHI::CopyTransient(A), SPRIG_FX_VERTICES_PER_INSTANCE, Place.end - Place.first, 0, Place.first);
+                                // Following text/instances must recover the paint topology, bindings and scissor.
+                                RHI::CmdSetPipeline(CL, Pipeline);
+                                RHI::CmdSetScissor(CL, Scissor);
+                                if (bRoot) ++RootEffects; else ++LayerEffects;
+                            }
                             break;
+                        }
+                        default:
+                            Check(false, "unknown Sprig pass item");
                         }
                     }
                 }
@@ -970,7 +1001,7 @@ input {
     bool CompareWithCpu(SprigDocument* Doc, const uint8* Ours, uint32 Width, uint32 Height)
     {
         SprigImage Reference {};
-        CheckStatus(sprig_document_render_cpu(Doc, &Reference), "render on the CPU");
+        CheckStatus(sprig_document_render_cpu_over(Doc, 0xff000000u, &Reference), "render on the CPU over black");
         if (Reference.width != Width || Reference.height != Height)
         {
             std::fprintf(stderr, "FAILED: the CPU frame is %ux%u, the GPU's %ux%u\n", Reference.width, Reference.height,
@@ -1106,14 +1137,22 @@ input {
             std::fprintf(stderr, "FAILED: SprigPaint.slang isn't beside the executable\n");
             return 1;
         }
-        if (!Scene.Pipelines.Compile(kSceneShader, "VSMain", "PSMain", "LuminaScene", false) ||
-            !Sprig.Paint.Compile(PaintSource, "vs", "fs", "SprigPaint", true))
+        const std::string SceneSource = ReadText(ExeDirectory() + "/Scene.slang");
+        const SprigStr FxMath = sprig_fx_shader_hlsl();
+        const std::string FxBindings = ReadText(ExeDirectory() + "/SprigFx.slang");
+        Check(!FxBindings.empty(), "SprigFx.slang must be beside the executable");
+        const std::string FxSource = std::string(FxMath.ptr, FxMath.len) + "\n" + FxBindings;
+        if (!Scene.Pipelines.Compile(SceneSource, "VSMain", "PSMain", "LuminaScene", true) ||
+            !Sprig.Paint.Compile(PaintSource, "vs", "fs", "SprigPaint", true) ||
+            !Sprig.Effects.Compile(FxSource, "vs", "fs", "SprigFx", true, RHI::ETopology::TriangleList))
         {
             return 1;
         }
 
         SprigDocument* Doc = sprig_document_from_html(kPage, SPRIG_NUL);
         Check(Doc != nullptr, "make the document");
+        CheckStatus(CustomEffect::Register(Doc), "register the C++ orbit effect");
+        CheckStatus(sprig_document_register_lightning(Doc, "lightning", SPRIG_NUL), "register lightning");
         SprigCore* Core = sprig_core_new(8192);
         Check(Core != nullptr, "make the core");
         const SprigStr Problems = sprig_document_diagnostics(Doc);
@@ -1121,6 +1160,10 @@ input {
         {
             std::printf("diagnostics:\n%.*s\n", (int)Problems.len, Problems.ptr);
         }
+        const SprigNode Tools = sprig_document_element(Doc, "tools", SPRIG_NUL);
+        SprigIm* Immediate = sprig_im_new(Doc, Tools);
+        Check(Immediate != nullptr, "mount immediate UI alongside markup");
+        CheckStatus(sprig_document_set_theme(Doc, "editor", SPRIG_NUL), "set component theme");
         const SprigNode Go = sprig_document_element(Doc, "go", SPRIG_NUL);
         const SprigNode Status = sprig_document_element(Doc, "status", SPRIG_NUL);
         int Presses = 0;
@@ -1132,6 +1175,7 @@ input {
         FHostContext Host { &Scene, 0.0f };
         FReadback Compare;
         FReadback Shot;
+        FReadback Triangles[3];
         int Result = 0;
         bool bDone = false;
         const auto Start = std::chrono::steady_clock::now();
@@ -1150,11 +1194,12 @@ input {
             }
             const FUIntVector2 Extent = Target.GetExtent();
 
-            // A self-test's frame is still, so the CPU's and the GPU's agree.
+            // Deterministic times test both initial preparation and time-only effect uploads.
             const double Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count();
-            const double Time = bSelfTest ? 1.0 : Seconds;
+            const double Time = bSelfTest ? (Frame < 4 ? 1.0 : 1.7) : Seconds;
             Host.Time = (float)Time;
             CheckStatus(sprig_document_set_time(Doc, Time), "set the time");
+            CheckStatus(sprig_im_frame(Immediate, Doc, BuildTools, &Scene), "build immediate UI");
             const SprigDamage Damage = sprig_document_update(Doc, Extent.x, Extent.y, Scale);
             Check(Damage != SPRIG_DAMAGE_ERROR, "update the document");
             CheckStatus(sprig_core_update(Core, Doc), "update the core");
@@ -1168,17 +1213,24 @@ input {
                             (unsigned long long)Uploaded);
             }
 
-            const bool bTestFrame = bSelfTest && Frame == 3;
+            const bool bTestFrame = bSelfTest && (Frame == 3 || Frame == 4);
             if (bTestFrame)
             {
                 // Sprig alone, as the contract draws it, for the comparison; then the whole frame, for a look.
+                Compare.Free();
+                Shot.Free();
                 Compare.Make(Extent.x, Extent.y, "Sprig compare");
                 Shot.Make(Extent.x, Extent.y, "Sprig shot");
-                Sprig.Draw(CL, Core, Doc, Compare.Texture.Texture, EFormat::RGBA8_UNORM, Extent.x, Extent.y, false,
+                // Straight-alpha RGBA8 cannot keep additive RGB brighter than alpha. Compare on opaque
+                // black, composed before both renderers draw, so the reference retains all emitted light.
+                const float Black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+                BeginPass(CL, Compare.Texture.Texture, Extent.x, Extent.y, RHI::ELoadOp::Clear, Black);
+                RHI::CmdEndRenderPass(CL);
+                RHI::Barriers::RasterToRaster(CL);
+                Sprig.Draw(CL, Core, Doc, Compare.Texture.Texture, EFormat::RGBA8_UNORM, Extent.x, Extent.y, true,
                            nullptr, nullptr);
                 Compare.Copy(CL);
 
-                const float Black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
                 BeginPass(CL, Shot.Texture.Texture, Extent.x, Extent.y, RHI::ELoadOp::Clear, Black);
                 const RHI::FRect Whole { 0, (int)Extent.x, 0, (int)Extent.y };
                 Scene.Draw(CL, EFormat::RGBA8_UNORM, Host.Time, Whole, Whole, true);
@@ -1187,6 +1239,25 @@ input {
                 Sprig.Draw(CL, Core, Doc, Shot.Texture.Texture, EFormat::RGBA8_UNORM, Extent.x, Extent.y, true,
                            DrawCanvas, &Host);
                 Shot.Copy(CL);
+
+                // Both hard rasterization and two AA widths, independent of Sprig's clipping and paint math.
+                const bool SavedAA = Scene.Antialias;
+                const float SavedWidth = Scene.AAWidth;
+                const float Widths[3] = { 0.0f, 0.5f, 2.0f };
+                for (int i = 0; i < 3; ++i)
+                {
+                    Triangles[i].Free();
+                    Triangles[i].Make(96, 80, "Triangle AA check");
+                    BeginPass(CL, Triangles[i].Texture.Texture, 96, 80, RHI::ELoadOp::Clear, Black);
+                    Scene.Antialias = Widths[i] > 0;
+                    Scene.AAWidth = Widths[i];
+                    const RHI::FRect Small { 0, 96, 0, 80 };
+                    Scene.Draw(CL, EFormat::RGBA8_UNORM, 0.83f, Small, Small, true);
+                    RHI::CmdEndRenderPass(CL);
+                    Triangles[i].Copy(CL);
+                }
+                Scene.Antialias = SavedAA;
+                Scene.AAWidth = SavedWidth;
             }
 
             // The engine's frame, then the page over it.
@@ -1208,12 +1279,19 @@ input {
                 const uint8* Gpu = reinterpret_cast<const uint8*>(Compare.Memory.Cpu);
                 WritePpm("sprig-gpu.ppm", Gpu, Compare.Width, Compare.Height);
                 WritePpm("sprig-shot.ppm", reinterpret_cast<const uint8*>(Shot.Memory.Cpu), Shot.Width, Shot.Height);
-                Result = CompareWithCpu(Doc, Gpu, Compare.Width, Compare.Height) ? 0 : 1;
-                if (Sprig.Unsupported)
+                std::printf("Self-test at %.2f seconds\n", Time);
+                if (!CompareWithCpu(Doc, Gpu, Compare.Width, Compare.Height)) Result = 1;
+                const float Widths[3] = { 0.0f, 0.5f, 2.0f };
+                for (int i = 0; i < 3; ++i)
                 {
-                    std::printf("%u effect items skipped\n", Sprig.Unsupported);
+                    const auto* Pixels = reinterpret_cast<const uint8*>(Triangles[i].Memory.Cpu);
+                    if (!SceneReference::Check(Pixels, 96, 80, 0.83f, Widths[i])) Result = 1;
+                    const char* Names[3] = { "triangle-hard.ppm", "triangle-aa-half.ppm", "triangle-aa-wide.ppm" };
+                    WritePpm(Names[i], Pixels, 96, 80);
                 }
-                bDone = true;
+                std::printf("Effect draws: %u root, %u layered\n", Sprig.RootEffects, Sprig.LayerEffects);
+                if (!Sprig.RootEffects || !Sprig.LayerEffects) Result = 1;
+                bDone = Frame == 4;
             }
             if (bAutoClose && Seconds > 6.0)
             {
@@ -1224,9 +1302,11 @@ input {
         RHI::WaitDeviceIdle();
         Compare.Free();
         Shot.Free();
+        for (auto& Triangle : Triangles) Triangle.Free();
         Sprig.Shutdown();
         Scene.Pipelines.Shutdown();
         sprig_core_free(Core);
+        sprig_im_free(Immediate);
         sprig_document_free(Doc);
         return Result;
     }
@@ -1242,7 +1322,7 @@ int main(int ArgC, char** ArgV)
     FCommandLine ParsedCommandLine { ArgC, ArgV };
     Global::GCommandLine = &ParsedCommandLine;
 
-    FWindow Window(FWindowSpecs{ .Title = "Sprig in Lumina", .Extent = { 1100, 880 } });
+    FWindow Window(FWindowSpecs{ .Title = "Sprig in Lumina", .Extent = { 1400, 960 } });
 
     RHI::CreateDevice(RHI::FDeviceDesc{ .bValidation = !ParsedCommandLine.Has("novalidation") });
 

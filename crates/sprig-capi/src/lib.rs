@@ -61,6 +61,22 @@ pub mod text;
 
 pub mod window;
 
+pub mod strings;
+
+pub mod immediate;
+
+pub mod immediate_widgets;
+
+pub mod immediate_layout;
+
+pub mod immediate_collections;
+
+pub mod markup;
+
+pub mod effect_shapes;
+
+pub mod effects;
+
 pub mod render;
 
 pub mod shaders;

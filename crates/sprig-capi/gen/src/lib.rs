@@ -199,6 +199,13 @@ impl Header {
             }
             Item::Type(t) if public(&t.vis) => {
                 let name = t.ident.to_string();
+                if let Some(declaration) = self.callback_declaration(&t.ty, &name)? {
+                    self.gap();
+                    comment(&mut self.out, "", &docs(&t.attrs));
+                    let _ = writeln!(self.out, "typedef {declaration};");
+                    self.types.insert(name);
+                    return Ok(());
+                }
                 let c = self.c_type(&t.ty)?;
                 if let Some(int) = integer(&t.ty) {
                     self.integers.push((name.clone(), int.to_string()));
@@ -413,6 +420,58 @@ impl Header {
             }
             _ => return Err(format!("can't write {} in C", tokens(e))),
         })
+    }
+
+    /// Nullable C callback aliases. Rust guarantees `Option<extern fn>` uses a null function pointer for None.
+    fn callback_declaration(&self, ty: &Type, name: &str) -> Result<Option<String>, String> {
+        let Type::Path(path) = ty else { return Ok(None) };
+        let Some(segment) = path.path.segments.last().filter(|s| s.ident == "Option") else {
+            return Ok(None);
+        };
+        let PathArguments::AngleBracketed(args) = &segment.arguments else {
+            return Ok(None);
+        };
+        let Some(GenericArgument::Type(Type::BareFn(f))) = args.args.first() else {
+            return Ok(None);
+        };
+        if f.abi
+            .as_ref()
+            .and_then(|a| a.name.as_ref())
+            .map(syn::LitStr::value)
+            .as_deref()
+            != Some("C")
+            || f.variadic.is_some()
+            || f.lifetimes.is_some()
+            || args.args.len() != 1
+        {
+            return Err(format!("{name} must be a non-variadic extern C callback"));
+        }
+        let ret = match &f.output {
+            ReturnType::Default => "void".to_owned(),
+            ReturnType::Type(_, ty) => {
+                let c = self.c_type(ty)?;
+                if c.array.is_some() {
+                    return Err(format!("{name} returns an array"));
+                }
+                c.base
+            }
+        };
+        let mut params = Vec::new();
+        for (i, arg) in f.inputs.iter().enumerate() {
+            let arg_name = arg
+                .name
+                .as_ref()
+                .map_or_else(|| format!("arg{i}"), |(n, _)| n.to_string());
+            params.push(declare(&self.c_type(&arg.ty)?, &arg_name));
+        }
+        Ok(Some(format!(
+            "{ret} (*{name})({})",
+            if params.is_empty() {
+                "void".to_owned()
+            } else {
+                params.join(", ")
+            }
+        )))
     }
 
     /// A Rust type in C.
@@ -710,5 +769,21 @@ mod tests {
         };
         let mut h = Header::default();
         assert!(h.items("test", &file.items).is_err());
+    }
+
+    #[test]
+    fn nullable_callbacks_are_c_function_pointer_typedefs() {
+        let file: syn::File = syn::parse_quote! {
+            pub struct Ui { hidden: u8 }
+            pub type Build = Option<unsafe extern "C" fn(ui: *mut Ui, row: usize, data: *mut c_void)>;
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn sprig_build(build: Build) {}
+        };
+        let mut h = Header::default();
+        h.items("test", &file.items).unwrap();
+        assert!(h.out.contains("typedef void (*Build)(Ui *ui, size_t row, void *data);"));
+        assert!(h.out.contains("void sprig_build(Build build);"));
+        let bad: syn::File = syn::parse_quote! { pub type RustFn = Option<fn()>; };
+        assert!(Header::default().items("test", &bad.items).is_err());
     }
 }
