@@ -273,6 +273,26 @@ fn svg_text_matches_the_cpu_reference() {
     compare("text", &mut doc, &mut gpu, viewport, 2.0);
 }
 
+#[test]
+fn short_line_boxes_keep_ink_on_the_gpu() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut doc = Document::from_html(
+        "short-lines",
+        "<body style='padding:40px;background:white'><div id='text' style='font:32px/8px sans-serif'>Hg<br>Hg</div></body>",
+    );
+    let viewport = Viewport {
+        width: 240.0,
+        height: 160.0,
+        auto_height: false,
+    };
+    let node = doc.element_by_id("text").unwrap();
+    for color in ["black", "red", "blue"] {
+        doc.set_attr(node, "style", Some(&format!("font:32px/8px sans-serif;color:{color}")));
+        compare("short-lines", &mut doc, &mut gpu, viewport, 1.0);
+        compare("short-lines-scaled", &mut doc, &mut gpu, viewport, 2.0);
+    }
+}
+
 /// Isolated layers in layers, and masks beside them: the layers at each depth share a texture, each in its own
 /// rectangle, and every one composites from where it is in it. Not isolated, the same page fades what it draws
 /// with no layers but the masks', and a mask inside a fade isn't faded twice.

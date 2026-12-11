@@ -733,7 +733,7 @@ pass after it:
 
 | | Work |
 |---|---|
-| **G15** | Line heights as CSS has them. Glyphux floors a line's height at its font's ascent plus descent, so `line-height: 1.2` with Inter (1.21em of extents) is a fraction of a pixel taller than in a browser, and a list box of `size` rows, or a column of lines, drifts. Half-leading may go below zero, as in CSS: a glyph can reach past its line box, and ink bounds and damage follow the glyphs, not the line. |
+| **G15** | Done in 0.95.0. Glyphux 0.13.0 uses the requested line height even below the font's ascent plus descent. Negative half-leading places the baseline as CSS specifies, including zero-height lines. Ink bounds and incremental damage follow glyphs beyond their line boxes; CPU and GPU regression tests cover the overflow. |
 | **G16** | The CSS-wide keywords on every property: `inherit`, `initial`, `unset`, and `revert` read as `unset` (there are no user sheets). Today they're refused, so `color: inherit` in a sheet is an error rather than the usual way to reset a control's color. |
 | **G17** | `:not()`, `:is()` and `:where()` with compound arguments (specificity as CSS has it, `:where()` adding none). Sibling combinators stay out, on purpose (see Selectors). |
 | **G18** | Animation breadth: `box-shadow`, `border-radius`, `filter`, gradient stops and `text-shadow` transition and animate, as GPU tracks where the record holds them; `::before` and `::after` transition and animate as elements do. Layout properties stay out: FLIP is the plan for those. |

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.95.0 — CSS line heights
+
+- Glyphux 0.13.0 lets explicit line heights be smaller than the font's ascent and descent, including zero.
+  Negative half-leading places the baseline as CSS specifies, so compact rows and columns no longer drift.
+- Regression tests cover ASCII, shaped text, wrapping, multiple lines and ink outside the line box. CPU
+  incremental repaint and GPU rendering retain that ink; all 6490 browser-layout cases still pass.
+
 ## 0.94.0 — Immediate UI and custom effects from C
 
 - C and C++ hosts can build immediate-mode UI beside retained markup in the same document. The API includes

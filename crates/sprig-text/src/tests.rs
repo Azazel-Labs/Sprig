@@ -54,6 +54,45 @@ fn lays_out_and_wraps() {
     assert!(min < one.content_width && min > 20.0);
 }
 
+#[test]
+fn explicit_line_heights_allow_negative_leading() {
+    let mut e = TextEngine::new();
+    for text in [
+        "Hello",
+        "Héllo",
+        "Hello world again and again",
+        "Héllo wörld again and again",
+        "One\ntwo\nthree",
+    ] {
+        let runs = run(&mut e, text, 24.0);
+        // Warm the font and exercise the ASCII shortcut on the following layouts too.
+        e.layout(text, &runs, &unwrapped());
+        let (ascent, descent, _) = e.metrics(runs[0].font);
+        for height in [0.0, 8.0, 16.0, 28.8] {
+            for width in [None, Some(85.0)] {
+                let params = ParagraphParams {
+                    width,
+                    wrap: width.is_some(),
+                    line_height: Some(height),
+                    ..unwrapped()
+                };
+                let p = e.layout(text, &runs, &params);
+                for (i, line) in p.lines.iter().enumerate() {
+                    assert!(
+                        (line.height - height).abs() < 0.001,
+                        "{text:?}: {} != {height}",
+                        line.height
+                    );
+                    assert!((line.top - i as f32 * height).abs() < 0.001);
+                    let baseline = 0.5 * (height - (ascent + descent) * 24.0) + ascent * 24.0;
+                    assert!((line.baseline - line.top - baseline).abs() < 0.001);
+                }
+                assert!((p.height - p.lines.len() as f32 * height).abs() < 0.001);
+            }
+        }
+    }
+}
+
 /// A paragraph said to be in one font, size and style is, however it was laid out.
 #[test]
 fn paragraphs_said_to_be_one_style_are() {
