@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.93.1 — Smaller modules, with the same behavior
+
+- Split the six Rust files nearest the 1500-line limit by responsibility: the window host, GPU uploads and
+  capture, C document input and density, SVG parsing, text-field keyboards, and GPU parity tests. Rendering,
+  input and the C ABI keep the same behavior, and every existing parity test remains.
+- Rust callers of `sprig-capi` now find pointer, key, text and gamepad calls in `input`, drag calls in `drag`,
+  and screen-density calls in `density`, instead of `document`. The generated C header retains the same
+  declarations, organized into those sections.
+
 ## 0.93.0 — Focus domains
 
 - **Documents can share each user's focus in a `FocusDomain`, apart from documents that keep their own.** An
