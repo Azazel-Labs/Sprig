@@ -5,8 +5,11 @@
 
 use std::path::Path;
 
+use sprig_capi::density::*;
 use sprig_capi::document::*;
+use sprig_capi::drag::*;
 use sprig_capi::ffi::*;
+use sprig_capi::input::*;
 use sprig_capi::records::*;
 use sprig_capi::render::*;
 use sprig_capi::shaders::*;

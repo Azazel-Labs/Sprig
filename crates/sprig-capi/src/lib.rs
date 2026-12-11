@@ -43,6 +43,12 @@ pub mod records;
 
 pub mod document;
 
+pub mod input;
+
+pub mod drag;
+
+pub mod density;
+
 pub mod tree;
 
 pub mod controls;

@@ -1,18 +1,18 @@
 //! ## A host's window
 //!
 //! Help for a host that has a window of its own. The UI Events name of a key from GLFW's, SDL's or Win32's codes,
-//! for [`sprig_document_key`](crate::document::sprig_document_key); and the density of the screen a native window
-//! is on, for [`sprig_document_set_screen_density`](crate::document::sprig_document_set_screen_density).
+//! for [`sprig_document_key`](crate::input::sprig_document_key); and the density of the screen a native window
+//! is on, for [`sprig_document_set_screen_density`](crate::density::sprig_document_set_screen_density).
 //!
 //! A key's name is what it means on a US layout: GLFW and Win32 name keys by where they are, so `;` on a layout
 //! that puts another character there comes back as `";"`. Shortcuts care about letters, which come back lower
 //! case. What a key types is sent as text, from the system's character events, with
-//! [`sprig_document_text`](crate::document::sprig_document_text). Every name is valid for as long as the library
+//! [`sprig_document_text`](crate::input::sprig_document_text). Every name is valid for as long as the library
 //! is loaded, and NUL-terminated; a code with no name gives an empty string.
 
 use std::ffi::c_void;
 
-use crate::document::{SPRIG_DENSITY_MEASURED, SPRIG_DENSITY_UNKNOWN};
+use crate::density::{SPRIG_DENSITY_MEASURED, SPRIG_DENSITY_UNKNOWN};
 use crate::ffi::{SprigStr, guard, put};
 
 /// The printable ASCII characters, from space to `~`, each followed by a NUL byte.
@@ -217,7 +217,7 @@ pub extern "C" fn sprig_key_name_win32(vk: u32) -> SprigStr {
 /// null. On Windows `window` is an `HWND`. Where it can't be told (another system, a handle that names no window,
 /// a screen that doesn't say its size) it gives 0 and [`SPRIG_DENSITY_UNKNOWN`]. Ask again when the window moves
 /// to another screen or its scale changes, and pass what it gives to
-/// [`sprig_document_set_screen_density`](crate::document::sprig_document_set_screen_density).
+/// [`sprig_document_set_screen_density`](crate::density::sprig_document_set_screen_density).
 ///
 /// # Safety
 ///

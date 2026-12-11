@@ -6,6 +6,7 @@ use sprig_capi::controls::*;
 use sprig_capi::document::*;
 use sprig_capi::events::*;
 use sprig_capi::ffi::*;
+use sprig_capi::input::*;
 use sprig_capi::text::*;
 use sprig_capi::tree::*;
 

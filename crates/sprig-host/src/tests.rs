@@ -1,6 +1,12 @@
 //! The page's thread, driven as the window's thread drives it, with a mirror standing in for the render thread.
 
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+
+use sprig_document::Mirror;
+
 use super::*;
+use crate::pipeline::{Frame, ToPage, page_thread};
 
 const PAGE: &str = r#"<html><head><style>
     body { margin: 0; font-size: 14px }

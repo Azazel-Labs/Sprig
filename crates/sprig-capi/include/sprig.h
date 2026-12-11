@@ -757,13 +757,15 @@ typedef uint32_t SprigDamage;
 // The user cut text from the node: copied, and deleted.
 #define SPRIG_OUTCOME_CUT 8u
 
-// The user asked to paste into the node: the host sends its clipboard's text with `sprig_document_text`.
+// The user asked to paste into the node: the host sends its clipboard's text with
+// `sprig_document_text`.
 #define SPRIG_OUTCOME_PASTE 9u
 
 // A key scrolled the node, a scroll container.
 #define SPRIG_OUTCOME_SCROLLED 10u
 
-// A drag was dropped on the node, a drop target: `sprig_document_dropped_item` has what it carried.
+// A drag was dropped on the node, a drop target:
+// `sprig_document_dropped_item` has what it carried.
 #define SPRIG_OUTCOME_DROPPED 11u
 
 // Something newer than this header knows.
@@ -792,86 +794,6 @@ typedef struct SprigRect {
     float width;
     float height;
 } SprigRect;
-
-// A pointer's button: the main one (the left mouse button, a touch, a pen's tip).
-#define SPRIG_BUTTON_PRIMARY 0u
-
-// The right mouse button, a pen's barrel button.
-#define SPRIG_BUTTON_SECONDARY 1u
-
-// The wheel's button.
-#define SPRIG_BUTTON_MIDDLE 2u
-
-// A mouse's back button.
-#define SPRIG_BUTTON_BACK 3u
-
-// A mouse's forward button.
-#define SPRIG_BUTTON_FORWARD 4u
-
-// What a pointer is: the mouse (id 0).
-#define SPRIG_POINTER_MOUSE 0u
-
-// A finger on a touch screen.
-#define SPRIG_POINTER_TOUCH 1u
-
-// A pen's tip.
-#define SPRIG_POINTER_PEN 2u
-
-// A pen's eraser end.
-#define SPRIG_POINTER_ERASER 3u
-
-// Something else that points.
-#define SPRIG_POINTER_OTHER 4u
-
-// What happened to a pointer: it moved.
-#define SPRIG_PHASE_MOVE 0u
-
-// Its button went down.
-#define SPRIG_PHASE_DOWN 1u
-
-// Its button came up.
-#define SPRIG_PHASE_UP 2u
-
-// It left the page.
-#define SPRIG_PHASE_LEAVE 3u
-
-// The system took it away mid-press: nothing it pressed is clicked.
-#define SPRIG_PHASE_CANCEL 4u
-
-// A key's modifier: Shift.
-#define SPRIG_MOD_SHIFT 1u
-
-// Control.
-#define SPRIG_MOD_CTRL 2u
-
-// Alt (Option on a Mac).
-#define SPRIG_MOD_ALT 4u
-
-// The Windows key, or Command on a Mac.
-#define SPRIG_MOD_META 8u
-
-// AltGr, which types a layout's third character.
-#define SPRIG_MOD_ALT_GRAPH 16u
-
-// A pointer event of any kind, for `sprig_document_pointer_event`.
-typedef struct SprigPointerEvent {
-    // `SPRIG_PHASE_MOVE` and the rest.
-    uint32_t phase;
-    // `SPRIG_POINTER_MOUSE` and the rest.
-    uint32_t kind;
-    // For `SPRIG_PHASE_DOWN` and `SPRIG_PHASE_UP`, `SPRIG_BUTTON_PRIMARY` and the rest.
-    uint32_t button;
-    // The host's id for it, unique among its kind's pointers that are down at once (0 for the mouse).
-    uint64_t id;
-    // Where it is, in target pixels.
-    float x;
-    float y;
-    // How hard it presses, from 0 to 1.
-    float pressure;
-    // When it happened, in seconds on the host's clock; negative when the host doesn't say, and the document's
-    // clock stands in.
-    double time;
-} SprigPointerEvent;
 
 // Makes a document from a page's HTML (`len` bytes, or `SPRIG_NUL` for a NUL-terminated
 // string), with its `<style>` elements. Problems in it are diagnostics (`sprig_document_diagnostics`), not
@@ -962,55 +884,6 @@ SprigStatus sprig_document_set_time(SprigDocument *doc, double seconds);
 // `doc` is null or a live document.
 bool sprig_document_is_animating(SprigDocument *doc);
 
-// Nothing told the document how dense its screen is (see `sprig_document_set_screen_density`).
-#define SPRIG_DENSITY_UNKNOWN 0u
-
-// The screen's density is an estimate: from the kind of device, a pixel ratio, a model with no table entry.
-#define SPRIG_DENSITY_GUESSED 1u
-
-// The screen's density is from its own report of its size (a monitor's EDID, the system's display size).
-#define SPRIG_DENSITY_MEASURED 2u
-
-// Tells the document how many CSS pixels make an inch on the glass of the screen it's shown on, and how sure
-// that is (`SPRIG_DENSITY_GUESSED` or `SPRIG_DENSITY_MEASURED`; `SPRIG_DENSITY_UNKNOWN` goes back to CSS's
-// inch of 96). Input distances (how far a press moves before it drags) are lengths on the glass, so they follow
-// it. A host tells it when it opens and when the window moves to another screen or its scale changes. A
-// density out of 30 to 800 is a wrong report: a measured one is refused, a guessed one taken as unknown.
-//
-// Safety:
-// `doc` is null or a live document.
-SprigStatus sprig_document_set_screen_density(SprigDocument *doc, float css_px_per_inch, uint32_t source);
-
-// How many CSS pixels make an inch on the document's screen (96 until a host says), with how sure that is in
-// `source` (`SPRIG_DENSITY_UNKNOWN` and the rest) when it isn't null. 96 for a null or unusable document.
-//
-// Safety:
-// `doc` is null or a live document; `source` is null or writable.
-float sprig_document_screen_density(SprigDocument *doc, uint32_t *source);
-
-// Sets how far, in inches on the glass, input moves before it means something else: `drag`, how far a mouse or
-// pen moves pressing a draggable element before it drags it; `touch_slop`, how far a finger moves before it
-// drags rather than taps; `multi_click`, how near clicks land to count together and how far a press moves before
-// it selects text. A value that's not above 0 keeps its default (4/96, 8/96 and 4/96 of an inch).
-//
-// Safety:
-// `doc` is null or a live document.
-SprigStatus sprig_document_set_input_distances(SprigDocument *doc, float drag, float touch_slop, float multi_click);
-
-// `inches` on the glass of the document's screen, in CSS pixels, as near as its density is known.
-//
-// Safety:
-// `doc` is null or a live document.
-float sprig_document_inches(SprigDocument *doc, float inches);
-
-// A screen's size on the glass from its monitor's EDID (`len` bytes at `edid`), in millimeters written to `mm[0]`
-// across and `mm[1]` down: false, writing nothing, when it's not an EDID or says no size (a projector's). With
-// the screen's size in pixels and the scale, that's its density: device pixels an inch over the scale.
-//
-// Safety:
-// `edid` is null or points to `len` readable bytes; `mm` is null or points to two writable floats.
-bool sprig_edid_size_mm(const uint8_t *edid, size_t len, float *mm);
-
 // Brings the document's frame up to date for a target `width` by `height` pixels at `scale` pixels per CSS pixel
 // (the page lays out `width / scale` CSS pixels wide), doing only the work what changed since the last update
 // needs, and returns what changed. Input sent since is part of it. Call it once a frame, then
@@ -1026,6 +899,176 @@ SprigDamage sprig_document_update(SprigDocument *doc, uint32_t width, uint32_t h
 // Safety:
 // `doc` is null or a live document; `width` and `height` are null or writable.
 SprigStatus sprig_document_page_size(SprigDocument *doc, float *width, float *height);
+
+// The element whose `id` attribute is `id`, or `SPRIG_NO_NODE`.
+//
+// Safety:
+// `doc` is null or a live document; `id` points to `len` readable bytes.
+SprigNode sprig_document_element(SprigDocument *doc, const char *id, size_t len);
+
+// Replaces a text node's text, or an element's first text child's. Fails with
+// `SPRIG_ERROR_RANGE` for an element with no text in it.
+//
+// Safety:
+// `doc` is null or a live document; `text` points to `len` readable bytes.
+SprigStatus sprig_document_set_text(SprigDocument *doc, SprigNode node, const char *text, size_t len);
+
+// Adds class `name` to an element, or takes it away when `on` is false.
+//
+// Safety:
+// `doc` is null or a live document; `name` points to `len` readable bytes.
+SprigStatus sprig_document_set_class(SprigDocument *doc, SprigNode node, const char *name, size_t len, bool on);
+
+// Sets attribute `name` of an element to `value`, or removes it when `value` is null.
+//
+// Safety:
+// `doc` is null or a live document; `name` and `value` (when not null) point to as many readable bytes as their
+// lengths say.
+SprigStatus sprig_document_set_attr(
+    SprigDocument *doc,
+    SprigNode node,
+    const char *name,
+    size_t name_len,
+    const char *value,
+    size_t value_len);
+
+// A text field's value, as typed (a textarea's with its line breaks); a range input's number, as text; a checkbox's or radio button's `value` (`on`
+// without one); a select's chosen option's `value` (or its text). Empty for a node that's none of these. Valid until the next call on the document.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStr sprig_document_value(SprigDocument *doc, SprigNode node);
+
+// Writes where an element is drawn in the last frame to `out`, in target pixels: its border box, moved by the
+// scroll containers it's in. Fails with `SPRIG_ERROR_RANGE` when it isn't
+// drawn.
+//
+// Safety:
+// `doc` is null or a live document; `out` is null or writable.
+SprigStatus sprig_document_element_rect(SprigDocument *doc, SprigNode node, SprigRect *out);
+
+// The text last copied or cut (`SPRIG_OUTCOME_COPIED`, `SPRIG_OUTCOME_CUT`), for the host's clipboard. Valid
+// until the next call on the document.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStr sprig_document_copied(SprigDocument *doc);
+
+// Every problem found in the page's markup and CSS so far, as text with source lines and fixes: empty when there
+// are none. Valid until the next call on the document.
+//
+// Safety:
+// `doc` is null or a live document.
+SprigStr sprig_document_diagnostics(SprigDocument *doc);
+
+// An image Sprig made: `width` by `height` pixels of straight-alpha RGBA8, rows top to bottom, `len` bytes. Free
+// it with `sprig_image_free`.
+typedef struct SprigImage {
+    uint32_t width;
+    uint32_t height;
+    uint8_t *pixels;
+    size_t len;
+} SprigImage;
+
+// Draws the last frame with Sprig's CPU reference renderer, at the last update's scale, into a new image at
+// `out`: what every GPU backend is checked against.
+//
+// Safety:
+// `doc` is null or a live document; `out` is null or writable.
+SprigStatus sprig_document_render_cpu(SprigDocument *doc, SprigImage *out);
+
+// Frees an image's pixels and empties it. Null, or an empty image, does nothing.
+//
+// Safety:
+// `image` is null or an image from `sprig_document_render_cpu`, not freed before.
+void sprig_image_free(SprigImage *image);
+
+// input ---------------------------------------------------------------------------------------------------------------
+//
+// Input: the pointer, the wheel, keys, text and gamepads, sent to a document as they come, each answered with
+// a `SprigResponse` that says what it did.
+//
+// Positions are in target pixels, as given to `sprig_document_update`.
+
+// A pointer's button: the main one (the left mouse button, a touch, a pen's tip).
+#define SPRIG_BUTTON_PRIMARY 0u
+
+// The right mouse button, a pen's barrel button.
+#define SPRIG_BUTTON_SECONDARY 1u
+
+// The wheel's button.
+#define SPRIG_BUTTON_MIDDLE 2u
+
+// A mouse's back button.
+#define SPRIG_BUTTON_BACK 3u
+
+// A mouse's forward button.
+#define SPRIG_BUTTON_FORWARD 4u
+
+// What a pointer is: the mouse (id 0).
+#define SPRIG_POINTER_MOUSE 0u
+
+// A finger on a touch screen.
+#define SPRIG_POINTER_TOUCH 1u
+
+// A pen's tip.
+#define SPRIG_POINTER_PEN 2u
+
+// A pen's eraser end.
+#define SPRIG_POINTER_ERASER 3u
+
+// Something else that points.
+#define SPRIG_POINTER_OTHER 4u
+
+// What happened to a pointer: it moved.
+#define SPRIG_PHASE_MOVE 0u
+
+// Its button went down.
+#define SPRIG_PHASE_DOWN 1u
+
+// Its button came up.
+#define SPRIG_PHASE_UP 2u
+
+// It left the page.
+#define SPRIG_PHASE_LEAVE 3u
+
+// The system took it away mid-press: nothing it pressed is clicked.
+#define SPRIG_PHASE_CANCEL 4u
+
+// A key's modifier: Shift.
+#define SPRIG_MOD_SHIFT 1u
+
+// Control.
+#define SPRIG_MOD_CTRL 2u
+
+// Alt (Option on a Mac).
+#define SPRIG_MOD_ALT 4u
+
+// The Windows key, or Command on a Mac.
+#define SPRIG_MOD_META 8u
+
+// AltGr, which types a layout's third character.
+#define SPRIG_MOD_ALT_GRAPH 16u
+
+// A pointer event of any kind, for `sprig_document_pointer_event`.
+typedef struct SprigPointerEvent {
+    // `SPRIG_PHASE_MOVE` and the rest.
+    uint32_t phase;
+    // `SPRIG_POINTER_MOUSE` and the rest.
+    uint32_t kind;
+    // For `SPRIG_PHASE_DOWN` and `SPRIG_PHASE_UP`, `SPRIG_BUTTON_PRIMARY` and the rest.
+    uint32_t button;
+    // The host's id for it, unique among its kind's pointers that are down at once (0 for the mouse).
+    uint64_t id;
+    // Where it is, in target pixels.
+    float x;
+    float y;
+    // How hard it presses, from 0 to 1.
+    float pressure;
+    // When it happened, in seconds on the host's clock; negative when the host doesn't say, and the document's
+    // clock stands in.
+    double time;
+} SprigPointerEvent;
 
 // Sets who the input sent from now on comes from: user 1 (the default) to 8, each with their own pointer, focus
 // and hover (`:hover-by(n)` in CSS).
@@ -1124,52 +1167,10 @@ SprigResponse sprig_document_pad_button(SprigDocument *doc, uint32_t index, bool
 // `doc` is null or a live document.
 SprigResponse sprig_document_pad_axis(SprigDocument *doc, uint32_t index, float value);
 
-// The element whose `id` attribute is `id`, or `SPRIG_NO_NODE`.
+// drag ----------------------------------------------------------------------------------------------------------------
 //
-// Safety:
-// `doc` is null or a live document; `id` points to `len` readable bytes.
-SprigNode sprig_document_element(SprigDocument *doc, const char *id, size_t len);
-
-// Replaces a text node's text, or an element's first text child's. Fails with
-// `SPRIG_ERROR_RANGE` for an element with no text in it.
-//
-// Safety:
-// `doc` is null or a live document; `text` points to `len` readable bytes.
-SprigStatus sprig_document_set_text(SprigDocument *doc, SprigNode node, const char *text, size_t len);
-
-// Adds class `name` to an element, or takes it away when `on` is false.
-//
-// Safety:
-// `doc` is null or a live document; `name` points to `len` readable bytes.
-SprigStatus sprig_document_set_class(SprigDocument *doc, SprigNode node, const char *name, size_t len, bool on);
-
-// Sets attribute `name` of an element to `value`, or removes it when `value` is null.
-//
-// Safety:
-// `doc` is null or a live document; `name` and `value` (when not null) point to as many readable bytes as their
-// lengths say.
-SprigStatus sprig_document_set_attr(
-    SprigDocument *doc,
-    SprigNode node,
-    const char *name,
-    size_t name_len,
-    const char *value,
-    size_t value_len);
-
-// A text field's value, as typed (a textarea's with its line breaks); a range input's number, as text; a checkbox's or radio button's `value` (`on`
-// without one); a select's chosen option's `value` (or its text). Empty for a node that's none of these. Valid until the next call on the document.
-//
-// Safety:
-// `doc` is null or a live document.
-SprigStr sprig_document_value(SprigDocument *doc, SprigNode node);
-
-// Writes where an element is drawn in the last frame to `out`, in target pixels: its border box, moved by the
-// scroll containers it's in. Fails with `SPRIG_ERROR_RANGE` when it isn't
-// drawn.
-//
-// Safety:
-// `doc` is null or a live document; `out` is null or writable.
-SprigStatus sprig_document_element_rect(SprigDocument *doc, SprigNode node, SprigRect *out);
+// Drags: the system's (files from the desktop, text or a link from another program) coming over the target and
+// dropped on it, and what the document's user dropped, from the system or dragged on the page.
 
 // The system's drag came over the target (see `sprig_document_drag`).
 #define SPRIG_DRAG_ENTER 0u
@@ -1232,8 +1233,9 @@ SprigResponse sprig_document_drag(
     const SprigDragItem *items,
     size_t count);
 
-// How many items the document's user dropped since the last update (on the node a `SPRIG_OUTCOME_DROPPED`
-// names), from the system or dragged on the page: 0 when nothing was.
+// How many items the document's user dropped since the last update (on the node a
+// `SPRIG_OUTCOME_DROPPED` names), from the system or dragged on the
+// page: 0 when nothing was.
 //
 // Safety:
 // `doc` is null or a live document.
@@ -1246,41 +1248,59 @@ size_t sprig_document_dropped_count(SprigDocument *doc);
 // `doc` is null or a live document; `item` is null or writable.
 bool sprig_document_dropped_item(SprigDocument *doc, size_t index, SprigDragItem *item);
 
-// The text last copied or cut (`SPRIG_OUTCOME_COPIED`, `SPRIG_OUTCOME_CUT`), for the host's clipboard. Valid
-// until the next call on the document.
+// density -------------------------------------------------------------------------------------------------------------
+//
+// Screen density: how many CSS pixels make an inch on the glass of a document's screen, the input distances
+// that follow it, and a screen's size from its monitor's EDID.
+
+// Nothing told the document how dense its screen is (see `sprig_document_set_screen_density`).
+#define SPRIG_DENSITY_UNKNOWN 0u
+
+// The screen's density is an estimate: from the kind of device, a pixel ratio, a model with no table entry.
+#define SPRIG_DENSITY_GUESSED 1u
+
+// The screen's density is from its own report of its size (a monitor's EDID, the system's display size).
+#define SPRIG_DENSITY_MEASURED 2u
+
+// Tells the document how many CSS pixels make an inch on the glass of the screen it's shown on, and how sure
+// that is (`SPRIG_DENSITY_GUESSED` or `SPRIG_DENSITY_MEASURED`; `SPRIG_DENSITY_UNKNOWN` goes back to CSS's
+// inch of 96). Input distances (how far a press moves before it drags) are lengths on the glass, so they follow
+// it. A host tells it when it opens and when the window moves to another screen or its scale changes. A
+// density out of 30 to 800 is a wrong report: a measured one is refused, a guessed one taken as unknown.
 //
 // Safety:
 // `doc` is null or a live document.
-SprigStr sprig_document_copied(SprigDocument *doc);
+SprigStatus sprig_document_set_screen_density(SprigDocument *doc, float css_px_per_inch, uint32_t source);
 
-// Every problem found in the page's markup and CSS so far, as text with source lines and fixes: empty when there
-// are none. Valid until the next call on the document.
+// How many CSS pixels make an inch on the document's screen (96 until a host says), with how sure that is in
+// `source` (`SPRIG_DENSITY_UNKNOWN` and the rest) when it isn't null. 96 for a null or unusable document.
+//
+// Safety:
+// `doc` is null or a live document; `source` is null or writable.
+float sprig_document_screen_density(SprigDocument *doc, uint32_t *source);
+
+// Sets how far, in inches on the glass, input moves before it means something else: `drag`, how far a mouse or
+// pen moves pressing a draggable element before it drags it; `touch_slop`, how far a finger moves before it
+// drags rather than taps; `multi_click`, how near clicks land to count together and how far a press moves before
+// it selects text. A value that's not above 0 keeps its default (4/96, 8/96 and 4/96 of an inch).
 //
 // Safety:
 // `doc` is null or a live document.
-SprigStr sprig_document_diagnostics(SprigDocument *doc);
+SprigStatus sprig_document_set_input_distances(SprigDocument *doc, float drag, float touch_slop, float multi_click);
 
-// An image Sprig made: `width` by `height` pixels of straight-alpha RGBA8, rows top to bottom, `len` bytes. Free
-// it with `sprig_image_free`.
-typedef struct SprigImage {
-    uint32_t width;
-    uint32_t height;
-    uint8_t *pixels;
-    size_t len;
-} SprigImage;
-
-// Draws the last frame with Sprig's CPU reference renderer, at the last update's scale, into a new image at
-// `out`: what every GPU backend is checked against.
+// `inches` on the glass of the document's screen, in CSS pixels, as near as its density is known.
 //
 // Safety:
-// `doc` is null or a live document; `out` is null or writable.
-SprigStatus sprig_document_render_cpu(SprigDocument *doc, SprigImage *out);
+// `doc` is null or a live document.
+float sprig_document_inches(SprigDocument *doc, float inches);
 
-// Frees an image's pixels and empties it. Null, or an empty image, does nothing.
+// A screen's size on the glass from its monitor's EDID (`len` bytes at `edid`), in millimeters written to `mm[0]`
+// across and `mm[1]` down: false, writing nothing, when it's not an EDID or says no size (a projector's). With
+// the screen's size in pixels and the scale, that's its density: device pixels an inch over the scale.
 //
 // Safety:
-// `image` is null or an image from `sprig_document_render_cpu`, not freed before.
-void sprig_image_free(SprigImage *image);
+// `edid` is null or points to `len` readable bytes; `mm` is null or points to two writable floats.
+bool sprig_edid_size_mm(const uint8_t *edid, size_t len, float *mm);
 
 // tree ----------------------------------------------------------------------------------------------------------------
 //

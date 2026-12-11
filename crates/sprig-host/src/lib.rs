@@ -9,8 +9,8 @@
 //!
 //! With [`Options::threads`] (the default) the work is a pipeline of three threads, as an engine runs it: the
 //! window's thread only takes the system's events and passes them on; the page's thread runs the document
-//! (input, styles, layout, the display list) and sends each frame's change as a [`FrameDelta`]; the render
-//! thread keeps a [`Mirror`] of the display list, uploads what changed and presents. A long restyle or layout
+//! (input, styles, layout, the display list) and sends each frame's change as a [`FrameDelta`](sprig_document::FrameDelta); the render
+//! thread keeps a [`Mirror`](sprig_document::Mirror) of the display list, uploads what changed and presents. A long restyle or layout
 //! never holds up the window's events, and the GPU's work never holds up the next frame's layout.
 //!
 //! The window's input goes to the page through [`Document::input`] as it comes: the mouse (every button), touch
@@ -23,124 +23,31 @@
 //! system's clipboard, so text moves between the page and other programs, or the one in [`Options::clipboard`]. With [`Options::on_screen_keyboard`], Enter or a click on a field opens
 //! Sprig's on-screen keyboard instead. Escape leaves a field, or else closes the window.
 
-use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+pub use clipboard::SharedClipboard;
 /// What a clipboard given in [`Options::clipboard`] implements.
 pub use sprig_document::Clipboard;
 use sprig_document::{
-    Button, Damage, Document, DragData, DragItem, FieldKind, FrameDelta, Gesture, Input as PageInput, KeyEvent,
-    KeyOutcome, KeyboardMode, ListChange, Mirror, Modifiers, Pointer, PointerKind, Response, ScaledList, ScreenDensity,
-    Severity, User, Viewport,
+    Button, Damage, Document, DragData, DragItem, FieldKind, Gesture, Input as PageInput, KeyEvent, KeyOutcome,
+    KeyboardMode, ListChange, Modifiers, Pointer, PointerKind, Response, ScaledList, ScreenDensity, Severity, User,
+    Viewport,
 };
 use sprig_fx::effect::Effects;
-use sprig_wgpu::{ATLAS_BUDGET, IMAGE_ATLAS_BUDGET, Renderer, block_on, wgpu};
+use sprig_wgpu::{ATLAS_BUDGET, IMAGE_ATLAS_BUDGET};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState as Press, Ime, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey, SmolStr};
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{MouseScrollDelta, StartCause, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::ModifiersState;
 use winit::window::{CursorIcon, ImePurpose, Window, WindowId};
 
-/// A clipboard the window copies to and pastes from, kept across reloads of the page. Give one in
-/// [`Options::clipboard`] to use your own (an engine's, an app framework's, a test's) in place of the system's:
-///
-/// ```
-/// use sprig_host::{Clipboard, Options, SharedClipboard};
-///
-/// #[derive(Default)]
-/// struct Mine(String);
-///
-/// impl Clipboard for Mine {
-///     fn get_text(&mut self) -> Option<String> {
-///         (!self.0.is_empty()).then(|| self.0.clone())
-///     }
-///     fn set_text(&mut self, text: &str) {
-///         self.0 = text.to_owned();
-///     }
-/// }
-///
-/// let options = Options { clipboard: Some(SharedClipboard::new(Mine::default())), ..Options::default() };
-/// # let _ = options;
-/// ```
-///
-/// Clones share one clipboard, so the host can keep a clone to read what the page copied or to put text on it.
-#[derive(Clone)]
-pub struct SharedClipboard(Arc<Mutex<dyn Clipboard>>);
-
-impl SharedClipboard {
-    /// Shares `clipboard`.
-    pub fn new(clipboard: impl Clipboard + 'static) -> SharedClipboard {
-        SharedClipboard(Arc::new(Mutex::new(clipboard)))
-    }
-}
-
-impl fmt::Debug for SharedClipboard {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SharedClipboard")
-    }
-}
-
-impl Clipboard for SharedClipboard {
-    fn get_text(&mut self) -> Option<String> {
-        self.0.lock().ok()?.get_text()
-    }
-
-    fn set_text(&mut self, text: &str) {
-        if let Ok(mut clipboard) = self.0.lock() {
-            clipboard.set_text(text);
-        }
-    }
-}
-
-/// The clipboard a window uses when it isn't given one: the system's, opened when first used (with the
-/// `system-clipboard` feature), or where there's none to open (no display server, say), one of its own.
-#[derive(Default)]
-struct WindowClipboard {
-    /// The system's, once opened; `None` before, and for good if it couldn't be.
-    #[cfg(feature = "system-clipboard")]
-    system: Option<arboard::Clipboard>,
-    #[cfg(feature = "system-clipboard")]
-    tried: bool,
-    /// What was copied last, for when there's no system clipboard.
-    own: String,
-}
-
-impl WindowClipboard {
-    #[cfg(feature = "system-clipboard")]
-    fn system(&mut self) -> Option<&mut arboard::Clipboard> {
-        if !self.tried {
-            self.tried = true;
-            self.system = arboard::Clipboard::new().ok();
-        }
-        self.system.as_mut()
-    }
-}
-
-impl Clipboard for WindowClipboard {
-    fn get_text(&mut self) -> Option<String> {
-        #[cfg(feature = "system-clipboard")]
-        if let Some(system) = self.system() {
-            return system.get_text().ok().filter(|t| !t.is_empty());
-        }
-        (!self.own.is_empty()).then(|| self.own.clone())
-    }
-
-    fn set_text(&mut self, text: &str) {
-        #[cfg(feature = "system-clipboard")]
-        if let Some(system) = self.system()
-            && system.set_text(text).is_ok()
-        {
-            return;
-        }
-        self.own.clear();
-        self.own.push_str(text);
-    }
-}
+use clipboard::WindowClipboard;
+use gfx::{Gfx, View};
+use input::{FileDrag, Input};
+use pipeline::{Closed, Piped};
 
 /// How often the page's files are checked for changes.
 const POLL: Duration = Duration::from_millis(100);
@@ -172,10 +79,10 @@ pub struct Options {
     /// [`Document::set_effects`]). None by default.
     pub effects: Effects,
     /// The bytes the renderer's atlas of glyph and path masks may take, [`ATLAS_BUDGET`] (16 MiB) by default: past
-    /// it, the least recently used pages of masks are let go of (see [`Renderer::set_atlas_budget`]).
+    /// it, the least recently used pages of masks are let go of (see [`Renderer::set_atlas_budget`](sprig_wgpu::Renderer::set_atlas_budget)).
     pub atlas_budget: u64,
     /// The bytes the renderer's atlas of images may take, [`IMAGE_ATLAS_BUDGET`] (64 MiB) by default (see
-    /// [`Renderer::set_image_atlas_budget`]).
+    /// [`Renderer::set_image_atlas_budget`](sprig_wgpu::Renderer::set_image_atlas_budget)).
     pub image_atlas_budget: u64,
     /// Wait for the display's refresh to present each frame (the default); without it frames are drawn as fast as
     /// the page and the GPU go, to see how fast that is.
@@ -303,157 +210,6 @@ fn watch_list(page: &Path, doc: &Document) -> Vec<(PathBuf, Option<SystemTime>)>
             (p, t)
         })
         .collect()
-}
-
-/// Files the system drags over the window, or dropped on it, not yet told to the page in full.
-#[derive(Debug, Default)]
-struct FileDrag {
-    hovered: Vec<PathBuf>,
-    /// Whether the page was told of the hovered files.
-    told: bool,
-    dropped: Vec<PathBuf>,
-    dropped_at: Option<Instant>,
-}
-
-/// What the window tells the page, taken out of the system's events so it can go to another thread.
-#[derive(Clone, Debug)]
-enum Input {
-    /// The window's inner size in device pixels, device pixels per CSS pixel, and the screen's density.
-    Resized {
-        size: (u32, u32),
-        scale: f32,
-        density: ScreenDensity,
-    },
-    /// The window moved, maybe to another screen: that screen's density.
-    Density(ScreenDensity),
-    Modifiers(ModifiersState),
-    /// A key, named as a browser names it: `key` for what it means on the layout, `code` for where it is.
-    Key {
-        key: String,
-        code: String,
-        /// What it types, if anything.
-        text: Option<SmolStr>,
-        down: bool,
-        repeat: bool,
-    },
-    Wheel(MouseScrollDelta),
-    /// The mouse, in window pixels, or `None` when it left the window.
-    Cursor(Option<(f32, f32)>),
-    /// A mouse button going down or up.
-    Button {
-        button: Button,
-        down: bool,
-    },
-    /// A finger on a touch screen, in window pixels, and how hard it presses (0 to 1) if the system knows.
-    Touch {
-        id: u64,
-        phase: TouchPhase,
-        at: (f32, f32),
-        force: Option<f32>,
-    },
-    /// A touchpad's gesture, in window pixels: a pan, a pinch's scale, a rotation clockwise in degrees.
-    Gesture {
-        pan: (f32, f32),
-        scale: f32,
-        rotation: f32,
-    },
-    /// An input method's composition so far, and the bytes of it its cursor selects.
-    Preedit(String, Option<(usize, usize)>),
-    /// What an input method committed.
-    Commit(String),
-    /// The window lost the keyboard: presses let go unclicked.
-    Blur,
-    /// One of the files being dragged over the window (the system tells them one by one).
-    HoveredFile(PathBuf),
-    /// One of the files dropped on the window.
-    DroppedFile(PathBuf),
-    /// The files being dragged over the window left it.
-    FileDragLeft,
-    /// The system wants the window drawn again.
-    Redraw,
-}
-
-impl Input {
-    /// What `event` tells the page, if anything.
-    fn of(event: &WindowEvent, window: &Window) -> Option<Input> {
-        let resized = |size: PhysicalSize<u32>, scale: f64| Input::Resized {
-            size: (size.width.max(1), size.height.max(1)),
-            scale: scale as f32,
-            density: density::of_window(window),
-        };
-        let gesture = |pan: (f32, f32), scale: f32, rotation: f32| Input::Gesture { pan, scale, rotation };
-        Some(match event {
-            WindowEvent::Resized(size) => resized(*size, window.scale_factor()),
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => resized(window.inner_size(), *scale_factor),
-            WindowEvent::Moved(_) => Input::Density(density::of_window(window)),
-            WindowEvent::ModifiersChanged(m) => Input::Modifiers(m.state()),
-            WindowEvent::KeyboardInput { event, .. } => Input::Key {
-                key: key_name(&event.logical_key),
-                code: code_name(event.physical_key),
-                text: event.text.clone(),
-                down: event.state == Press::Pressed,
-                repeat: event.repeat,
-            },
-            WindowEvent::Ime(Ime::Preedit(text, cursor)) => Input::Preedit(text.clone(), *cursor),
-            WindowEvent::Ime(Ime::Commit(text)) => Input::Commit(text.clone()),
-            WindowEvent::Ime(Ime::Disabled) => Input::Preedit(String::new(), None),
-            WindowEvent::MouseWheel { delta, .. } => Input::Wheel(*delta),
-            WindowEvent::CursorMoved { position, .. } => Input::Cursor(Some((position.x as f32, position.y as f32))),
-            WindowEvent::CursorLeft { .. } => Input::Cursor(None),
-            WindowEvent::MouseInput { state, button, .. } => Input::Button {
-                button: match button {
-                    MouseButton::Left => Button::Primary,
-                    MouseButton::Right => Button::Secondary,
-                    MouseButton::Middle => Button::Middle,
-                    MouseButton::Back => Button::Back,
-                    MouseButton::Forward => Button::Forward,
-                    MouseButton::Other(_) => return None,
-                },
-                down: *state == Press::Pressed,
-            },
-            WindowEvent::Touch(t) => Input::Touch {
-                id: t.id,
-                phase: t.phase,
-                at: (t.location.x as f32, t.location.y as f32),
-                force: t.force.map(|f| f.normalized().clamp(0.0, 1.0) as f32),
-            },
-            WindowEvent::PinchGesture { delta, .. } if delta.is_finite() => {
-                gesture((0.0, 0.0), 1.0 + *delta as f32, 0.0)
-            }
-            // The system's rotations are counterclockwise; the page's, clockwise.
-            WindowEvent::RotationGesture { delta, .. } => gesture((0.0, 0.0), 1.0, -*delta),
-            WindowEvent::PanGesture { delta, .. } => gesture((delta.x, delta.y), 1.0, 0.0),
-            WindowEvent::Focused(false) => Input::Blur,
-            WindowEvent::HoveredFile(path) => Input::HoveredFile(path.clone()),
-            WindowEvent::DroppedFile(path) => Input::DroppedFile(path.clone()),
-            WindowEvent::HoveredFileCancelled => Input::FileDragLeft,
-            WindowEvent::RedrawRequested => Input::Redraw,
-            _ => return None,
-        })
-    }
-}
-
-/// A key's meaning as a browser's `KeyboardEvent.key` names it.
-fn key_name(key: &Key) -> String {
-    match key {
-        Key::Named(NamedKey::Space) => " ".to_owned(),
-        Key::Named(NamedKey::Super | NamedKey::Meta) => "Meta".to_owned(),
-        // The system's names are the web's.
-        Key::Named(named) => format!("{named:?}"),
-        Key::Character(c) => c.to_string(),
-        Key::Dead(_) => "Dead".to_owned(),
-        Key::Unidentified(_) => "Unidentified".to_owned(),
-    }
-}
-
-/// Where a key is, as a browser's `KeyboardEvent.code` names it.
-fn code_name(key: PhysicalKey) -> String {
-    match key {
-        PhysicalKey::Code(KeyCode::SuperLeft) => "MetaLeft".to_owned(),
-        PhysicalKey::Code(KeyCode::SuperRight) => "MetaRight".to_owned(),
-        PhysicalKey::Code(code) => format!("{code:?}"),
-        PhysicalKey::Unidentified(_) => String::new(),
-    }
 }
 
 /// The page and what the window's input did to it: everything but the window and the GPU, so it can run on a
@@ -974,192 +730,6 @@ impl Page {
     }
 }
 
-/// The root target's size in device pixels, and the page pixel at its top-left corner.
-type View = ((u32, u32), (f32, f32));
-
-struct Gfx {
-    window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
-    /// The format Sprig draws in: the surface's, without sRGB encoding.
-    view_format: wgpu::TextureFormat,
-    renderer: Renderer,
-    /// Frames a second for the title, when asked for.
-    fps: Option<Fps>,
-}
-
-/// Counts frames presented, for the window's title: frames a second, and the mean and longest frame time, twice
-/// a second.
-struct Fps {
-    title: String,
-    frames: u32,
-    since: Instant,
-    last: Instant,
-    worst: Duration,
-}
-
-impl Fps {
-    fn new(title: String) -> Fps {
-        let now = Instant::now();
-        Fps {
-            title,
-            frames: 0,
-            since: now,
-            last: now,
-            worst: Duration::ZERO,
-        }
-    }
-
-    /// A frame was presented.
-    fn tick(&mut self, window: &Window) {
-        let now = Instant::now();
-        self.worst = self.worst.max(now - self.last);
-        self.last = now;
-        self.frames += 1;
-        let spent = now - self.since;
-        if spent >= Duration::from_millis(500) {
-            let fps = f64::from(self.frames) / spent.as_secs_f64();
-            let mean = spent.as_secs_f64() * 1000.0 / f64::from(self.frames);
-            let worst = self.worst.as_secs_f64() * 1000.0;
-            window.set_title(&format!(
-                "{} - {fps:.0} fps, {mean:.2} ms a frame, longest {worst:.2} ms",
-                self.title
-            ));
-            self.frames = 0;
-            self.since = now;
-            self.worst = Duration::ZERO;
-        }
-    }
-}
-
-impl Gfx {
-    fn open(event_loop: &ActiveEventLoop, page: &Path, options: &Options) -> Result<Gfx, String> {
-        let name = page
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let title = format!("{name} - Sprig");
-        let fps = options.show_fps.then(|| Fps::new(title.clone()));
-        let attrs = Window::default_attributes()
-            .with_title(title)
-            .with_inner_size(LogicalSize::new(options.size.0, options.size.1));
-        let window = Arc::new(event_loop.create_window(attrs).map_err(|e| e.to_string())?);
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no GPU adapter: {e}"))?;
-        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("sprig"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            trace: wgpu::Trace::Off,
-        }))
-        .map_err(|e| format!("no GPU device: {e}"))?;
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-            .or_else(|| caps.formats.first().copied())
-            .ok_or("the window's surface has no formats")?;
-        let view_format = format.remove_srgb_suffix();
-        let size = window.inner_size();
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: if options.vsync {
-                wgpu::PresentMode::AutoVsync
-            } else {
-                wgpu::PresentMode::AutoNoVsync
-            },
-            desired_maximum_frame_latency: 2,
-            alpha_mode: caps
-                .alpha_modes
-                .first()
-                .copied()
-                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
-            view_formats: if view_format == format {
-                Vec::new()
-            } else {
-                vec![view_format]
-            },
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
-        surface.configure(&device, &config);
-        let mut renderer = Renderer::new(&device, view_format);
-        // Nothing's under the page in a window of its own: it's on white, as in a browser.
-        renderer.set_backdrop(Some(wgpu::Color::WHITE));
-        renderer.set_atlas_budget(options.atlas_budget);
-        renderer.set_image_atlas_budget(options.image_atlas_budget);
-        Ok(Gfx {
-            window,
-            surface,
-            device,
-            queue,
-            config,
-            view_format,
-            renderer,
-            fps,
-        })
-    }
-
-    /// What the window tells the page when it opens: its size.
-    fn opened(&self) -> Input {
-        let size = self.window.inner_size();
-        Input::Resized {
-            size: (size.width.max(1), size.height.max(1)),
-            scale: self.window.scale_factor() as f32,
-            density: density::of_window(&self.window),
-        }
-    }
-
-    /// Draws what's prepared at `view` and presents it. Returns false when the surface had to be configured
-    /// again and nothing was drawn: the caller tries again.
-    fn present(&mut self, view: View) -> bool {
-        if view.0 != (self.config.width, self.config.height) {
-            (self.config.width, self.config.height) = view.0;
-            self.surface.configure(&self.device, &self.config);
-        }
-        self.renderer.set_view(view.0, view.1);
-        let texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) => t,
-            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                self.surface.configure(&self.device, &self.config);
-                t
-            }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
-                return false;
-            }
-            _ => return true,
-        };
-        let target = texture.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.view_format),
-            ..Default::default()
-        });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.renderer.render(&mut encoder, &target);
-        self.queue.submit([encoder.finish()]);
-        self.window.pre_present_notify();
-        self.queue.present(texture);
-        if let Some(fps) = &mut self.fps {
-            fps.tick(&self.window);
-        }
-        true
-    }
-}
-
 /// The window with everything on its thread.
 struct App {
     page: Page,
@@ -1261,223 +831,11 @@ impl ApplicationHandler for App {
     }
 }
 
-/// The page's thread was done: it closed the window, or a thread of the pipeline stopped.
-#[derive(Clone, Copy, Debug)]
-struct Closed;
-
-/// What the page's thread hears: the window's input, a frame delta the render thread is done with, or that the
-/// window closed.
-enum ToPage {
-    Input(Input),
-    Spare(FrameDelta),
-    Close,
-}
-
-/// A frame for the render thread: the change to its mirror, where to draw it, and whether the page was read
-/// again (its glyphs are another text engine's).
-struct Frame {
-    delta: FrameDelta,
-    view: View,
-    fresh: bool,
-}
-
-/// Tells the window's thread when a pipeline thread ends, however it ends (a panic too), so it doesn't wait on
-/// a pipeline that stopped.
-struct CloseOnDrop(EventLoopProxy<Closed>);
-
-impl Drop for CloseOnDrop {
-    fn drop(&mut self) {
-        // After the window closed nothing listens; that's fine.
-        _ = self.0.send_event(Closed);
-    }
-}
-
-/// The window with the page and the GPU on threads of their own.
-struct Piped {
-    proxy: EventLoopProxy<Closed>,
-    /// The page, until the window opens and it goes to its thread.
-    page: Option<Page>,
-    window: Option<Arc<Window>>,
-    inbox: Option<Sender<ToPage>>,
-    threads: Vec<JoinHandle<()>>,
-    error: Option<String>,
-}
-
-impl Piped {
-    /// Starts the pipeline for a window that just opened.
-    fn start(&mut self, mut page: Page, gfx: Gfx) -> Result<(), String> {
-        let (inbox, page_inbox) = mpsc::channel();
-        let (frames, render_frames) = mpsc::channel();
-        page.window = Some(gfx.window.clone());
-        page.input(gfx.opened());
-        self.window = Some(gfx.window.clone());
-        let back = inbox.clone();
-        let close = CloseOnDrop(self.proxy.clone());
-        let render = std::thread::Builder::new()
-            .name("sprig render".into())
-            .spawn(move || {
-                let _close = close;
-                render_thread(gfx, &render_frames, &back);
-            })
-            .map_err(|e| e.to_string())?;
-        self.threads.push(render);
-        let close = CloseOnDrop(self.proxy.clone());
-        let page = std::thread::Builder::new()
-            .name("sprig page".into())
-            .spawn(move || {
-                let _close = close;
-                page_thread(page, &page_inbox, &frames);
-            })
-            .map_err(|e| e.to_string())?;
-        self.threads.push(page);
-        self.inbox = Some(inbox);
-        Ok(())
-    }
-
-    /// Stops the pipeline and waits for its threads.
-    fn stop(&mut self) {
-        if let Some(inbox) = self.inbox.take() {
-            _ = inbox.send(ToPage::Close);
-        }
-        for t in self.threads.drain(..) {
-            let name = t.thread().name().unwrap_or("a pipeline").to_owned();
-            if t.join().is_err() && self.error.is_none() {
-                self.error = Some(format!("the {name} thread stopped with a panic"));
-            }
-        }
-    }
-}
-
-impl ApplicationHandler<Closed> for Piped {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(page) = self.page.take() else { return };
-        let started = Gfx::open(event_loop, &page.path, &page.options).and_then(|gfx| self.start(page, gfx));
-        if let Err(e) = started {
-            self.error = Some(e);
-            event_loop.exit();
-        }
-    }
-
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, _: Closed) {
-        event_loop.exit();
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let (Some(window), Some(inbox)) = (&self.window, &self.inbox) else {
-            return;
-        };
-        if matches!(event, WindowEvent::CloseRequested) {
-            event_loop.exit();
-        } else if let Some(input) = Input::of(&event, window)
-            && inbox.send(ToPage::Input(input)).is_err()
-        {
-            event_loop.exit();
-        }
-    }
-}
-
-/// The page's thread: takes in the window's input, watches the page's files, and records a frame delta for the
-/// render thread every frame, as fast as the render thread hands deltas back (the display's refresh, through its
-/// vsync). A frame where nothing changed records an empty delta: the render thread uploads nothing and presents.
-fn page_thread(mut page: Page, inbox: &Receiver<ToPage>, frames: &Sender<Frame>) {
-    let mut spares: Vec<FrameDelta> = (0..DELTAS).map(|_| FrameDelta::new()).collect();
-    let mut next_poll = Instant::now();
-    // The scale the render thread last drew at.
-    let mut sent: Option<f32> = None;
-    let mut app = None;
-    loop {
-        let first = if !spares.is_empty() {
-            inbox.try_recv().map_err(|e| match e {
-                TryRecvError::Empty => RecvTimeoutError::Timeout,
-                TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
-            })
-        } else {
-            inbox.recv_timeout(next_poll.saturating_duration_since(Instant::now()))
-        };
-        let mut message = match first {
-            Ok(m) => Some(m),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        // Everything waiting goes in before the frame.
-        while let Some(m) = message {
-            match m {
-                ToPage::Input(input) => page.input(input),
-                ToPage::Spare(delta) => spares.push(delta),
-                ToPage::Close => return,
-            }
-            message = inbox.try_recv().ok();
-        }
-        if page.exit {
-            return;
-        }
-        if Instant::now() >= next_poll {
-            page.poll_files();
-            next_poll = Instant::now() + POLL;
-        }
-        let Some(mut delta) = spares.pop() else { continue };
-        page.redraw = false;
-        let mut damage = page.update(&mut app);
-        let view = page.view();
-        let fresh = std::mem::take(&mut page.reloaded);
-        if sent != Some(page.scale) {
-            page.doc.give_back_damage(std::mem::replace(&mut damage, Damage::Full));
-        }
-        page.doc.record_delta(&damage, page.scale, &mut delta);
-        page.doc.give_back_damage(damage);
-        if frames.send(Frame { delta, view, fresh }).is_err() {
-            return;
-        }
-        sent = Some(page.scale);
-    }
-}
-
-/// The render thread: applies each frame delta to its mirror of the display list, uploads what changed, and
-/// presents. When deltas queued up behind a slow present, it takes them all in and draws once. It hands deltas
-/// back only after presenting, so the page's thread records frames as fast as the display shows them and no
-/// faster.
-fn render_thread(mut gfx: Gfx, frames: &Receiver<Frame>, back: &Sender<ToPage>) {
-    let mut mirror = Mirror::new();
-    let mut done = Vec::with_capacity(DELTAS);
-    while let Ok(mut frame) = frames.recv() {
-        let view = loop {
-            if frame.fresh {
-                mirror = Mirror::new();
-                gfx.renderer.forget_glyphs();
-            }
-            mirror.apply(&frame.delta);
-            let (list, glyphs) = (&mirror.list, &mut mirror.glyphs);
-            let delta = &frame.delta;
-            // A splice or patch that can't be made builds whole itself.
-            if delta.is_full() {
-                gfx.renderer.prepare(&gfx.device, &gfx.queue, list, glyphs);
-            } else if let Some(edit) = delta.splice() {
-                gfx.renderer.splice(&gfx.device, &gfx.queue, list, edit, glyphs);
-            } else {
-                gfx.renderer
-                    .patch(&gfx.device, &gfx.queue, list, delta.ranges(), glyphs);
-            }
-            gfx.renderer.set_time(delta.time());
-            let view = frame.view;
-            done.push(frame.delta);
-            match frames.try_recv() {
-                Ok(next) => frame = next,
-                Err(_) => break view,
-            }
-        };
-        // A surface out of date is configured again and drawn once more.
-        if !gfx.present(view) {
-            gfx.present(view);
-        }
-        for delta in done.drain(..) {
-            if back.send(ToPage::Spare(delta)).is_err() {
-                return;
-            }
-        }
-    }
-}
-
+mod clipboard;
 mod density;
+mod gfx;
+mod input;
+mod pipeline;
 
 #[cfg(test)]
 mod tests;
