@@ -42,7 +42,7 @@ impl Animatable {
             Decl::BorderColor(..) => Some(Animatable::BorderColor),
             Decl::Opacity(_) => Some(Animatable::Opacity),
             Decl::Transform(_) => Some(Animatable::Transform),
-            Decl::Pending { name, .. } => Animatable::from_name(name),
+            Decl::Pending { name, .. } | Decl::Wide(name, _) => Animatable::from_name(name),
             _ => None,
         }
     }

@@ -227,7 +227,11 @@ pub fn spec_json() -> String {
             "    {{\"name\":{},\"group\":{},\"values\":{},\"inherited\":{},\"status\":{}}}",
             json::string(p.name),
             json::string(p.group),
-            json::string(p.syntax),
+            json::string(&if p.status == Status::Supported {
+                format!("{} | inherit | initial | unset | revert", p.syntax)
+            } else {
+                p.syntax.to_owned()
+            }),
             p.inherited,
             status_json(p.status)
         );

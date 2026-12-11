@@ -5,6 +5,8 @@ mod decl;
 mod parse;
 mod table;
 mod values;
+mod wide;
+mod wide_values;
 
 pub use apply::*;
 pub use decl::*;

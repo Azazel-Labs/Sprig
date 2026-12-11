@@ -59,7 +59,7 @@ extern "C" {
 
 // The version of the C API: it changes whenever a function, a struct or a constant does in a way that breaks a
 // program built against an older header. Compare it with `sprig_abi_version`.
-#define SPRIG_ABI_VERSION 3u
+#define SPRIG_ABI_VERSION 4u
 
 // ffi -----------------------------------------------------------------------------------------------------------------
 //

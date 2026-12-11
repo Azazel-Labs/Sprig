@@ -25,6 +25,10 @@ pub fn parse(name: &str, toks: &[Token<'_>]) -> Result<Vec<Decl>, DeclError> {
 /// [`parse`], appending to `out`, which an error leaves as it was.
 pub fn parse_onto(name: &str, toks: &[Token<'_>], out: &mut Vec<Decl>) -> Result<(), DeclError> {
     let spec = lookup(name)?;
+    if let Some(keyword) = CssWide::parse(toks) {
+        wide::expand(spec.name, keyword, out);
+        return Ok(());
+    }
     let invalid = || DeclError::Invalid { syntax: spec.syntax };
     let mut i = Input::new(toks);
     let len = out.len();

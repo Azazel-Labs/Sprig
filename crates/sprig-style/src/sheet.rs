@@ -472,7 +472,10 @@ fn declaration(
     };
     if raw_name.starts_with("--") {
         out.push(Declaration {
-            decl: Decl::Custom(Arc::from(raw_name), Arc::from(raw_value.trim())),
+            decl: match props::CssWide::parse(value) {
+                Some(keyword) => Decl::CustomWide(Arc::from(raw_name), keyword),
+                None => Decl::Custom(Arc::from(raw_name), Arc::from(raw_value.trim())),
+            },
             span: at(decl_span),
         });
         return;

@@ -5,13 +5,15 @@ use super::*;
 /// Whether a declaration resolves before the others: font size (other lengths' `em` depends on it) and custom
 /// properties.
 pub fn is_early(d: &Decl) -> bool {
-    matches!(d, Decl::FontSize(_) | Decl::Custom(..))
+    matches!(d, Decl::FontSize(_) | Decl::Wide("font-size", _) | Decl::Custom(..))
 }
 
 /// Whether a declaration's computed value depends on the viewport's size: a font size or line height in a
 /// viewport unit (other lengths stay relative until layout).
 pub fn uses_viewport(d: &Decl) -> bool {
     match d {
+        // Explicit inheritance can freeze a parent's viewport-relative lengths into pixels.
+        Decl::Wide(name, CssWide::Inherit | CssWide::Unset | CssWide::Revert) => wide::freezes_lengths(name),
         Decl::FontSize(FontSizeValue::Length(l))
         | Decl::LineHeight(LineHeightValue::Length(l))
         | Decl::LetterSpacing(l)
@@ -42,6 +44,7 @@ pub(crate) fn transitions(s: &mut ComputedStyle) -> &mut Transitions {
 
 pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root, viewport: (f32, f32)) {
     match d {
+        Decl::Wide(name, keyword) => wide::apply(s, name, *keyword, parent, root, viewport),
         Decl::Display(v) => s.display = *v,
         Decl::Position(v) => s.position = *v,
         Decl::ZIndex(v) => s.z_index = *v,
@@ -251,6 +254,6 @@ pub fn apply(s: &mut ComputedStyle, d: &Decl, parent: &ComputedStyle, root: Root
         Decl::StrokeDasharray(v) => Arc::make_mut(&mut s.svg).stroke_dasharray = v.clone(),
         Decl::StrokeDashoffset(v) => Arc::make_mut(&mut s.svg).stroke_dashoffset = *v,
         Decl::StrokeOpacity(v) => Arc::make_mut(&mut s.svg).stroke_opacity = *v,
-        Decl::Custom(..) | Decl::Pending { .. } => {}
+        Decl::Custom(..) | Decl::CustomWide(..) | Decl::Pending { .. } => {}
     }
 }

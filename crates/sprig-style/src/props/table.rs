@@ -6,7 +6,8 @@ use super::*;
 pub struct PropSpec {
     pub name: &'static str,
     pub group: &'static str,
-    /// The accepted values, in CSS value-definition style.
+    /// Property-specific values, in CSS value-definition style. Every supported property also accepts
+    /// `inherit`, `initial`, `unset` and `revert` (Sprig's alias for `unset`).
     pub syntax: &'static str,
     pub inherited: bool,
     pub status: Status,

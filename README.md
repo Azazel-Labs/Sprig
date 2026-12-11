@@ -273,7 +273,8 @@ is a warning naming its milestone; CSS it won't support is a warning saying what
   come before installed ones of the same name.
 - **Values:** every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `lh`, `rlh`, `vw`, `vh`, `vmin`, `vmax` and
   their small, large, dynamic and container forms, `cm`, `mm`, `in`, `pt`, `pc`, `Q`), `calc()`, `min()`, `max()`
-  and `clamp()` of them, percentages included, and custom properties with `var(--name, fallback)`.
+  and `clamp()` of them, percentages included, and custom properties with `var(--name, fallback)`. Every supported
+  property accepts `inherit`, `initial`, `unset` and `revert` (an alias for `unset` in Sprig), including shorthands.
 
 `sprig spec` lists all of it, with each planned feature's milestone.
 

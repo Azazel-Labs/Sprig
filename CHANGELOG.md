@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.97.0 — CSS-wide keywords
+
+- Every supported CSS property accepts `inherit`, `initial` and `unset`, including shorthands, inline styles,
+  SVG presentation attributes and keyframes. `revert` is an explicit alias for `unset` in Sprig's subset.
+- Explicit inheritance copies computed values: parent-relative lengths remain stable with a different child
+  font size, while percentages keep their basis. Inherited viewport lengths update on resize.
+- Custom properties can inherit or reset; resetting to `initial` enables `var()` fallbacks. The property
+  specification and playground completions include the keywords. Live repaint and resize tests match fresh frames.
+- Correct the C ABI version to 4 for the enlarged pass item introduced in 0.96.0; the previous release
+  mistakenly retained version 3. Hosts must rebuild against the new header.
+
 ## 0.96.0 — Typed effect inputs and engine textures
 
 - Rust and C hosts can set per-element numeric, pixel-length and color effect inputs directly, without CSS

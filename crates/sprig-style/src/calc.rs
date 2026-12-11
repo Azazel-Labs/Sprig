@@ -137,6 +137,20 @@ impl Calc {
         self.program().eval(|l| l.resolve(basis, ctx))
     }
 
+    /// Freeze relative units for explicit inheritance, retaining percentage expressions.
+    pub(crate) fn computed(self, ctx: &LengthCtx) -> Length {
+        let ops = self
+            .program()
+            .ops
+            .iter()
+            .map(|op| match *op {
+                Op::Len(l) => Op::Len(l.to_px(ctx).map_or(l, Length::Px)),
+                other => other,
+            })
+            .collect();
+        simplify(ops).expect("resolving units preserves a valid length expression")
+    }
+
     /// `max(0, self)`, for properties that can't be negative: CSS clamps a calc there rather than reject it.
     pub(crate) fn at_least_zero(self) -> Option<Length> {
         let p = self.program();

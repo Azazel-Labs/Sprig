@@ -4,6 +4,8 @@ use crate::sheet::parse_sheet;
 use crate::values::{Color, ColorValue, Length, LengthAuto, Size};
 use sprig_dom::parse;
 
+mod wide;
+
 struct Doc {
     tree: Tree,
     atoms: Atoms,

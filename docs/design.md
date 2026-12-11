@@ -153,7 +153,13 @@ while some rule uses one.
 Values: every CSS length unit (`px`, `%`, `em`, `rem`, `ex`, `ch`, `cap`, `ic`, `lh`, `rlh`, `vw`, `vh`, `vmin`,
 `vmax` and their `s`/`l`/`d`/container forms, the absolute units), `fr` (grid), `auto`, numbers; `calc()`, `min()`,
 `max()` and `clamp()`; colors as `#rgb`, `#rrggbb(aa)`, `rgb()`, `rgba()`, `hsl()` and named colors;
-`var(--name, fallback)` and custom properties for theme tokens.
+`var(--name, fallback)` and custom properties for theme tokens. Every supported property also takes the CSS-wide
+keywords `inherit`, `initial`, `unset` and `revert`, alone as its value. Shorthands apply the keyword to each
+longhand, in cascade order. `inherit` copies the parent's computed value (relative lengths become pixels,
+percentages remain percentages); `initial` restores the property's initial value; `unset` inherits inherited
+properties and initializes the others. On custom properties, `initial` removes the value, enabling a `var()`
+fallback, and the other keywords inherit it. Sprig treats `revert` as `unset`, rather than rolling back to its
+user-agent sheet as a browser would. `revert-layer` and the `all` shorthand aren't supported.
 
 Math functions fold at parse to a plain length when they have one unit, and otherwise to an interned program. Units
 that aren't percentages resolve when the style is converted for layout. One with a percentage goes to sprig-flow as a
@@ -734,7 +740,7 @@ pass after it:
 | | Work |
 |---|---|
 | **G15** | Done in 0.95.0. Glyphux 0.13.0 uses the requested line height even below the font's ascent plus descent. Negative half-leading places the baseline as CSS specifies, including zero-height lines. Ink bounds and incremental damage follow glyphs beyond their line boxes; CPU and GPU regression tests cover the overflow. |
-| **G16** | The CSS-wide keywords on every property: `inherit`, `initial`, `unset`, and `revert` read as `unset` (there are no user sheets). Today they're refused, so `color: inherit` in a sheet is an error rather than the usual way to reset a control's color. |
+| **G16** | Done in 0.97.0. Every supported property accepts `inherit`, `initial`, `unset`, and `revert` as `unset`. Shorthands expand in cascade order, custom properties reset or inherit, and explicit inheritance preserves computed lengths through font changes and viewport resizes. Keywords work in inline styles, SVG presentation attributes, generated content and keyframes too. |
 | **G17** | `:not()`, `:is()` and `:where()` with compound arguments (specificity as CSS has it, `:where()` adding none). Sibling combinators stay out, on purpose (see Selectors). |
 | **G18** | Animation breadth: `box-shadow`, `border-radius`, `filter`, gradient stops and `text-shadow` transition and animate, as GPU tracks where the record holds them; `::before` and `::after` transition and animate as elements do. Layout properties stay out: FLIP is the plan for those. |
 | **G19** | 3D transforms (see M6): `perspective`, `perspective-origin`, `transform-style: preserve-3d` and `backface-visibility`, as 4x4 matrices in the transform records, so a card flip costs what a 2D move does. |

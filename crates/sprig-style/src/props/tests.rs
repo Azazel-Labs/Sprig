@@ -1102,7 +1102,7 @@ fn transitions() {
         ("transition-duration", "-1s"),
         ("transition-delay", "1px"),
         ("transition-property", "opacity, none"),
-        ("transition-property", "inherit"),
+        ("transition-property", "inherit, opacity"),
         ("transition-timing-function", "cubic-bezier(1.5, 0, 1, 1)"),
         ("transition-timing-function", "steps(0)"),
         ("transition-timing-function", "steps(1, jump-none)"),

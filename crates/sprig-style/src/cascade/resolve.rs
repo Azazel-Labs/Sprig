@@ -14,14 +14,30 @@ pub(crate) fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration, bo
 ) {
     let ctx = &mut *work.ctx;
     // Custom properties first: everything after may refer to them.
-    if matched().any(|(_, d, _)| matches!(d.decl, Decl::Custom(..))) {
+    if matched().any(|(_, d, _)| matches!(d.decl, Decl::Custom(..) | Decl::CustomWide(..))) {
         let custom = &mut *work.custom;
         custom.clear();
         custom.extend(style.custom.iter().cloned());
         for (_, d, _) in matched() {
-            if let Decl::Custom(name, value) = &d.decl {
-                custom.retain(|(n, _)| n != name);
-                custom.push((name.clone(), value.clone()));
+            match &d.decl {
+                Decl::Custom(name, value) => {
+                    custom.retain(|(n, _)| n != name);
+                    custom.push((name.clone(), value.clone()));
+                }
+                Decl::CustomWide(name, keyword) => {
+                    custom.retain(|(n, _)| n != name);
+                    if *keyword != props::CssWide::Initial
+                        && let Some((_, inherited)) = parent.custom.iter().find(|(n, _)| n == name)
+                    {
+                        // A parent's variable references resolve there, before this element can override them.
+                        if !inherited.as_bytes().windows(4).any(|s| s.eq_ignore_ascii_case(b"var(")) {
+                            custom.push((name.clone(), inherited.clone()));
+                        } else if let Some(value) = substitute(inherited, parent, 0) {
+                            custom.push((name.clone(), value.into()));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         style.custom = match work.customs.get(&custom[..]) {
@@ -62,7 +78,7 @@ pub(crate) fn cascade_into<'d, I: Iterator<Item = (SourceId, &'d Declaration, bo
                     );
                 }
             }
-            Decl::Custom(..) => {}
+            Decl::Custom(..) | Decl::CustomWide(..) => {}
             other => resolved.push(other.clone()),
         }
     }

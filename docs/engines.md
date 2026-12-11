@@ -214,6 +214,7 @@ For a wgpu resize, register the new texture under a new key, replace the image s
 prepare the updated document, then remove the old binding. This keeps in-flight frames on their old texture.
 The Godot and Unreal adapters do not expose this registration yet; their ordinary image paths are unchanged.
 The C pass item is now 32 bytes and includes `uint64_t texture`: rebuild all C/C++ backends against `sprig.h`.
+The ABI version is 4 as of 0.97.0; 0.96.0 introduced this layout but mistakenly retained the old ABI number 3.
 
 ## Gaps the Lumina port found
 

@@ -49,6 +49,8 @@ pub enum LineHeightValue {
 /// One longhand declaration, parsed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decl {
+    /// A CSS-wide keyword, with shorthands expanded to supported longhand names.
+    Wide(&'static str, CssWide),
     Display(Display),
     Position(Position),
     /// `z-index`: `None` is `auto`.
@@ -191,9 +193,34 @@ pub enum Decl {
     StrokeOpacity(f32),
     /// `--name: value`.
     Custom(Arc<str>, Arc<str>),
+    /// A CSS-wide keyword on an unregistered custom property.
+    CustomWide(Arc<str>, CssWide),
     /// A declaration whose value uses `var()`: parsed once the custom properties are known.
     Pending {
         name: &'static str,
         value: Arc<str>,
     },
+}
+
+/// A CSS-wide defaulting keyword. Sprig treats `revert` as `unset`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssWide {
+    Inherit,
+    Initial,
+    Unset,
+    Revert,
+}
+
+impl CssWide {
+    pub fn parse(toks: &[Token<'_>]) -> Option<Self> {
+        let mut i = Input::new(toks);
+        let value = match lowercase(i.ident()?).as_str() {
+            "inherit" => Self::Inherit,
+            "initial" => Self::Initial,
+            "unset" => Self::Unset,
+            "revert" => Self::Revert,
+            _ => return None,
+        };
+        i.at_end().then_some(value)
+    }
 }

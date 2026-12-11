@@ -25,6 +25,7 @@ mod patching;
 mod recolor;
 mod restyle;
 mod scrolling;
+mod wide;
 
 fn viewport() -> Viewport {
     Viewport {
