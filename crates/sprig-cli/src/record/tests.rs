@@ -88,6 +88,7 @@ input{position:absolute;left:20px;top:100px;width:200px}</style>
         quality: webp::Quality::Lossless,
         cursor: true,
         system_fonts: false,
+        on_screen_keyboard: false,
         gpu: false,
         encoder,
     };
@@ -188,6 +189,7 @@ fn a_resized_page_lays_out_again_inside_the_clip() {
         quality: webp::Quality::Lossless,
         cursor: false,
         system_fonts: false,
+        on_screen_keyboard: false,
         gpu: false,
         encoder: Encoder::Builtin,
     };

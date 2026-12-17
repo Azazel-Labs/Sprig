@@ -22,7 +22,7 @@ usage:
                [--one-thread] [--event-driven] [--renderer auto|gpu|software] [--fps] [--no-vsync]
   sprig record <page.html | im.rs | ...> [-o clip.webp | -o frames/] [--size WxH] [--scale N] [--fps N] [--seconds S]
                [--script steps.txt] [--do \"move #play; click\"] [--quality N] [--no-cursor] [--gpu]
-               [--encoder auto|ffmpeg|builtin] [--system-fonts]
+               [--encoder auto|ffmpeg|builtin] [--system-fonts] [--on-screen-keyboard]
   sprig capture <page.html | hud.rs | ... | frame.sprigcap> [-o frame.sprigcap] [--frames N] [--size WxH] [--scale N]
                [--time S] [--top N] [--draw N] [--pixel X Y] [--png out.png] [--heat out.png] [--gpu-time]
   sprig check  <page.html> [--json] [--size WxH|Wxauto] [--system-fonts] [--browser]
@@ -414,6 +414,7 @@ fn run(args: Args) -> Result<ExitCode, String> {
                 quality: args.quality,
                 cursor: args.cursor,
                 system_fonts: args.system_fonts,
+                on_screen_keyboard: args.on_screen_keyboard,
                 gpu: args.gpu,
                 encoder: args.encoder,
             })?;

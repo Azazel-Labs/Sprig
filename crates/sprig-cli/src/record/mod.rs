@@ -44,6 +44,8 @@ pub struct Options {
     pub quality: webp::Quality,
     pub cursor: bool,
     pub system_fonts: bool,
+    /// Type into text fields on Sprig's own on-screen keyboard, opened by Enter or a click.
+    pub on_screen_keyboard: bool,
     /// Draw with the GPU renderer instead of the CPU's.
     pub gpu: bool,
     pub encoder: Encoder,
@@ -640,6 +642,9 @@ pub fn run(o: &Options) -> Result<(), String> {
     };
     doc.set_system_fonts(o.system_fonts);
     doc.set_effects(samples::effects());
+    if o.on_screen_keyboard {
+        doc.set_keyboard_mode(sprig::User::FIRST, sprig::KeyboardMode::OnScreen);
+    }
     let mut app = built.then(|| samples::app(&name, &mut doc)).flatten();
     let canvases = app.as_mut().and_then(|app| app.canvases(&mut doc));
     let full = (o.viewport.width, o.viewport.height);
