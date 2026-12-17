@@ -2073,9 +2073,10 @@ composite is later left out), so the GPU's order is what's replayed; it reproduc
 The pixel stack renders those prefixes culled to the pixel's neighborhood. Costs are estimates in plain fill
 fragments (per-kind weights from the shader's work, plus clip tests, gradient stops and blur taps); findings are
 checks over the capture alone, ranked with CPU findings by a fixed exchange rate. They read the core's own state so
-they don't report what the engine already does: the capture's core marks plain clips, works out what opaque
-rectangles hide, and is asked which layers it would keep on a next frame where nothing changes
-(`RenderCore::passes_changed` after a clock step); those draws are left out at no cost. Real GPU time comes from
+they don't report what the engine already does: the capture's core marks plain clips and the draws whose clips
+each hold them whole (the vertex stage tests none for those), works out what opaque rectangles hide, and is asked
+which layers it would keep on a next frame where nothing changes (`RenderCore::passes_changed` after a clock
+step); those draws are left out at no cost. Real GPU time comes from
 timestamp queries on a replay (`sprig capture --gpu-time`): each run also draws a fixed reference workload, and
 times are read as ratios to it, since an integrated GPU's clock steps between runs (and with the CPU's load) far
 more than any one draw costs. Parts are timed by taking their draws out, alternating with the whole run by run,

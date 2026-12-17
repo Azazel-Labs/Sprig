@@ -62,17 +62,29 @@ fn a_clean_page_has_no_findings() {
 
 #[test]
 fn a_clip_that_trims_nothing_is_found() {
-    // Rounded, so the renderer can't pass it over as plain; its child is clear of the corners.
-    let html = r#"<style>body { margin: 0 } #box { overflow: hidden; border-radius: 8px; padding: 20px;
+    // Rounded, so the renderer can't pass it over as plain; its child is clear of the corners. The clip around it,
+    // off whole pixels, cuts the child, so the shader tests both.
+    let html = r#"<style>body { margin: 0 } #cut { overflow: hidden; width: 150.5px }
+        #box { overflow: hidden; border-radius: 8px; padding: 20px;
         width: 300px; height: 200px } #in { width: 200px; height: 100px; background: red }</style>
-        <div id="box"><div id="in"></div></div>"#;
+        <div id="cut"><div id="box"><div id="in"></div></div></div>"#;
     let capture = capture_after(html, 1, |_, _| {});
     let f = found(&capture, FindingKind::IdleClip);
     assert_eq!(labels(&capture, &f), ["div#box"]);
-    assert!(f.gpu >= 200.0 * 100.0 * CLIP_TEST_WEIGHT, "{f:?}");
+    assert!(f.gpu >= 130.0 * 100.0 * CLIP_TEST_WEIGHT, "{f:?}");
     // A clip that trims its child isn't.
     let trims = html.replace("height: 100px", "height: 400px");
     assert!(!kinds(&capture_after(&trims, 1, |_, _| {})).contains(&FindingKind::IdleClip));
+    // Nor one the shader doesn't test for it: every clip around the child holds it whole.
+    let held = capture_after(&html.replace("150.5px", "400.5px"), 1, |_, _| {});
+    assert!(!kinds(&held).contains(&FindingKind::IdleClip), "{:#?}", held.findings());
+    let red = held
+        .table
+        .draws
+        .iter()
+        .find(|d| d.color == 0xff0000ff)
+        .expect("the child's fill");
+    assert_eq!((red.clip_depth, red.trimming), (0, 0), "{red:?}");
     // Nor one the renderer already passes over: square, on whole pixels.
     let plain = html.replace("border-radius: 8px; ", "");
     let capture = capture_after(&plain, 1, |_, _| {});

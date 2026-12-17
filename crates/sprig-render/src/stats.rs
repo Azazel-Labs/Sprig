@@ -727,6 +727,47 @@ impl RenderCore {
         }
         n
     }
+
+    /// Whether every clip record from `clip` out that isn't a fade passes every pixel of `quad` (whole device
+    /// pixels, as [`RenderCore::quad`] gives it) whole, so the shader tests none for what's drawn there: paint.wgsl
+    /// `clips_hold`, which the vertex stage works out for every instance but a canvas.
+    pub(crate) fn clips_hold(&self, clip: u32, quad: [f32; 4]) -> bool {
+        let mut i = clip;
+        while i != 0 {
+            let Some(c) = self.cpu_clips.get(i as usize) else { break };
+            if c.flags & FADES == 0 && !self.clip_holds(c, quad) {
+                return false;
+            }
+            i = c.parent;
+        }
+        true
+    }
+
+    /// paint.wgsl `clip_holds`: whether clip `c` passes every pixel of `b` whole.
+    fn clip_holds(&self, c: &ClipRecord, b: [f32; 4]) -> bool {
+        if c.radii[3] < 0.0 {
+            return false;
+        }
+        let mut t = [0.0, 0.0];
+        if c.xform != 0 {
+            let x = self.xform_record(c.xform);
+            if x.t[3] != 0.0 {
+                return false;
+            }
+            t = [x.t[0], x.t[1]];
+        }
+        let (lo, hi) = ([b[0] - t[0], b[1] - t[1]], [b[2] - t[0], b[3] - t[1]]);
+        let r = [c.rect[0], c.rect[1], c.rect[0] + c.rect[2], c.rect[1] + c.rect[3]];
+        if lo[0] < r[0] || lo[1] < r[1] || hi[0] > r[2] || hi[1] > r[3] {
+            return false;
+        }
+        // Clear of each corner's square: top left, top right, bottom right, bottom left.
+        let [tl, tr, br, bl] = c.radii;
+        (tl <= 0.0 || lo[0] >= r[0] + tl || lo[1] >= r[1] + tl)
+            && (tr <= 0.0 || hi[0] <= r[2] - tr || lo[1] >= r[1] + tr)
+            && (br <= 0.0 || hi[0] <= r[2] - br || hi[1] <= r[3] - br)
+            && (bl <= 0.0 || lo[0] >= r[0] + bl || hi[1] <= r[3] - bl)
+    }
 }
 
 /// A gradient's clear end this far out or more is taken as none: it's infinite (paint.wgsl `REACH_FAR`).

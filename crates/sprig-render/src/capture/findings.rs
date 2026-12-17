@@ -136,8 +136,9 @@ impl FrameCapture {
     fn idle_clips(&self, out: &mut Vec<Finding>) {
         // By clip record: the draws it's tested for, those it trims, and what its idle tests cost.
         let mut by_clip: Vec<(u32, u32, f64, Vec<u32>)> = vec![(0, 0, 0.0, Vec::new()); self.table.clips.len()];
-        // What the renderer leaves out tests nothing, and plain clips aren't tested.
-        for (i, d) in self.table.draws.iter().enumerate().filter(|(_, d)| d.drawn()) {
+        // What the renderer leaves out tests nothing, nor does a draw every clip of which holds it whole, and plain
+        // clips aren't tested.
+        for (i, d) in (self.table.draws.iter().enumerate()).filter(|(_, d)| d.drawn() && d.clip_depth > 0) {
             for (c, info) in self.table.clip_chain(d.clip) {
                 if !info.tested() {
                     continue;

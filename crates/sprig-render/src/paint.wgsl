@@ -914,6 +914,11 @@ fn sprig_vertex(vi: u32, inst: Instance) -> Varyings {
     b = vec4(max(b.xy, cb.xy), min(b.zw, cb.zw));
     b = vec4(floor(b.xy), ceil(b.zw));
     b = vec4(b.xy, max(b.zw, b.xy));
+    // Clips that each pass every pixel of the quad whole aren't tested (`clips_hold`); a canvas keeps them, which
+    // say whether it's masked (`host_masked`).
+    if kind != HOST && clips_hold(inst.head.y, b) {
+        out.head.z = 0u;
+    }
     if alpha <= 0.0 || shut { b = vec4(b.xy, b.xy); }
     var p = mix(b.xy, b.zw, corner);
     if vi >= 4u {
@@ -1090,6 +1095,53 @@ fn host_masked(radii: vec4<f32>, alpha: f32, clip: u32) -> bool {
         i = k.parent;
     }
     return false;
+}
+
+// Whether clip record k passes every pixel of b (whole device pixels x0, y0, x1, y1) whole: a rectangle, rounded
+// or not, untransformed or only moved, that b lies inside and clear of its corners' squares. Its coverage is 1 at
+// each of those pixels (`coverage`: wholly inside the rectangle, or along an axis half a pixel or more inside it,
+// away from the corners), so testing it changes nothing (stats.rs `clip_holds`).
+fn clip_holds(k: Clip, b: vec4<f32>) -> bool {
+    if k.radii.w < 0.0 {
+        return false;
+    }
+    var t = vec2(0.0);
+    if k.xform != 0u {
+        let f = xform(k.xform);
+        if f.t.w != 0.0 {
+            return false;
+        }
+        t = f.t.xy;
+    }
+    // In the clip's coordinates, as `coverage_x` takes the pixel there.
+    let lo = b.xy - t;
+    let hi = b.zw - t;
+    let r = vec4(k.rect.xy, k.rect.xy + k.rect.zw);
+    if any(lo < r.xy) || any(hi > r.zw) {
+        return false;
+    }
+    // Clear of each corner's square: top left, top right, bottom right, bottom left.
+    let s = k.radii;
+    return (s.x <= 0.0 || lo.x >= r.x + s.x || lo.y >= r.y + s.x)
+        && (s.y <= 0.0 || hi.x <= r.z - s.y || lo.y >= r.y + s.y)
+        && (s.z <= 0.0 || hi.x <= r.z - s.z || hi.y <= r.w - s.z)
+        && (s.w <= 0.0 || lo.x >= r.x + s.w || hi.y <= r.w - s.w);
+}
+
+// Whether every clip quad b (whole device pixels) is drawn in, from record `clip` out, holds it whole
+// (`clip_holds`), so the fragment shader needn't test any (stats.rs `RenderCore::clips_hold`). Fades are passed
+// over: they don't clip. One loop that stops at the first clip that cuts: a vertex stage with more slows the
+// draws after it on some GPUs.
+fn clips_hold(clip: u32, b: vec4<f32>) -> bool {
+    var i = clip;
+    while i != 0u {
+        let k = sprig_clip(i);
+        if (k.flags & FADES) == 0u && !clip_holds(k, b) {
+            return false;
+        }
+        i = k.parent;
+    }
+    return true;
 }
 
 // How much of pixel p the clips from record `clip` out leave; clip paths' parts covered from their edges only when

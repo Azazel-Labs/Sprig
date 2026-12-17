@@ -375,6 +375,12 @@ impl DrawTable {
             && moves_only
             && trimming == 0
             && fragments > 0;
+        // Clips that each pass all of its quad aren't tested at all (paint.wgsl `clips_hold`).
+        let held = kind != HOST && core.quad(k).is_some_and(|q| core.clips_hold(hot.clip, q));
+        let (clip_depth, trimming) = match held {
+            true => (0, 0),
+            false => (core.clip_depth(hot.clip), trimming),
+        };
         Some(Draw {
             instance: k as u32,
             call: 0,
@@ -385,7 +391,7 @@ impl DrawTable {
             quad,
             fragments,
             clip: hot.clip,
-            clip_depth: core.clip_depth(hot.clip),
+            clip_depth,
             trimming,
             stops,
             taps,
@@ -419,10 +425,11 @@ impl DrawTable {
         })
     }
 
-    /// The clip records draw `d` is tested against that pass every fragment it shades.
+    /// The clip records draw `d` is tested against that pass every fragment it shades: none when every one does,
+    /// as the shader then tests none.
     pub fn idle_clips(&self, d: &Draw) -> impl Iterator<Item = (u32, &ClipInfo)> {
         self.clip_chain(d.clip)
-            .filter(move |&(_, c)| c.tested() && c.holds(d.raw))
+            .filter(move |&(_, c)| d.clip_depth > 0 && c.tested() && c.holds(d.raw))
     }
 
     /// The draws drawn for command `cmd`.

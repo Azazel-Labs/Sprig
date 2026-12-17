@@ -214,14 +214,15 @@ impl FrameCapture {
         );
         for (i, c) in self.table.clip_chain(d.clip) {
             let owner = self.page.element_of(c.cmd as usize).map_or("", |e| e.label.as_str());
-            let idle = c.tested() && c.holds(d.raw);
+            let skipped = d.clip_depth == 0 && c.tested();
+            let idle = !skipped && c.tested() && c.holds(d.raw);
             _ = writeln!(
                 out,
                 "  clip {i}: {} {owner}{}",
                 c.kind.name(),
                 if idle {
                     " (trims nothing here)"
-                } else if c.kind == ClipKind::Plain {
+                } else if c.kind == ClipKind::Plain || skipped {
                     " (the shader skips it)"
                 } else {
                     ""

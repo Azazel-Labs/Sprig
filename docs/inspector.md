@@ -153,9 +153,10 @@ The section shows, top down:
   projected layer, a question whether the perspective is needed), a mostly transparent gradient over much of the
   frame (one per element, its layers summed), a shadow whose blur spreads far past its box, full rebuilds and why,
   text laid out every frame, and regions shaded many times over. What the renderer already skips costs nothing and
-  isn't found: plain clips the shader passes over, draws hidden under a big opaque rectangle, and layers it keeps
-  while nothing in them changes; the summary counts them, and the draw list marks those draws hidden or kept. A
-  finding's button jumps to its first draw.
+  isn't found: plain clips the shader passes over, the clips around a draw when each holds all of it (the vertex
+  stage then tests none), draws hidden under a big opaque rectangle, and layers it keeps while nothing in them
+  changes; the summary counts them, and the draw list marks those draws hidden or kept. A finding's button jumps
+  to its first draw.
 - **Playback.** The frame drawn again by the CPU renderer from the capture alone, up to a draw, with that draw
   outlined in magenta (and on the page). The slider plays it back; Previous and Next step a draw; the list shows
   the draws in order or **By cost**; **Select its element** selects the draw's element in the outline if it's
