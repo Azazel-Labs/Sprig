@@ -222,13 +222,24 @@ fn a_tab_let_go_over_its_own_panel_floats_and_docks_back() {
     let bar = d.all("sp-dock-float-bar")[0];
     let from = center(&d.doc, bar);
     d.press_drag(from, (from.0 - 30.0, from.1 - 20.0));
-    let grip = d.all("sp-dock-grip")[0];
+    let edges = d.all("sp-edge");
+    assert_eq!(edges.len(), 8, "every edge and corner sizes it");
+    let grip = edges[7];
     let from = center(&d.doc, grip);
     d.press_drag(from, (from.0 - 50.0, from.1 - 40.0));
     let moved = d.layout.peek().floating()[0].clone();
     assert_eq!(
         (moved.x, moved.y, moved.w, moved.h),
         (f.x - 30.0, f.y - 20.0, f.w - 50.0, f.h - 40.0)
+    );
+    // Its top left corner moves the top and left sides, the bottom right staying.
+    let corner = edges[4];
+    let from = center(&d.doc, corner);
+    d.press_drag(from, (from.0 + 10.0, from.1 + 6.0));
+    let moved = d.layout.peek().floating()[0].clone();
+    assert_eq!(
+        (moved.x, moved.y, moved.w, moved.h),
+        (f.x - 20.0, f.y - 14.0, f.w - 60.0, f.h - 46.0)
     );
     assert_eq!(d.all("sp-dock-float")[0], float);
     let r = d.doc.drawn_rect(float).unwrap();

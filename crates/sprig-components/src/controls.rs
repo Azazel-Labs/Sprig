@@ -258,7 +258,7 @@ pub const DOCK_HINT: Component = Component {
 
 /// A floating window of docked panels ([`crate::dock::Floating`]), over the dock: placed and sized by its style.
 /// Its [`DOCK_FLOAT_BAR`] goes first, what's docked in it (a [`DOCK_STACK`] or a [`SPLIT`]) next, and its
-/// [`DOCK_GRIP`] last.
+/// [`RESIZE_EDGE`]s last, one for each [`crate::Edge`].
 pub const DOCK_FLOAT: Component = Component {
     name: "dock float",
     markup: r#"<div class="sp-dock-float"></div>"#,
@@ -278,10 +278,12 @@ pub const DOCK_FLOAT_BAR: Component = Component {
     },
 };
 
-/// The corner a [`DOCK_FLOAT`] is sized by: dragged, it sizes its window.
-pub const DOCK_GRIP: Component = Component {
-    name: "dock grip",
-    markup: r#"<div class="sp-dock-grip"></div>"#,
+/// One of the edges or corners a window (a [`DOCK_FLOAT`], or any box positioned to hold it) is sized by, with the
+/// class of its [`crate::Edge`] (`n`, `se`...), which places it and gives it its cursor: dragged, it sizes its
+/// window ([`crate::resize_rect`]). The class `held` while it's dragged.
+pub const RESIZE_EDGE: Component = Component {
+    name: "resize edge",
+    markup: r#"<div class="sp-edge"></div>"#,
     parts: Parts {
         handle: Some(SELF),
         ..NONE
@@ -496,7 +498,7 @@ pub const CONTROLS: &[Component] = &[
     DOCK_GHOST,
     DOCK_FLOAT,
     DOCK_FLOAT_BAR,
-    DOCK_GRIP,
+    RESIZE_EDGE,
 ];
 
 /// A color: a button (its handle) showing a chip of the color (its fill) and its hex code (its value), and a popup

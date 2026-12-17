@@ -22,7 +22,7 @@ pub type SprigDockPanel = Option<unsafe extern "C" fn(ui: *mut SprigUi, name: Sp
 /// (`;f40,30,320,240[Log]`). `panel` builds the shown panels' content, each in a scope of its own, so a panel's
 /// widgets keep their state when it moves. A tab's click shows its panel; dragging it onto another stack joins it
 /// (let go over its middle or between its tabs) or splits it (over an edge), and letting it go over its own
-/// panel's middle, or off the dock, floats it; a floating window's bar moves it and its corner sizes it; dragging
+/// panel's middle, or off the dock, floats it; a floating window's bar moves it and its edges and corners size it; dragging
 /// a splitter shares the room out: the string is rewritten then, and the response's `changed`
 /// is set, for the host to save it. A string that isn't a layout fails with SPRIG_ERROR_FORMAT, saying where.
 ///

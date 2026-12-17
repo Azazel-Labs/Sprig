@@ -10,8 +10,8 @@ use sprig_bind::Var;
 use sprig_components::dock::{
     Dock, DockDrop, DockLayout, FLOAT_MIN, StackAt, drop_target, float_at, show_drop, show_ghost,
 };
-use sprig_components::{self as c, DRAG_THRESHOLD};
-use sprig_document::{Document, EventKind, NodeId};
+use sprig_components::{self as c, DRAG_THRESHOLD, Edge, resize_rect};
+use sprig_document::{Document, EventKind, NodeId, Rect};
 
 use crate::basic::set_label;
 use crate::{Reply, Ui};
@@ -45,9 +45,9 @@ impl Ui {
     /// name (a label: `"Scene##2"` shows "Scene"); the content moves with the panel and is kept while it's closed.
     /// A tab's click shows its panel; dragged onto another stack, it joins it (let go over its middle or between
     /// its tabs) or splits it (over an edge), with a hint of where while it's dragged; let go over its own panel's
-    /// middle, or off the dock, it floats in a window of its own, moved by the bar on its top and sized by its
-    /// corner. Dragging a splitter shares the room out. `layout` follows every change, for the app to keep and
-    /// save ([`DockLayout`]'s text), and the dock follows `layout`.
+    /// middle, or off the dock, it floats in a window of its own, moved by the bar on its top and sized by any of
+    /// its edges and corners. Dragging a splitter shares the room out. `layout` follows every change, for the app
+    /// to keep and save ([`DockLayout`]'s text), and the dock follows `layout`.
     #[track_caller]
     pub fn dock(
         &mut self,
@@ -198,7 +198,7 @@ struct Frame {
 
 impl Frame {
     /// Floating window `i`, holding `d`: placed and sized as the layout says, moved by its bar and sized by its
-    /// corner. Let go, its bar puts it on top.
+    /// edges and corners. Let go, its bar puts it on top.
     #[track_caller]
     fn float(&self, ui: &mut Ui, doc: &mut Document, i: usize, d: &Dock) {
         let w = ui.component(doc, self.dock, &c::DOCK_FLOAT).node;
@@ -221,10 +221,10 @@ impl Frame {
                 // Pressed: where it is now.
                 (None, _) => {
                     held.set(true);
-                    l.with(|l| l.floating().get(i).map(|f| (f.x, f.y)))
+                    l.with(|l| l.floating().get(i).map(|f| Rect::new(f.x, f.y, f.w, f.h)))
                 }
                 (Some((from, pos)), Some(at)) => {
-                    let (x, y) = (pos.0 + at.0 - from.0, pos.1 + at.1 - from.1);
+                    let (x, y) = (pos.x + at.0 - from.0, pos.y + at.1 - from.1);
                     let area = doc.element_rect(dock).map(|r| (r.w, r.h));
                     l.update(|l| {
                         if let Some(f) = l.floating_mut().get_mut(i) {
@@ -253,28 +253,35 @@ impl Frame {
                 path: Vec::new(),
             },
         );
-        let grip = ui.component(doc, w, &c::DOCK_GRIP).node;
-        let l = self.layout.clone();
-        drag_float(ui, grip, move |doc, grab, at| match (grab, at) {
-            (None, _) => l.with(|l| l.floating().get(i).map(|f| (f.w, f.h))),
-            (Some((from, size)), Some(at)) => {
-                let (most_w, most_h) = doc
-                    .element_rect(dock)
-                    .map_or((f32::INFINITY, f32::INFINITY), |r| (r.w, r.h));
-                l.update(|l| {
-                    if let Some(f) = l.floating_mut().get_mut(i) {
-                        f.w = (size.0 + at.0 - from.0)
-                            .round()
-                            .clamp(FLOAT_MIN.0, most_w.max(FLOAT_MIN.0));
-                        f.h = (size.1 + at.1 - from.1)
-                            .round()
-                            .clamp(FLOAT_MIN.1, most_h.max(FLOAT_MIN.1));
-                    }
-                });
-                None
-            }
-            (Some(_), None) => None,
-        });
+        // Its edges and corners size it, kept in the dock.
+        for edge in Edge::ALL {
+            let handle = ui.component(doc, w, &c::RESIZE_EDGE).node;
+            doc.set_class(handle, edge.class(), true);
+            let held = ui.var(false);
+            let h = held.clone();
+            ui.bind_class(doc, handle, "held", move || h.get());
+            let l = self.layout.clone();
+            drag_float(ui, handle, move |doc, grab, at| match (grab, at) {
+                (None, _) => {
+                    held.set(true);
+                    l.with(|l| l.floating().get(i).map(|f| Rect::new(f.x, f.y, f.w, f.h)))
+                }
+                (Some((from, was)), Some(at)) => {
+                    let area = doc.element_rect(dock).map(|r| Rect::new(0.0, 0.0, r.w, r.h));
+                    let r = resize_rect(was, edge, (at.0 - from.0, at.1 - from.1), FLOAT_MIN, area);
+                    l.update(|l| {
+                        if let Some(f) = l.floating_mut().get_mut(i) {
+                            (f.x, f.y, f.w, f.h) = (r.x, r.y, r.w, r.h);
+                        }
+                    });
+                    None
+                }
+                (Some(_), None) => {
+                    held.set(false);
+                    None
+                }
+            });
+        }
     }
 
     #[track_caller]
@@ -444,15 +451,15 @@ impl Frame {
     }
 }
 
-/// A floating window's drag: where the press went down, and what it held then (its place, or its size).
-type Held = ((f32, f32), (f32, f32));
+/// A floating window's drag: where the press went down, and where the window was then.
+type Held = ((f32, f32), Rect);
 
 /// Lets `node` be dragged: `step` is given the page, where the press went down and what it held then (`None` on
 /// the press itself, when `step` returns what to hold), and where the pointer is (`None` when it's let go).
 fn drag_float(
     ui: &mut Ui,
     node: NodeId,
-    mut step: impl FnMut(&mut Document, Option<Held>, Option<(f32, f32)>) -> Option<(f32, f32)> + 'static,
+    mut step: impl FnMut(&mut Document, Option<Held>, Option<(f32, f32)>) -> Option<Rect> + 'static,
 ) {
     let grab: Rc<Cell<Option<Held>>> = Rc::default();
     ui.on(node, move |doc, e| match e.kind {

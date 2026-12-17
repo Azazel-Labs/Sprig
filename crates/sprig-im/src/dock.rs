@@ -2,10 +2,11 @@
 
 use std::fmt::Write;
 
-use sprig_components::DRAG_THRESHOLD;
 use sprig_components::dock::{
     Dock, DockDrop, DockLayout, FLOAT_MIN, Floating, StackAt, drop_target, float_at, show_drop, show_ghost,
 };
+use sprig_components::{DRAG_THRESHOLD, Edge, resize_rect};
+use sprig_document::Rect;
 
 use crate::{Kind, Response, Ui, hash_str, mix, shown_part};
 
@@ -35,7 +36,7 @@ impl<'d> Ui<'d> {
     /// shows "Scene"). A tab's click shows its panel; dragged onto another stack, it joins it as a tab (let go
     /// over its middle or tabs) or splits it (over an edge), with a hint of where while it's dragged; let go over
     /// its own panel's middle, or off the dock, it floats in a window of its own, moved by the bar on its top and
-    /// sized by its corner. Dragging a splitter shares the room out. The changes are made to `layout`, which the
+    /// sized by any of its edges and corners. Dragging a splitter shares the room out. The changes are made to `layout`, which the
     /// app keeps (and saves, as [`DockLayout`]'s text): the response is `changed` when it changed.
     ///
     /// ```ignore
@@ -152,7 +153,7 @@ impl<'d> Ui<'d> {
         }
     }
 
-    /// A floating window, `f`, in a dock `area` wide and high: its bar moves it and its corner sizes it. True
+    /// A floating window, `f`, in a dock `area` wide and high: its bar moves it and its edges and corners size it. True
     /// when its bar was let go, to put it on top.
     fn dock_float(&mut self, f: &mut Floating, area: Option<(f32, f32)>, walk: &mut Walk<'_, 'd>) -> bool {
         let w = self.widget(Kind::DockFloat, None);
@@ -175,23 +176,32 @@ impl<'d> Ui<'d> {
             }
             ui.doc.set_class(bar_node, "held", held);
             ui.dock_part(&mut f.dock, walk);
-            let grip = ui.widget(Kind::DockGrip, None);
-            let input = ui.slot(grip).input;
-            let st = ui.stored(grip);
-            if let Some(at) = input.press {
-                st.grab = Some((at, (f.w, f.h)));
-            }
-            if let (Some((from, size)), Some(at)) = (st.grab, input.drag) {
-                let (most_w, most_h) = area.unwrap_or((f32::INFINITY, f32::INFINITY));
-                f.w = (size.0 + at.0 - from.0)
-                    .round()
-                    .clamp(FLOAT_MIN.0, most_w.max(FLOAT_MIN.0));
-                f.h = (size.1 + at.1 - from.1)
-                    .round()
-                    .clamp(FLOAT_MIN.1, most_h.max(FLOAT_MIN.1));
-            }
-            if input.released {
-                st.grab = None;
+            for edge in Edge::ALL {
+                let e = ui.widget(Kind::ResizeEdge, None);
+                let slot = ui.slot(e);
+                let (edge_node, held, input) = (slot.node, slot.held, slot.input);
+                ui.doc.set_class(edge_node, edge.class(), true);
+                ui.doc.set_class(edge_node, "held", held);
+                let st = ui.stored(e);
+                if let Some(at) = input.press {
+                    st.grab = Some((at, at));
+                    st.rect = [f.x, f.y, f.w, f.h];
+                }
+                if let (Some((from, _)), Some(at)) = (st.grab, input.drag) {
+                    let [x, y, w, h] = st.rect;
+                    let room = area.map(|(aw, ah)| Rect::new(0.0, 0.0, aw, ah));
+                    let r = resize_rect(
+                        Rect::new(x, y, w, h),
+                        edge,
+                        (at.0 - from.0, at.1 - from.1),
+                        FLOAT_MIN,
+                        room,
+                    );
+                    (f.x, f.y, f.w, f.h) = (r.x, r.y, r.w, r.h);
+                }
+                if input.released {
+                    st.grab = None;
+                }
             }
             input.released
         });

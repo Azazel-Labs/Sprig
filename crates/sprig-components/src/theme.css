@@ -453,7 +453,7 @@ body.sp-root {
   border-style: dashed;
   background: var(--sp-accent-soft);
 }
-/* A floating window of panels: a bar to move it by, what's in it, and a corner to size it by. */
+/* A floating window of panels: a bar to move it by, what's in it, and edges and corners to size it by. */
 .sp-dock-float {
   position: absolute;
   display: flex;
@@ -468,14 +468,33 @@ body.sp-root {
 .sp-dock-float > .sp-split { flex: 1; min-height: 0; }
 .sp-dock-float-bar { flex: none; height: 8px; background: var(--sp-raised); cursor: move; }
 .sp-dock-float-bar:hover, .sp-dock-float-bar.held { background: var(--sp-accent); }
-.sp-dock-grip {
-  position: absolute;
+/* The edges and corners a window is sized by: thin strips along its sides and squares at its corners, inside it,
+   each with its cursor. The top one is thinnest, leaving the bar a window is moved by under it. The bottom right
+   corner shows a grip. */
+.sp-edge { position: absolute; z-index: 3; }
+.sp-edge.n, .sp-edge.s { left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.sp-edge.w, .sp-edge.e { top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.sp-edge.n { top: 0; height: 3px; }
+.sp-edge.s { bottom: 0; }
+.sp-edge.w { left: 0; }
+.sp-edge.e { right: 0; }
+.sp-edge.nw, .sp-edge.ne, .sp-edge.sw, .sp-edge.se { width: 12px; height: 12px; }
+.sp-edge.nw { left: 0; top: 0; cursor: nwse-resize; }
+.sp-edge.ne { right: 0; top: 0; cursor: nesw-resize; }
+.sp-edge.sw { left: 0; bottom: 0; cursor: nesw-resize; }
+.sp-edge.se {
   right: 0;
   bottom: 0;
-  width: 12px;
-  height: 12px;
   cursor: nwse-resize;
   background: linear-gradient(135deg, transparent 55%, var(--sp-line-strong) 55%, var(--sp-line-strong) 65%, transparent 65%, transparent 75%, var(--sp-line-strong) 75%, var(--sp-line-strong) 85%, transparent 85%);
+}
+.sp-edge.n:hover, .sp-edge.s:hover, .sp-edge.w:hover, .sp-edge.e:hover,
+.sp-edge.n.held, .sp-edge.s.held, .sp-edge.w.held, .sp-edge.e.held { background: var(--sp-accent); }
+.sp-edge.nw:hover, .sp-edge.ne:hover, .sp-edge.sw:hover, .sp-edge.nw.held, .sp-edge.ne.held, .sp-edge.sw.held {
+  background: var(--sp-accent-soft);
+}
+.sp-edge.se:hover, .sp-edge.se.held {
+  background: linear-gradient(135deg, transparent 55%, var(--sp-accent) 55%, var(--sp-accent) 65%, transparent 65%, transparent 75%, var(--sp-accent) 75%, var(--sp-accent) 85%, transparent 85%);
 }
 
 /* A docked panel: a title strip and what's in it, filling its pane. */
