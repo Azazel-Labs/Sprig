@@ -1,6 +1,8 @@
 //! What keys do in a text field: move the caret and selection, delete, copy, cut and paste, and Enter.
 
-use super::{KeyboardMode, next, prev, word_end, word_start};
+use super::{EnterKey, InputMode, KeyboardMode, next, prev, word_end, word_start};
+use sprig_dom::NodeId;
+
 use crate::Document;
 use crate::focus::{Key, KeyOutcome, User};
 
@@ -26,7 +28,7 @@ impl Document {
                 Some(KeyOutcome::Focused(field))
             }
             Key::Enter if self.is_area(field) => Some(self.type_line_break(user, field)),
-            Key::Enter => Some(KeyOutcome::Submitted(field)),
+            Key::Enter => Some(self.enter_in_field(user, field)),
             Key::Up | Key::Down if self.is_area(field) => self.field_key_on(user, key, shift, true),
             Key::Space | Key::Up | Key::Down => Some(KeyOutcome::Caret(field)),
             Key::PageUp | Key::PageDown => None,
@@ -121,20 +123,32 @@ impl Document {
                 return Some(KeyOutcome::Cut(field));
             }
             Key::Paste => return Some(self.paste_from_clipboard(user, field)),
-            Key::Enter if on_field && area.is_some() && self.keyboard_mode(user) == KeyboardMode::Host => {
-                return Some(self.type_line_break(user, field));
-            }
-            Key::Enter if on_field => {
-                return Some(match self.keyboard_mode(user) {
-                    KeyboardMode::Host => KeyOutcome::Submitted(field),
-                    KeyboardMode::OnScreen => self
-                        .open_keyboard(user, true)
+            // On Sprig's keyboard, Enter opens it, unless the field wants none.
+            Key::Enter
+                if on_field
+                    && self.keyboard_mode(user) == KeyboardMode::OnScreen
+                    && self.input_hints_of(field).is_some_and(|h| h.mode != InputMode::None) =>
+            {
+                return Some(
+                    self.open_keyboard(user, true)
                         .map_or(KeyOutcome::Ignored, KeyOutcome::Focused),
-                });
+                );
             }
+            Key::Enter if on_field && area.is_some() => return Some(self.type_line_break(user, field)),
+            Key::Enter if on_field => return Some(self.enter_in_field(user, field)),
             _ => return None,
         };
         self.select(user, anchor, caret);
         Some(KeyOutcome::Caret(field))
+    }
+
+    /// Enter in one-line field `field` from `user`'s real keyboard: it moves the focus on or back when the
+    /// field's `enterkeyhint` says Next or Previous, as Tab does, and otherwise submits the field.
+    fn enter_in_field(&mut self, user: User, field: NodeId) -> KeyOutcome {
+        match self.input_hints_of(field).map(|h| h.enter) {
+            Some(EnterKey::Next) => self.move_on(user, false),
+            Some(EnterKey::Previous) => self.move_on(user, true),
+            _ => KeyOutcome::Submitted(field),
+        }
     }
 }

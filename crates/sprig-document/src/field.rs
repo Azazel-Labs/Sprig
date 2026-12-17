@@ -24,6 +24,9 @@ use crate::controls::{CONTROL_TYPES, Kind};
 use crate::focus::{KeyOutcome, User};
 use crate::{Damage, Document};
 
+pub use hints::{Capitalize, EnterKey, InputMode, TextInputHints};
+pub(crate) use hints::{hint_problems, is_hint_attr};
+
 const USER_COUNT: usize = USERS as usize;
 
 /// What a password field shows for each character.
@@ -149,11 +152,23 @@ struct Preedit {
 enum Action {
     /// Types its letter (capitalized with Shift), or its symbol on the symbols page.
     Char(char, char),
+    /// Types its text on either page: `.com`.
+    Text(&'static str),
     Shift,
     Symbols,
     Backspace,
     Space,
-    Done,
+    /// Ends typing as the field's `enterkeyhint` says: see [`keyboard::enter_kind`].
+    Enter,
+}
+
+/// Whether an on-screen keyboard's Shift is off, on for the next letter, or locked on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Shift {
+    #[default]
+    Off,
+    Once,
+    Locked,
 }
 
 #[derive(Debug)]
@@ -164,31 +179,46 @@ struct OsKey {
     action: Action,
 }
 
+/// A row of an on-screen keyboard: its `sprig-keyrow` and its keys.
+#[derive(Debug)]
+struct KeyRow {
+    node: NodeId,
+    keys: Vec<OsKey>,
+}
+
 /// One user's on-screen keyboard.
 #[derive(Debug)]
 struct Keyboard {
     root: NodeId,
-    keys: Vec<OsKey>,
+    rows: Vec<KeyRow>,
+    /// The layout its keys are of, and what its Enter key does.
+    mode: InputMode,
+    enter: EnterKey,
     open: bool,
-    shift: bool,
+    shift: Shift,
     symbols: bool,
 }
 
 impl Keyboard {
+    fn keys(&self) -> impl Iterator<Item = &OsKey> {
+        self.rows.iter().flat_map(|r| &r.keys)
+    }
+
     fn has(&self, node: NodeId) -> bool {
-        self.keys.iter().any(|k| k.node == node)
+        self.keys().any(|k| k.node == node)
     }
 
     fn label(&self, action: Action) -> String {
         match action {
             Action::Char(_, s) if self.symbols => s.to_string(),
-            Action::Char(l, _) if self.shift => l.to_ascii_uppercase().to_string(),
+            Action::Char(l, _) if self.shift != Shift::Off => l.to_ascii_uppercase().to_string(),
             Action::Char(l, _) => l.to_string(),
+            Action::Text(t) => t.into(),
             Action::Shift => "Shift".into(),
             Action::Symbols => (if self.symbols { "abc" } else { "?123" }).into(),
             Action::Backspace => "Back".into(),
             Action::Space => "space".into(),
-            Action::Done => "Done".into(),
+            Action::Enter => keyboard::enter_label(self.enter).into(),
         }
     }
 }
@@ -400,7 +430,12 @@ impl Document {
         }
         for k in &mut self.fields.keyboards {
             match k {
-                Some(board) if live(board.root) => board.keys.retain(|key| live(key.node) && live(key.label)),
+                Some(board) if live(board.root) => {
+                    board.rows.retain(|r| live(r.node));
+                    for r in &mut board.rows {
+                        r.keys.retain(|key| live(key.node) && live(key.label));
+                    }
+                }
                 _ => *k = None,
             }
         }
@@ -495,6 +530,7 @@ impl Document {
             "type" => {
                 self.read_type(i);
                 self.refresh(i);
+                self.refit_keyboards();
             }
             _ => {}
         }
@@ -1032,7 +1068,10 @@ pub(crate) fn join(a: Damage, b: Damage) -> Damage {
 
 mod area;
 mod compose;
+mod hints;
 mod keyboard;
+#[cfg(test)]
+mod keyboard_tests;
 mod keys;
 mod lines;
 #[cfg(test)]

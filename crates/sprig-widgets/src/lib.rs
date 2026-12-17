@@ -240,6 +240,8 @@ pub struct Ui {
     shared: Rc<Shared>,
     /// The icon the next tool or tree item gets ([`Ui::icon`]).
     icon: Option<String>,
+    /// The keyboard hints the next text field gets ([`Ui::input_hints`]).
+    hints: Option<sprig_document::TextInputHints>,
     /// While a widget builds parts of its own, where its method was called ([`Ui::parts_at`]).
     outer: Option<&'static Location<'static>>,
 }
@@ -317,6 +319,7 @@ impl Ui {
             popups: Popups::default(),
             shared: Rc::default(),
             icon: None,
+            hints: None,
             outer: None,
         })
     }

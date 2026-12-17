@@ -53,11 +53,11 @@ pub use effect_inputs::EffectInputError;
 pub use events::{
     AnimationEvent, AnimationEventKind, Event, EventCursor, EventKind, TransitionEvent, TransitionEventKind,
 };
-pub use field::{KeyboardMode, Selection};
+pub use field::{Capitalize, EnterKey, InputMode, KeyboardMode, Selection, TextInputHints};
 pub use focus::{FocusFrom, Key, KeyOutcome, User};
 pub use input::{
-    Button, Clipboard, FieldKind, Gesture, Input, KeyEvent, Modifiers, PadAxis, PadButton, Pointer, PointerKind,
-    Response, TextInput, WHEEL_LINE,
+    Button, Clipboard, Gesture, Input, KeyEvent, Modifiers, PadAxis, PadButton, Pointer, PointerKind, Response,
+    TextInput, WHEEL_LINE,
 };
 pub use property::PropertyError;
 pub use scaled::{ListChange, ScaledList};

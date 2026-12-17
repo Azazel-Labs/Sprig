@@ -318,8 +318,10 @@ impl Ui<'_> {
 
     #[track_caller]
     fn search_box(&mut self, hint: &str, value: &mut String) -> (u32, bool) {
+        let hints = self.cx.pending_hints.take();
         let s = self.widget(Kind::Search, None);
         let field = self.slot(s).body.expect("a search box has a text field");
+        self.apply_hints(s, field, hints);
         self.doc.set_attr(field, "placeholder", Some(hint));
         let edited = self.slot(s).input.edited;
         let typed = self.doc.value(field).unwrap_or("");

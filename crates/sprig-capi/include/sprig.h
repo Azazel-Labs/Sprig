@@ -59,7 +59,7 @@ extern "C" {
 
 // The version of the C API: it changes whenever a function, a struct, a constant or the renderer's shader
 // contract changes incompatibly. Compare it with `sprig_abi_version`.
-#define SPRIG_ABI_VERSION 16u
+#define SPRIG_ABI_VERSION 17u
 
 // ffi -----------------------------------------------------------------------------------------------------------------
 //
@@ -2551,6 +2551,120 @@ size_t sprig_document_animation_event_count(SprigDocument *doc);
 // `doc` is null or a live document; `out` is null or writable.
 bool sprig_document_animation_event(SprigDocument *doc, size_t index, SprigAnimationEvent *out);
 
+// input_hints ---------------------------------------------------------------------------------------------------------
+//
+// What keyboard a text field wants: its `inputmode` (else its `type`), `enterkeyhint`, `autocapitalize` and
+// `autocorrect`, for a host to show the system keyboard that fits (Steam's gamepad text input, Xbox's text
+// entry, a console's or a phone's): docs/guide.md maps each mode to them. Sprig's on-screen keyboard follows the
+// same hints.
+
+// `inputmode=none`: the page shows keys of its own; open no keyboard.
+#define SPRIG_INPUT_MODE_NONE 0u
+
+// Letters.
+#define SPRIG_INPUT_MODE_TEXT 1u
+
+// Digits and a decimal point.
+#define SPRIG_INPUT_MODE_DECIMAL 2u
+
+// Digits alone: a PIN or a code.
+#define SPRIG_INPUT_MODE_NUMERIC 3u
+
+// A phone pad, with `+`, `*` and `#`.
+#define SPRIG_INPUT_MODE_TEL 4u
+
+// Letters, with a search key.
+#define SPRIG_INPUT_MODE_SEARCH 5u
+
+// Letters with `@` and `.` at hand.
+#define SPRIG_INPUT_MODE_EMAIL 6u
+
+// Letters with `/`, `.` and `.com` at hand.
+#define SPRIG_INPUT_MODE_URL 7u
+
+// `type=number`: digits with a sign and a decimal point.
+#define SPRIG_INPUT_MODE_NUMBER 8u
+
+// The page didn't say: show the keyboard's usual key.
+#define SPRIG_ENTER_KEY_DEFAULT 0u
+
+// A line break in a text area; in a one-line field, submits it.
+#define SPRIG_ENTER_KEY_ENTER 1u
+
+// Closes the keyboard.
+#define SPRIG_ENTER_KEY_DONE 2u
+
+// Submits the field, to go where it says.
+#define SPRIG_ENTER_KEY_GO 3u
+
+// Moves the focus on.
+#define SPRIG_ENTER_KEY_NEXT 4u
+
+// Moves the focus back.
+#define SPRIG_ENTER_KEY_PREVIOUS 5u
+
+// Submits the field, to search.
+#define SPRIG_ENTER_KEY_SEARCH 6u
+
+// Submits the field, to send it.
+#define SPRIG_ENTER_KEY_SEND 7u
+
+// The page didn't say: capitalize as the keyboard usually does.
+#define SPRIG_CAPITALIZE_DEFAULT 0u
+
+// Never.
+#define SPRIG_CAPITALIZE_NONE 1u
+
+// Each sentence's first letter.
+#define SPRIG_CAPITALIZE_SENTENCES 2u
+
+// Each word's first letter.
+#define SPRIG_CAPITALIZE_WORDS 3u
+
+// Every letter.
+#define SPRIG_CAPITALIZE_CHARACTERS 4u
+
+// What keyboard a text field wants.
+typedef struct SprigInputHints {
+    // The keys it wants: `SPRIG_INPUT_MODE_TEXT` and the rest.
+    uint32_t mode;
+    // What its Enter key says and does: `SPRIG_ENTER_KEY_DEFAULT` and the rest.
+    uint32_t enter;
+    // When letters start capitalized: `SPRIG_CAPITALIZE_DEFAULT` and the rest.
+    uint32_t capitalize;
+    // Whether the keyboard may correct and suggest words.
+    bool autocorrect;
+    // A `textarea`: Enter can type line breaks. Read from the element, not set.
+    bool multiline;
+    // A password: keep the input method off and the keyboard from learning words.
+    bool secret;
+} SprigInputHints;
+
+SPRIG_STATIC_ASSERT(sizeof(SprigInputHints) == 16, SprigInputHints_is_16_bytes);
+
+// Writes what keyboard the field `user` (1 to 8) is editing wants to `out`; false when they aren't editing one.
+// It's there whichever keyboard they type on: a host showing its own reads it when `sprig_document_text_input`
+// says the document's user is typing, and a split-screen game reads it for each player.
+//
+// Safety:
+// `doc` is null or a live document; `out` is null or writable.
+bool sprig_document_input_hints(SprigDocument *doc, uint32_t user, SprigInputHints *out);
+
+// Writes what keyboard text field `node` wants to `out`; false when it isn't a text field.
+//
+// Safety:
+// `doc` is null or a live document; `out` is null or writable.
+bool sprig_document_input_hints_of(SprigDocument *doc, SprigNode node, SprigInputHints *out);
+
+// Gives text field `node` the keyboard `hints` say, as its attributes: `inputmode` (`type=number` for
+// `SPRIG_INPUT_MODE_NUMBER`), `enterkeyhint`, `autocapitalize`, `autocorrect`, and `type=password` for a
+// secret `input`. `multiline` is the element's and isn't set. Fails when `node` isn't a text field, or a number
+// in `hints` isn't one this library knows.
+//
+// Safety:
+// `doc` is null or a live document; `hints` is readable.
+SprigStatus sprig_document_set_input_hints(SprigDocument *doc, SprigNode node, const SprigInputHints *hints);
+
 // text ----------------------------------------------------------------------------------------------------------------
 //
 // Fonts and typing: font faces added from memory, an input method's composition, the field the user types into
@@ -2593,30 +2707,6 @@ SprigResponse sprig_document_compose(
     size_t cursor_start,
     size_t cursor_end);
 
-// A plain text field.
-#define SPRIG_FIELD_TEXT 0u
-
-// `type=search`.
-#define SPRIG_FIELD_SEARCH 1u
-
-// `type=email`.
-#define SPRIG_FIELD_EMAIL 2u
-
-// `type=url`.
-#define SPRIG_FIELD_URL 3u
-
-// `type=tel`.
-#define SPRIG_FIELD_TEL 4u
-
-// `type=number`.
-#define SPRIG_FIELD_NUMBER 5u
-
-// A password: keep the input method off and the keyboard from learning words.
-#define SPRIG_FIELD_PASSWORD 6u
-
-// Something newer than this header knows.
-#define SPRIG_FIELD_OTHER 255u
-
 // The field the user types into on the host's keyboard: see `sprig_document_text_input`.
 typedef struct SprigTextInput {
     // The `input` element: `sprig_document_value` has what's in it.
@@ -2626,15 +2716,18 @@ typedef struct SprigTextInput {
     SprigRect rect;
     // The user's caret in target pixels, as the last update drew it: where an input method's candidates go.
     SprigRect caret;
-    // What it takes: `SPRIG_FIELD_TEXT` and the rest.
-    uint32_t kind;
+    // What keyboard it wants: the mode, the Enter key, capitalizing and correcting, and whether it's a
+    // password.
+    SprigInputHints hints;
 } SprigTextInput;
 
-SPRIG_STATIC_ASSERT(sizeof(SprigTextInput) == 48, SprigTextInput_is_48_bytes);
+SPRIG_STATIC_ASSERT(sizeof(SprigTextInput) == 56, SprigTextInput_is_56_bytes);
 
 // Writes the field the document's user is typing into on the host's keyboard to `out`; false when they aren't
-// editing one (or type on Sprig's on-screen keyboard). While it's true, a host shows its system keyboard (or a
-// console's text prompt), and turns its input method on unless it's `SPRIG_FIELD_PASSWORD`.
+// editing one (or type on Sprig's on-screen keyboard). While it's true, a host shows its system keyboard of the
+// kind its hints say (or a console's text prompt; none for
+// `SPRIG_INPUT_MODE_NONE`), and turns its input
+// method on unless it's secret.
 //
 // Safety:
 // `doc` is null or a live document; `out` is null or writable.
@@ -3037,6 +3130,14 @@ SprigStatus sprig_ui_class(SprigUi *ui, SprigStr classes);
 // `ui` is the current callback's builder. Strings and arrays are readable for their lengths; value
 // pointers are aligned and exclusively writable for the call. No pointers are retained.
 SprigStatus sprig_ui_icon(SprigUi *ui, SprigStr icon);
+
+// Gives the next text field (`sprig_ui_input_text`, `sprig_ui_input_text_multiline`, `sprig_ui_search`) the
+// keyboard `hints` say: the keys Sprig's on-screen keyboard and a system keyboard show, its Enter key,
+// capitalizing and correcting. Fails when a number in `hints` isn't one this library knows.
+//
+// Safety:
+// `ui` is the current callback's builder and `hints` is readable. No pointers are retained.
+SprigStatus sprig_ui_input_hints(SprigUi *ui, const SprigInputHints *hints);
 
 // Configures the next widget.
 //

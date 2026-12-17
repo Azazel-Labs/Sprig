@@ -348,15 +348,19 @@ pub(crate) fn response_json_typing(doc: &Document, user: User, r: &Response, typ
     )
 }
 
-/// Where the field `user` is typing into is, as JSON (`null` for none): its box, its caret (x, y, height), its
-/// kind and its value, for a browser's text box to go over it.
+/// Where the field `user` is typing into is, as JSON (`null` for none): its box, its caret (x, y, height), the
+/// keyboard it wants (`mode`, `enter`, `capitalize`, `autocorrect`, `secret`, `multiline`: see
+/// [`sprig::TextInputHints`]) and its value, for a browser's text box to go over it and a phone to show the
+/// right keyboard.
 pub(crate) fn typing_json(doc: &Document, user: User) -> String {
     doc.text_input(user).map_or_else(
         || "null".to_string(),
         |t| {
-            let (b, c) = (t.rect, t.caret);
+            let (b, c, h) = (t.rect, t.caret, t.hints);
             format!(
-                "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"caret\":[{},{},{}],\"kind\":\"{}\",\"value\":{}}}",
+                "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"caret\":[{},{},{}],\"mode\":\"{}\",\
+                 \"enter\":\"{}\",\"capitalize\":\"{}\",\"autocorrect\":{},\"secret\":{},\"multiline\":{},\
+                 \"value\":{}}}",
                 b.x,
                 b.y,
                 b.w,
@@ -364,7 +368,12 @@ pub(crate) fn typing_json(doc: &Document, user: User) -> String {
                 c.x,
                 c.y,
                 c.h,
-                t.kind.name(),
+                h.mode.name(),
+                h.enter.name(),
+                h.capitalize.name(),
+                h.autocorrect,
+                h.secret,
+                h.multiline,
                 samples::json_string(doc.value(t.field).unwrap_or(""))
             )
         },

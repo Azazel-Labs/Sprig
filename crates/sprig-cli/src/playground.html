@@ -815,7 +815,7 @@ function showSite(site) {
 // wheel and trackpad pinches (the wheel with Control), keys as the browser names them, and gamepads, as a game or
 // an app hands Sprig its own. A field being typed into on this browser's keyboard has a hidden text box over it,
 // at its caret: the browser's input method composes there and its candidates show by the caret, a phone's
-// keyboard comes up with the keys the field's type wants, and the clipboard's events go through it. What the page
+// keyboard comes up with the keys the field's hints ask for, and the clipboard's events go through it. What the page
 // scrolls past its end scrolls the pane. All of it stays on this page's thread, which sends it on as messages.
 const USER = 1;
 const ime = document.createElement("input");
@@ -879,8 +879,9 @@ function answer(r) {
   }
 }
 
-// Puts the text box over the field being typed into, at its caret, typed as the field is so a phone's keyboard
-// shows the right keys; with no field, the canvas has the keyboard.
+// Puts the text box over the field being typed into, at its caret, with the field's keyboard hints (inputmode,
+// enterkeyhint, autocapitalize, autocorrect) so a phone's keyboard shows the right keys; with no field, the
+// canvas has the keyboard.
 function setTyping(t) {
   typing = t;
   if (!t) {
@@ -892,10 +893,15 @@ function setTyping(t) {
     return;
   }
   ime.hidden = false;
-  const type = t.kind === "password" ? "password" : "text";
+  const type = t.secret ? "password" : "text";
   if (ime.type !== type) ime.type = type;
-  ime.inputMode = { email: "email", url: "url", tel: "tel", number: "decimal", search: "search" }[t.kind] || "text";
-  ime.enterKeyHint = t.kind === "search" ? "search" : "done";
+  // A text box has no number mode: `type=number`'s keys are the decimal pad's.
+  ime.inputMode = t.mode === "number" ? "decimal" : t.mode;
+  ime.enterKeyHint = t.enter !== "default" ? t.enter : t.mode === "search" ? "search" : "done";
+  if (t.capitalize === "default") ime.removeAttribute("autocapitalize");
+  else ime.setAttribute("autocapitalize", t.capitalize);
+  ime.setAttribute("autocorrect", t.autocorrect ? "on" : "off");
+  ime.spellcheck = t.autocorrect;
   const [cx, cy, ch] = t.caret;
   const left = Math.min(Math.max(cx, t.x), t.x + t.width - 1);
   Object.assign(ime.style, {

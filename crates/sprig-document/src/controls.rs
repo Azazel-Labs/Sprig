@@ -290,7 +290,7 @@ impl Document {
     }
 
     /// The nearest `form` element `node` is in.
-    fn form_of(&self, node: NodeId) -> Option<NodeId> {
+    pub(crate) fn form_of(&self, node: NodeId) -> Option<NodeId> {
         let form = self.atoms.get("form")?;
         self.tree
             .ancestors(node)

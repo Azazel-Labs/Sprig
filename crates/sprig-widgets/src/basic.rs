@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 use sprig_bind::Var;
 use sprig_components::{self as c, Component, Made};
-use sprig_document::{Document, EventKind, NodeId, Translate};
+use sprig_document::{Document, EventKind, NodeId, TextInputHints, Translate};
 
 use crate::{Grab, Reply, Ui};
 
@@ -199,9 +199,25 @@ impl Ui {
         let made = self.component(doc, parent, component);
         set_label(doc, &made, label);
         let input = made.body.expect("a field has an input");
+        self.take_hints(doc, input);
         let b = self.binds.input(doc, input, value);
         self.keep(b);
         made.node
+    }
+
+    /// Gives the next text field ([`Ui::field`], [`Ui::textarea`], [`Ui::search`]) the keyboard `hints` say: the
+    /// keys Sprig's on-screen keyboard and a system keyboard show, its Enter key, capitalizing and correcting.
+    /// [`Document::set_input_hints`] changes them later, on the field's `input`.
+    pub fn input_hints(&mut self, hints: TextInputHints) -> &mut Self {
+        self.hints = Some(hints);
+        self
+    }
+
+    /// Gives text field `field` the hints [`Ui::input_hints`] gave, if it gave any.
+    pub(crate) fn take_hints(&mut self, doc: &mut Document, field: NodeId) {
+        if let Some(h) = self.hints.take() {
+            doc.set_input_hints(field, h);
+        }
     }
 
     /// A line between things.

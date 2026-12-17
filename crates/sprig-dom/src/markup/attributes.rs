@@ -71,6 +71,26 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ),
     ("maxlength", "Most characters an input takes"),
     (
+        "inputmode",
+        "The keyboard a text field wants: none, text, decimal, numeric, tel, search, email or url",
+    ),
+    (
+        "enterkeyhint",
+        "What a text field's Enter key says and does: enter, done, go, next, previous, search or send",
+    ),
+    (
+        "autocapitalize",
+        "When Shift turns on by itself: none, sentences, words or characters (a field's or form's)",
+    ),
+    (
+        "autocorrect",
+        "`on` or `off`: whether the keyboard corrects and suggests words (a field's or form's)",
+    ),
+    (
+        "spellcheck",
+        "`true` or `false`: whether a text field's words are checked; `autocorrect` when it's left out",
+    ),
+    (
         "disabled",
         "Disables a control; matches `:disabled`, and can't be focused",
     ),

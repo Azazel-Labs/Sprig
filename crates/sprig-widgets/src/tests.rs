@@ -402,6 +402,28 @@ fn typing_writes_the_field_value() {
     assert_eq!(name.peek(), "Ada!");
 }
 
+/// Hints given before a field go to that field alone.
+#[test]
+fn fields_take_keyboard_hints() {
+    use sprig_document::{Capitalize, EnterKey, InputMode, TextInputHints};
+    let (mut doc, mut ui) = mounted();
+    let root = ui.root();
+    let (name, code) = (ui.var(String::new()), ui.var(String::new()));
+    let hints = TextInputHints {
+        mode: InputMode::Email,
+        enter: EnterKey::Next,
+        capitalize: Capitalize::None,
+        ..TextInputHints::default()
+    };
+    ui.input_hints(hints);
+    let mail = ui.field(&mut doc, root, "Email", &name);
+    let plain = ui.field(&mut doc, root, "Code", &code);
+    ui.update(&mut doc);
+    let input = |doc: &Document, field| sprig_components::part(doc, field, &[0]).unwrap();
+    assert_eq!(doc.input_hints_of(input(&doc, mail)), Some(hints));
+    assert_eq!(doc.input_hints_of(input(&doc, plain)), Some(TextInputHints::default()));
+}
+
 #[test]
 fn macro_elements_and_handlers() {
     let (mut doc, mut ui) = mounted();

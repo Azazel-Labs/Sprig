@@ -115,9 +115,11 @@ impl Ui<'_> {
 
     #[track_caller]
     fn text_field(&mut self, kind: Kind, label: &str, value: &mut String) -> Response {
+        let hints = self.cx.pending_hints.take();
         let s = self.widget(kind, Some(label));
         self.set_label(s, shown_part(label));
         let field = self.slot(s).body.expect("a text field");
+        self.apply_hints(s, field, hints);
         let edited = self.slot(s).input.edited;
         let typed = self.doc.value(field).unwrap_or("");
         let changed = edited && typed != value.as_str();

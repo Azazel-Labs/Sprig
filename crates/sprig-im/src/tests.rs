@@ -511,6 +511,60 @@ fn typing_edits_the_string() {
     assert_eq!(doc.value(input), Some("xyz"));
 }
 
+/// A field built with keyboard hints carries them; built without, it goes back to what a fresh one has.
+#[test]
+fn fields_take_keyboard_hints() {
+    use sprig_document::{EnterKey, InputMode, TextInputHints};
+    let (mut doc, mut cx) = mounted();
+    let (mut pin, mut find) = (String::new(), String::new());
+    let pad = TextInputHints {
+        mode: InputMode::Numeric,
+        enter: EnterKey::Go,
+        secret: true,
+        ..TextInputHints::default()
+    };
+    let mut build = |doc: &mut Document, cx: &mut Context, hints: bool| {
+        let mut fields = (None, None);
+        cx.frame(doc, |ui| {
+            if hints {
+                ui.input_hints(pad);
+            }
+            let f = ui.input_text("PIN", &mut pin).node();
+            let s = ui.search("Find", &mut find).node();
+            ui.button("After");
+            fields = (Some(f), Some(s));
+        });
+        let (f, s) = fields;
+        let input = doc.tree().children(f.unwrap()).next().unwrap();
+        (input, sprig_components::part(doc, s.unwrap(), &[1]).unwrap())
+    };
+    let (input, search) = build(&mut doc, &mut cx, true);
+    assert_eq!(doc.input_hints_of(input), Some(pad));
+    assert_eq!(
+        doc.input_hints_of(search).unwrap().mode,
+        InputMode::Search,
+        "the hints were the next field's alone"
+    );
+    let attrs = |doc: &Document, n: NodeId| {
+        let e = doc.tree().element(n).unwrap();
+        let mut a: Vec<String> = e
+            .attrs
+            .iter()
+            .map(|a| format!("{}={}", doc.atoms().name(a.name), a.value))
+            .collect();
+        a.sort();
+        a
+    };
+    let first = attrs(&doc, input);
+    build(&mut doc, &mut cx, true);
+    assert_eq!(attrs(&doc, input), first, "nothing to change");
+    build(&mut doc, &mut cx, false);
+    let (mut fresh, mut fresh_cx) = mounted();
+    let (fresh_input, _) = build(&mut fresh, &mut fresh_cx, false);
+    assert_eq!(attrs(&doc, input), attrs(&fresh, fresh_input));
+    assert_eq!(doc.input_hints_of(input).unwrap().mode, InputMode::Text);
+}
+
 /// The context takes the page's animation events each frame, so they don't pile up in the document, and offers
 /// them; the caret's blink reports nothing.
 #[test]

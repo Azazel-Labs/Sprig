@@ -367,7 +367,8 @@ fn input_answers_for_the_browser() {
         },
     );
     assert!(json.contains("\"cursor\":\"text\""), "{json}");
-    assert!(json.contains("\"kind\":\"email\""), "{json}");
+    assert!(json.contains("\"mode\":\"email\""), "{json}");
+    assert!(json.contains("\"autocorrect\":false,\"secret\":false"), "{json}");
     let json = page.input(1, Input::Text("me@here"));
     assert!(
         json.contains("\"outcome\":\"edited\"") && json.contains("\"value\":\"me@here\""),

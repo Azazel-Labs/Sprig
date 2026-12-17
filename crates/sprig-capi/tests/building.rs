@@ -7,6 +7,7 @@ use sprig_capi::document::*;
 use sprig_capi::events::*;
 use sprig_capi::ffi::*;
 use sprig_capi::input::*;
+use sprig_capi::input_hints::*;
 use sprig_capi::text::*;
 use sprig_capi::tree::*;
 
@@ -307,7 +308,53 @@ fn fonts_typing_and_the_cursor() {
         let mut input = SprigTextInput::default();
         assert!(sprig_document_text_input(doc, &mut input));
         assert_eq!(input.field, name);
-        assert_eq!(input.kind, SPRIG_FIELD_TEXT);
+        assert_eq!(
+            input.hints,
+            SprigInputHints {
+                mode: SPRIG_INPUT_MODE_TEXT,
+                enter: SPRIG_ENTER_KEY_DEFAULT,
+                capitalize: SPRIG_CAPITALIZE_DEFAULT,
+                autocorrect: true,
+                multiline: false,
+                secret: false,
+            }
+        );
+        let mut hints = SprigInputHints::default();
+        assert!(sprig_document_input_hints(doc, 1, &mut hints));
+        assert_eq!(hints, input.hints, "the same, for any user");
+        assert!(!sprig_document_input_hints(doc, 2, &mut hints), "user 2 edits nothing");
+        assert!(!sprig_document_input_hints(doc, 9, &mut hints), "no user 9");
+
+        // Hints set without markup are attributes, read back the same; numbers past the last fail.
+        let pin = SprigInputHints {
+            mode: SPRIG_INPUT_MODE_NUMERIC,
+            enter: SPRIG_ENTER_KEY_NEXT,
+            capitalize: SPRIG_CAPITALIZE_NONE,
+            autocorrect: false,
+            multiline: false,
+            secret: true,
+        };
+        let secret = sprig_document_element(doc, c"secret".as_ptr(), SPRIG_NUL);
+        assert_eq!(sprig_document_set_input_hints(doc, secret, &pin), SPRIG_OK);
+        assert!(sprig_document_input_hints_of(doc, secret, &mut hints));
+        assert_eq!(hints, pin);
+        let bad = SprigInputHints { mode: 99, ..pin };
+        assert_eq!(sprig_document_set_input_hints(doc, secret, &bad), SPRIG_ERROR_RANGE);
+        let link = sprig_document_element(doc, c"link".as_ptr(), SPRIG_NUL);
+        assert!(
+            !sprig_document_input_hints_of(doc, link, &mut hints),
+            "a link isn't a text field"
+        );
+        assert_eq!(sprig_document_set_input_hints(doc, link, &pin), SPRIG_ERROR_RANGE);
+        sprig_document_set_input_hints(
+            doc,
+            secret,
+            &SprigInputHints {
+                secret: true,
+                mode: SPRIG_INPUT_MODE_TEXT,
+                ..Default::default()
+            },
+        );
         assert_eq!((input.rect.x, input.rect.y), (20.0, 20.0), "target pixels");
         assert!(input.caret.height > 0.0);
 
@@ -332,7 +379,7 @@ fn fonts_typing_and_the_cursor() {
         sprig_document_pointer_up(doc, 60.0, 120.0, SPRIG_BUTTON_PRIMARY);
         sprig_document_update(doc, 400, 240, 2.0);
         assert!(sprig_document_text_input(doc, &mut input));
-        assert_eq!(input.kind, SPRIG_FIELD_PASSWORD);
+        assert!(input.hints.secret && !input.hints.autocorrect);
         sprig_document_free(doc);
     }
 }

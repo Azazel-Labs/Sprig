@@ -3,10 +3,11 @@
 
 use std::ffi::c_char;
 
-use sprig::{FaceInfo, FieldKind, Input, Response};
+use sprig::{FaceInfo, Input, Response};
 
 use crate::document::{FAILED, SprigDocument, SprigRect, SprigResponse, handle_of};
 use crate::ffi::{Fail, SPRIG_ERROR_FORMAT, SPRIG_NUL, SprigStatus, SprigStr, keep, put, utf8, with, with_status};
+use crate::input_hints::SprigInputHints;
 
 /// Adds a font face, `data_len` bytes of a TrueType or OpenType file (copied), for `font-family: <family>`. A
 /// static face has weight `weight` (400 is normal, 700 bold); a variable face with a `wght` axis gives its range
@@ -93,23 +94,6 @@ pub unsafe extern "C" fn sprig_document_compose(
     }
 }
 
-/// A plain text field.
-pub const SPRIG_FIELD_TEXT: u32 = 0;
-/// `type=search`.
-pub const SPRIG_FIELD_SEARCH: u32 = 1;
-/// `type=email`.
-pub const SPRIG_FIELD_EMAIL: u32 = 2;
-/// `type=url`.
-pub const SPRIG_FIELD_URL: u32 = 3;
-/// `type=tel`.
-pub const SPRIG_FIELD_TEL: u32 = 4;
-/// `type=number`.
-pub const SPRIG_FIELD_NUMBER: u32 = 5;
-/// A password: keep the input method off and the keyboard from learning words.
-pub const SPRIG_FIELD_PASSWORD: u32 = 6;
-/// Something newer than this header knows.
-pub const SPRIG_FIELD_OTHER: u32 = 255;
-
 /// The field the user types into on the host's keyboard: see [`sprig_document_text_input`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -121,15 +105,18 @@ pub struct SprigTextInput {
     pub rect: SprigRect,
     /// The user's caret in target pixels, as the last update drew it: where an input method's candidates go.
     pub caret: SprigRect,
-    /// What it takes: [`SPRIG_FIELD_TEXT`] and the rest.
-    pub kind: u32,
+    /// What keyboard it wants: the mode, the Enter key, capitalizing and correcting, and whether it's a
+    /// password.
+    pub hints: SprigInputHints,
 }
 
-const _: () = assert!(size_of::<SprigTextInput>() == 48);
+const _: () = assert!(size_of::<SprigTextInput>() == 56);
 
 /// Writes the field the document's user is typing into on the host's keyboard to `out`; false when they aren't
-/// editing one (or type on Sprig's on-screen keyboard). While it's true, a host shows its system keyboard (or a
-/// console's text prompt), and turns its input method on unless it's [`SPRIG_FIELD_PASSWORD`].
+/// editing one (or type on Sprig's on-screen keyboard). While it's true, a host shows its system keyboard of the
+/// kind its hints say (or a console's text prompt; none for
+/// [`SPRIG_INPUT_MODE_NONE`](crate::input_hints::SPRIG_INPUT_MODE_NONE)), and turns its input
+/// method on unless it's secret.
 ///
 /// # Safety
 ///
@@ -159,16 +146,7 @@ pub unsafe extern "C" fn sprig_document_text_input(doc: *mut SprigDocument, out:
                     field: handle_of(t.field),
                     rect: rect(t.rect),
                     caret: rect(t.caret),
-                    kind: match t.kind {
-                        FieldKind::Text => SPRIG_FIELD_TEXT,
-                        FieldKind::Search => SPRIG_FIELD_SEARCH,
-                        FieldKind::Email => SPRIG_FIELD_EMAIL,
-                        FieldKind::Url => SPRIG_FIELD_URL,
-                        FieldKind::Tel => SPRIG_FIELD_TEL,
-                        FieldKind::Number => SPRIG_FIELD_NUMBER,
-                        FieldKind::Password => SPRIG_FIELD_PASSWORD,
-                        _ => SPRIG_FIELD_OTHER,
-                    },
+                    hints: t.hints.into(),
                 },
             );
             Ok(true)

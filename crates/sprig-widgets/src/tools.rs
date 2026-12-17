@@ -457,6 +457,7 @@ impl Ui {
         let made = self.component(doc, parent, &c::SEARCH);
         let field = made.body.expect("a search box has a text field");
         doc.set_attr(field, "placeholder", Some(hint));
+        self.take_hints(doc, field);
         let b = self.binds.input(doc, field, value);
         self.keep(b);
         made.node

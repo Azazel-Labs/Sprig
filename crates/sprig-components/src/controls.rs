@@ -93,7 +93,7 @@ pub const OPTION: Component = Component {
 /// A search or filter box: its body is the `input`.
 pub const SEARCH: Component = Component {
     name: "search",
-    markup: r#"<div class="sp-search"><span class="sp-search-icon"></span><input class="sp-input" placeholder="Search"></div>"#,
+    markup: r#"<div class="sp-search"><span class="sp-search-icon"></span><input class="sp-input" type="search" placeholder="Search"></div>"#,
     parts: Parts {
         body: Some(&[1]),
         ..NONE

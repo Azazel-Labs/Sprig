@@ -88,6 +88,8 @@ The current ABI 12 bakes fill gradients' colors into ramps after their stops (`S
 `aux1[0]`). Upload the stops buffer as the core writes it; buffer sizes and bindings are unchanged.
 ABI 16 adds `SPRIG_LAYER_TRITONE`, a layer composite through a tritone (Lottie's tritone effect) whose cold
 record follows its matrix's; port it with the rest of the composite, as the C example does.
+ABI 17 replaces `SprigTextInput`'s `kind` (and the `SPRIG_FIELD_*` numbers) with `hints`, a `SprigInputHints`:
+the field's keyboard mode, Enter key, capitalizing and correcting. The render contract is unchanged.
 Lumina retains immutable selector allocations across invocations. It compares the complete resolved table,
 including its length, and allocates a replacement when instance placement, target allocation or resolved slots change. Old
 allocations retire after queued readers finish; borrowed texture slots must obey the same lifetime contract.
@@ -191,9 +193,10 @@ handle: it stays its node's while the node is in the page, and a removed node's 
 Turn on the event log (`sprig_document_set_event_log`) to read what input did once a frame, with
 `sprig_document_event_count` and `sprig_document_event`, instead of acting on each `SprigResponse`;
 `sprig_document_animation_event` gives where keyframe animations got to. For typing, `sprig_document_text_input`
-says which field is being edited and where its caret is (for a system keyboard or an input method's candidate
-window), `sprig_document_compose` shows an input method's composition, and `sprig_document_commit_text` takes a
-console's text prompt. `sprig_document_add_font` adds a face from memory, and `sprig_document_cursor` names the
+says which field is being edited, where its caret is and what keyboard it wants (for a system keyboard or an
+input method's candidate window; `sprig_document_input_hints` gives any player's, and docs/guide.md maps the
+modes to Steam, Xbox, iOS and Android keyboard types), `sprig_document_compose` shows an input method's
+composition, and `sprig_document_commit_text` takes a console's text prompt. `sprig_document_add_font` adds a face from memory, and `sprig_document_cursor` names the
 mouse pointer to show.
 
 To see where a frame's time goes, `sprig_document_set_update_timing` has each update time its stages, and

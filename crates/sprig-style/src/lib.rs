@@ -204,7 +204,11 @@ sprig-key {
   border-radius: 4px; background-color: #44474d; cursor: default;
 }
 sprig-key[data-key="space"] { width: 150px }
+sprig-keyboard[data-mode="email"] sprig-key[data-key="space"] { width: 80px }
+sprig-keyboard[data-mode="numeric"] sprig-key, sprig-keyboard[data-mode="decimal"] sprig-key,
+sprig-keyboard[data-mode="number"] sprig-key, sprig-keyboard[data-mode="tel"] sprig-key { width: 44px }
 sprig-key.on { background-color: #5b6270 }
+sprig-key.locked { background-color: #7a8396 }
 sprig-key:focus { background-color: #2f6fdf }
 "#;
 

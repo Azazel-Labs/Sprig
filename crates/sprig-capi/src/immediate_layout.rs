@@ -3,6 +3,7 @@ use crate::document::SprigNode;
 use crate::ffi::{Fail, SPRIG_ERROR_STATE, SPRIG_OK, SprigStatus, SprigStr};
 use crate::immediate::{SprigBuild, SprigUi, SprigUiResponse, invoke, require_build, with_ui};
 use crate::immediate_widgets::{finite, string, value};
+use crate::input_hints::{SprigInputHints, hints_of};
 use std::ffi::c_void;
 
 /// Configures the next widget.
@@ -32,6 +33,24 @@ pub unsafe extern "C" fn sprig_ui_icon(ui: *mut SprigUi, icon: SprigStr) -> Spri
     unsafe {
         with_ui(ui, SPRIG_ERROR_STATE, |ui, _error| {
             ui.icon(string(icon)?);
+            Ok(SPRIG_OK)
+        })
+    }
+}
+
+/// Gives the next text field (`sprig_ui_input_text`, `sprig_ui_input_text_multiline`, `sprig_ui_search`) the
+/// keyboard `hints` say: the keys Sprig's on-screen keyboard and a system keyboard show, its Enter key,
+/// capitalizing and correcting. Fails when a number in `hints` isn't one this library knows.
+///
+/// # Safety
+/// `ui` is the current callback's builder and `hints` is readable. No pointers are retained.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sprig_ui_input_hints(ui: *mut SprigUi, hints: *const SprigInputHints) -> SprigStatus {
+    // SAFETY: the caller supplies the scoped builder and readable hints described above.
+    unsafe {
+        with_ui(ui, SPRIG_ERROR_STATE, |ui, _error| {
+            let hints = hints.as_ref().ok_or_else(|| Fail::null("hints"))?;
+            ui.input_hints(hints_of(hints)?);
             Ok(SPRIG_OK)
         })
     }

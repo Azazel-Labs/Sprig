@@ -510,51 +510,6 @@ impl Response {
     }
 }
 
-/// What a text field takes, from its `type`: for a system keyboard to show the right keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum FieldKind {
-    Text,
-    Search,
-    Email,
-    Url,
-    Tel,
-    Number,
-    /// A password: a host keeps its input method off and its keyboard from learning words.
-    Password,
-}
-
-impl FieldKind {
-    /// The `type` it's from, as HTML names it.
-    pub fn name(self) -> &'static str {
-        match self {
-            FieldKind::Text => "text",
-            FieldKind::Search => "search",
-            FieldKind::Email => "email",
-            FieldKind::Url => "url",
-            FieldKind::Tel => "tel",
-            FieldKind::Number => "number",
-            FieldKind::Password => "password",
-        }
-    }
-
-    fn of(name: Option<&str>) -> FieldKind {
-        let name = name.unwrap_or("text");
-        let kinds = [
-            FieldKind::Search,
-            FieldKind::Email,
-            FieldKind::Url,
-            FieldKind::Tel,
-            FieldKind::Number,
-            FieldKind::Password,
-        ];
-        kinds
-            .into_iter()
-            .find(|k| name.eq_ignore_ascii_case(k.name()))
-            .unwrap_or(FieldKind::Text)
-    }
-}
-
 /// A user typing into a field on the host's keyboard: see [`Document::text_input`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -566,7 +521,8 @@ pub struct TextInput {
     pub rect: Rect,
     /// The user's caret on the page, as the last update drew it: where an input method's candidates go.
     pub caret: Rect,
-    pub kind: FieldKind,
+    /// What keyboard it wants: see [`Document::input_hints`].
+    pub hints: crate::TextInputHints,
 }
 
 /// The system's clipboard, as a host reaches it: plugged into a document with [`Document::set_clipboard`], it
@@ -806,9 +762,10 @@ impl Document {
     }
 
     /// The field `user` is typing into on the host's keyboard, where it is, where their caret is and what it
-    /// takes; `None` when they aren't editing one, or type on Sprig's on-screen keyboard. While it's `Some`, a
-    /// host shows its system keyboard (or a browser's field to type into, or a console's text prompt), and
-    /// turns its input method on unless it's a password.
+    /// keyboard it wants; `None` when they aren't editing one, or type on Sprig's on-screen keyboard. While it's
+    /// `Some`, a host shows its system keyboard of the kind the hints say (or a browser's field to type into, or a
+    /// console's text prompt; none for [`crate::InputMode::None`]), and turns its input method on unless it's a
+    /// password.
     pub fn text_input(&self, user: User) -> Option<TextInput> {
         if self.keyboard_mode(user) != KeyboardMode::Host {
             return None;
@@ -821,7 +778,7 @@ impl Document {
             caret: self
                 .caret_rect(user, field)
                 .unwrap_or(Rect::new(rect.x, rect.y, 1.0, rect.h)),
-            kind: FieldKind::of(self.attr(field, "type")),
+            hints: self.input_hints_of(field)?,
         })
     }
 

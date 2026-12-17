@@ -74,6 +74,8 @@ pub mod domain;
 
 pub mod events;
 
+pub mod input_hints;
+
 pub mod text;
 
 pub mod window;
@@ -114,4 +116,4 @@ pub mod shaders;
 
 /// The version of the C API: it changes whenever a function, a struct, a constant or the renderer's shader
 /// contract changes incompatibly. Compare it with [`sprig_abi_version`](ffi::sprig_abi_version).
-pub const SPRIG_ABI_VERSION: u32 = 16;
+pub const SPRIG_ABI_VERSION: u32 = 17;

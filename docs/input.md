@@ -278,20 +278,24 @@ domains; an engine that needs it must route between its documents explicitly.
 ## Text: your keyboard, the system's, or Sprig's
 
 A field being typed into on your keyboard reports itself through `doc.text_input(user)`: the field, its box on
-the page, the caret's box, and its kind (`Text`, `Email`, `Url`, `Tel`, `Number`, `Search`, `Password`).
+the page, the caret's box, and the keyboard it wants as `TextInputHints` (its mode, Enter key, capitalization,
+autocorrection, and whether it's multiline or secret), from `inputmode`, `type`, `enterkeyhint`,
+`autocapitalize` and `autocorrect`. The guide maps them to each platform's keyboard:
+[keyboards a field asks for](guide.md#keyboards-a-field-asks-for).
 
 - **An input method** (Chinese, Japanese, Korean, a phone's word suggestions). Turn the system's on while
   `text_input` is `Some` (off for a password), put its candidate window at the caret's box, and pass its
   composition as `Input::Compose { text, cursor }` and what it commits as `Input::Text`. The composition shows
   in the field, underlined (the `sprig-preedit` element: restyle it with CSS), and isn't in the field's value
   until it's committed. An empty composition takes it back.
-- **A system keyboard or prompt** (a console's, a phone's). Open it with the field's kind and value when
+- **A system keyboard or prompt** (a console's, a phone's). Open it with the field's hints and value when
   `text_input` becomes `Some`, and give back what the user typed with `doc.commit_text(user, value, submit)`.
   The box tells a phone's keyboard what to keep clear of.
 - **Sprig's own on-screen keyboard.** `doc.set_keyboard_mode(user, KeyboardMode::OnScreen)`: a click or Enter on
   a field opens a keyboard of `sprig-key` elements for that user alone, driven by their d-pad, while other
-  players keep playing. `text_input` is `None` for that user, so you open nothing. The d-pad moves over the keys,
-  South presses one and East closes the keyboard; a real keyboard still types into the field while it's open
+  players keep playing, laid out for the field's mode (a digit pad, a phone pad, `@` for an email address). A
+  field with `inputmode="none"` opens none. `text_input` is `None` for that user, so you open nothing. The d-pad
+  moves over the keys, South presses one and East closes the keyboard; a real keyboard still types into the field while it's open
   (its arrows move the caret, not the keyboard's focus), so pass its `Input::Text` as always.
 
 **Clipboard.** The easy way: plug yours in once, and Ctrl+C, Ctrl+X and Ctrl+V (and Shift+Delete, Shift+Insert)

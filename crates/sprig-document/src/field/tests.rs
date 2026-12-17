@@ -17,7 +17,7 @@ fn viewport() -> Viewport {
 }
 
 /// Makes a change, brings the frame up to date and checks it against a fresh one.
-fn step<T>(doc: &mut Document, change: impl FnOnce(&mut Document) -> T) -> T {
+pub(super) fn step<T>(doc: &mut Document, change: impl FnOnce(&mut Document) -> T) -> T {
     let out = change(doc);
     let damage = doc.update(viewport());
     let live = doc.current().unwrap().display_list.clone();
@@ -26,7 +26,7 @@ fn step<T>(doc: &mut Document, change: impl FnOnce(&mut Document) -> T) -> T {
     out
 }
 
-fn id(doc: &Document, id: &str) -> NodeId {
+pub(super) fn id(doc: &Document, id: &str) -> NodeId {
     doc.element_by_id(id).unwrap()
 }
 
@@ -46,7 +46,7 @@ fn caret_x(doc: &Document, user: User) -> f32 {
     doc.translate(caret).unwrap().0
 }
 
-fn has_class(doc: &Document, node: NodeId, class: &str) -> bool {
+pub(super) fn has_class(doc: &Document, node: NodeId, class: &str) -> bool {
     doc.tree()
         .element(node)
         .unwrap()
@@ -297,7 +297,7 @@ fn on_screen_keyboards_type_for_their_user() {
     // Type "Qw": Shift, q, w.
     let key = |doc: &Document, a: Action| {
         let k = doc.fields.keyboards[1].as_ref().unwrap();
-        k.keys.iter().find(|k| k.action == a).unwrap().node
+        k.keys().find(|k| k.action == a).unwrap().node
     };
     let (shift, qk, wk) = (
         key(&doc, Action::Shift),
@@ -329,7 +329,7 @@ fn on_screen_keyboards_type_for_their_user() {
     assert_ne!(doc.focused(P1), Some(qk));
     assert_eq!(doc.activate(P1, qk), KeyOutcome::Ignored);
     // Done closes it and gives the focus back to the field.
-    let done = key(&doc, Action::Done);
+    let done = key(&doc, Action::Enter);
     assert_eq!(step(&mut doc, |d| d.activate(two, done)), KeyOutcome::Focused(b));
     assert!(!doc.keyboard_open(two));
     assert_eq!((doc.focused(two), doc.editing(two)), (Some(b), Some(b)));

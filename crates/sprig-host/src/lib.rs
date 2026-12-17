@@ -48,8 +48,8 @@ pub use repaint::RepaintHandle;
 /// What a clipboard given in [`Options::clipboard`] implements.
 pub use sprig_document::Clipboard;
 use sprig_document::{
-    Button, Damage, Document, DragData, DragItem, FieldKind, Gesture, Input as PageInput, KeyEvent, KeyOutcome,
-    KeyboardMode, MediaInput, MediaPreferences, MediaResolution, Modifiers, Pointer, PointerKind, Response, ScaledList,
+    Button, Damage, Document, DragData, DragItem, Gesture, Input as PageInput, KeyEvent, KeyOutcome, KeyboardMode,
+    MediaInput, MediaPreferences, MediaResolution, Modifiers, Pointer, PointerKind, Response, ScaledList,
     ScreenDensity, Severity, User, Viewport,
 };
 use sprig_fx::effect::Effects;
@@ -302,9 +302,9 @@ struct Page {
     modifiers: ModifiersState,
     /// The window, once it's open, for what the page wants of it (its input method, its cursor).
     window: Option<Arc<Window>>,
-    /// What the window was last asked of its input method: on (off for a password) and where the caret is,
-    /// while a field's being typed into.
-    asked_ime: Option<(bool, (i32, i32, u32, u32))>,
+    /// What the window was last asked of its input method: its purpose (off for a password) and where the caret
+    /// is, while a field's being typed into.
+    asked_ime: Option<(ImePurpose, (i32, i32, u32, u32))>,
     /// The cursor the window shows.
     shown_cursor: String,
     /// An input method is composing: the keys it takes type nothing of their own.
@@ -803,7 +803,7 @@ impl Page {
                 (c.w * s).ceil().max(1.0) as u32,
                 (c.h * s).ceil().max(1.0) as u32,
             );
-            (t.kind != FieldKind::Password, area)
+            (ime_purpose(t.hints), area)
         });
         let cursor = self.doc.cursor(User::FIRST);
         #[cfg(feature = "inspector")]
@@ -816,16 +816,14 @@ impl Page {
         if typing != self.asked_ime {
             let (was, now) = (self.asked_ime.map(|t| t.0), typing.map(|t| t.0));
             if was != now {
-                window.set_ime_allowed(now == Some(true));
-                if now.is_some() {
-                    window.set_ime_purpose(if now == Some(true) {
-                        ImePurpose::Normal
-                    } else {
-                        ImePurpose::Password
-                    });
+                window.set_ime_allowed(now.is_some_and(|p| p != ImePurpose::Password));
+                if let Some(p) = now {
+                    window.set_ime_purpose(p);
                 }
             }
-            if let Some((true, (x, y, w, h))) = typing {
+            if let Some((p, (x, y, w, h))) = typing
+                && p != ImePurpose::Password
+            {
                 window.set_ime_cursor_area(PhysicalPosition::new(x, y), PhysicalSize::new(w, h));
             }
             self.asked_ime = typing;
@@ -976,6 +974,21 @@ impl ApplicationHandler<HostEvent> for App {
             None => {}
         }
         self.settle(event_loop);
+    }
+}
+
+/// What winit is told a field being typed into is for: a password, a field whose words aren't corrected (a
+/// code, an address, a number: winit's nearest is a terminal's), or ordinary text. winit takes no more of
+/// [`sprig_document::TextInputHints`] than this: the mode's keys, the Enter key's label and capitalizing are
+/// the system keyboard's own on a desktop, and `inputmode=none` leaves the input method on, as a physical
+/// keyboard still types and composes.
+fn ime_purpose(hints: sprig_document::TextInputHints) -> ImePurpose {
+    if hints.secret {
+        ImePurpose::Password
+    } else if !hints.autocorrect {
+        ImePurpose::Terminal
+    } else {
+        ImePurpose::Normal
     }
 }
 

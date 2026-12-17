@@ -54,7 +54,7 @@ use std::panic::Location;
 use sprig_components::{Parts, TreeRow};
 use sprig_document::{
     AnimationEvent, CodeSite, Document, EditError, ElementState, Event, EventCursor, EventKind, FocusFrom, Key,
-    Modifiers, NodeId, Template, Translate, User,
+    Modifiers, NodeId, Template, TextInputHints, Translate, User,
 };
 use sprig_hash::{FastHasher, FastMap, Packed};
 
@@ -152,6 +152,8 @@ struct Slot {
     /// The code site last recorded on its element from a caller's location, to record it again only when the
     /// widget is built from another place.
     at: Option<&'static Location<'static>>,
+    /// The keyboard hints a text field was last given, from [`Ui::input_hints`]: set again only when they change.
+    hints: Option<TextInputHints>,
 }
 
 /// What a widget's container is building.
@@ -307,6 +309,8 @@ pub struct Context {
     pending_at: Option<(f32, f32)>,
     /// The next widget's code site, from [`Ui::site`], instead of its caller's.
     pending_site: Option<CodeSite>,
+    /// The next text field's keyboard hints, from [`Ui::input_hints`].
+    pending_hints: Option<TextInputHints>,
     /// While a widget builds parts of its own in closures, where its method was called: the place its parts
     /// say they were built ([`Ui::parts`]).
     outer: Option<&'static Location<'static>>,
@@ -399,6 +403,7 @@ impl Context {
             row: TreeRow::default(),
             input: Input::default(),
             at: None,
+            hints: None,
         };
         Ok(Context {
             templates: [None; KINDS],
@@ -425,6 +430,7 @@ impl Context {
             pending_open: false,
             pending_at: None,
             pending_site: None,
+            pending_hints: None,
             outer: None,
             sites_unknown: false,
             presses: Vec::new(),
@@ -745,6 +751,7 @@ impl Context {
                     row: TreeRow::default(),
                     input: Input::default(),
                     at: None,
+                    hints: None,
                 };
                 let s = match self.free.pop() {
                     Some(s) => {
@@ -813,6 +820,7 @@ impl Context {
         }
         self.pending_classes.clear();
         self.pending_at = None;
+        self.pending_hints = None;
         // The icon from `Ui::icon`, shown with the class `with-icon`.
         if let Some(icon) = self.slots[s as usize].icon {
             let node = self.slots[s as usize].node;
@@ -913,6 +921,34 @@ impl Ui<'_> {
         key.hash(&mut h);
         self.cx.pending_id = Some(h.finish());
         self
+    }
+
+    /// Gives the next text field ([`Ui::input_text`], [`Ui::input_text_multiline`], [`Ui::search`]) the keyboard
+    /// `hints` say: the keys Sprig's on-screen keyboard and a system keyboard show, its Enter key, capitalizing
+    /// and correcting. A field built without them has the usual ones.
+    pub fn input_hints(&mut self, hints: TextInputHints) -> &mut Self {
+        self.cx.pending_hints = Some(hints);
+        self
+    }
+
+    /// Gives text field `field` of widget `s` the hints [`Ui::input_hints`] gave it, if they changed since the
+    /// last frame; without any, the attributes a fresh one has.
+    fn apply_hints(&mut self, s: u32, field: NodeId, hints: Option<TextInputHints>) {
+        let was = self.slot(s).hints;
+        if was == hints {
+            return;
+        }
+        self.cx.slots[s as usize].hints = hints;
+        if let Some(h) = hints {
+            self.doc.set_input_hints(field, h);
+            return;
+        }
+        for name in ["inputmode", "enterkeyhint", "autocapitalize", "autocorrect"] {
+            self.doc.set_attr(field, name, None);
+        }
+        // Its own type back, for one hints made a password or a number.
+        let own = (self.slot(s).kind == Kind::Search).then_some("search");
+        self.doc.set_attr(field, "type", own);
     }
 
     /// Makes the next collapsing section or tree node open the first time it's built.

@@ -178,7 +178,7 @@ fn fields_take_text_from_the_host() {
     assert_eq!(doc.input(u, down(20.0, 40.0)).outcome, KeyOutcome::Focused(mail));
     doc.input(u, up(20.0, 40.0));
     let typing = doc.text_input(u).unwrap();
-    assert_eq!((typing.field, typing.kind), (mail, FieldKind::Email));
+    assert_eq!((typing.field, typing.hints.mode), (mail, crate::InputMode::Email));
     assert_eq!(typing.rect.y, 30.0);
     assert_eq!(doc.input(u, Input::Text("a@b")).outcome, KeyOutcome::Edited(mail));
     doc.update(viewport());

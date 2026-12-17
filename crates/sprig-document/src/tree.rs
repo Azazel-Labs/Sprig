@@ -180,6 +180,9 @@ impl Document {
         ) {
             self.field_attr_changed(node, name);
         }
+        if field::is_hint_attr(name) {
+            self.hint_attr_changed(node, name);
+        }
         if matches!(name, "selected" | "label" | "value" | "disabled" | "multiple" | "size") {
             self.select_attr_changed(node, name);
         }

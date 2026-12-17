@@ -334,10 +334,12 @@ API once the answer comes.
   caret in view; Ctrl or Alt with the arrows moves by word, a double click selects one, and copy, cut and paste
   go through the host's clipboard. Typed text and an input method's composition come from the host
   (`Input::Text`, `Input::Compose`), the composition shown underlined in the field until it's committed;
-  `Document::text_input` says where the field and its caret are, and what it takes, for a system keyboard or
-  prompt to open with. Or set a user's keyboard to
+  `Document::text_input` says where the field and its caret are, and which keyboard it wants, for a system
+  keyboard or prompt to open with. Or set a user's keyboard to
   `KeyboardMode::OnScreen` and Enter or a click on a field opens Sprig's on-screen keyboard for that user alone,
   driven by their d-pad, with shift and a symbols page: what a console's own keyboard would pause everyone for.
+  `inputmode`, `enterkeyhint`, `autocapitalize` and `autocorrect` choose its keys, its Enter key and its Shift
+  ([keyboards a field asks for](#keyboards-a-field-asks-for)).
   Carets, selections and keys are elements (`sprig-caret`, `sprig-selection`, `sprig-key`), so a page restyles
   them with CSS, and a caret moving repaints only itself. `examples/players.html` is a character select with a
   name field per player. A `<textarea>` is the same over several lines: its text wraps, Enter types a line break,
@@ -661,6 +663,75 @@ doc.transition_events(); // TransitionEvent { node, pseudo, property, kind: Run 
 
 Transition notifications include delays, cancellation and interrupted reversals, and also appear in the
 optional inspector history. Rust and C readers share the same state; see [contracts and differences](transition-events.md).
+
+### Keyboards a field asks for
+
+A text field says which keyboard it wants with the attributes browsers read, and `doc.input_hints(user)` (the
+field a user is typing into) or `doc.input_hints_of(field)` gives them as a `TextInputHints`:
+
+| Field | `TextInputHints` |
+|---|---|
+| `inputmode`: `none`, `text`, `decimal`, `numeric`, `tel`, `search`, `email`, `url`; without it, `type` (`email`, `url`, `tel`, `search`, `number`) | `mode: InputMode` (`type="number"` is `InputMode::Number`: digits with a sign and a decimal point) |
+| `enterkeyhint`: `enter`, `done`, `go`, `next`, `previous`, `search`, `send` | `enter: EnterKey` (`Default` when it's left out) |
+| `autocapitalize`: `none` (or `off`), `sentences` (or `on`), `words`, `characters`; the field's, else its form's (not for an email, url or password input) | `capitalize: Capitalize` (`Default` when neither says) |
+| `autocorrect` (`on`/`off`; the field's, else its form's), else `spellcheck` (`true`/`false`) on the field or around it | `autocorrect: bool`: on for text and search fields, off for passwords and the rest |
+| `<textarea>` | `multiline: true` |
+| `type="password"` | `secret: true` |
+
+A value Sprig doesn't know is a warning in the page's problems, from markup or from `set_attr` (`inputmode="number"`
+says to use `type="number"`), and so is a hint on an element nothing reads it from; the field then takes its
+keyboard from its `type`. Without markup, `doc.set_input_hints(field, hints)` writes the attributes;
+`Ui::input_hints(hints)` before a `text_field` or `search` does it in `sprig-im` and `sprig-widgets`, and C has
+`sprig_document_input_hints`, `sprig_document_input_hints_of`, `sprig_document_set_input_hints` and
+`sprig_ui_input_hints`.
+
+**Sprig's on-screen keyboard** lays itself out for the mode, and its `sprig-keyboard` carries `data-mode` (the
+mode's name) for CSS:
+
+| Mode | Keys |
+|---|---|
+| `text`, `search` | letters, Shift, the symbols page, `,` Space `.` Enter |
+| `email` | letters, with `@` and `.` beside a narrower Space |
+| `url` | letters, with `/`, `.com` and `.` in place of Space |
+| `numeric` | a 0–9 pad, Enter and Backspace |
+| `decimal` | the pad with a decimal point (always `.`) |
+| `number` | the decimal pad with `-` |
+| `tel` | a phone pad: digits, `*`, `#`, `+` |
+| `none` | no keyboard opens; Enter on the field acts as on a real keyboard |
+
+Keys are `sprig-key` elements with `data-key` (`a`, `1`, `shift`, `symbols`, `space`, `backspace`, `enter`,
+`.com`...); Shift is `.on` once and `.locked` for `characters`. The Enter key's `data-enter` and label follow
+`enterkeyhint`: Done by default (Search in a search field), Enter, Go, Next, Prev, Search or Send. Next and
+Previous move the focus as Tab and Shift+Tab do, and the keyboard opens again by the next field; Go, Search, Send
+and Enter submit (Enter types a line break in a textarea); Done closes the keyboard. Next and Previous move the
+focus on a real keyboard's Enter too. `autocapitalize` turns Shift on by itself at a word's start (`words`), a
+sentence's (`sentences`) or always (`characters`); without it Shift is the user's alone. Moving to a field that
+wants another mode, or changing a hint while the keyboard is open, rebuilds only the rows that differ; the gamepad's
+focus moves to the new first key when its key went.
+
+**System keyboards.** Hosts pass the hints on to the platform's own keyboard. The bundled window gives winit's
+`ImePurpose` (`Password` for a secret field, `Terminal` without autocorrect, else `Normal`; only Wayland reads it
+today); the web playground sets them on its hidden text box. On other platforms:
+
+| `InputMode` | iOS `UIKeyboardType` | Android `inputType` | Xbox `InputScope` | Steam `EGamepadTextInputLineMode` / `EFloatingGamepadTextInputMode` |
+|---|---|---|---|---|
+| `Text` | `.default` | `TYPE_CLASS_TEXT` | `Default` | `SingleLine` (`MultipleLines` when multiline) / `SingleLine` |
+| `Search` | `.webSearch` | `TYPE_CLASS_TEXT` + `IME_ACTION_SEARCH` | `Search` | `SingleLine` / `SingleLine` |
+| `Email` | `.emailAddress` | `TYPE_TEXT_VARIATION_EMAIL_ADDRESS` | `EmailSmtpAddress` | `SingleLine` / `Email` |
+| `Url` | `.URL` | `TYPE_TEXT_VARIATION_URI` | `Url` | `SingleLine` / `SingleLine` |
+| `Numeric` | `.numberPad` | `TYPE_CLASS_NUMBER` | `Digits` | `SingleLine` / `Numeric` |
+| `Decimal` | `.decimalPad` | `TYPE_CLASS_NUMBER` + `TYPE_NUMBER_FLAG_DECIMAL` | `Number` | `SingleLine` / `Numeric` |
+| `Number` | `.numbersAndPunctuation` | `TYPE_CLASS_NUMBER` + `FLAG_DECIMAL` + `FLAG_SIGNED` | `Number` | `SingleLine` / `Numeric` |
+| `Tel` | `.phonePad` | `TYPE_CLASS_PHONE` | `TelephoneNumber` | `SingleLine` / `Numeric` |
+| `None` | no keyboard (an empty `inputView`) | don't show the soft input | no keyboard | no keyboard |
+
+`secret` is iOS's `isSecureTextEntry`, Android's `TYPE_TEXT_VARIATION_PASSWORD` (`TYPE_NUMBER_VARIATION_PASSWORD`
+on a pad), Xbox's `Password` scope and Steam's `k_EGamepadTextInputModePassword`. `enter` is iOS's
+`UIReturnKeyType` (`.done`, `.go`, `.next`, `.search`, `.send`, `.default` for Enter), Android's `IME_ACTION_*`
+(`DONE`, `GO`, `NEXT`, `PREVIOUS`, `SEARCH`, `SEND`, `NONE` for Enter); Xbox and Steam keyboards don't label it.
+`capitalize` is iOS's `autocapitalizationType` and Android's `TYPE_TEXT_FLAG_CAP_*`; `autocorrect` is iOS's
+`autocorrectionType` and Android's `TYPE_TEXT_FLAG_AUTO_CORRECT` (or `TYPE_TEXT_FLAG_NO_SUGGESTIONS` when off).
+`examples/input.html`'s Keyboards card has a field of each.
 
 ### Showing web pages (experimental)
 

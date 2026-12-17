@@ -116,7 +116,7 @@ pub unsafe extern "C" fn sprig_document_focus(doc: *mut SprigDocument, user: u32
     }
 }
 
-fn user_of(user: u32) -> Result<User, Fail> {
+pub(crate) fn user_of(user: u32) -> Result<User, Fail> {
     u8::try_from(user)
         .ok()
         .and_then(User::new)

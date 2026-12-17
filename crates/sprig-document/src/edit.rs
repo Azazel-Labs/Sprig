@@ -260,6 +260,7 @@ impl Document {
                 }
             }
         }
+        crate::field::hint_problems(tree, &self.atoms, tree.root(), source, &mut found);
         for block in &markup.style_blocks {
             let at = block.offset as usize;
             found.push(
