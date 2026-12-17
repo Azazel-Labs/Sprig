@@ -1,6 +1,6 @@
 //! Work the renderer skips draws what the CPU reference draws: clips that can't cut what's in them, patched as
 //! what's in them moves out of them, what opaque boxes hide, as they turn translucent or move away, and layers
-//! kept from frame to frame until what they draw changes.
+//! kept from frame to frame until what they draw changes, and backdrops until what's under them does.
 //!
 //! Without a GPU the tests say so and pass.
 
@@ -229,5 +229,105 @@ fn layers_kept_then_changed_draw_what_the_cpu_draws() {
                 check(&format!("layers-kept-{name}{again}"), &cpu, &image, scale);
             }
         }
+    }
+}
+
+/// Frosted glass over a box, with one over it, and glass in an isolated panel.
+const GLASS: &str = r##"<html><head><style>
+    body { margin: 0; background: #234 }
+    #under { position: absolute; left: 20px; top: 20px; width: 80px; height: 60px; background: #c93 }
+    #under.green { background: #3c6 }
+    #glass { position: absolute; left: 40px; top: 30px; width: 100px; height: 60px;
+        backdrop-filter: blur(4px) saturate(2); background: rgba(255, 255, 255, 0.2) }
+    #over { position: absolute; left: 120px; top: 60px; width: 40px; height: 40px; background: #eee }
+    #over.red { background: #e33 }
+    #panel { position: absolute; left: 20px; top: 150px; width: 200px; height: 100px; isolation: isolate;
+        opacity: 0.9; background: #456 }
+    #panel.dark { background: #123 }
+    #dot { position: absolute; left: 30px; top: 20px; width: 30px; height: 30px; background: #fc3 }
+    #pane { position: absolute; left: 10px; top: 10px; width: 80px; height: 50px; backdrop-filter: blur(2px) }
+</style></head><body>
+    <div id="under"></div><div id="glass"></div><div id="over"></div>
+    <div id="panel"><div id="dot"></div><div id="pane"></div></div>
+</body></html>"##;
+
+/// Backdrops drawn once and kept while what's over them changes, then drawn again as what's under them does,
+/// each step drawn twice: what's kept is what the CPU draws, and what the core keeps the renderer skips.
+#[test]
+fn backdrops_kept_then_changed_draw_what_the_cpu_draws() {
+    let Some(mut gpu) = gpu() else { return };
+    let viewport = Viewport {
+        width: 400.0,
+        height: 300.0,
+        auto_height: false,
+    };
+    for scale in [1.0, 1.5] {
+        let mut doc = Document::from_html("backdrops-kept.html", GLASS);
+        let [under, over, panel, dot] = ["under", "over", "panel", "dot"].map(|id| doc.element_by_id(id).unwrap());
+        doc.set_translate(dot, Some((0.0, 0.0)));
+        assert_eq!(doc.update(viewport), Damage::Full);
+        let mut list = doc.current().unwrap().display_list.scaled(scale);
+        gpu.renderer.set_backdrop(Some(wgpu::Color::TRANSPARENT));
+        gpu.renderer.prepare(&gpu.device, &gpu.queue, &list, doc.engine_mut());
+        type Step = (&'static str, Box<dyn Fn(&mut Document)>, [bool; 2]);
+        // Each with what the core keeps when it's drawn again.
+        let steps: Vec<Step> = vec![
+            ("first", Box::new(|_| {}), [true, true]),
+            (
+                "over",
+                Box::new(move |d| _ = d.set_class(over, "red", true)),
+                [true, true],
+            ),
+            (
+                "under",
+                Box::new(move |d| _ = d.set_class(under, "green", true)),
+                [true, true],
+            ),
+            (
+                "dot",
+                Box::new(move |d| _ = d.set_translate(dot, Some((30.0, 10.0)))),
+                [true, true],
+            ),
+            (
+                "dark",
+                Box::new(move |d| _ = d.set_class(panel, "dark", true)),
+                [true, true],
+            ),
+        ];
+        for (name, change, kept) in steps {
+            if name != "first" {
+                change(&mut doc);
+                let Damage::Paint(ranges) = doc.update(viewport) else {
+                    panic!("{name}: expected a paint-only update")
+                };
+                list.patch_scaled(&doc.current().unwrap().display_list, &ranges, scale);
+                let patched = gpu
+                    .renderer
+                    .patch(&gpu.device, &gpu.queue, &list, &ranges, doc.engine_mut());
+                assert!(patched, "{name}: patched");
+                doc.give_back(ranges);
+            }
+            let frame = doc.current().unwrap().clone();
+            let cpu = doc.render(&frame, scale);
+            for again in ["", " again"] {
+                let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+                let image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+                check(&format!("backdrops-kept-{name}{again}"), &cpu, &image, scale);
+                if again.is_empty() {
+                    continue;
+                }
+                assert_eq!(gpu.renderer.core().backdrops_kept(), kept, "{name}{again} at {scale}x");
+            }
+        }
+        // Drawn over what the target held, under an opaque canvas color that hides it: still kept.
+        gpu.renderer.set_backdrop(None);
+        let size = (list.size.0.ceil() as u32, list.size.1.ceil() as u32);
+        let frame = doc.current().unwrap().clone();
+        let cpu = doc.render(&frame, scale);
+        for again in ["", " again"] {
+            let image = gpu.renderer.capture(&gpu.device, &gpu.queue, size);
+            check(&format!("backdrops-loaded{again}"), &cpu, &image, scale);
+        }
+        assert_eq!(gpu.renderer.core().backdrops_kept(), [true, true]);
     }
 }

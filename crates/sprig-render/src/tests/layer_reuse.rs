@@ -206,3 +206,108 @@ fn spliced_layers_are_kept_only_as_they_were() {
     });
     assert_eq!(steps, 20);
 }
+
+/// Frosted glass over a box, with one over it, and glass in an isolated panel, on a see-through page: a backdrop
+/// is kept while what's under it and the target it's over stay the same.
+const GLASS: &str = r##"<html><head><style>
+    body { margin: 0 }
+    #ground { position: absolute; inset: 0; background: #234 }
+    #under { position: absolute; left: 20px; top: 20px; width: 80px; height: 60px; background: #c93 }
+    #under.green { background: #3c6 }
+    #glass { position: absolute; left: 40px; top: 30px; width: 100px; height: 60px;
+        backdrop-filter: blur(4px); background: rgba(255, 255, 255, 0.2) }
+    #over { position: absolute; left: 200px; top: 20px; width: 40px; height: 40px; background: #eee }
+    #over.red { background: #e33 }
+    #panel { position: absolute; left: 20px; top: 150px; width: 200px; height: 100px; isolation: isolate;
+        opacity: 0.9; background: #456 }
+    #pane { position: absolute; left: 10px; top: 10px; width: 80px; height: 50px; backdrop-filter: blur(2px) }
+    #pulse { position: absolute; left: 250px; top: 150px; width: 30px; height: 30px; background: #fc3 }
+    #pulse.on { background: #3cf; transition: background-color 1s }
+</style></head><body>
+    <div id="ground"></div><div id="under"></div><div id="pulse"></div><div id="glass"></div><div id="over"></div>
+    <div id="panel"><div id="pane"></div></div>
+</body></html>"##;
+
+/// [`look`], returning which backdrops are kept, and checking a kept one's passes are called unchanged.
+fn backdrops_kept(core: &mut RenderCore, last: &mut Vec<Vec<Vec<u32>>>, step: &str) -> Vec<bool> {
+    let changed = look(core, last, step);
+    let kept = core.backdrops_kept().to_vec();
+    assert_eq!(kept.len(), core.backdrops.len(), "{step}");
+    for (b, &k) in kept.iter().enumerate() {
+        let BackdropPasses { copy, end } = core.backdrops[b];
+        assert_eq!(k, (copy..end).all(|c| !changed[c]), "{step}: backdrop {b}'s passes");
+    }
+    kept
+}
+
+#[test]
+fn backdrops_are_kept_until_what_is_under_them_changes() {
+    let mut doc = Document::from_html("glass.html", GLASS);
+    let under = doc.element_by_id("under").unwrap();
+    let over = doc.element_by_id("over").unwrap();
+    let pulse = doc.element_by_id("pulse").unwrap();
+    doc.update(VIEW);
+    let mut list = doc.current().unwrap().display_list.clone();
+    let mut core = RenderCore::new(8192);
+    core.prepare(&list, doc.engine_mut());
+    core.clear_writes();
+    let mut last = Vec::new();
+    assert_eq!(core.backdrops.len(), 2, "the glass and the pane");
+    // The root pass's glass is over what the target held before the page, until it's cleared.
+    let root = 0;
+    assert_eq!(backdrops_kept(&mut core, &mut last, "first"), [false, false]);
+    assert_eq!(backdrops_kept(&mut core, &mut last, "again"), [false, true]);
+    core.set_root_clear(Some([1.0; 4]));
+    assert_eq!(backdrops_kept(&mut core, &mut last, "cleared"), [false, true]);
+    assert_eq!(backdrops_kept(&mut core, &mut last, "cleared again"), [true, true]);
+
+    // Over the glass: kept.
+    doc.set_class(over, "red", true);
+    patched(&mut doc, &mut list, &mut core, "over");
+    assert_eq!(backdrops_kept(&mut core, &mut last, "over"), [true, true]);
+
+    // Under it: drawn again, then kept.
+    doc.set_class(under, "green", true);
+    patched(&mut doc, &mut list, &mut core, "under");
+    assert!(!backdrops_kept(&mut core, &mut last, "under")[root]);
+    assert!(backdrops_kept(&mut core, &mut last, "under again")[root]);
+
+    // Cleared to another color, or not at all: drawn again.
+    core.set_root_clear(Some([0.0; 4]));
+    assert_eq!(backdrops_kept(&mut core, &mut last, "recolored"), [false, true]);
+    core.set_root_clear(None);
+    assert_eq!(backdrops_kept(&mut core, &mut last, "loaded"), [false, true]);
+    core.set_root_clear(Some([0.0; 4]));
+    backdrops_kept(&mut core, &mut last, "cleared once more");
+
+    // A transition under it: drawn every time, the pane's still kept.
+    doc.set_class(pulse, "on", true);
+    patched(&mut doc, &mut list, &mut core, "pulse");
+    for k in 0..3 {
+        core.set_time(list.time + f64::from(k) / 10.0);
+        core.clear_writes();
+        assert_eq!(backdrops_kept(&mut core, &mut last, "pulse"), [false, true], "look {k}");
+    }
+
+    // A scroll: the root pass's drawn again; the pane, in a layer, kept.
+    core.set_view((300, 200), (10.0, 20.0));
+    core.clear_writes();
+    assert_eq!(backdrops_kept(&mut core, &mut last, "scrolled"), [false, true]);
+
+    // A build: everything's drawn again.
+    core.prepare(&list, doc.engine_mut());
+    core.clear_writes();
+    assert_eq!(backdrops_kept(&mut core, &mut last, "built"), [false, false]);
+
+    // On an opaque canvas color, what the target held doesn't show: kept, cleared or not.
+    let opaque = GLASS.replace("body { margin: 0 }", "body { margin: 0; background: #123 }");
+    let mut doc = Document::from_html("opaque-glass.html", &opaque);
+    doc.update(VIEW);
+    let list = doc.current().unwrap().display_list.clone();
+    let mut core = RenderCore::new(8192);
+    core.prepare(&list, doc.engine_mut());
+    core.clear_writes();
+    let mut last = Vec::new();
+    assert_eq!(backdrops_kept(&mut core, &mut last, "opaque"), [false, false]);
+    assert_eq!(backdrops_kept(&mut core, &mut last, "opaque again"), [true, true]);
+}

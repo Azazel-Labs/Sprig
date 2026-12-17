@@ -170,6 +170,11 @@ pub struct Renderer {
     /// none of them changed ([`RenderCore::passes_changed`]); and whether one did, this frame.
     kept: Vec<bool>,
     target_changed: Vec<bool>,
+    /// By backdrop, whether its passes' textures hold what it drew at a render since they were given out, and the
+    /// root target's size and whether it could be copied then: a backdrop the core keeps
+    /// ([`RenderCore::backdrops_kept`]) isn't drawn again while those hold.
+    backdrops_drawn: Vec<bool>,
+    backdrop_source: Option<(wgpu::Extent3d, bool)>,
     /// An instance range's runs for the plain and the whole pipeline, kept for the next draw.
     runs: Vec<(Range<u32>, Shading)>,
     /// What the root target is cleared to first, if anything (see [`Renderer::set_backdrop`]).
@@ -273,6 +278,8 @@ impl Renderer {
             target_textures: Vec::new(),
             kept: Vec::new(),
             target_changed: Vec::new(),
+            backdrops_drawn: Vec::new(),
+            backdrop_source: None,
             runs: Vec::new(),
             backdrop: None,
             timer: None,
@@ -312,6 +319,7 @@ impl Renderer {
     /// as a browser does, or to transparent for a window the desktop shows through.
     pub fn set_backdrop(&mut self, backdrop: Option<wgpu::Color>) {
         self.backdrop = backdrop;
+        self.core.set_root_clear(backdrop.map(|c| [c.r, c.g, c.b, c.a]));
     }
 
     /// Caps the texels the layers of a frame may have: see [`RenderCore::set_layer_budget`].
@@ -485,6 +493,7 @@ impl Renderer {
         }));
         self.target_textures = targets;
         // A texture given out holds nothing drawn yet.
+        self.backdrops_drawn.clear();
         self.kept.clear();
         self.kept.resize(self.target_textures.len(), false);
         // What a mask masks samples its own texture and the mask's (often the same one, shared): bound together
@@ -724,6 +733,15 @@ impl Renderer {
         // A layer target is drawn again only when a pass drawn into it changed since the last render.
         self.target_changed.clear();
         self.target_changed.extend_from_slice(self.core.targets_changed());
+        let source = (
+            target.texture().size(),
+            target.texture().usage().contains(wgpu::TextureUsages::COPY_SRC),
+        );
+        if self.backdrop_source != Some(source) {
+            self.backdrop_source = Some(source);
+            self.backdrops_drawn.clear();
+        }
+        self.backdrops_drawn.resize(self.core.backdrops_kept().len(), false);
         if let Some(timer) = &mut self.timer {
             timer.begin_frame(&self.device);
         }
@@ -929,6 +947,10 @@ impl Renderer {
                             enter(rp);
                         }
                         PassItem::Backdrop(k) => {
+                            // One whose passes hold what they'd draw is only composited, in the same render pass.
+                            if self.backdrops_drawn[*k] && self.core.backdrops_kept()[*k] {
+                                continue;
+                            }
                             // What's under it is drawn: the target is open (cleared, if it clears) and closed for
                             // the copy, and opens again over what it holds.
                             open(&mut rp, encoder);
@@ -938,6 +960,7 @@ impl Renderer {
                                 None => target.texture(),
                             };
                             self.draw_backdrop(encoder, bind0, source, i, *k, &mut runs);
+                            self.backdrops_drawn[*k] = true;
                         }
                         PassItem::Host(h) => {
                             let Some(host) = host.as_mut() else { continue };

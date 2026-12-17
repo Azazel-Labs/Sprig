@@ -1318,11 +1318,15 @@ in, and its uniforms. When a write touches any of them, those words are compared
 so a patch that writes a whole buffer again changes only the passes whose part of it differs. A pass also changes
 with its items, rectangle, hidden instances and the layers it composites. A pass that follows the clock in the shader (an
 instance or fade a transition sets) or draws what isn't in the records (a host's canvas or image, an effect, a
-backdrop) is drawn every frame, as are backdrops' passes. What the core works out from the clock itself (moving
-transforms, rounded clips' corners, animated filters) it writes, so a static layer, such as a game's projected
-floor, is kept while the page around it moves or scrolls. Nothing more is held than the textures the pool already
-keeps, so `set_layer_budget` caps the same memory. Pool textures are given out again only by a full build, which
-draws every target.
+backdrop) is drawn every frame. What the core works out from the clock itself (moving transforms, rounded clips'
+corners, animated filters) it writes, so a static layer, such as a game's projected floor, is kept while the page
+around it moves or scrolls. A backdrop's copy and filter passes are kept the same way (`RenderCore::backdrops_kept`):
+from what's drawn under it in its pass (with the layers and earlier backdrops it composites kept) and its own passes'
+records, over a target that starts the same. A layer's target starts clear; the root target when the host clears
+it (`Renderer::set_backdrop`, `RenderCore::set_root_clear`) or the page's canvas color is opaque, since over an
+engine's frame the glass reads what the core doesn't know. The backend then skips the copy, the filter passes and the render pass break, and composites
+what they hold. Nothing more is held than the textures the pool already keeps, so `set_layer_budget` caps the same
+memory. Pool textures are given out again only by a full build, which draws every target.
 
 **Filters are passes the size of the element.** `filter` draws the element into a layer of its own, covering what
 it draws, grown by as far as the filter carries it and cut to what can show. The element isn't clipped or faded

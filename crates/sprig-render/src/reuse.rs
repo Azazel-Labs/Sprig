@@ -12,7 +12,8 @@
 //! a transition sets) or draws what isn't in the records (an image or canvas of the host's, an effect, a
 //! backdrop) changes every time. What the core works out from the clock itself (transforms, rounded clips'
 //! corners, animated filters) it writes, so a layer that holds none of that is kept while the page around it
-//! moves.
+//! moves. A backdrop's own passes (its copy, and its filter's) are kept as a layer's are, from the records read
+//! by what's drawn under it in its pass and by its passes ([`RenderCore::backdrops_kept`]).
 
 use super::*;
 
@@ -71,9 +72,22 @@ impl Seen {
     }
 }
 
+/// A backdrop as it was at the last look: by pass it reads (what's before it in the pass it's in, then its own
+/// passes), the pass's bounds, offset, target and how many of its items it reads; those items; whether one follows
+/// the clock or the host and whether one reads the atlases; and the words of the records they read, once gathered.
+#[derive(Clone, Debug, Default)]
+struct SeenBackdrop {
+    shape: Vec<([i32; 4], [u32; 2], usize, usize)>,
+    items: Vec<PassItem>,
+    live: bool,
+    atlas: bool,
+    words: Option<Vec<u32>>,
+}
+
 /// The records a pass reads, gathered by [`RenderCore::reads`].
 #[derive(Debug, Default)]
 struct Reads {
+    passes: Vec<usize>,
     instances: Vec<Range<u32>>,
     colds: Vec<u32>,
     clips: Vec<u32>,
@@ -105,6 +119,17 @@ pub(crate) struct Reuse {
     stamps: Vec<u32>,
     stamp: u32,
     todo: Vec<u32>,
+    /// What the root target is cleared to before the page, if it is (see [`RenderCore::set_root_clear`]), and what
+    /// it was at the last look.
+    clear: Option<[f64; 4]>,
+    seen_clear: Option<[f64; 4]>,
+    /// By backdrop, how it was at the last look, and whether its passes hold what they'd draw now.
+    backdrops: Vec<Option<SeenBackdrop>>,
+    kept: Vec<bool>,
+    /// A backdrop's passes and items being looked at.
+    spans: Vec<(usize, usize)>,
+    shape: Vec<([i32; 4], [u32; 2], usize, usize)>,
+    items: Vec<PassItem>,
 }
 
 impl Reuse {
@@ -142,15 +167,17 @@ impl Reuse {
         list.get(i).is_some_and(|c| c.start < range.end)
     }
 
-    /// Whether a record of [`Reuse::reads`] or pass `pass`'s uniforms changed.
-    fn read_hit(&self, pass: usize) -> bool {
-        let at = pass as u32 * GLOBALS_STRIDE as u32;
+    /// Whether a record of [`Reuse::reads`] or the uniforms of its passes changed.
+    fn read_hit(&self) -> bool {
         let one = |k: u32| k..k.saturating_add(1);
         let r = &self.reads;
-        self.hit(GLOBALS, at..at + size_of::<Globals>() as u32)
-            || r.instances
-                .iter()
-                .any(|i| self.hit(HOT, i.clone()) || self.hit(COLORS, i.clone()))
+        r.passes.iter().any(|&pass| {
+            let at = pass as u32 * GLOBALS_STRIDE as u32;
+            self.hit(GLOBALS, at..at + size_of::<Globals>() as u32)
+        }) || r
+            .instances
+            .iter()
+            .any(|i| self.hit(HOT, i.clone()) || self.hit(COLORS, i.clone()))
             || r.colds.iter().any(|&k| self.hit(COLDS, one(k)))
             || r.clips.iter().any(|&k| self.hit(CLIPS, one(k)))
             || r.xforms.iter().any(|&k| self.hit(XFORMS, one(k)))
@@ -168,8 +195,8 @@ impl RenderCore {
     /// Whether each pass may draw other than it drew when this was last called: true for every pass at the first
     /// call after a build, then for those whose records, items or rectangle changed since, those that composite
     /// a layer that did, those that read the atlases when they were written, and those that follow the clock or
-    /// draw what the host draws (a canvas or a host image), every time. The root pass and backdrops' passes
-    /// always count as changed. A backend that drew a layer target's passes at the last call, into a texture it
+    /// draw what the host draws (a canvas or a host image), every time. The root pass always counts as changed,
+    /// and so do a backdrop's passes, but while it's kept ([`RenderCore::backdrops_kept`]). A backend that drew a layer target's passes at the last call, into a texture it
     /// still has, may keep that texture as it is when none of the passes it draws there changed. Call it once a
     /// frame, before drawing.
     pub fn passes_changed(&mut self) -> &[bool] {
@@ -219,10 +246,10 @@ impl RenderCore {
             // one of its records was written.
             let mut changed = !same;
             if written || !same {
-                let live = self.reads(i, &mut r);
-                let compare = !live && (!same || r.read_hit(i));
+                let live = self.reads(&[(i, usize::MAX)], &mut r);
+                let compare = !live && (!same || r.read_hit());
                 if compare {
-                    self.gather(i, &mut r);
+                    self.gather(&mut r);
                 }
                 let Reuse { seen, reads, words, .. } = &mut r;
                 let seen = seen[i].as_mut().expect("seen");
@@ -260,6 +287,7 @@ impl RenderCore {
                 break;
             }
         }
+        self.look_at_backdrops(&mut r, written);
         r.all = false;
         r.atlas = false;
         self.reuse = r;
@@ -282,6 +310,115 @@ impl RenderCore {
         &self.reuse.targets
     }
 
+    /// Says what a backend clears the root target to before drawing the page, if it does: a backdrop in the root
+    /// pass is kept ([`RenderCore::backdrops_kept`]) only over a target cleared to the same color as at the last
+    /// look, or under an opaque canvas color, since one drawn over what the target held (an engine's frame) reads
+    /// what the core doesn't know.
+    pub fn set_root_clear(&mut self, color: Option<[f64; 4]>) {
+        self.reuse.clear = color;
+    }
+
+    /// By backdrop ([`PassItem::Backdrop`]), whether its passes would draw what they drew at the last call to
+    /// [`RenderCore::passes_changed`] (whose late passes they are then unchanged): what's under it in its pass,
+    /// and its own passes, read the same records, with the same layers composited (none from the host), over a
+    /// target that starts the same. A backend that drew a kept backdrop's copy and passes at the last call, into
+    /// textures it still has, may skip them, and the render pass break, and composite what they hold.
+    pub fn backdrops_kept(&self) -> &[bool] {
+        &self.reuse.kept
+    }
+
+    /// Works out [`RenderCore::backdrops_kept`], after the passes' changes; `written` is whether a record was.
+    fn look_at_backdrops(&self, r: &mut Reuse, written: bool) {
+        let n = self.backdrops.len();
+        r.backdrops.resize(n, None);
+        r.kept.clear();
+        r.kept.resize(n, false);
+        // The root target starts the same when it's cleared to what it was, or under an opaque canvas color (which
+        // reaches past every edge).
+        let clear = (r.clear.is_some() && r.clear == r.seen_clear) || self.canvas.a >= 1.0;
+        r.seen_clear = r.clear;
+        if n == 0 {
+            return;
+        }
+        for (p, pass) in self.passes.iter().enumerate() {
+            for (at, item) in pass.items.iter().enumerate() {
+                let PassItem::Backdrop(b) = *item else { continue };
+                let Some(&BackdropPasses { copy, end }) = self.backdrops.get(b) else {
+                    continue;
+                };
+                // Looked at whatever the target starts as, so the next look knows how it was.
+                let kept = self.backdrop_kept(p, at, b, copy..end, r, written) && (p > 0 || clear);
+                if !kept {
+                    continue;
+                }
+                r.kept[b] = true;
+                r.changed[copy..end].fill(false);
+            }
+        }
+    }
+
+    /// Whether backdrop `b`, item `at` of pass `p`, with passes `own`, is kept (see [`RenderCore::backdrops_kept`]),
+    /// noting how it is now in `r`.
+    fn backdrop_kept(&self, p: usize, at: usize, b: usize, own: Range<usize>, r: &mut Reuse, written: bool) -> bool {
+        let mut spans = std::mem::take(&mut r.spans);
+        spans.clear();
+        spans.push((p, at));
+        spans.extend(own.clone().map(|i| (i, usize::MAX)));
+        // What it reads is as a layer's is (but what opaque draws hide: none, in passes with a backdrop), with the
+        // layers composited before it unchanged, a backdrop's kept; its own passes read each other.
+        let changed = |c: usize| !own.contains(&c) && r.changed.get(c).is_none_or(|&c| c);
+        let mut moves = false;
+        let (mut shape, mut list) = (std::mem::take(&mut r.shape), std::mem::take(&mut r.items));
+        shape.clear();
+        list.clear();
+        for &(i, n) in &spans {
+            let pass = &self.passes[i];
+            let items = &pass.items[..n.min(pass.items.len())];
+            moves |= !self.hidden_in(i).is_empty() || !self.trims_in(i).is_empty();
+            moves |= items.iter().any(|item| match *item {
+                PassItem::Layer(c, _) => changed(c),
+                PassItem::Masked(c, m, _) => changed(c) || m.is_some_and(changed),
+                PassItem::Backdrop(k) => !r.kept.get(k).is_some_and(|&k| k),
+                _ => false,
+            });
+            shape.push((pass.bounds, pass.offset, pass.target, items.len()));
+            list.extend_from_slice(items);
+        }
+        (r.shape, r.items) = (shape, list);
+        let seen = r.backdrops[b].take();
+        let same = !r.all && seen.as_ref().is_some_and(|s| s.shape == r.shape && s.items == r.items);
+        let mut seen = match seen {
+            Some(s) if same => s,
+            _ => SeenBackdrop {
+                shape: r.shape.clone(),
+                items: r.items.clone(),
+                live: true,
+                atlas: true,
+                words: None,
+            },
+        };
+        let mut changed = !same;
+        if written || !same {
+            let live = self.reads(&spans, r);
+            let compare = !live && (!same || r.read_hit());
+            if compare {
+                self.gather(r);
+            }
+            (seen.live, seen.atlas) = (live, r.reads.atlas);
+            if live {
+                seen.words = None;
+            } else if compare {
+                changed |= seen.words.as_deref() != Some(&r.words[..]);
+                let was = seen.words.replace(std::mem::take(&mut r.words));
+                r.words = was.unwrap_or_default();
+            }
+        }
+        let kept = !changed && !moves && !seen.live && !(r.atlas && seen.atlas) && seen.words.is_some();
+        r.backdrops[b] = Some(seen);
+        r.spans = spans;
+        kept
+    }
+
     /// Notes the atlases' uploads waiting: a mask or image somewhere new may be where another was.
     pub(crate) fn note_atlas_writes(&mut self) {
         if !self.atlas.pending.is_empty() || !self.atlas.images.pending.is_empty() {
@@ -289,10 +426,12 @@ impl RenderCore {
         }
     }
 
-    /// Gathers the records pass `pass` reads into `r.reads`, and returns whether it follows the clock or the host
-    /// (when what's gathered is cut short).
-    fn reads(&self, pass: usize, r: &mut Reuse) -> bool {
+    /// Gathers the records the passes of `spans` read into `r.reads`, from the first of each pass's items as many
+    /// as given, and returns whether they follow the clock or the host (when what's gathered is cut short). A
+    /// backdrop among them is one [`RenderCore::backdrops_kept`] keeps, when it's in a backdrop's spans.
+    fn reads(&self, spans: &[(usize, usize)], r: &mut Reuse) -> bool {
         let reads = &mut r.reads;
+        reads.passes.clear();
         reads.instances.clear();
         reads.colds.clear();
         reads.clips.clear();
@@ -306,10 +445,17 @@ impl RenderCore {
         }
         r.stamps.resize(self.cpu_clips.len(), 0);
         let stop_count = self.cpu_stops.len() as u32;
-        for item in &self.passes[pass].items {
+        let backdrop = spans.len() > 1;
+        let items = spans.iter().flat_map(|&(p, n)| {
+            let items = &self.passes[p].items;
+            &items[..n.min(items.len())]
+        });
+        r.reads.passes.extend(spans.iter().map(|&(p, _)| p));
+        for item in items {
             let instances = match *item {
                 PassItem::Instances(ref range) => range.clone(),
                 PassItem::Layer(_, k) | PassItem::Masked(_, _, k) | PassItem::Trimmed(k, _) => k..k + 1,
+                PassItem::Backdrop(_) if backdrop => continue,
                 PassItem::Image(..) | PassItem::Host(_) | PassItem::Effect(_) | PassItem::Backdrop(_) => return true,
             };
             r.reads.instances.push(instances.clone());
@@ -398,16 +544,17 @@ impl RenderCore {
         live
     }
 
-    /// The words of the records [`RenderCore::reads`] gathered for pass `pass`, and of its uniforms, into
-    /// `r.words`.
-    fn gather(&self, pass: usize, r: &mut Reuse) {
+    /// The words of the records [`RenderCore::reads`] gathered, and of their passes' uniforms, into `r.words`.
+    fn gather(&self, r: &mut Reuse) {
         let Reuse { reads, words, .. } = r;
         words.clear();
         // The target's size and origin: where transition records start only matters to a pass that follows the
         // clock, and such a pass is drawn every frame.
-        let at = pass * GLOBALS_STRIDE as usize;
-        if let Some(globals) = self.cpu_globals.get(at..at + std::mem::offset_of!(Globals, tracks)) {
-            words_of(words, globals);
+        for &pass in &reads.passes {
+            let at = pass * GLOBALS_STRIDE as usize;
+            if let Some(globals) = self.cpu_globals.get(at..at + std::mem::offset_of!(Globals, tracks)) {
+                words_of(words, globals);
+            }
         }
         for i in &reads.instances {
             let i = i.start as usize..(i.end as usize).min(self.cpu_hot.len());
