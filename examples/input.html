@@ -39,6 +39,8 @@
   a { color: #3b6cf6; cursor: pointer }
   select { font-size: 14px; border-radius: 6px; border-color: #cfd5e3 }
   select:focus { border-color: #3b6cf6 }
+  .keyboards { display: grid; grid-template-columns: 1fr 1fr 1fr; column-gap: 10px }
+  .keyboards input:hover { border-color: #9fb4f0 }
 </style>
 </head>
 <body>
@@ -91,6 +93,23 @@
         </select>
       </div>
       <p class="hint">Drag a range; hold Ctrl to add or remove it, or Shift to extend it. Drag past the list's edge to scroll. Space toggles; Escape stops a drag.</p>
+    </div>
+    <div class="card" style="grid-column: span 2">
+      <h2>Keyboards</h2>
+      <p class="hint">Each field asks for its own keyboard: a phone's, or Sprig's on-screen one under a gamepad.
+        Its Enter key says Next, Go or Send, and Shift turns on by itself where a name's words start.</p>
+      <form class="keyboards" autocapitalize="words">
+        <div><label>Full name</label><input id="full-name" enterkeyhint="next" placeholder="Words capitalized"></div>
+        <div><label>Email</label><input id="mail" type="email" enterkeyhint="next" placeholder="@ and . on the main page"></div>
+        <div><label>Website</label><input id="site" type="url" enterkeyhint="next" placeholder="/ and .com"></div>
+        <div><label>Phone</label><input id="phone" type="tel" enterkeyhint="next" placeholder="Digits, + * #"></div>
+        <div><label>PIN</label><input id="pin" inputmode="numeric" enterkeyhint="next" placeholder="Digits alone"></div>
+        <div><label>Price</label><input id="price" inputmode="decimal" enterkeyhint="next" placeholder="Digits and a point"></div>
+        <div><label>Quantity</label><input id="quantity" type="number" enterkeyhint="go" placeholder="With a sign"></div>
+        <div><label>Search</label><input id="find" type="search" autocapitalize="none" placeholder="Enter says Search"></div>
+        <div><label>Message</label><input id="message" autocapitalize="sentences" enterkeyhint="send" placeholder="Enter says Send"></div>
+        <div><label>Code from the app's own pad</label><input id="code" inputmode="none" placeholder="No keyboard opens"></div>
+      </form>
     </div>
   </div>
 </body>
