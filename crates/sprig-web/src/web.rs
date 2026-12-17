@@ -239,7 +239,8 @@ impl Gpu {
             .ok_or("the canvas has no formats")?;
         let view_format = format.remove_srgb_suffix();
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // Copies out too, where the surface allows them, so a backdrop filter blurs what's under it.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC),
             format,
             width: canvas.size().0.max(1),
             height: canvas.size().1.max(1),
