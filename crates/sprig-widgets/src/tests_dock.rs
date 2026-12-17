@@ -13,25 +13,30 @@ use super::*;
 const START: &str = "h0.5([A|B],[C])";
 
 /// A dock of `layout` filling the UI, whose panels show their names, and how many times a panel was built.
-struct Docked {
-    doc: Document,
-    ui: Ui,
-    layout: Var<DockLayout>,
-    dock: NodeId,
+pub(super) struct Docked {
+    pub(super) doc: Document,
+    pub(super) ui: Ui,
+    pub(super) layout: Var<DockLayout>,
+    pub(super) dock: NodeId,
     built: Rc<Cell<u32>>,
 }
 
 fn docked(layout: &str) -> Docked {
+    docked_with(layout.parse().unwrap(), DockHooks::new())
+}
+
+/// A dock of `layout`, with the app's `hooks`, filling the UI.
+pub(super) fn docked_with(layout: DockLayout, hooks: DockHooks) -> Docked {
     let (mut doc, mut ui) = mounted();
     doc.set_stylesheet(
         "fill",
         "#ui, .sp-root { height: 600px; display: flex; flex-direction: column }",
     );
-    let layout = ui.var(layout.parse::<DockLayout>().unwrap());
+    let layout = ui.var(layout);
     let built = Rc::new(Cell::new(0));
     let b = built.clone();
     let root = ui.root();
-    let dock = ui.dock(&mut doc, root, &layout, move |ui, doc, body, name| {
+    let dock = ui.dock_with(&mut doc, root, &layout, hooks, move |ui, doc, body, name| {
         b.set(b.get() + 1);
         ui.label(doc, body, &format!("{name} panel"));
     });
@@ -46,12 +51,12 @@ fn docked(layout: &str) -> Docked {
 }
 
 impl Docked {
-    fn run(&mut self) {
+    pub(super) fn run(&mut self) {
         run(&mut self.ui, &mut self.doc);
     }
 
     /// The elements under the dock with `class`, in order.
-    fn all(&self, class: &str) -> Vec<NodeId> {
+    pub(super) fn all(&self, class: &str) -> Vec<NodeId> {
         self.doc
             .tree()
             .descendants(self.dock)
@@ -60,7 +65,7 @@ impl Docked {
     }
 
     /// Panel `name`'s tab.
-    fn tab(&self, name: &str) -> NodeId {
+    pub(super) fn tab(&self, name: &str) -> NodeId {
         self.all("sp-dock-tab")
             .into_iter()
             .find(|&t| text_in(&self.doc, t) == name)
@@ -68,7 +73,7 @@ impl Docked {
     }
 
     /// Panel `name`'s body: the one with its label in it.
-    fn body(&self, name: &str) -> NodeId {
+    pub(super) fn body(&self, name: &str) -> NodeId {
         let label = format!("{name} panel");
         self.all("sp-dock-body")
             .into_iter()
@@ -77,13 +82,13 @@ impl Docked {
     }
 
     /// The stack panel `name`'s tab is in.
-    fn stack_of(&self, name: &str) -> NodeId {
+    pub(super) fn stack_of(&self, name: &str) -> NodeId {
         let tabs = self.doc.tree().node(self.tab(name)).parent().unwrap();
         self.doc.tree().node(tabs).parent().unwrap()
     }
 
     /// Presses `from`, drags to `to` and lets go there, running the UI at each step.
-    fn press_drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+    pub(super) fn press_drag(&mut self, from: (f32, f32), to: (f32, f32)) {
         down(&mut self.doc, from, Button::Primary);
         self.run();
         self.hover(to);
@@ -92,12 +97,12 @@ impl Docked {
         self.run();
     }
 
-    fn hover(&mut self, (x, y): (f32, f32)) {
+    pub(super) fn hover(&mut self, (x, y): (f32, f32)) {
         self.doc.input(User::FIRST, Input::PointerMove(Pointer::mouse(x, y)));
     }
 
     /// Drags `name`'s tab to `to`, running the UI at each step, and checks the hint and ghost on the way.
-    fn drag(&mut self, name: &str, to: (f32, f32)) {
+    pub(super) fn drag(&mut self, name: &str, to: (f32, f32)) {
         let tab = self.tab(name);
         let from = center(&self.doc, tab);
         down(&mut self.doc, from, Button::Primary);
@@ -116,12 +121,12 @@ impl Docked {
     }
 
     /// Checks the dock draws as its layout built from scratch, with the pointer away.
-    fn same_as_fresh(&mut self) {
+    pub(super) fn same_as_fresh(&mut self) {
         // Nothing hovered, as in the fresh one.
         self.hover((-10.0, -10.0));
         self.run();
         let fresh = {
-            let mut d = docked(&self.layout.peek().to_string());
+            let mut d = docked_with(self.layout.peek(), DockHooks::new());
             d.doc.frame(viewport()).display_list
         };
         same(&self.doc.frame(viewport()).display_list, &fresh);
@@ -129,7 +134,7 @@ impl Docked {
 }
 
 /// The text drawn in `n`.
-fn text_in(doc: &Document, n: NodeId) -> String {
+pub(super) fn text_in(doc: &Document, n: NodeId) -> String {
     doc.tree()
         .descendants(n)
         .filter_map(|t| doc.tree().get(t)?.text())
@@ -137,7 +142,7 @@ fn text_in(doc: &Document, n: NodeId) -> String {
 }
 
 /// The point at fractions `fx`, `fy` across and down element `n`.
-fn inside(doc: &Document, n: NodeId, fx: f32, fy: f32) -> (f32, f32) {
+pub(super) fn inside(doc: &Document, n: NodeId, fx: f32, fy: f32) -> (f32, f32) {
     let r = doc.drawn_rect(n).unwrap();
     (r.x + r.w * fx, r.y + r.h * fy)
 }

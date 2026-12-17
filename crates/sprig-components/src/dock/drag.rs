@@ -65,8 +65,32 @@ pub fn float_at(dock_w: f32, dock_h: f32, x: f32, y: f32, w: f32) -> (f32, f32) 
 /// bottom to top), if anywhere: a stack's middle or edge, or a place among a stack's tabs (not where it is
 /// already); an empty dock's middle; or, let go over its own stack's body when that wouldn't move it among the
 /// stacks, or over none, a floating window of its own by the pointer (all in the dock, where it fits), sized as its
-/// stack is.
-pub fn drop_target(doc: &Document, dock: NodeId, stacks: &[StackAt], panel: usize, at: (f32, f32)) -> Option<DockDrop> {
+/// stack is. Nowhere that `layout`'s options or lock refuse: [`DockLayout::drop_at`] would change nothing there.
+pub fn drop_target(
+    doc: &Document,
+    dock: NodeId,
+    layout: &DockLayout,
+    stacks: &[StackAt],
+    panel: usize,
+    at: (f32, f32),
+) -> Option<DockDrop> {
+    let drop = drop_place(doc, dock, stacks, panel, at)?;
+    layout.clone().drop_at(stacks, panel, drop).then_some(drop)
+}
+
+/// Where a floating window holding a panel of the stack drawn as element `stack` starts, in dock element `dock`:
+/// a little down and right of the stack, sized as it is (within limits), all in the dock where it fits.
+pub fn float_rect(doc: &Document, dock: NodeId, stack: NodeId) -> Option<(f32, f32, f32, f32)> {
+    let area = doc.element_rect(dock)?;
+    let r = doc.element_rect(stack)?;
+    let (w, h) = (r.w.clamp(FLOAT_MIN.0, FLOAT_MAX.0), r.h.clamp(FLOAT_MIN.1, FLOAT_MAX.1));
+    let x = (r.x - area.x + 24.0).min(area.w - w).max(0.0).round();
+    let y = (r.y - area.y + 24.0).min(area.h - h).max(0.0).round();
+    Some((x, y, w, h))
+}
+
+/// Where a drop at `at` would go, before the layout's options have a say.
+fn drop_place(doc: &Document, dock: NodeId, stacks: &[StackAt], panel: usize, at: (f32, f32)) -> Option<DockDrop> {
     let (x, y) = at;
     let float = || {
         let area = doc.element_rect(dock)?;
@@ -161,15 +185,14 @@ pub fn show_ghost(doc: &mut Document, dock: NodeId, ghost: NodeId, at: Option<(f
 
 impl DockLayout {
     /// Docks panel number `panel` where `drop` says, among `stacks` as they were drawn from this layout: true
-    /// when the layout changed.
+    /// when the layout changed, false when nothing moved or the options or lock refused it.
     pub fn drop_at(&mut self, stacks: &[StackAt], panel: usize, drop: DockDrop) -> bool {
         let Some(name) = self.panel(panel).map(str::to_owned) else {
             return false;
         };
         let Some(at) = drop.stack().and_then(|k| stacks.get(k)) else {
             if let DockDrop::Float { x, y, w, h } = drop {
-                self.float(&name, x, y, w, h);
-                return true;
+                return self.float(&name, x, y, w, h);
             }
             return false;
         };

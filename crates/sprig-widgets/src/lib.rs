@@ -172,6 +172,7 @@ mod basic;
 mod blocks;
 mod color;
 mod dock;
+mod dock_side;
 mod frame;
 mod lists;
 mod log;
@@ -185,6 +186,8 @@ mod tests;
 #[cfg(test)]
 mod tests_dock;
 #[cfg(test)]
+mod tests_dock_hide;
+#[cfg(test)]
 mod tests_lists;
 #[cfg(test)]
 mod tests_menus;
@@ -195,8 +198,9 @@ mod tests_tools;
 mod tools;
 mod tree;
 
+pub use dock::DockHooks;
 pub use lists::TableVars;
-pub use sprig_components::dock::{Dock, DockLayout, DropZone};
+pub use sprig_components::dock::{CloseScope, Dock, DockLayout, DropZone, PanelOptions, Side, TabAction};
 pub use sprig_components::{Column, DragSpec, Level, Sort, SpinSpec, TreeMove, TreeRow, icons, tree_key};
 pub use tree::TreeView;
 
@@ -252,6 +256,8 @@ pub(crate) struct Shared {
     /// An item or a choice was clicked: every open popup closes, and the focus goes back where it came from.
     closing: Cell<Option<User>>,
     menu_focus: RefCell<Vec<(User, sprig_components::menu::Focus)>>,
+    /// What the user pressed this update, for what closes on a press outside it.
+    pressed: RefCell<Vec<NodeId>>,
 }
 
 impl Shared {
@@ -353,6 +359,16 @@ impl Ui {
             }
         }
         self.popups.navigation.begin(doc);
+        {
+            let mut pressed = self.shared.pressed.borrow_mut();
+            pressed.clear();
+            pressed.extend(
+                events
+                    .iter()
+                    .filter(|e| matches!(e.kind, EventKind::Press { .. }))
+                    .map(|e| e.node),
+            );
+        }
         self.binds.take_events(doc, &events);
         let mut activated = self.popups.before(doc, &events);
         for e in &events {

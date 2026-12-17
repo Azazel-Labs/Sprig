@@ -100,6 +100,16 @@ pub const SEARCH_FROM: usize = 9;
 /// How many frames the pointer rests on a widget before its tooltip shows.
 pub const TOOLTIP_FRAMES: u32 = 30;
 
+/// How many frames the pointer rests on a hidden panel's side tab before its flyout slides out.
+pub const FLYOUT_HOVER_FRAMES: u32 = 18;
+
+/// How many frames the pointer is away from an open flyout (and its tab) before it slides back, unless the focus
+/// is in it.
+pub const FLYOUT_LEAVE_FRAMES: u32 = 36;
+
+/// How many frames a flyout takes to slide back, after which it's hidden (`shut`).
+pub const FLYOUT_SLIDE_FRAMES: u32 = 12;
+
 /// How small, in pixels, a split pane can be dragged.
 pub const MIN_PANE: f32 = 40.0;
 

@@ -1,9 +1,15 @@
 //! Docking: panels in stacks of tabs, stacks in splits, a tab dropped on another stack's middle (to join it) or
-//! edge (to split it), panels floated in windows of their own, and the layout saved as a line of text.
+//! edge (to split it), panels floated in windows of their own, stacks hidden to tabs along the dock's sides, and
+//! the layout saved as a line of text.
 //!
 //! A [`DockLayout`] is data the app owns, as it owns a split's fraction: `sprig-im`'s `Ui::dock` and the widget
 //! toolkit's `dock` draw it and change it as the user drags tabs and splitters, and the app saves
 //! its text (`layout.to_string()`) to open the same layout next time ([`str::parse`] reads it back).
+//!
+//! What the user may do to each panel is the app's to say, with [`PanelOptions`]: whether it closes, floats,
+//! hides to the side, moves to another stack or along its own, and which [groups](Dock::stack_in) of stacks it
+//! may go in. [`DockLayout::set_locked`] freezes the whole arrangement. The options aren't in the text: the app
+//! sets them on a layout it reads back.
 //!
 //! ```
 //! use sprig_components::dock::{Dock, DockLayout, DropZone};
@@ -15,17 +21,28 @@
 //! assert_eq!(layout.to_string().parse::<DockLayout>(), Ok(layout));
 //! ```
 
-use std::fmt;
-use std::str::FromStr;
+use std::collections::BTreeMap;
 
 mod drag;
-pub use drag::{DockDrop, FLOAT_MIN, GHOST_OFFSET, StackAt, drop_target, float_at, show_drop, show_ghost};
+mod hide;
+mod policy;
+mod text;
+pub use drag::{DockDrop, FLOAT_MIN, GHOST_OFFSET, StackAt, drop_target, float_at, float_rect, show_drop, show_ghost};
+pub use hide::{Back, Collapsed, SIDE_TAB_SIZE, Side};
+pub use policy::{CloseScope, PanelOptions, TabAction};
+pub use text::DockParseError;
 
 /// One part of a [`DockLayout`]: a stack of panels behind tabs, or two parts split.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dock {
-    /// Panels shown one at a time, chosen by a strip of tabs: `current` is the index of the one shown.
-    Stack { panels: Vec<String>, current: usize },
+    /// Panels shown one at a time, chosen by a strip of tabs: `current` is the index of the one shown. A stack
+    /// in a `group` takes only panels whose [`PanelOptions::groups`] name it (or name none); one in no group
+    /// takes only those that name none.
+    Stack {
+        panels: Vec<String>,
+        current: usize,
+        group: Option<String>,
+    },
     /// Two parts side by side, or one over the other when `vertical`: the first takes `fraction` (0 to 1) of the
     /// room, and the bar between them is dragged to change it.
     Split {
@@ -42,6 +59,7 @@ impl Default for Dock {
         Dock::Stack {
             panels: Vec::new(),
             current: 0,
+            group: None,
         }
     }
 }
@@ -52,6 +70,17 @@ impl Dock {
         Dock::Stack {
             panels: panels.into_iter().map(Into::into).collect(),
             current: 0,
+            group: None,
+        }
+    }
+
+    /// A stack of `panels` in `group`, the first shown: only panels allowed in the group go in it, and a stack
+    /// split off it is in it too.
+    pub fn stack_in<S: Into<String>>(group: &str, panels: impl IntoIterator<Item = S>) -> Dock {
+        Dock::Stack {
+            panels: panels.into_iter().map(Into::into).collect(),
+            current: 0,
+            group: Some(group.to_owned()),
         }
     }
 
@@ -79,6 +108,14 @@ impl Dock {
         matches!(self, Dock::Stack { panels, .. } if panels.is_empty())
     }
 
+    /// A stack's group, `None` for a split or a stack in none.
+    pub fn group(&self) -> Option<&str> {
+        match self {
+            Dock::Stack { group, .. } => group.as_deref(),
+            Dock::Split { .. } => None,
+        }
+    }
+
     /// The stack `panel` is in.
     fn stack_of(&mut self, panel: &str) -> Option<&mut Dock> {
         match self {
@@ -87,10 +124,18 @@ impl Dock {
         }
     }
 
+    /// The stack `panel` is in, to look at.
+    fn stack_ref(&self, panel: &str) -> Option<&Dock> {
+        match self {
+            Dock::Stack { panels, .. } => panels.iter().any(|p| p == panel).then_some(self),
+            Dock::Split { first, second, .. } => first.stack_ref(panel).or_else(|| second.stack_ref(panel)),
+        }
+    }
+
     /// Takes `panel` out, and a split left with an empty side gives its place to the other side.
     fn remove(&mut self, panel: &str) -> bool {
         match self {
-            Dock::Stack { panels, current } => {
+            Dock::Stack { panels, current, .. } => {
                 let Some(i) = panels.iter().position(|p| p == panel) else {
                     return false;
                 };
@@ -102,18 +147,26 @@ impl Dock {
             }
             Dock::Split { first, second, .. } => {
                 let found = first.remove(panel) || second.remove(panel);
-                let kept = if first.is_empty() {
-                    Some(std::mem::take(&mut **second))
-                } else if second.is_empty() {
-                    Some(std::mem::take(&mut **first))
-                } else {
-                    None
-                };
-                if let Some(kept) = kept {
-                    *self = kept;
-                }
+                self.drop_empty_side();
                 found
             }
+        }
+    }
+
+    /// A split with an empty stack on one side becomes its other side.
+    fn drop_empty_side(&mut self) {
+        let Dock::Split { first, second, .. } = self else {
+            return;
+        };
+        let kept = if first.is_empty() {
+            Some(std::mem::take(&mut **second))
+        } else if second.is_empty() {
+            Some(std::mem::take(&mut **first))
+        } else {
+            None
+        };
+        if let Some(kept) = kept {
+            *self = kept;
         }
     }
 
@@ -132,6 +185,14 @@ impl Dock {
                 second.panels(out);
             }
         }
+    }
+
+    /// The first stack, left to right and top to bottom, that `ok` takes.
+    fn first_stack(&mut self, ok: &dyn Fn(&Dock) -> bool) -> Option<&mut Dock> {
+        if let Dock::Split { first, second, .. } = self {
+            return first.first_stack(ok).or_else(|| second.first_stack(ok));
+        }
+        ok(self).then_some(self)
     }
 }
 
@@ -198,21 +259,34 @@ pub struct Floating {
     pub dock: Dock,
 }
 
-/// Panels docked in stacks and splits, and floating in windows over them: what the user arranged, for the app to
-/// keep and save.
-#[derive(Clone, Debug, PartialEq, Default)]
+/// Panels docked in stacks and splits, floating in windows over them, and hidden to tabs along the dock's sides:
+/// what the user arranged, for the app to keep and save, with what the app lets the user do to it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DockLayout {
     root: Dock,
     floating: Vec<Floating>,
+    collapsed: Vec<Collapsed>,
+    /// The options of panels without their own.
+    defaults: PanelOptions,
+    options: BTreeMap<String, PanelOptions>,
+    locked: bool,
+    /// Whether a tab's right click (or Context Menu, Shift+F10) opens its menu, and the built-in actions left
+    /// out of it.
+    tab_menu: bool,
+    hidden_actions: Vec<TabAction>,
+}
+
+impl Default for DockLayout {
+    /// An empty dock.
+    fn default() -> Self {
+        DockLayout::from_parts(Dock::default(), Vec::new(), Vec::new())
+    }
 }
 
 impl DockLayout {
     /// A layout of `root`, with any panel named twice kept only where it's first.
     pub fn new(root: Dock) -> Self {
-        let mut layout = DockLayout {
-            root,
-            floating: Vec::new(),
-        };
+        let mut layout = DockLayout::from_parts(root, Vec::new(), Vec::new());
         let names: Vec<String> = layout.panels().into_iter().map(str::to_owned).collect();
         for (i, name) in names.iter().enumerate() {
             if names[..i].contains(name) {
@@ -222,11 +296,24 @@ impl DockLayout {
         layout
     }
 
+    fn from_parts(root: Dock, floating: Vec<Floating>, collapsed: Vec<Collapsed>) -> Self {
+        DockLayout {
+            root,
+            floating,
+            collapsed,
+            defaults: PanelOptions::default(),
+            options: BTreeMap::new(),
+            locked: false,
+            tab_menu: true,
+            hidden_actions: Vec::new(),
+        }
+    }
+
     /// Takes out every copy of `name` after the first.
     fn remove_later(&mut self, name: &str) {
         fn later(d: &mut Dock, name: &str, seen: &mut bool) -> bool {
             match d {
-                Dock::Stack { panels, current } => {
+                Dock::Stack { panels, current, .. } => {
                     let mut i = 0;
                     let mut removed = false;
                     while i < panels.len() {
@@ -248,16 +335,7 @@ impl DockLayout {
                 Dock::Split { first, second, .. } => {
                     let a = later(first, name, seen);
                     let b = later(second, name, seen);
-                    let kept = if first.is_empty() {
-                        Some(std::mem::take(&mut **second))
-                    } else if second.is_empty() {
-                        Some(std::mem::take(&mut **first))
-                    } else {
-                        None
-                    };
-                    if let Some(kept) = kept {
-                        *d = kept;
-                    }
+                    d.drop_empty_side();
                     a || b
                 }
             }
@@ -270,23 +348,36 @@ impl DockLayout {
         self.floating.retain(|f| !f.dock.is_empty());
     }
 
-    /// The dock and the floating windows' docks, in the order their panels are counted.
+    /// The dock, the floating windows' docks and the hidden stacks, in the order their panels are counted.
     fn docks(&self) -> impl Iterator<Item = &Dock> {
-        std::iter::once(&self.root).chain(self.floating.iter().map(|f| &f.dock))
+        std::iter::once(&self.root)
+            .chain(self.floating.iter().map(|f| &f.dock))
+            .chain(self.collapsed.iter().map(|c| &c.dock))
     }
 
-    /// The stack `panel` is in, docked or floating.
+    /// The stack `panel` is in, docked, floating or hidden.
     fn stack_of(&mut self, panel: &str) -> Option<&mut Dock> {
         if self.root.panels_has(panel) {
             return self.root.stack_of(panel);
         }
-        self.floating.iter_mut().find_map(|f| f.dock.stack_of(panel))
+        if let Some(f) = self.floating.iter_mut().find(|f| f.dock.panels_has(panel)) {
+            return f.dock.stack_of(panel);
+        }
+        self.collapsed.iter_mut().find_map(|c| c.dock.stack_of(panel))
     }
 
-    /// Takes `panel` out wherever it is; a floating window left empty goes.
+    /// The stack `panel` is in, docked, floating or hidden, to look at.
+    pub fn stack_holding(&self, panel: &str) -> Option<&Dock> {
+        self.docks().find_map(|d| d.stack_ref(panel))
+    }
+
+    /// Takes `panel` out wherever it is; a floating window or hidden stack left empty goes.
     fn take_out(&mut self, panel: &str) -> bool {
-        let found = self.root.remove(panel) || self.floating.iter_mut().any(|f| f.dock.remove(panel));
+        let found = self.root.remove(panel)
+            || self.floating.iter_mut().any(|f| f.dock.remove(panel))
+            || self.collapsed.iter_mut().any(|c| c.dock.remove(panel));
         self.floating.retain(|f| !f.dock.is_empty());
+        self.collapsed.retain(|c| !c.dock.is_empty());
         found
     }
 
@@ -310,7 +401,8 @@ impl DockLayout {
         &mut self.floating
     }
 
-    /// Every panel, left to right and top to bottom, the docked ones and then each floating window's.
+    /// Every panel, left to right and top to bottom: the docked ones, each floating window's, then each hidden
+    /// stack's.
     pub fn panels(&self) -> Vec<&str> {
         let mut out = Vec::new();
         for d in self.docks() {
@@ -335,15 +427,20 @@ impl DockLayout {
         self.docks().find_map(|d| nth(d, &mut n))
     }
 
-    /// Whether `panel` is docked or floating anywhere.
+    /// Whether `panel` is docked, floating or hidden anywhere.
     pub fn contains(&self, panel: &str) -> bool {
         self.docks().any(|d| d.panels_has(panel))
     }
 
-    /// Shows `panel` in its stack; false if it isn't in the layout.
+    /// Whether `panel` is in a floating window.
+    pub fn is_floating(&self, panel: &str) -> bool {
+        self.floating.iter().any(|f| f.dock.panels_has(panel))
+    }
+
+    /// Shows `panel` in its stack; false if it isn't in the layout. A locked layout still shows any of its tabs.
     pub fn select(&mut self, panel: &str) -> bool {
         match self.stack_of(panel) {
-            Some(Dock::Stack { panels, current }) => {
+            Some(Dock::Stack { panels, current, .. }) => {
                 *current = panels.iter().position(|p| p == panel).expect("the stack holds it");
                 true
             }
@@ -351,24 +448,40 @@ impl DockLayout {
         }
     }
 
-    /// Closes `panel`: a stack left empty goes, and its split or floating window with it. False if it isn't in
-    /// the layout.
+    /// Takes `panel` out, whatever its options say: the app's own call (the user's close is
+    /// [`DockLayout::close`]). A stack left empty goes, and its split or floating window with it. False if it
+    /// isn't in the layout.
     pub fn remove(&mut self, panel: &str) -> bool {
         self.take_out(panel)
     }
 
     /// Floats `panel` in a window of its own, `w` by `h` pixels (at least [`FLOAT_MIN`]) with its top left `x`, `y`
-    /// from the dock's, on top of the others. A panel that's docked or floating elsewhere moves; one that isn't is
-    /// added.
-    pub fn float(&mut self, panel: &str, x: f32, y: f32, w: f32, h: f32) {
+    /// from the dock's, on top of the others. A panel that's docked or floating elsewhere moves (its window in its
+    /// stack's group); one that isn't is added. False, changing nothing, when the layout is locked or the panel
+    /// may not float or move.
+    pub fn float(&mut self, panel: &str, x: f32, y: f32, w: f32, h: f32) -> bool {
+        let o = self.options(panel);
+        let here = self.contains(panel);
+        if self.locked || !o.floatable || (here && !o.movable) {
+            return false;
+        }
+        let group = match self.stack_holding(panel) {
+            Some(d) => d.group().map(str::to_owned),
+            None => o.groups.first().cloned(),
+        };
         self.take_out(panel);
         self.floating.push(Floating {
             x,
             y,
             w: w.max(FLOAT_MIN.0),
             h: h.max(FLOAT_MIN.1),
-            dock: Dock::stack([panel]),
+            dock: Dock::Stack {
+                panels: vec![panel.to_owned()],
+                current: 0,
+                group,
+            },
         });
+        true
     }
 
     /// Puts floating window `i` on top of the others: false if it's on top already or isn't there.
@@ -381,34 +494,73 @@ impl DockLayout {
         true
     }
 
-    /// Docks `panel` into the dock when nothing is docked there (every panel floating or closed): false, changing
-    /// nothing, when something is.
+    /// Docks `panel` into the dock when nothing is docked there (every panel floating, hidden or closed): false,
+    /// changing nothing, when something is, or the layout is locked, or the panel may not move or go in the
+    /// dock's group.
     pub fn dock_alone(&mut self, panel: &str) -> bool {
-        if !self.root.is_empty() {
+        if !self.root.is_empty() || !self.may_enter(panel, self.root.group()) {
             return false;
         }
+        let group = self.root.group().map(str::to_owned);
         self.take_out(panel);
-        self.root = Dock::stack([panel]);
+        self.root = Dock::Stack {
+            panels: vec![panel.to_owned()],
+            current: 0,
+            group,
+        };
         true
     }
 
+    /// Docks floating or hidden `panel` back into the dock: as a tab of the first stack whose group takes it, or
+    /// alone when nothing's docked. False, changing nothing, when it's docked already, no stack takes it, or the
+    /// layout is locked.
+    pub fn dock_back(&mut self, panel: &str) -> bool {
+        if self.locked || self.root.panels_has(panel) || !self.contains(panel) {
+            return false;
+        }
+        if self.root.is_empty() {
+            return self.dock_alone(panel);
+        }
+        let o = self.options(panel).clone();
+        let beside = match self.root.first_stack(&|d| o.allows(d.group())) {
+            Some(Dock::Stack { panels, .. }) => panels[0].clone(),
+            _ => return false,
+        };
+        self.dock(panel, &beside, DropZone::Center)
+    }
+
     /// Docks `panel` by the stack `beside` is in, where `zone` says: as its tab (shown), or splitting it, on that
-    /// side, half and half. A panel that's docked or floating elsewhere moves; one that isn't is added. False,
-    /// changing nothing, when `beside` isn't in the layout or is `panel`.
+    /// side, half and half, the new stack in the same group. A panel that's docked or floating elsewhere moves;
+    /// one that isn't is added. False, changing nothing, when `beside` isn't docked or floating or is `panel`, or
+    /// the layout is locked, or `panel` may not move or go in that stack's group.
     pub fn dock(&mut self, panel: &str, beside: &str, zone: DropZone) -> bool {
-        if panel == beside || !self.contains(beside) {
+        if panel == beside || !self.contains(beside) || self.collapsed_holding(beside).is_some() {
+            return false;
+        }
+        let same = self.stack_holding(beside).is_some_and(|d| d.panels_has(panel));
+        let group = self.stack_holding(beside).and_then(Dock::group).map(str::to_owned);
+        let ok = if same && zone == DropZone::Center {
+            !self.locked
+        } else {
+            self.may_enter(panel, group.as_deref())
+        };
+        if !ok {
             return false;
         }
         self.take_out(panel);
         let stack = self.stack_of(beside).expect("what it docks beside stays");
         if zone == DropZone::Center {
-            if let Dock::Stack { panels, current } = stack {
+            if let Dock::Stack { panels, current, .. } = stack {
                 panels.push(panel.to_owned());
                 *current = panels.len() - 1;
             }
             return true;
         }
-        let new = Dock::stack([panel]);
+        let new = Dock::Stack {
+            panels: vec![panel.to_owned()],
+            current: 0,
+            group,
+        };
         let old = std::mem::take(stack);
         let vertical = matches!(zone, DropZone::Top | DropZone::Bottom);
         let (first, second) = if matches!(zone, DropZone::Left | DropZone::Top) {
@@ -423,15 +575,20 @@ impl DockLayout {
     /// Puts `panel` among the tabs of the stack `beside` is in, at `index` (counted without `panel`), shown: a tab
     /// dragged along its own strip, or onto another stack's. A panel that's docked elsewhere moves; one that isn't
     /// is added. False, changing nothing, when `beside` isn't docked, or is `panel` alone in its stack, or `panel`
-    /// is already there.
+    /// is already there, or the layout is locked, or `panel` may not move along its strip (reorderable) or to
+    /// another stack (movable, and in its group).
     pub fn dock_at(&mut self, panel: &str, beside: &str, index: usize) -> bool {
-        let anchor = match self.stack_of(beside) {
-            Some(Dock::Stack { panels, .. }) => match panels.iter().find(|p| *p != panel) {
-                Some(a) => a.clone(),
+        if self.collapsed_holding(beside).is_some() {
+            return false;
+        }
+        let (anchor, group) = match self.stack_of(beside) {
+            Some(Dock::Stack { panels, group, .. }) => match panels.iter().find(|p| *p != panel) {
+                Some(a) => (a.clone(), group.clone()),
                 None => return false,
             },
             _ => return false,
         };
+        let o = self.options(panel).clone();
         // Already there: nothing moves, and it's shown.
         if let Some(Dock::Stack { panels, .. }) = self.stack_of(panel)
             && panels.contains(&anchor)
@@ -441,9 +598,14 @@ impl DockLayout {
                 self.select(panel);
                 return false;
             }
+            if self.locked || !o.reorderable {
+                return false;
+            }
+        } else if !self.may_enter(panel, group.as_deref()) {
+            return false;
         }
         self.take_out(panel);
-        if let Some(Dock::Stack { panels, current }) = self.stack_of(&anchor) {
+        if let Some(Dock::Stack { panels, current, .. }) = self.stack_of(&anchor) {
             let at = index.min(panels.len());
             panels.insert(at, panel.to_owned());
             *current = at;
@@ -451,447 +613,23 @@ impl DockLayout {
         true
     }
 
-    /// Adds `panel` to the first stack (the top left), shown, if it isn't docked yet.
-    pub fn add(&mut self, panel: &str) {
+    /// Adds `panel` to the first stack (the top left) whose group takes it, shown, if it isn't in the layout yet:
+    /// false when it is, or no stack takes it.
+    pub fn add(&mut self, panel: &str) -> bool {
         if self.contains(panel) {
-            return;
+            return false;
         }
-        let mut d = &mut self.root;
-        while let Dock::Split { first, .. } = d {
-            d = first;
-        }
-        if let Dock::Stack { panels, current } = d {
-            panels.push(panel.to_owned());
-            *current = panels.len() - 1;
-        }
-    }
-}
-
-/// The layout as a line of text: a stack is its panels in brackets, the shown one marked with `*`
-/// (`[Log|*Stats]`); a split is `h` (side by side) or `v`, the first part's fraction, and its two parts
-/// (`h0.25([Hierarchy],[Scene])`). A floating window follows the dock after a `;`: `f`, its place and size, and
-/// what's in it (`;f40,30,320,240[Log]`). In names, `\` escapes `[`, `]`, `|`, `*` and itself.
-impl fmt::Display for DockLayout {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn write(d: &Dock, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match d {
-                Dock::Stack { panels, current } => {
-                    f.write_str("[")?;
-                    for (i, p) in panels.iter().enumerate() {
-                        if i > 0 {
-                            f.write_str("|")?;
-                        }
-                        if i == *current && i > 0 {
-                            f.write_str("*")?;
-                        }
-                        for c in p.chars() {
-                            if matches!(c, '[' | ']' | '|' | '*' | '\\') {
-                                f.write_str("\\")?;
-                            }
-                            write!(f, "{c}")?;
-                        }
-                    }
-                    f.write_str("]")
-                }
-                Dock::Split {
-                    vertical,
-                    fraction,
-                    first,
-                    second,
-                } => {
-                    write!(f, "{}{}(", if *vertical { 'v' } else { 'h' }, fraction)?;
-                    write(first, f)?;
-                    f.write_str(",")?;
-                    write(second, f)?;
-                    f.write_str(")")
-                }
+        let o = self.options(panel).clone();
+        match self.root.first_stack(&|d| o.allows(d.group())) {
+            Some(Dock::Stack { panels, current, .. }) => {
+                panels.push(panel.to_owned());
+                *current = panels.len() - 1;
+                true
             }
-        }
-        write(&self.root, f)?;
-        for w in &self.floating {
-            write!(f, ";f{},{},{},{}", w.x, w.y, w.w, w.h)?;
-            write(&w.dock, f)?;
-        }
-        Ok(())
-    }
-}
-
-/// Why a saved layout couldn't be read: what was wrong, and the byte it was found at.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DockParseError {
-    pub at: usize,
-    pub what: &'static str,
-}
-
-impl fmt::Display for DockParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at byte {}", self.what, self.at)
-    }
-}
-
-impl std::error::Error for DockParseError {}
-
-impl FromStr for DockLayout {
-    type Err = DockParseError;
-
-    /// Reads a layout written by [`DockLayout`]'s `Display`. A panel named twice is an error.
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let mut p = Parser { s: s.trim(), at: 0 };
-        let root = p.dock(0)?;
-        let mut floating = Vec::new();
-        while p.peek() == Some(';') {
-            p.at += 1;
-            if p.peek() != Some('f') {
-                return Err(p.error("expected `f` (a floating window)"));
-            }
-            p.at += 1;
-            let x = p.number()?;
-            p.eat(',')?;
-            let y = p.number()?;
-            p.eat(',')?;
-            let w = p.number()?;
-            p.eat(',')?;
-            let h = p.number()?;
-            let dock = p.dock(0)?;
-            if dock.is_empty() {
-                return Err(p.error("a floating window needs a panel"));
-            }
-            floating.push(Floating {
-                x,
-                y,
-                w: w.max(FLOAT_MIN.0),
-                h: h.max(FLOAT_MIN.1),
-                dock,
-            });
-        }
-        if p.at < p.s.len() {
-            return Err(p.error("more after the layout"));
-        }
-        let layout = DockLayout { root, floating };
-        let names = layout.panels();
-        if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
-            return Err(DockParseError {
-                at: 0,
-                what: "a panel is docked twice",
-            });
-        }
-        Ok(layout)
-    }
-}
-
-struct Parser<'a> {
-    s: &'a str,
-    at: usize,
-}
-
-/// How deep splits may nest in a saved layout.
-const MAX_DEPTH: usize = 64;
-
-impl Parser<'_> {
-    fn error(&self, what: &'static str) -> DockParseError {
-        DockParseError { at: self.at, what }
-    }
-
-    fn peek(&self) -> Option<char> {
-        self.s[self.at..].chars().next()
-    }
-
-    fn eat(&mut self, c: char) -> Result<(), DockParseError> {
-        if self.peek() == Some(c) {
-            self.at += c.len_utf8();
-            Ok(())
-        } else {
-            Err(self.error(match c {
-                '(' => "expected `(`",
-                ')' => "expected `)`",
-                ',' => "expected `,`",
-                _ => "expected `]`",
-            }))
-        }
-    }
-
-    /// A floating window's place or size: a finite number, maybe negative.
-    fn number(&mut self) -> Result<f32, DockParseError> {
-        let len = self.s[self.at..]
-            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
-            .unwrap_or(self.s.len() - self.at);
-        let n: f32 = self.s[self.at..self.at + len]
-            .parse()
-            .map_err(|_| self.error("expected a number"))?;
-        if !n.is_finite() {
-            return Err(self.error("expected a number"));
-        }
-        self.at += len;
-        Ok(n)
-    }
-
-    fn dock(&mut self, depth: usize) -> Result<Dock, DockParseError> {
-        if depth > MAX_DEPTH {
-            return Err(self.error("splits nested too deep"));
-        }
-        match self.peek() {
-            Some('[') => self.stack(),
-            Some(c @ ('h' | 'v')) => {
-                self.at += 1;
-                let len = self.s[self.at..]
-                    .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-                    .unwrap_or(self.s.len() - self.at);
-                let fraction: f32 = self.s[self.at..self.at + len]
-                    .parse()
-                    .map_err(|_| self.error("expected a split's fraction"))?;
-                if !(0.0..=1.0).contains(&fraction) {
-                    return Err(self.error("a split's fraction is from 0 to 1"));
-                }
-                self.at += len;
-                self.eat('(')?;
-                let first = self.dock(depth + 1)?;
-                self.eat(',')?;
-                let second = self.dock(depth + 1)?;
-                self.eat(')')?;
-                Ok(Dock::split(c == 'v', fraction, first, second))
-            }
-            _ => Err(self.error("expected `[` (a stack), `h` or `v` (a split)")),
-        }
-    }
-
-    fn stack(&mut self) -> Result<Dock, DockParseError> {
-        self.eat('[')?;
-        let (mut panels, mut current) = (Vec::new(), 0);
-        if self.peek() == Some(']') {
-            self.at += 1;
-            return Ok(Dock::Stack { panels, current });
-        }
-        loop {
-            if self.peek() == Some('*') {
-                self.at += 1;
-                current = panels.len();
-            }
-            let mut name = String::new();
-            loop {
-                match self.peek() {
-                    None => return Err(self.error("expected `]`")),
-                    Some('\\') => {
-                        self.at += 1;
-                        let c = self
-                            .peek()
-                            .ok_or_else(|| self.error("expected a character after `\\`"))?;
-                        name.push(c);
-                        self.at += c.len_utf8();
-                    }
-                    Some('|' | ']') => break,
-                    Some(c) => {
-                        name.push(c);
-                        self.at += c.len_utf8();
-                    }
-                }
-            }
-            if name.is_empty() {
-                return Err(self.error("a panel needs a name"));
-            }
-            panels.push(name);
-            if self.peek() == Some('|') {
-                self.at += 1;
-            } else {
-                self.eat(']')?;
-                return Ok(Dock::Stack { panels, current });
-            }
+            _ => false,
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn editor() -> DockLayout {
-        DockLayout::new(Dock::h(
-            0.25,
-            Dock::stack(["Hierarchy"]),
-            Dock::v(0.7, Dock::stack(["Scene", "Game"]), Dock::stack(["Log", "Stats"])),
-        ))
-    }
-
-    #[test]
-    fn a_tab_joins_a_stack_or_splits_it_on_the_side_it_is_dropped() {
-        let mut l = editor();
-        assert!(l.dock("Stats", "Hierarchy", DropZone::Center));
-        assert_eq!(l.to_string(), "h0.25([Hierarchy|*Stats],v0.7([Scene|Game],[Log]))");
-        assert!(l.dock("Game", "Hierarchy", DropZone::Bottom));
-        assert_eq!(
-            l.to_string(),
-            "h0.25(v0.5([Hierarchy|*Stats],[Game]),v0.7([Scene],[Log]))"
-        );
-        assert!(l.dock("Hierarchy", "Scene", DropZone::Left));
-        assert_eq!(
-            l.to_string(),
-            "h0.25(v0.5([Stats],[Game]),v0.7(h0.5([Hierarchy],[Scene]),[Log]))"
-        );
-        // A stack's last panel moved away takes its split with it.
-        assert!(l.dock("Log", "Hierarchy", DropZone::Top));
-        assert_eq!(
-            l.to_string(),
-            "h0.25(v0.5([Stats],[Game]),h0.5(v0.5([Log],[Hierarchy]),[Scene]))"
-        );
-    }
-
-    #[test]
-    fn a_tab_splits_its_own_stack() {
-        let mut l = editor();
-        assert!(l.dock("Game", "Scene", DropZone::Right));
-        assert_eq!(
-            l.to_string(),
-            "h0.25([Hierarchy],v0.7(h0.5([Scene],[Game]),[Log|Stats]))"
-        );
-        // Dropped on its own stack's middle, it stays where it is, shown.
-        let mut l = editor();
-        assert!(l.dock("Game", "Scene", DropZone::Center));
-        assert_eq!(l.to_string(), "h0.25([Hierarchy],v0.7([Scene|*Game],[Log|Stats]))");
-    }
-
-    #[test]
-    fn a_tab_moves_along_its_strip_or_into_another_at_a_place() {
-        let mut l: DockLayout = "h0.5([a|b|c],[d|e])".parse().unwrap();
-        assert!(l.dock_at("a", "b", 2));
-        assert_eq!(l.to_string(), "h0.5([b|c|*a],[d|e])");
-        assert!(l.dock_at("a", "a", 0));
-        assert_eq!(l.to_string(), "h0.5([a|b|c],[d|e])");
-        // Where it is already, nothing moves.
-        assert!(!l.dock_at("b", "a", 1));
-        assert!(l.dock_at("b", "c", 7));
-        assert_eq!(l.to_string(), "h0.5([a|c|*b],[d|e])");
-        let mut l: DockLayout = "h0.5([a|b],[d|e])".parse().unwrap();
-        assert!(l.dock_at("a", "e", 1));
-        assert_eq!(l.to_string(), "h0.5([b],[d|*a|e])");
-        // The last of a stack moved into another takes its split with it.
-        assert!(l.dock_at("b", "d", 0));
-        assert_eq!(l.to_string(), "[b|d|a|e]");
-        assert!(!l.dock_at("b", "x", 0));
-        let mut alone: DockLayout = "[a]".parse().unwrap();
-        assert!(!alone.dock_at("a", "a", 0));
-    }
-
-    #[test]
-    fn what_cannot_dock_changes_nothing() {
-        let mut l = editor();
-        assert!(!l.dock("Scene", "Scene", DropZone::Left));
-        assert!(!l.dock("Scene", "Inspector", DropZone::Left));
-        assert_eq!(l, editor());
-        // A panel that isn't docked is added.
-        assert!(l.dock("Inspector", "Hierarchy", DropZone::Bottom));
-        assert!(l.contains("Inspector"));
-    }
-
-    #[test]
-    fn closing_and_choosing_panels() {
-        let mut l = editor();
-        assert!(l.select("Stats"));
-        assert!(l.remove("Scene"));
-        assert!(l.remove("Game"));
-        assert_eq!(l.to_string(), "h0.25([Hierarchy],[Log|*Stats])");
-        assert!(l.remove("Stats"));
-        assert!(l.remove("Log"));
-        assert!(l.remove("Hierarchy"));
-        assert!(!l.remove("Hierarchy"));
-        assert_eq!(l.to_string(), "[]");
-        l.add("Scene");
-        l.add("Scene");
-        assert_eq!(l.panels(), ["Scene"]);
-    }
-
-    #[test]
-    fn a_saved_layout_reads_back_and_bad_ones_are_errors() {
-        let mut l = editor();
-        l.select("Game");
-        l.dock("we[i]rd|*\\", "Log", DropZone::Right);
-        let saved = l.to_string();
-        assert_eq!(saved.parse(), Ok(l));
-        for (bad, at) in [
-            ("", "expected `[` (a stack), `h` or `v` (a split)"),
-            ("[a|]", "a panel needs a name"),
-            ("[a", "expected `]`"),
-            ("h2([a],[b])", "a split's fraction is from 0 to 1"),
-            ("h0.5([a][b])", "expected `,`"),
-            ("h0.5([a],[a])", "a panel is docked twice"),
-            ("[a]x", "more after the layout"),
-        ] {
-            assert_eq!(bad.parse::<DockLayout>().unwrap_err().what, at, "{bad}");
-        }
-        let deep = "h0.5(".repeat(100);
-        assert_eq!(deep.parse::<DockLayout>().unwrap_err().what, "splits nested too deep");
-    }
-
-    #[test]
-    fn a_drop_near_an_edge_goes_beside_and_the_middle_joins() {
-        assert_eq!(DropZone::at(0.5, 0.5), DropZone::Center);
-        assert_eq!(DropZone::at(0.1, 0.5), DropZone::Left);
-        assert_eq!(DropZone::at(0.9, 0.2), DropZone::Right);
-        assert_eq!(DropZone::at(0.5, 0.05), DropZone::Top);
-        assert_eq!(DropZone::at(0.4, 0.8), DropZone::Bottom);
-    }
-
-    #[test]
-    fn panels_float_in_windows_of_their_own_and_dock_back() {
-        let mut l = editor();
-        l.float("Log", 40.0, 30.0, 320.0, 240.0);
-        assert_eq!(
-            l.to_string(),
-            "h0.25([Hierarchy],v0.7([Scene|Game],[Stats]));f40,30,320,240[Log]"
-        );
-        // Floated panels are counted after the docked ones.
-        assert_eq!(l.panels(), ["Hierarchy", "Scene", "Game", "Stats", "Log"]);
-        assert_eq!(l.panel(4), Some("Log"));
-        // A panel docks into a floating window as into a stack in the dock.
-        assert!(l.dock("Stats", "Log", DropZone::Center));
-        assert_eq!(
-            l.to_string(),
-            "h0.25([Hierarchy],[Scene|Game]);f40,30,320,240[Log|*Stats]"
-        );
-        l.float("Hierarchy", -20.0, 5.5, 10.0, 10.0);
-        assert_eq!(l.floating()[1].w, FLOAT_MIN.0);
-        assert!(l.raise(0));
-        assert!(!l.raise(1));
-        assert_eq!(
-            l.floating()[1].dock,
-            Dock::Stack {
-                panels: vec!["Log".into(), "Stats".into()],
-                current: 1
-            }
-        );
-        let saved = l.to_string();
-        assert_eq!(saved.parse(), Ok(l.clone()));
-        // Docked back, a floating window left empty goes.
-        assert!(l.dock("Hierarchy", "Scene", DropZone::Left));
-        assert!(l.dock_at("Log", "Scene", 0));
-        assert!(l.dock_at("Stats", "Scene", 9));
-        assert_eq!(l.to_string(), "h0.5([Hierarchy],[Log|Scene|Game|*Stats])");
-        assert!(l.floating().is_empty());
-    }
-
-    #[test]
-    fn with_every_panel_floating_one_docks_alone() {
-        let mut l: DockLayout = "[a|b]".parse().unwrap();
-        assert!(!l.dock_alone("b"));
-        l.float("a", 0.0, 0.0, 200.0, 200.0);
-        l.float("b", 10.0, 0.0, 200.0, 200.0);
-        assert_eq!(l.to_string(), "[];f0,0,200,200[a];f10,0,200,200[b]");
-        assert!(l.dock_alone("b"));
-        assert_eq!(l.to_string(), "[b];f0,0,200,200[a]");
-        assert!(l.remove("a"));
-        assert_eq!(l.to_string(), "[b]");
-        for (bad, at) in [
-            ("[a];g1,2,3,4[b]", "expected `f` (a floating window)"),
-            ("[a];f1,2,3[b]", "expected `,`"),
-            ("[a];fx,2,3,4[b]", "expected a number"),
-            ("[a];f1,2,300,400[]", "a floating window needs a panel"),
-            ("[a];f1,2,300,400[a]", "a panel is docked twice"),
-        ] {
-            assert_eq!(bad.parse::<DockLayout>().unwrap_err().what, at, "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_panel_named_twice_is_kept_where_it_is_first() {
-        let l = DockLayout::new(Dock::h(0.5, Dock::stack(["a", "b"]), Dock::stack(["a"])));
-        assert_eq!(l.to_string(), "[a|b]");
-    }
-}
+mod tests;

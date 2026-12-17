@@ -468,6 +468,134 @@ body.sp-root {
 .sp-dock-float > .sp-split { flex: 1; min-height: 0; }
 .sp-dock-float-bar { flex: none; height: 8px; background: var(--sp-raised); cursor: move; }
 .sp-dock-float-bar:hover, .sp-dock-float-bar.held { background: var(--sp-accent); }
+/* A closable tab's close button, and the pin of a stack that may hide to the dock's side. */
+.sp-dock-tab { display: flex; align-items: center; gap: 4px; }
+.sp-dock-close {
+  display: flex;
+  order: 1;
+  width: 14px;
+  height: 14px;
+  margin-right: -4px;
+  border-radius: var(--sp-radius-small);
+  color: var(--sp-faint);
+  cursor: default;
+}
+.sp-dock-close svg, .sp-dock-pin svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.4; }
+.sp-dock-close:hover { background: var(--sp-hover); color: var(--sp-strong); }
+.sp-dock-pin {
+  display: flex;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 3px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--sp-radius-small);
+  background: transparent;
+  color: var(--sp-faint);
+}
+.sp-dock-pin:hover { background: var(--sp-hover); color: var(--sp-strong); }
+.sp-dock-pin:focus-visible { color: var(--sp-focus); }
+.sp-dock-pin:not(.on) svg { transform: rotate(90deg); }
+.sp-dock-stack > .sp-dock-pin { position: absolute; top: 3px; right: 4px; }
+.sp-dock-stack.pinnable > .sp-tabs { padding-right: 28px; }
+/* Hidden stacks: a strip of tabs along a side of the dock (turned on the left and right), and the flyout that
+   slides out over the dock showing one. */
+.sp-dock.side-left { padding-left: 24px; }
+.sp-dock.side-right { padding-right: 24px; }
+.sp-dock.side-top { padding-top: 24px; }
+.sp-dock.side-bottom { padding-bottom: 24px; }
+.sp-dock-side { position: absolute; z-index: 2; background: var(--sp-header); container-type: size; }
+.sp-dock-side.left { left: 0; top: 0; bottom: 0; width: 24px; box-shadow: inset -1px 0 0 var(--sp-line); }
+.sp-dock-side.right { right: 0; top: 0; bottom: 0; width: 24px; box-shadow: inset 1px 0 0 var(--sp-line); }
+.sp-dock-side.top { top: 0; left: 0; right: 0; height: 24px; box-shadow: inset 0 -1px 0 var(--sp-line); }
+.sp-dock-side.bottom { bottom: 0; left: 0; right: 0; height: 24px; box-shadow: inset 0 1px 0 var(--sp-line); }
+.sp-dock.side-top > .sp-dock-side.left, .sp-dock.side-top > .sp-dock-side.right { top: 24px; }
+.sp-dock.side-bottom > .sp-dock-side.left, .sp-dock.side-bottom > .sp-dock-side.right { bottom: 24px; }
+.sp-dock-rail {
+  position: absolute;
+  display: flex;
+  gap: 2px;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 6px;
+}
+.sp-dock-side.top > .sp-dock-rail, .sp-dock-side.bottom > .sp-dock-rail { left: 0; top: 0; right: 0; }
+/* Turned a quarter: the left side's tabs read up, the right side's down, both starting at the top. */
+.sp-dock-side.left > .sp-dock-rail {
+  left: 0;
+  top: 100cqh;
+  width: 100cqh;
+  flex-direction: row-reverse;
+  transform-origin: 0 0;
+  transform: rotate(-90deg);
+}
+.sp-dock-side.right > .sp-dock-rail {
+  left: 24px;
+  top: 0;
+  width: 100cqh;
+  transform-origin: 0 0;
+  transform: rotate(90deg);
+}
+.sp-dock-side-tab {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--sp-muted);
+  font-size: var(--sp-font-size);
+  white-space: nowrap;
+  box-shadow: inset 0 -3px 0 var(--sp-line-strong);
+}
+.sp-dock-side.bottom .sp-dock-side-tab { box-shadow: inset 0 3px 0 var(--sp-line-strong); }
+.sp-dock-side-tab.gap { margin-inline-start: 10px; }
+.sp-dock-side.left .sp-dock-side-tab.gap { margin-inline-start: 0; margin-inline-end: 10px; }
+.sp-dock-side-tab:hover { background: var(--sp-hover); color: var(--sp-text); }
+.sp-dock-side-tab:focus-visible { color: var(--sp-focus); }
+.sp-dock-side-tab.on { color: var(--sp-strong); box-shadow: inset 0 -3px 0 var(--sp-accent); }
+.sp-dock-side.bottom .sp-dock-side-tab.on { box-shadow: inset 0 3px 0 var(--sp-accent); }
+.sp-dock-flyout {
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--sp-line-strong);
+  background: var(--sp-panel);
+  box-shadow: 0 6px 18px var(--sp-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.16s ease-out, opacity 0.16s ease-out;
+}
+.sp-dock-flyout.left { left: 24px; top: 0; bottom: 0; transform: translateX(-32px); }
+.sp-dock-flyout.right { right: 24px; top: 0; bottom: 0; transform: translateX(32px); }
+.sp-dock-flyout.top { top: 24px; left: 0; right: 0; transform: translateY(-32px); }
+.sp-dock-flyout.bottom { bottom: 24px; left: 0; right: 0; transform: translateY(32px); }
+.sp-dock.side-top > .sp-dock-flyout.left, .sp-dock.side-top > .sp-dock-flyout.right { top: 24px; }
+.sp-dock.side-bottom > .sp-dock-flyout.left, .sp-dock.side-bottom > .sp-dock-flyout.right { bottom: 24px; }
+.sp-dock.side-left > .sp-dock-flyout.top, .sp-dock.side-left > .sp-dock-flyout.bottom { left: 24px; }
+.sp-dock.side-right > .sp-dock-flyout.top, .sp-dock.side-right > .sp-dock-flyout.bottom { right: 24px; }
+.sp-dock-flyout.open { opacity: 1; transform: none; pointer-events: auto; }
+.sp-dock-flyout.shut { visibility: hidden; }
+.sp-dock-flyout-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: var(--sp-row);
+  padding: 0 2px 0 8px;
+  border-bottom: 1px solid var(--sp-line);
+  background: var(--sp-header);
+  color: var(--sp-strong);
+  font-size: var(--sp-font-size);
+  cursor: grab;
+}
+.sp-dock-flyout-bar.held { cursor: grabbing; }
+.sp-dock-flyout-bar > .sp-dock-pin { order: 1; }
+.sp-dock-flyout-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* The edges and corners a window is sized by: thin strips along its sides and squares at its corners, inside it,
    each with its cursor. The top one is thinnest, leaving the bar a window is moved by under it. The bottom right
    corner shows a grip. */

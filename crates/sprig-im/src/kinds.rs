@@ -78,6 +78,12 @@ kinds! {
     DockFloat => c::DOCK_FLOAT, "dock float";
     DockFloatBar => c::DOCK_FLOAT_BAR, "dock float bar";
     ResizeEdge => c::RESIZE_EDGE, "resize edge";
+    DockClose => c::DOCK_CLOSE, "dock close";
+    DockPin => c::DOCK_PIN, "dock pin";
+    DockSide => c::DOCK_SIDE, "dock side";
+    DockSideTab => c::DOCK_SIDE_TAB, "dock side tab";
+    DockFlyout => c::DOCK_FLYOUT, "dock flyout";
+    DockFlyoutBar => c::DOCK_FLYOUT_BAR, "dock flyout bar";
     App => c::APP, "app";
     Props => c::PROPS, "property grid";
     Prop => c::PROP, "property";

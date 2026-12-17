@@ -232,6 +232,7 @@ pub const DOCK_TAB: Component = Component {
     markup: r#"<button class="sp-tab sp-dock-tab">_</button>"#,
     parts: Parts {
         label: Some(&[0]),
+        body: Some(SELF),
         handle: Some(SELF),
         ..NONE
     },
@@ -297,6 +298,87 @@ pub const DOCK_GHOST: Component = Component {
     markup: r#"<div class="sp-dock-ghost">_</div>"#,
     parts: Parts {
         label: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// The close button of a closable panel's tab ([`crate::dock::PanelOptions::closable`]), last in its
+/// [`DOCK_TAB`]: its press closes the panel.
+pub const DOCK_CLOSE: Component = Component {
+    name: "dock close",
+    markup: concat!(
+        r#"<span class="sp-dock-close" title="Close"><svg viewBox="0 0 16 16">"#,
+        r#"<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></span>"#
+    ),
+    parts: Parts {
+        handle: Some(SELF),
+        ..NONE
+    },
+};
+
+/// The pin of a [`DOCK_STACK`] whose panels may hide to the dock's side, at the end of its tab strip, or of a
+/// [`DOCK_FLYOUT_BAR`]: its click hides the stack ([`crate::dock::DockLayout::unpin`]) or pins it back. The
+/// class `on` while pinned (docked), drawn upright; hidden, it's drawn on its side.
+pub const DOCK_PIN: Component = Component {
+    name: "dock pin",
+    markup: concat!(
+        r#"<button class="sp-dock-pin" title="Auto-hide"><svg viewBox="0 0 16 16">"#,
+        r#"<path d="M5.5 1.5h5M6.5 1.5v5L4 9.5h8L9.5 6.5v-5M8 9.5v5"/></svg></button>"#
+    ),
+    parts: Parts {
+        handle: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A strip along one of a [`DOCK`]'s sides holding the tabs of the stacks hidden there ([`DOCK_SIDE_TAB`]s, in
+/// its body), with the [`crate::dock::Side`]'s class (`left`, `right`, `top`, `bottom`). On the left and right the
+/// tabs run up and down, their text turned to read along the side. The dock has the class `side-left` (and so on)
+/// for each side with a strip, keeping the room for it.
+pub const DOCK_SIDE: Component = Component {
+    name: "dock side",
+    markup: r#"<div class="sp-dock-side"><div class="sp-dock-rail"></div></div>"#,
+    parts: Parts {
+        body: Some(&[0]),
+        ..NONE
+    },
+};
+
+/// A hidden panel's tab on a [`DOCK_SIDE`]: a click, or the pointer resting on it, slides its [`DOCK_FLYOUT`] out
+/// showing the panel; it's focusable, and Enter or Space opens it too. The class `on` while its panel is out, and
+/// `gap` on the first tab of each hidden stack after the first.
+pub const DOCK_SIDE_TAB: Component = Component {
+    name: "dock side tab",
+    markup: r#"<button class="sp-dock-side-tab">_</button>"#,
+    parts: Parts {
+        label: Some(&[0]),
+        handle: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A hidden stack's panel slid out over a [`DOCK`] from its side: placed by the side's class (`left`...) and
+/// sized across by its style. The class `open` while it's out (it slides and fades in), and `shut` once it has
+/// slid back (hidden, so nothing in it takes the focus). Its [`DOCK_FLYOUT_BAR`] goes first, the panels'
+/// [`DOCK_BODY`]s next (the shown one without `off`), and the [`RESIZE_EDGE`] of its inner side last.
+pub const DOCK_FLYOUT: Component = Component {
+    name: "dock flyout",
+    markup: r#"<div class="sp-dock-flyout shut"></div>"#,
+    parts: Parts {
+        body: Some(SELF),
+        ..NONE
+    },
+};
+
+/// A [`DOCK_FLYOUT`]'s bar: the shown panel's name, and a [`DOCK_PIN`] (put last) that docks its stack back.
+/// Dragged, it drags the panel out like its tab. The class `held` while it's dragged.
+pub const DOCK_FLYOUT_BAR: Component = Component {
+    name: "dock flyout bar",
+    markup: r#"<div class="sp-dock-flyout-bar"><span class="sp-dock-flyout-title">_</span></div>"#,
+    parts: Parts {
+        label: Some(&[0, 0]),
+        body: Some(SELF),
+        handle: Some(SELF),
         ..NONE
     },
 };
@@ -499,6 +581,12 @@ pub const CONTROLS: &[Component] = &[
     DOCK_FLOAT,
     DOCK_FLOAT_BAR,
     RESIZE_EDGE,
+    DOCK_CLOSE,
+    DOCK_PIN,
+    DOCK_SIDE,
+    DOCK_SIDE_TAB,
+    DOCK_FLYOUT,
+    DOCK_FLYOUT_BAR,
 ];
 
 /// A color: a button (its handle) showing a chip of the color (its fill) and its hex code (its value), and a popup

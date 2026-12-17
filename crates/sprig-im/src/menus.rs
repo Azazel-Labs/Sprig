@@ -167,7 +167,10 @@ impl Ui<'_> {
         self.doc.set_attr(popup, "navkeys", Some("app"));
         // A context popup's invoking element is not necessarily its DOM ancestor.
         self.cx.state.entry(id).or_default().back = Some(on);
-        let close = self.pressed_outside(popup);
+        // Escape closes it from outside too (its items all disabled, focus stays on what it's for); inside, the
+        // menu keys close one level at a time.
+        let focus_in = self.doc.focused(self.cx.user).is_some_and(|f| self.contains(popup, f));
+        let close = self.pressed_outside(popup) || (self.cx.escape && !focus_in);
         let st = self.cx.state.entry(id).or_default();
         if close {
             st.open = false;

@@ -62,6 +62,7 @@ mod basic;
 mod classes;
 mod color;
 mod dock;
+mod dock_side;
 mod fields;
 mod kinds;
 mod layout;
@@ -77,6 +78,8 @@ mod tests;
 #[cfg(test)]
 mod tests_dock;
 #[cfg(test)]
+mod tests_dock_hide;
+#[cfg(test)]
 mod tests_lists;
 #[cfg(test)]
 mod tests_menus;
@@ -85,9 +88,10 @@ mod tests_tools;
 mod tree;
 
 use classes::ClassSets;
+pub use dock::DockApp;
 use kinds::{KINDS, Kind, component_of, kind_name};
 pub use props::Inspect;
-pub use sprig_components::dock::{Dock, DockLayout, DropZone};
+pub use sprig_components::dock::{CloseScope, Dock, DockLayout, DropZone, PanelOptions, Side, TabAction};
 pub use sprig_components::{Column, DragSpec, Flavor, Level, SEARCH_FROM, Sort, SpinSpec, set_flavor};
 
 /// The default theme: dark, with rounded corners and quick hover transitions. [`Context::mount`] adds it to the
@@ -342,6 +346,8 @@ pub struct Context {
     splits: Vec<SplitAt>,
     /// The stacks of the docks being built, outermost first.
     dock_stacks: Vec<sprig_components::dock::StackAt>,
+    /// A dock stack's tabs' elements, kept for the next.
+    dock_tabs: Vec<NodeId>,
 }
 
 impl Context {
@@ -419,6 +425,7 @@ impl Context {
             problems: Vec::new(),
             scratch: String::new(),
             dock_stacks: Vec::new(),
+            dock_tabs: Vec::new(),
             class_sets: ClassSets::default(),
             pending_classes: String::new(),
             pending_id: None,

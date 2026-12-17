@@ -43,8 +43,8 @@ mod spin;
 mod spin_tests;
 
 pub use behavior::{
-    DRAG_THRESHOLD, DragSpec, Level, MIN_PANE, SEARCH_FROM, TOOLTIP_FRAMES, TreeMove, TreeRow, contains_folded,
-    split_fraction, split_percent, tree_key,
+    DRAG_THRESHOLD, DragSpec, FLYOUT_HOVER_FRAMES, FLYOUT_LEAVE_FRAMES, FLYOUT_SLIDE_FRAMES, Level, MIN_PANE,
+    SEARCH_FROM, TOOLTIP_FRAMES, TreeMove, TreeRow, contains_folded, split_fraction, split_percent, tree_key,
 };
 pub use color::{
     hsv_kept, hsv_of, parse_hex, rgb_of, write_alpha_fill, write_chip, write_css, write_hex, write_square_style,
