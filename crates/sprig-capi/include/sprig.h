@@ -3307,13 +3307,88 @@ SprigStatus sprig_ui_log(SprigUi *ui, SprigStr id, const SprigLogLine *lines, si
 
 // immediate_dock ------------------------------------------------------------------------------------------------------
 //
-// Docked panels in immediate mode: the layout is its saved text, in a string the host keeps.
+// Docked panels in immediate mode: the layout is its saved text, in a string the host keeps, and what the user may
+// do to it is the host's options, given each frame.
 
 // Builds one docked panel's content, with SprigBuild's scoped-builder contract. `name` is the panel's name, valid
 // only during the call.
 typedef void (*SprigDockPanel)(SprigUi *ui, SprigStr name, void *data);
 
-// Panels docked as `layout` says, filling the room they're given: stacks of tabs in splits. `layout` is the
+// Builds the host's own items at the end of panel `name`'s tab menu while it's open (sprig_ui_menu_item and the
+// like), with SprigBuild's scoped-builder contract. `name` is valid only during the call.
+typedef void (*SprigDockTabMenu)(SprigUi *ui, SprigStr name, void *data);
+
+// Whether panel `name`, which the user is closing (its tab's close button or menu), may close: false keeps it,
+// to confirm unsaved work first. It builds nothing. `name` is valid only during the call.
+typedef bool (*SprigDockMayClose)(SprigStr name, void *data);
+
+// A panel has a close button on its tab and Close in its tab's menu.
+#define SPRIG_DOCK_CLOSABLE (1u << 0)
+
+// A panel floats in a window of its own, dropped off the dock or chosen from its tab's menu.
+#define SPRIG_DOCK_FLOATABLE (1u << 1)
+
+// A panel's stack has a pin that hides it to tabs along the dock's side, when every panel in it may.
+#define SPRIG_DOCK_AUTO_HIDE (1u << 2)
+
+// A panel's tab drags to another stack or a floating window.
+#define SPRIG_DOCK_MOVABLE (1u << 3)
+
+// A panel's tab drags along its own strip.
+#define SPRIG_DOCK_REORDERABLE (1u << 4)
+
+// What a panel may do unless the host says otherwise: what sprig_ui_dock lets every panel do.
+#define SPRIG_DOCK_DEFAULT ((SPRIG_DOCK_FLOATABLE | SPRIG_DOCK_MOVABLE) | SPRIG_DOCK_REORDERABLE)
+
+// Close, in a tab's menu: the panel.
+#define SPRIG_DOCK_ACTION_CLOSE (1u << 0)
+
+// Close all but this: the other panels in its stack.
+#define SPRIG_DOCK_ACTION_CLOSE_OTHERS (1u << 1)
+
+// Close all to the left: the panels before it in its stack.
+#define SPRIG_DOCK_ACTION_CLOSE_LEFT (1u << 2)
+
+// Close all to the right: the panels after it in its stack.
+#define SPRIG_DOCK_ACTION_CLOSE_RIGHT (1u << 3)
+
+// Close all: every panel in its stack.
+#define SPRIG_DOCK_ACTION_CLOSE_ALL (1u << 4)
+
+// Float (or Dock, when it's floating).
+#define SPRIG_DOCK_ACTION_FLOAT (1u << 5)
+
+// Auto-hide (or Pin, when it's hidden).
+#define SPRIG_DOCK_ACTION_AUTO_HIDE (1u << 6)
+
+// What the user may do to one panel: SPRIG_DOCK_* `flags`, and the `groups` of stacks it may go in, their names
+// separated by `|` (empty for any stack). A layout's text puts a stack in a group with `#` and the group's name
+// before its brackets (`#tools[Hierarchy]`).
+typedef struct SprigDockPanelOptions {
+    SprigStr name;
+    uint32_t flags;
+    SprigStr groups;
+} SprigDockPanelOptions;
+
+// What the host lets the user do to a dock. `defaults` holds for every panel not among the `panel_count`
+// `panels` (its name is not read); SPRIG_DOCK_DEFAULT keeps a dock as sprig_ui_dock draws it. `locked` freezes
+// the arrangement: tabs don't drag, float, close or hide, though they still show their panels and splitters
+// still size. `no_tab_menu` turns tabs' right-click menus off; `hidden_actions` leaves SPRIG_DOCK_ACTION_* items
+// out of them. `tab_menu` adds the host's items to a tab's menu and `may_close` has a say in what closes; either
+// may be null, and both get the `data` the panels do.
+typedef struct SprigDockOptions {
+    SprigDockPanelOptions defaults;
+    const SprigDockPanelOptions *panels;
+    size_t panel_count;
+    bool locked;
+    bool no_tab_menu;
+    uint32_t hidden_actions;
+    SprigDockTabMenu tab_menu;
+    SprigDockMayClose may_close;
+} SprigDockOptions;
+
+// Panels docked as `layout` says, filling the room they're given: stacks of tabs in splits, with what every
+// panel may do as SPRIG_DOCK_DEFAULT says (sprig_ui_dock_with takes the host's options). `layout` is the
 // layout's text, such as `h0.25([Hierarchy],v0.7([Scene|Game],[*Log]))`: `h` and `v` split side by side or one
 // over the other, giving the first part's share; brackets hold a stack's panels, separated by `|`, with `*` on
 // the one shown when it isn't the first; `\` escapes `[]|*\` in a name; each floating window follows after a `;`,
@@ -3321,7 +3396,7 @@ typedef void (*SprigDockPanel)(SprigUi *ui, SprigStr name, void *data);
 // (`;f40,30,320,240[Log]`). `panel` builds the shown panels' content, each in a scope of its own, so a panel's
 // widgets keep their state when it moves. A tab's click shows its panel; dragging it onto another stack joins it
 // (let go over its middle or between its tabs) or splits it (over an edge), and letting it go over its own
-// panel's middle, or off the dock, floats it; a floating window's bar moves it and its corner sizes it; dragging
+// panel's middle, or off the dock, floats it; a floating window's bar moves it and its edges and corners size it; dragging
 // a splitter shares the room out: the string is rewritten then, and the response's `changed`
 // is set, for the host to save it. A string that isn't a layout fails with SPRIG_ERROR_FORMAT, saying where.
 //
@@ -3329,6 +3404,28 @@ typedef void (*SprigDockPanel)(SprigUi *ui, SprigStr name, void *data);
 // `ui` is the current callback's builder; `id` is readable for its length; `layout` is a live string handle the
 // callback doesn't use. The callback follows SprigBuild's rules and retains no pointers.
 SprigUiResponse sprig_ui_dock(SprigUi *ui, SprigStr id, SprigString *layout, SprigDockPanel panel, void *data);
+
+// sprig_ui_dock, with the host's `options` (null for SPRIG_DOCK_DEFAULT on every panel): what each panel may do,
+// the lock, and tabs' menus. A closable panel's tab has a close button; a stack whose panels may auto-hide has a
+// pin that hides it to tabs along the dock's nearest side, where a tab's click (or the pointer resting on it)
+// slides it out over the dock, and its pin docks it back. A tab's right click (or Context Menu, Shift+F10 on a
+// focused tab) opens its menu: Close, Close all but this, Close all to the left, Close all to the right, Close all
+// (each skipping panels that can't close, and those `may_close` keeps), Float or Dock, Auto-hide or Pin, as the
+// panel's options allow (with nothing to do, an item is disabled), then the host's items. A layout's text keeps
+// stacks' groups (`#tools[Hierarchy]`) and hidden stacks: `;c`, the side (`l`, `r`, `t` or `b`) and the flyout's
+// size, where it's pinned back (zone `c` `l` `r` `t` or `b`, and share), the stack and the panels it was beside
+// (`;cl240,l0.25[Hierarchy][Scene|Log]`).
+//
+// Safety:
+// As sprig_ui_dock; `options` is null or readable, with `panel_count` readable panel records and readable
+// string views, for the call.
+SprigUiResponse sprig_ui_dock_with(
+    SprigUi *ui,
+    SprigStr id,
+    SprigString *layout,
+    const SprigDockOptions *options,
+    SprigDockPanel panel,
+    void *data);
 
 // site ----------------------------------------------------------------------------------------------------------------
 //

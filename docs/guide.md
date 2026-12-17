@@ -754,7 +754,7 @@ axes; drag to scrub, click to type), [numeric spin boxes](spin.md) (`spin`, shar
 and C's `sprig_ui_spin`), toggles, searchable pickers (`combo`, `combo_enum`), a menu bar with menus,
 submenus and check items, context menus, tabs, splitters (`split_h`, `split_v` with `pane`), docking (`dock`:
 panels in stacks of tabs, a tab dragged onto another stack's middle to join it, an edge to split it, or between
-tabs to go there, or let go over its own panel to float it in a window moved by its bar and sized by its corner; the layout a `DockLayout` the app keeps and saves as a line of text, and C's `sprig_ui_dock` keeps that line in a `SprigString`), panels, a toolbar with icon buttons, a status bar, tooltips, tree views that follow the arrow keys, logs that build only the lines in view,
+tabs to go there, or let go over its own panel to float it in a window moved by its bar and sized by any edge or corner; the layout a `DockLayout` the app keeps and saves as a line of text, and C's `sprig_ui_dock` keeps that line in a `SprigString`), panels, a toolbar with icon buttons, a status bar, tooltips, tree views that follow the arrow keys, logs that build only the lines in view,
 property grids (`props`, `prop`, `prop_group`, and `inspect` for any value that implements `Inspect`), color pickers
 (`color`, `color3`: a square of saturation and value, hue and opacity strips, the channels and the hex code), list
 boxes with one or many chosen (`list_box`, `list_box_multi`), and tables whose headings sort and size their columns
@@ -769,6 +769,53 @@ Tab exit and per-user Unicode label type-ahead. Context Menu and Shift+F10 open 
 `EditorLight`, `App` (light and roomy), `AppDark`, `Hud` (for game overlays) and `Base`. `sprig view editor.rs` opens
 an editor built this way, `sprig view gallery.rs` shows every control, and `sprig view table.rs` a table of
 100,000 rows.
+
+#### Docking options
+
+Every dock behavior is the app's to allow, per panel, with `PanelOptions` on the `DockLayout`
+(`set_defaults` for every panel, `set_options` or `with_options` for one). The defaults keep a dock as it always
+was: tabs move to other stacks (`movable`), reorder along their own (`reorderable`) and float (`floatable`), and
+nothing closes or hides.
+
+- `closable`: the tab has a close button and Close in its menu.
+- `auto_hide`: a stack whose panels all allow it has a pin; unpinned, it collapses to tabs along the dock's nearest
+  side (rotated on the left and right). A tab's click (or Enter, Space) slides its flyout out to stay; the pointer
+  resting on a tab slides it out until the pointer leaves for a moment. A press outside or Escape slides it back.
+  The flyout's bar drags the panel out, its inner edge sizes it, and its pin docks the stack back where it was,
+  at the size it had. Several hidden stacks share a side's strip. It's off by default, so a dock only grows pins
+  where the app asks for them.
+- `groups`: the groups of stacks the panel may go in. A stack's group is part of the layout
+  (`Dock::stack_in("tools", ...)`, `#tools[Hierarchy]` in its text); stacks split off one stay in its group, and a
+  float keeps its stack's. A drop the options refuse is no target at all: no hint shows and letting go there
+  changes nothing.
+
+`set_locked(true)` freezes the arrangement: nothing drags, floats, closes or hides, while tabs still show their
+panels and splitters and floating windows still size. The same rules hold for code: `dock`, `dock_at`, `float`,
+`dock_back`, `unpin`, `pin` and the closes return false (or close nothing) when the options or lock refuse.
+
+A tab's right click, or Context Menu or Shift+F10 on a focused tab, opens its menu, built on the usual context
+menus: Close, Close all but this, Close all to the left, Close all to the right, Close all, Float (Dock when
+floating) and Auto-hide (Pin when hidden). Items the panel's options rule out aren't there; items with nothing to
+do are disabled. The closes act on the tab's stack and skip panels that can't close, which keep their tabs.
+`hide_tab_action` leaves a built-in item out, `set_tab_menu(false)` turns the menus off, and the app adds items of
+its own: `DockApp::tab_menu` in immediate mode (`ui.dock_with`), `DockHooks::tab_menu` in retained widgets
+(`ui.dock_with`), and C's `SprigDockOptions::tab_menu`. The same hooks' `may_close` vetoes a close the user asks
+for (to confirm unsaved work, say). From code, `close`, `close_others`, `close_left`, `close_right` and
+`close_all` return the panels they closed, and `close_with` takes a veto.
+
+```rust
+use sprig::im::{DockLayout, PanelOptions};
+
+let mut layout: DockLayout = "h0.2(#tools[Hierarchy],#docs[main.rs|lib.rs])".parse()?;
+layout.set_defaults(PanelOptions::new().group("tools").auto_hide(true));
+for doc in ["main.rs", "lib.rs"] {
+    layout.set_options(doc, PanelOptions::new().group("docs").closable(true));
+}
+```
+
+C sets the same with `sprig_ui_dock_with` and a `SprigDockOptions`: SPRIG_DOCK_* flags for the defaults and each
+panel, groups separated by `|`, `locked`, `no_tab_menu`, SPRIG_DOCK_ACTION_* bits in `hidden_actions`, and the
+`tab_menu` and `may_close` callbacks.
 
 Data binding (feature `bind`) keeps any page's text, classes and attributes in step with values in Rust, markup
 written by hand included. A binding runs again only when a value it read changes, and a frame where nothing was
