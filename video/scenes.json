@@ -1,0 +1,127 @@
+{
+ "schema": 1,
+ "version": "0.182.0",
+ "video": "scenes.mp4",
+ "seconds": 34,
+ "segments": [
+  {
+   "suite": "prepare",
+   "scene": "idle",
+   "title": "Idle",
+   "start": 0,
+   "end": 2
+  },
+  {
+   "suite": "prepare",
+   "scene": "hover",
+   "title": "Hover",
+   "start": 2,
+   "end": 4
+  },
+  {
+   "suite": "prepare",
+   "scene": "live-numbers",
+   "title": "Live numbers",
+   "start": 4,
+   "end": 6
+  },
+  {
+   "suite": "prepare",
+   "scene": "restyle",
+   "title": "Restyle",
+   "start": 6,
+   "end": 8
+  },
+  {
+   "suite": "prepare",
+   "scene": "resize",
+   "title": "Resize",
+   "start": 8,
+   "end": 10
+  },
+  {
+   "suite": "prepare",
+   "scene": "startup",
+   "title": "Startup",
+   "start": 10,
+   "end": 12
+  },
+  {
+   "suite": "prepare",
+   "scene": "spinners",
+   "title": "Spinners",
+   "start": 12,
+   "end": 14
+  },
+  {
+   "suite": "prepare",
+   "scene": "scrolling",
+   "title": "Scrolling",
+   "start": 14,
+   "end": 16
+  },
+  {
+   "suite": "prepare",
+   "scene": "long-list",
+   "title": "Long list",
+   "start": 16,
+   "end": 18
+  },
+  {
+   "suite": "prepare",
+   "scene": "feed",
+   "title": "Feed",
+   "start": 18,
+   "end": 20
+  },
+  {
+   "suite": "software",
+   "scene": "idle",
+   "title": "Idle",
+   "start": 20,
+   "end": 22
+  },
+  {
+   "suite": "software",
+   "scene": "redraw",
+   "title": "Redraw",
+   "start": 22,
+   "end": 24
+  },
+  {
+   "suite": "software",
+   "scene": "hover",
+   "title": "Hover",
+   "start": 24,
+   "end": 26
+  },
+  {
+   "suite": "software",
+   "scene": "numbers",
+   "title": "Numbers",
+   "start": 26,
+   "end": 28
+  },
+  {
+   "suite": "software",
+   "scene": "scroll",
+   "title": "Scroll",
+   "start": 28,
+   "end": 30
+  },
+  {
+   "suite": "software",
+   "scene": "resize",
+   "title": "Resize",
+   "start": 30,
+   "end": 32
+  },
+  {
+   "suite": "software",
+   "scene": "spinners",
+   "title": "Spinners",
+   "start": 32,
+   "end": 34
+  }
+ ]
+}

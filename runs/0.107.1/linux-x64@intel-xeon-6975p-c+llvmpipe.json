@@ -1,0 +1,3231 @@
+{
+ "schema": 1,
+ "version": "0.107.1",
+ "tag": "v0.107.1",
+ "commit": "a5d3883085de31e581347635c67ae1497a8c987d",
+ "date": "2026-12-15T01:43:34-05:00",
+ "measured": "2026-12-15T10:45:57+00:00",
+ "platform": "linux-x64",
+ "harness": {
+  "commit": "a5d3883085de31e581347635c67ae1497a8c987d",
+  "tree": "e6aab0c4ac4d6ffd94287b48c5ebc51d4ebde26b",
+  "lock_adjusted": false
+ },
+ "run": "https://github.com/Azazel-Labs/Sprig/actions/runs/49520208807",
+ "machine": {
+  "os": "Ubuntu 26.04.1 LTS",
+  "arch": "x86_64",
+  "cores": 4,
+  "image": "ubuntu26 20261129.15.1",
+  "runner": "GitHub Actions 1000022221",
+  "runner_environment": "github-hosted",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "memory_gb": 15.3
+ },
+ "libraries": {
+  "dear-imgui-rs": "0.23.0",
+  "dear-imgui-wgpu": "0.23.0",
+  "egui": "0.37.0",
+  "egui-wgpu": "0.37.0",
+  "glyphux": "0.14.1",
+  "glyphux-gpu": "0.14.1",
+  "wgpu": "30.0.2"
+ },
+ "prepare": {
+  "rounds": 3,
+  "results": [
+   {
+    "scene": "idle",
+    "library": "sprig",
+    "median_us": 0.184,
+    "p99_us": 1.527,
+    "allocations": 0.0,
+    "bytes": 0,
+    "round_medians_us": [
+     0.182,
+     0.186,
+     0.184
+    ],
+    "held": 16690608,
+    "peak": 18091913
+   },
+   {
+    "scene": "idle",
+    "library": "sprig-im",
+    "median_us": 454.521,
+    "p99_us": 490.964,
+    "allocations": 0.0,
+    "bytes": 0,
+    "round_medians_us": [
+     458.833,
+     447.868,
+     454.521
+    ],
+    "held": 20789176,
+    "peak": 22190615
+   },
+   {
+    "scene": "idle",
+    "library": "dear-imgui",
+    "median_us": 1310.757,
+    "p99_us": 1471.96,
+    "allocations": 8.0,
+    "bytes": 2504264,
+    "round_medians_us": [
+     1309.595,
+     1447.23,
+     1310.757
+    ],
+    "held": 4152753,
+    "peak": 5757193
+   },
+   {
+    "scene": "idle",
+    "library": "egui",
+    "median_us": 7912.831,
+    "p99_us": 8286.543,
+    "allocations": 22571.0,
+    "bytes": 6113496,
+    "round_medians_us": [
+     7912.407,
+     8071.865,
+     7912.831
+    ],
+    "held": 11898808,
+    "peak": 20637442
+   },
+   {
+    "scene": "hover",
+    "library": "sprig",
+    "median_us": 23.909,
+    "p99_us": 37.794,
+    "allocations": 3.0,
+    "bytes": 35,
+    "round_medians_us": [
+     23.823,
+     29.523,
+     23.909
+    ],
+    "held": 5366172,
+    "peak": 5370564
+   },
+   {
+    "scene": "hover",
+    "library": "sprig-im",
+    "median_us": 204.216,
+    "p99_us": 233.341,
+    "allocations": 40.0,
+    "bytes": 1723,
+    "round_medians_us": [
+     203.062,
+     219.04,
+     204.216
+    ],
+    "held": 6334345,
+    "peak": 6338881
+   },
+   {
+    "scene": "hover",
+    "library": "dear-imgui",
+    "median_us": 242.597,
+    "p99_us": 272.853,
+    "allocations": 8.0,
+    "bytes": 450180,
+    "round_medians_us": [
+     245.135,
+     242.597,
+     238.303
+    ],
+    "held": 1107563,
+    "peak": 1383252
+   },
+   {
+    "scene": "hover",
+    "library": "egui",
+    "median_us": 1948.07,
+    "p99_us": 2101.284,
+    "allocations": 6069.7,
+    "bytes": 2338963,
+    "round_medians_us": [
+     1948.07,
+     2092.483,
+     1927.309
+    ],
+    "held": 2668413,
+    "peak": 5618017
+   },
+   {
+    "scene": "live-numbers",
+    "library": "sprig",
+    "median_us": 277.071,
+    "p99_us": 310.374,
+    "allocations": 3.0,
+    "bytes": 284480,
+    "round_medians_us": [
+     272.82,
+     277.071,
+     277.683
+    ],
+    "held": 7092639,
+    "peak": 7097007
+   },
+   {
+    "scene": "live-numbers",
+    "library": "sprig-im",
+    "median_us": 636.318,
+    "p99_us": 678.904,
+    "allocations": 3.0,
+    "bytes": 284480,
+    "round_medians_us": [
+     648.396,
+     636.318,
+     633.539
+    ],
+    "held": 7591437,
+    "peak": 7607125
+   },
+   {
+    "scene": "live-numbers",
+    "library": "dear-imgui",
+    "median_us": 267.044,
+    "p99_us": 295.209,
+    "allocations": 8.0,
+    "bytes": 542180,
+    "round_medians_us": [
+     267.044,
+     257.099,
+     279.42
+    ],
+    "held": 1069253,
+    "peak": 1263724
+   },
+   {
+    "scene": "live-numbers",
+    "library": "egui",
+    "median_us": 5378.711,
+    "p99_us": 5571.514,
+    "allocations": 27050.2,
+    "bytes": 612560,
+    "round_medians_us": [
+     5378.711,
+     5403.189,
+     5367.199
+    ],
+    "held": 4965548,
+    "peak": 6237697
+   },
+   {
+    "scene": "restyle",
+    "library": "sprig",
+    "median_us": 1145.869,
+    "p99_us": 1202.836,
+    "allocations": 3.0,
+    "bytes": 156472,
+    "round_medians_us": [
+     1145.869,
+     1149.512,
+     1139.9
+    ],
+    "held": 18033530,
+    "peak": 18117361
+   },
+   {
+    "scene": "restyle",
+    "library": "sprig-im",
+    "median_us": 9632.973,
+    "p99_us": 10172.421,
+    "allocations": 11299.5,
+    "bytes": 2367704,
+    "round_medians_us": [
+     9869.451,
+     9632.973,
+     9623.546
+    ],
+    "held": 36434688,
+    "peak": 40302872
+   },
+   {
+    "scene": "restyle",
+    "library": "dear-imgui",
+    "median_us": 1321.998,
+    "p99_us": 1460.082,
+    "allocations": 8.0,
+    "bytes": 2504264,
+    "round_medians_us": [
+     1321.998,
+     1301.162,
+     1325.204
+    ],
+    "held": 4148921,
+    "peak": 5756036
+   },
+   {
+    "scene": "restyle",
+    "library": "egui",
+    "median_us": 22788.551,
+    "p99_us": 23479.407,
+    "allocations": 103254.0,
+    "bytes": 6375640,
+    "round_medians_us": [
+     22788.551,
+     22834.674,
+     22674.594
+    ],
+    "held": 11898475,
+    "peak": 20636778
+   },
+   {
+    "scene": "resize",
+    "library": "sprig",
+    "median_us": 1327.873,
+    "p99_us": 1412.561,
+    "allocations": 3.0,
+    "bytes": 1346944,
+    "round_medians_us": [
+     1323.049,
+     1329.302,
+     1327.873
+    ],
+    "held": 18805195,
+    "peak": 18839862
+   },
+   {
+    "scene": "resize",
+    "library": "sprig-im",
+    "median_us": 3440.376,
+    "p99_us": 3541.063,
+    "allocations": 3.0,
+    "bytes": 1346944,
+    "round_medians_us": [
+     3517.166,
+     3440.376,
+     3420.213
+    ],
+    "held": 23176396,
+    "peak": 23211068
+   },
+   {
+    "scene": "resize",
+    "library": "dear-imgui",
+    "median_us": 1321.505,
+    "p99_us": 1510.044,
+    "allocations": 8.0,
+    "bytes": 2504264,
+    "round_medians_us": [
+     1447.736,
+     1321.505,
+     1289.354
+    ],
+    "held": 4148342,
+    "peak": 5755936
+   },
+   {
+    "scene": "resize",
+    "library": "egui",
+    "median_us": 9467.811,
+    "p99_us": 10044.537,
+    "allocations": 29793.0,
+    "bytes": 6113496,
+    "round_medians_us": [
+     9425.53,
+     9467.811,
+     9580.923
+    ],
+    "held": 12517656,
+    "peak": 20679872
+   },
+   {
+    "scene": "startup",
+    "library": "sprig",
+    "median_us": 10900.414,
+    "p99_us": 11046.33,
+    "allocations": 14199.1,
+    "bytes": 1888760,
+    "round_medians_us": [
+     10915.247,
+     10900.414,
+     10857.86
+    ]
+   },
+   {
+    "scene": "startup",
+    "library": "sprig-im",
+    "median_us": 17784.853,
+    "p99_us": 18798.661,
+    "allocations": 26207.9,
+    "bytes": 1888760,
+    "round_medians_us": [
+     17702.24,
+     18237.617,
+     17784.853
+    ]
+   },
+   {
+    "scene": "startup",
+    "library": "dear-imgui",
+    "median_us": 2617.647,
+    "p99_us": 2786.055,
+    "allocations": 1443.0,
+    "bytes": 2504264,
+    "round_medians_us": [
+     2614.091,
+     2631.39,
+     2617.647
+    ]
+   },
+   {
+    "scene": "startup",
+    "library": "egui",
+    "median_us": 29946.88,
+    "p99_us": 30698.643,
+    "allocations": 134050.0,
+    "bytes": 6375640,
+    "round_medians_us": [
+     29946.88,
+     30441.991,
+     29335.479
+    ]
+   },
+   {
+    "scene": "spinners",
+    "library": "sprig",
+    "median_us": 23.606,
+    "p99_us": 42.945,
+    "allocations": 3.3,
+    "bytes": 6400,
+    "round_medians_us": [
+     23.606,
+     23.559,
+     23.696
+    ],
+    "held": 1904311,
+    "peak": 2056533
+   },
+   {
+    "scene": "spinners",
+    "library": "sprig-im",
+    "median_us": 24.373,
+    "p99_us": 43.584,
+    "allocations": 3.3,
+    "bytes": 6400,
+    "round_medians_us": [
+     24.373,
+     24.585,
+     24.265
+    ],
+    "held": 2336916,
+    "peak": 2562543
+   },
+   {
+    "scene": "spinners",
+    "library": "dear-imgui",
+    "median_us": 35.661,
+    "p99_us": 55.376,
+    "allocations": 8.0,
+    "bytes": 129207,
+    "round_medians_us": [
+     35.609,
+     35.665,
+     35.661
+    ],
+    "held": 608143,
+    "peak": 701777
+   },
+   {
+    "scene": "spinners",
+    "library": "egui",
+    "median_us": 136.562,
+    "p99_us": 297.928,
+    "allocations": 139.2,
+    "bytes": 352607,
+    "round_medians_us": [
+     134.161,
+     138.409,
+     136.562
+    ],
+    "held": 326839,
+    "peak": 1806323
+   },
+   {
+    "scene": "scrolling",
+    "library": "sprig",
+    "median_us": 8.872,
+    "p99_us": 28.727,
+    "allocations": 5.7,
+    "bytes": 2426,
+    "round_medians_us": [
+     8.872,
+     8.865,
+     8.925
+    ],
+    "held": 49261503,
+    "peak": 58293923
+   },
+   {
+    "scene": "scrolling",
+    "library": "sprig-im",
+    "median_us": 87.867,
+    "p99_us": 115.854,
+    "allocations": 17.5,
+    "bytes": 15817,
+    "round_medians_us": [
+     87.867,
+     89.134,
+     85.441
+    ],
+    "held": 3598728,
+    "peak": 3607344
+   },
+   {
+    "scene": "scrolling",
+    "library": "dear-imgui",
+    "median_us": 14.908,
+    "p99_us": 32.768,
+    "allocations": 12.0,
+    "bytes": 28543,
+    "round_medians_us": [
+     14.782,
+     16.569,
+     14.908
+    ],
+    "held": 1050852,
+    "peak": 1071210
+   },
+   {
+    "scene": "scrolling",
+    "library": "egui",
+    "median_us": 93.979,
+    "p99_us": 114.823,
+    "allocations": 428.8,
+    "bytes": 27526,
+    "round_medians_us": [
+     93.251,
+     93.979,
+     94.114
+    ],
+    "held": 1181360,
+    "peak": 1385489
+   },
+   {
+    "scene": "long-list",
+    "library": "sprig",
+    "median_us": 8.414,
+    "p99_us": 26.207,
+    "allocations": 3.3,
+    "bytes": 2186,
+    "round_medians_us": [
+     8.54,
+     8.206,
+     8.414
+    ],
+    "held": 2258966,
+    "peak": 2266802
+   },
+   {
+    "scene": "long-list",
+    "library": "sprig-im",
+    "median_us": 88.536,
+    "p99_us": 113.305,
+    "allocations": 17.5,
+    "bytes": 15817,
+    "round_medians_us": [
+     88.874,
+     88.536,
+     85.534
+    ],
+    "held": 2941879,
+    "peak": 2947991
+   },
+   {
+    "scene": "long-list",
+    "library": "dear-imgui",
+    "median_us": 17.13,
+    "p99_us": 32.692,
+    "allocations": 12.0,
+    "bytes": 28543,
+    "round_medians_us": [
+     17.13,
+     17.236,
+     16.685
+    ],
+    "held": 412744,
+    "peak": 430846
+   },
+   {
+    "scene": "long-list",
+    "library": "egui",
+    "median_us": 94.079,
+    "p99_us": 114.511,
+    "allocations": 428.8,
+    "bytes": 27524,
+    "round_medians_us": [
+     93.632,
+     94.849,
+     94.079
+    ],
+    "held": 539136,
+    "peak": 745497
+   },
+   {
+    "scene": "feed",
+    "library": "sprig",
+    "median_us": 12.355,
+    "p99_us": 30.144,
+    "allocations": 3.4,
+    "bytes": 2422,
+    "round_medians_us": [
+     12.355,
+     12.145,
+     12.374
+    ],
+    "held": 2248733,
+    "peak": 2256549
+   },
+   {
+    "scene": "feed",
+    "library": "sprig-im",
+    "median_us": 167.816,
+    "p99_us": 221.162,
+    "allocations": 16.4,
+    "bytes": 15790,
+    "round_medians_us": [
+     183.947,
+     167.718,
+     167.816
+    ],
+    "held": 5164718,
+    "peak": 5172762
+   },
+   {
+    "scene": "feed",
+    "library": "dear-imgui",
+    "median_us": 16.195,
+    "p99_us": 32.59,
+    "allocations": 12.0,
+    "bytes": 28371,
+    "round_medians_us": [
+     19.925,
+     16.195,
+     15.988
+    ],
+    "held": 425374,
+    "peak": 437057
+   },
+   {
+    "scene": "feed",
+    "library": "egui",
+    "median_us": 84.757,
+    "p99_us": 104.022,
+    "allocations": 373.0,
+    "bytes": 26860,
+    "round_medians_us": [
+     86.897,
+     84.757,
+     84.344
+    ],
+    "held": 523807,
+    "peak": 762107
+   }
+  ],
+  "ratios": {
+   "idle": {
+    "sprig/dear-imgui": 0.0001,
+    "sprig/egui": 0.0,
+    "sprig-im/dear-imgui": 0.3468,
+    "sprig-im/egui": 0.0574
+   },
+   "hover": {
+    "sprig/dear-imgui": 0.0986,
+    "sprig/egui": 0.0123,
+    "sprig-im/dear-imgui": 0.8418,
+    "sprig-im/egui": 0.1048
+   },
+   "live-numbers": {
+    "sprig/dear-imgui": 1.0375,
+    "sprig/egui": 0.0515,
+    "sprig-im/dear-imgui": 2.3828,
+    "sprig-im/egui": 0.1183
+   },
+   "restyle": {
+    "sprig/dear-imgui": 0.8668,
+    "sprig/egui": 0.0503,
+    "sprig-im/dear-imgui": 7.2867,
+    "sprig-im/egui": 0.4227
+   },
+   "resize": {
+    "sprig/dear-imgui": 1.0048,
+    "sprig/egui": 0.1403,
+    "sprig-im/dear-imgui": 2.6034,
+    "sprig-im/egui": 0.3634
+   },
+   "startup": {
+    "sprig/dear-imgui": 4.1642,
+    "sprig/egui": 0.364,
+    "sprig-im/dear-imgui": 6.7942,
+    "sprig-im/egui": 0.5939
+   },
+   "spinners": {
+    "sprig/dear-imgui": 0.662,
+    "sprig/egui": 0.1729,
+    "sprig-im/dear-imgui": 0.6835,
+    "sprig-im/egui": 0.1785
+   },
+   "scrolling": {
+    "sprig/dear-imgui": 0.5951,
+    "sprig/egui": 0.0944,
+    "sprig-im/dear-imgui": 5.8939,
+    "sprig-im/egui": 0.935
+   },
+   "long-list": {
+    "sprig/dear-imgui": 0.4912,
+    "sprig/egui": 0.0894,
+    "sprig-im/dear-imgui": 5.1685,
+    "sprig-im/egui": 0.9411
+   },
+   "feed": {
+    "sprig/dear-imgui": 0.7629,
+    "sprig/egui": 0.1458,
+    "sprig-im/dear-imgui": 10.3622,
+    "sprig-im/egui": 1.98
+   }
+  },
+  "stages": [
+   {
+    "scene": "idle",
+    "library": "sprig",
+    "median_us": 0.545,
+    "stages": {
+     "change": 0.08,
+     "style": 0.05,
+     "animate": 0.04,
+     "layout": 0.0,
+     "paint": 0.042,
+     "update": 0.124,
+     "delta": 0.114,
+     "apply": 0.056,
+     "upload": 0.119
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "idle",
+    "library": "sprig-im",
+    "median_us": 450.47,
+    "stages": {
+     "change": 447.566,
+     "style": 0.213,
+     "animate": 0.12,
+     "layout": 0.0,
+     "paint": 0.111,
+     "update": 0.529,
+     "delta": 0.477,
+     "apply": 0.22,
+     "upload": 0.529
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "idle",
+    "library": "dear-imgui",
+    "median_us": 1298.525,
+    "stages": {
+     "build": 1125.345,
+     "draw data": 1.866,
+     "upload": 171.838
+    },
+    "threads": {
+     "build": "app",
+     "draw data": "app",
+     "upload": "app"
+    }
+   },
+   {
+    "scene": "idle",
+    "library": "egui",
+    "median_us": 7622.654,
+    "stages": {
+     "build": 5268.672,
+     "upload": 439.615,
+     "tessellate": 1938.167
+    },
+    "threads": {
+     "build": "app",
+     "upload": "app",
+     "tessellate": "app"
+    }
+   },
+   {
+    "scene": "hover",
+    "library": "sprig",
+    "median_us": 24.555,
+    "stages": {
+     "change": 15.984,
+     "style": 6.351,
+     "animate": 0.081,
+     "layout": 0.0,
+     "paint": 0.652,
+     "update": 0.162,
+     "delta": 0.142,
+     "apply": 0.125,
+     "upload": 1.09
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "hover",
+    "library": "sprig-im",
+    "median_us": 221.7,
+    "stages": {
+     "change": 201.976,
+     "style": 9.607,
+     "animate": 3.249,
+     "layout": 0.0,
+     "paint": 2.626,
+     "update": 1.302,
+     "delta": 0.425,
+     "apply": 0.358,
+     "upload": 2.809
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "hover",
+    "library": "dear-imgui",
+    "median_us": 240.897,
+    "stages": {
+     "build": 192.778,
+     "draw data": 0.393,
+     "upload": 50.002
+    },
+    "threads": {
+     "build": "app",
+     "draw data": "app",
+     "upload": "app"
+    }
+   },
+   {
+    "scene": "hover",
+    "library": "egui",
+    "median_us": 1947.469,
+    "stages": {
+     "build": 1045.28,
+     "upload": 170.097,
+     "tessellate": 733.144
+    },
+    "threads": {
+     "build": "app",
+     "upload": "app",
+     "tessellate": "app"
+    }
+   },
+   {
+    "scene": "live-numbers",
+    "library": "sprig",
+    "median_us": 310.224,
+    "stages": {
+     "change": 86.152,
+     "style": 0.169,
+     "animate": 0.142,
+     "layout": 75.541,
+     "paint": 26.158,
+     "update": 0.375,
+     "delta": 14.222,
+     "apply": 11.943,
+     "upload": 102.231
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "live-numbers",
+    "library": "sprig-im",
+    "median_us": 687.701,
+    "stages": {
+     "change": 129.933,
+     "style": 0.25,
+     "animate": 0.257,
+     "layout": 394.319,
+     "paint": 28.811,
+     "update": 0.614,
+     "delta": 15.736,
+     "apply": 12.255,
+     "upload": 103.629
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "live-numbers",
+    "library": "dear-imgui",
+    "median_us": 273.58,
+    "stages": {
+     "build": 248.012,
+     "draw data": 1.019,
+     "upload": 30.408
+    },
+    "threads": {
+     "build": "app",
+     "draw data": "app",
+     "upload": "app"
+    }
+   },
+   {
+    "scene": "live-numbers",
+    "library": "egui",
+    "median_us": 5384.61,
+    "stages": {
+     "build": 5073.216,
+     "upload": 45.73,
+     "tessellate": 259.084
+    },
+    "threads": {
+     "build": "app",
+     "upload": "app",
+     "tessellate": "app"
+    }
+   },
+   {
+    "scene": "restyle",
+    "library": "sprig",
+    "median_us": 1497.826,
+    "stages": {
+     "change": 2.042,
+     "style": 229.144,
+     "animate": 39.93,
+     "layout": 0.0,
+     "paint": 582.45,
+     "update": 0.719,
+     "delta": 179.648,
+     "apply": 142.663,
+     "upload": 321.228
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "restyle",
+    "library": "sprig-im",
+    "median_us": 10295.45,
+    "stages": {
+     "change": 493.451,
+     "style": 2127.551,
+     "animate": 2005.752,
+     "layout": 0.0,
+     "paint": 1934.971,
+     "update": 903.959,
+     "delta": 289.241,
+     "apply": 257.115,
+     "upload": 1024.442
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "restyle",
+    "library": "dear-imgui",
+    "median_us": 1453.608,
+    "stages": {
+     "build": 1268.599,
+     "draw data": 2.249,
+     "upload": 184.487
+    },
+    "threads": {
+     "build": "app",
+     "draw data": "app",
+     "upload": "app"
+    }
+   },
+   {
+    "scene": "restyle",
+    "library": "egui",
+    "median_us": 22697.996,
+    "stages": {
+     "build": 20119.563,
+     "upload": 453.623,
+     "tessellate": 2140.075
+    },
+    "threads": {
+     "build": "app",
+     "upload": "app",
+     "tessellate": "app"
+    }
+   },
+   {
+    "scene": "resize",
+    "library": "sprig",
+    "median_us": 1424.538,
+    "stages": {
+     "change": 0.791,
+     "style": 0.339,
+     "animate": 0.33,
+     "layout": 683.881,
+     "paint": 323.494,
+     "update": 0.685,
+     "delta": 52.523,
+     "apply": 40.592,
+     "upload": 320.705
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "resize",
+    "library": "sprig-im",
+    "median_us": 3519.787,
+    "stages": {
+     "change": 479.69,
+     "style": 0.397,
+     "animate": 0.395,
+     "layout": 2294.822,
+     "paint": 330.377,
+     "update": 0.957,
+     "delta": 52.382,
+     "apply": 41.183,
+     "upload": 321.163
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "resize",
+    "library": "dear-imgui",
+    "median_us": 1315.703,
+    "stages": {
+     "build": 1136.601,
+     "draw data": 1.871,
+     "upload": 178.281
+    },
+    "threads": {
+     "build": "app",
+     "draw data": "app",
+     "upload": "app"
+    }
+   },
+   {
+    "scene": "resize",
+    "library": "egui",
+    "median_us": 9420.812,
+    "stages": {
+     "build": 6887.24,
+     "upload": 432.787,
+     "tessellate": 2166.663
+    },
+    "threads": {
+     "build": "app",
+     "upload": "app",
+     "tessellate": "app"
+    }
+   },
+   {
+    "scene": "startup",
+    "library": "sprig",
+    "median_us": 11277.105,
+    "stages": {
+     "change": 1440.969,
+     "style": 1528.676,
+     "animate": 126.986,
+     "layout": 3416.486,
+     "paint": 1066.47,
+     "update": 1.387,
+     "delta": 172.35,
+     "apply": 136.69,
+     "upload": 3587.946
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "startup",
+    "library": "sprig-im",
+    "median_us": 18071.965,
+    "stages": {
+     "change": 3961.434,
+     "style": 2163.069,
+     "animate": 127.14,
+     "layout": 7664.176,
+     "paint": 1040.341,
+     "update": 1.934,
+     "delta": 169.051,
+     "apply": 136.197,
+     "upload": 2821.03
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "startup",
+    "library": "dear-imgui",
+    "median_us": 2629.944,
+    "stages": {
+     "build": 2355.043,
+     "draw data": 2.431,
+     "upload": 290.653
+    },
+    "threads": {
+     "build": "app",
+     "draw data": "app",
+     "upload": "app"
+    }
+   },
+   {
+    "scene": "startup",
+    "library": "egui",
+    "median_us": 29281.732,
+    "stages": {
+     "build": 24785.556,
+     "upload": 2263.455,
+     "tessellate": 2272.859
+    },
+    "threads": {
+     "build": "app",
+     "upload": "app",
+     "tessellate": "app"
+    }
+   },
+   {
+    "scene": "spinners",
+    "library": "sprig",
+    "median_us": 30.964,
+    "stages": {
+     "change": 0.475,
+     "style": 0.046,
+     "animate": 0.035,
+     "layout": 0.0,
+     "paint": 11.247,
+     "update": 0.146,
+     "delta": 3.987,
+     "apply": 3.045,
+     "upload": 13.416
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "spinners",
+    "library": "sprig-im",
+    "median_us": 32.062,
+    "stages": {
+     "change": 1.182,
+     "style": 0.042,
+     "animate": 0.032,
+     "layout": 0.0,
+     "paint": 11.247,
+     "update": 0.161,
+     "delta": 3.98,
+     "apply": 3.0,
+     "upload": 13.876
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "spinners",
+    "library": "dear-imgui",
+    "median_us": 35.097,
+    "stages": {
+     "build": 25.983,
+     "draw data": 0.281,
+     "upload": 10.683
+    },
+    "threads": {
+     "build": "app",
+     "draw data": "app",
+     "upload": "app"
+    }
+   },
+   {
+    "scene": "spinners",
+    "library": "egui",
+    "median_us": 136.102,
+    "stages": {
+     "build": 28.385,
+     "upload": 34.729,
+     "tessellate": 79.224
+    },
+    "threads": {
+     "build": "app",
+     "upload": "app",
+     "tessellate": "app"
+    }
+   },
+   {
+    "scene": "scrolling",
+    "library": "sprig",
+    "median_us": 10.129,
+    "stages": {
+     "change": 0.144,
+     "style": 0.059,
+     "animate": 0.059,
+     "layout": 0.048,
+     "paint": 6.194,
+     "update": 0.153,
+     "delta": 0.248,
+     "apply": 0.576,
+     "upload": 4.277
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "scrolling",
+    "library": "sprig-im",
+    "median_us": 90.145,
+    "stages": {
+     "change": 9.068,
+     "style": 6.806,
+     "animate": 0.228,
+     "layout": 46.224,
+     "paint": 16.597,
+     "update": 0.217,
+     "delta": 1.223,
+     "apply": 0.964,
+     "upload": 9.716
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "scrolling",
+    "library": "dear-imgui",
+    "median_us": 16.219,
+    "stages": {
+     "build": 12.442,
+     "draw data": 0.269,
+     "upload": 4.096
+    },
+    "threads": {
+     "build": "app",
+     "draw data": "app",
+     "upload": "app"
+    }
+   },
+   {
+    "scene": "scrolling",
+    "library": "egui",
+    "median_us": 94.102,
+    "stages": {
+     "build": 83.466,
+     "upload": 4.444,
+     "tessellate": 7.796
+    },
+    "threads": {
+     "build": "app",
+     "upload": "app",
+     "tessellate": "app"
+    }
+   },
+   {
+    "scene": "long-list",
+    "library": "sprig",
+    "median_us": 8.9,
+    "stages": {
+     "change": 0.491,
+     "style": 0.047,
+     "animate": 0.074,
+     "layout": 3.744,
+     "paint": 1.969,
+     "update": 0.137,
+     "delta": 0.225,
+     "apply": 0.15,
+     "upload": 1.969
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "long-list",
+    "library": "sprig-im",
+    "median_us": 91.199,
+    "stages": {
+     "change": 9.564,
+     "style": 6.405,
+     "animate": 0.207,
+     "layout": 45.862,
+     "paint": 16.369,
+     "update": 0.2,
+     "delta": 1.214,
+     "apply": 0.958,
+     "upload": 9.835
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "long-list",
+    "library": "dear-imgui",
+    "median_us": 17.552,
+    "stages": {
+     "build": 13.044,
+     "draw data": 0.28,
+     "upload": 4.506
+    },
+    "threads": {
+     "build": "app",
+     "draw data": "app",
+     "upload": "app"
+    }
+   },
+   {
+    "scene": "long-list",
+    "library": "egui",
+    "median_us": 95.756,
+    "stages": {
+     "build": 85.19,
+     "upload": 4.413,
+     "tessellate": 7.976
+    },
+    "threads": {
+     "build": "app",
+     "upload": "app",
+     "tessellate": "app"
+    }
+   },
+   {
+    "scene": "feed",
+    "library": "sprig",
+    "median_us": 13.291,
+    "stages": {
+     "change": 1.342,
+     "style": 0.078,
+     "animate": 0.106,
+     "layout": 3.76,
+     "paint": 6.505,
+     "update": 0.685,
+     "delta": 0.423,
+     "apply": 0.35,
+     "upload": 2.449
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "feed",
+    "library": "sprig-im",
+    "median_us": 174.472,
+    "stages": {
+     "change": 59.563,
+     "style": 10.495,
+     "animate": 0.454,
+     "layout": 60.22,
+     "paint": 33.203,
+     "update": 0.332,
+     "delta": 2.37,
+     "apply": 1.707,
+     "upload": 11.319
+    },
+    "threads": {
+     "change": "page",
+     "style": "page",
+     "animate": "page",
+     "layout": "page",
+     "paint": "page",
+     "update": "page",
+     "delta": "page",
+     "apply": "render",
+     "upload": "render"
+    }
+   },
+   {
+    "scene": "feed",
+    "library": "dear-imgui",
+    "median_us": 15.668,
+    "stages": {
+     "build": 12.162,
+     "draw data": 0.28,
+     "upload": 4.116
+    },
+    "threads": {
+     "build": "app",
+     "draw data": "app",
+     "upload": "app"
+    }
+   },
+   {
+    "scene": "feed",
+    "library": "egui",
+    "median_us": 85.261,
+    "stages": {
+     "build": 74.505,
+     "upload": 4.711,
+     "tessellate": 7.761
+    },
+    "threads": {
+     "build": "app",
+     "upload": "app",
+     "tessellate": "app"
+    }
+   }
+  ]
+ },
+ "software": {
+  "1x": {
+   "environment": {
+    "adapter": "llvmpipe (LLVM 22.1.2, 256 bits) / Vulkan / Cpu / llvmpipe / Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)",
+    "device": "llvmpipe (LLVM 22.1.2, 256 bits)",
+    "device type": "Cpu",
+    "backend": "Vulkan",
+    "driver": "llvmpipe",
+    "driver info": "Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)",
+    "vendor id": "0x10005",
+    "device id": "0x0000",
+    "software requested": "true",
+    "scale": "1",
+    "smoke (no clocks)": "false",
+    "viewport": "1280x720 logical; resize alternates 960/1280",
+    "completion": "submission and wait included; capture/presentation excluded"
+   },
+   "results": [
+    {
+     "scene": "idle",
+     "backend": "sprig-cpu",
+     "update_us": 0.023,
+     "render_us": 0.032,
+     "complete_us": 0.055,
+     "p99_us": 0.066,
+     "allocations": 0.0,
+     "completed": 0,
+     "frames": 120
+    },
+    {
+     "scene": "idle",
+     "backend": "egui-wgpu",
+     "update_us": 0.06,
+     "render_us": 0.038,
+     "complete_us": 0.098,
+     "p99_us": 0.15,
+     "allocations": 0.0,
+     "completed": 0,
+     "frames": 120
+    },
+    {
+     "scene": "idle",
+     "backend": "imgui-wgpu",
+     "update_us": 0.023,
+     "render_us": 0.032,
+     "complete_us": 0.055,
+     "p99_us": 0.058,
+     "allocations": 0.0,
+     "completed": 0,
+     "frames": 120
+    },
+    {
+     "scene": "redraw",
+     "backend": "sprig-cpu",
+     "update_us": 0.103,
+     "render_us": 1.136,
+     "complete_us": 1.239,
+     "p99_us": 1.61,
+     "allocations": 0.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "redraw",
+     "backend": "egui-wgpu",
+     "update_us": 336.367,
+     "render_us": 6087.967,
+     "complete_us": 6423.543,
+     "p99_us": 8153.522,
+     "allocations": 1140.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "redraw",
+     "backend": "imgui-wgpu",
+     "update_us": 128.229,
+     "render_us": 9940.998,
+     "complete_us": 10074.352,
+     "p99_us": 11007.33,
+     "allocations": 151.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "hover",
+     "backend": "sprig-cpu",
+     "update_us": 11.972,
+     "render_us": 397.823,
+     "complete_us": 410.872,
+     "p99_us": 3300.467,
+     "allocations": 12.05,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "hover",
+     "backend": "egui-wgpu",
+     "update_us": 358.572,
+     "render_us": 6051.577,
+     "complete_us": 6418.157,
+     "p99_us": 7028.533,
+     "allocations": 1149.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "hover",
+     "backend": "imgui-wgpu",
+     "update_us": 130.838,
+     "render_us": 9939.999,
+     "complete_us": 10074.468,
+     "p99_us": 10903.555,
+     "allocations": 151.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "numbers",
+     "backend": "sprig-cpu",
+     "update_us": 73.909,
+     "render_us": 24033.824,
+     "complete_us": 24112.425,
+     "p99_us": 24496.544,
+     "allocations": 0.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "numbers",
+     "backend": "egui-wgpu",
+     "update_us": 1160.54,
+     "render_us": 6065.816,
+     "complete_us": 7227.407,
+     "p99_us": 7853.039,
+     "allocations": 4596.008,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "numbers",
+     "backend": "imgui-wgpu",
+     "update_us": 129.691,
+     "render_us": 9908.736,
+     "complete_us": 10036.144,
+     "p99_us": 11207.108,
+     "allocations": 151.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "scroll",
+     "backend": "sprig-cpu",
+     "update_us": 13.713,
+     "render_us": 10580.07,
+     "complete_us": 10591.947,
+     "p99_us": 10799.704,
+     "allocations": 2.217,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "scroll",
+     "backend": "egui-wgpu",
+     "update_us": 86.774,
+     "render_us": 547.83,
+     "complete_us": 635.313,
+     "p99_us": 860.57,
+     "allocations": 282.408,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "scroll",
+     "backend": "imgui-wgpu",
+     "update_us": 28.375,
+     "render_us": 3642.373,
+     "complete_us": 3671.552,
+     "p99_us": 4231.045,
+     "allocations": 156.017,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "resize",
+     "backend": "sprig-cpu",
+     "update_us": 123.285,
+     "render_us": 29383.074,
+     "complete_us": 29500.793,
+     "p99_us": 30308.038,
+     "allocations": 17.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "resize",
+     "backend": "egui-wgpu",
+     "update_us": 1174.878,
+     "render_us": 5906.159,
+     "complete_us": 7079.669,
+     "p99_us": 7851.321,
+     "allocations": 4609.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "resize",
+     "backend": "imgui-wgpu",
+     "update_us": 129.767,
+     "render_us": 9890.359,
+     "complete_us": 10019.87,
+     "p99_us": 11447.326,
+     "allocations": 160.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "spinners",
+     "backend": "sprig-cpu",
+     "update_us": 18.061,
+     "render_us": 4943.383,
+     "complete_us": 4965.219,
+     "p99_us": 6338.307,
+     "allocations": 5.042,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "spinners",
+     "backend": "egui-wgpu",
+     "update_us": 110.829,
+     "render_us": 1734.782,
+     "complete_us": 1835.058,
+     "p99_us": 3915.429,
+     "allocations": 197.167,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "spinners",
+     "backend": "imgui-wgpu",
+     "update_us": 42.267,
+     "render_us": 4391.573,
+     "complete_us": 4433.129,
+     "p99_us": 5057.207,
+     "allocations": 151.017,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "idle",
+     "backend": "rmlui-gl3",
+     "update_us": 0.024,
+     "render_us": 0.023,
+     "complete_us": 0.047,
+     "p99_us": 0.062,
+     "completed": 0,
+     "frames": 120
+    },
+    {
+     "scene": "redraw",
+     "backend": "rmlui-gl3",
+     "update_us": 16.991,
+     "render_us": 17294.3,
+     "complete_us": 17314.4,
+     "p99_us": 18297.7,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "hover",
+     "backend": "rmlui-gl3",
+     "update_us": 45.89,
+     "render_us": 17226.9,
+     "complete_us": 17275.3,
+     "p99_us": 17927.1,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "numbers",
+     "backend": "rmlui-gl3",
+     "update_us": 305.392,
+     "render_us": 17336.1,
+     "complete_us": 17641,
+     "p99_us": 18971,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "scroll",
+     "backend": "rmlui-gl3",
+     "update_us": 90.574,
+     "render_us": 8560.61,
+     "complete_us": 8641.93,
+     "p99_us": 11787,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "resize",
+     "backend": "rmlui-gl3",
+     "update_us": 276.582,
+     "render_us": 21411.6,
+     "complete_us": 21709,
+     "p99_us": 29527.5,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "idle",
+     "backend": "thorvg-sw",
+     "update_us": 0.023,
+     "render_us": 0.022,
+     "complete_us": 0.045,
+     "p99_us": 0.065,
+     "completed": 0,
+     "frames": 120
+    },
+    {
+     "scene": "redraw",
+     "backend": "thorvg-sw",
+     "update_us": 1.15,
+     "render_us": 6.938,
+     "complete_us": 8.089,
+     "p99_us": 14.212,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "hover",
+     "backend": "thorvg-sw",
+     "update_us": 3.54,
+     "render_us": 18.6,
+     "complete_us": 21.963,
+     "p99_us": 46.957,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "numbers",
+     "backend": "thorvg-sw",
+     "update_us": 175.581,
+     "render_us": 1306.19,
+     "complete_us": 1485.4,
+     "p99_us": 2112.01,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "scroll",
+     "backend": "thorvg-sw",
+     "update_us": 39.93,
+     "render_us": 293.372,
+     "complete_us": 324.78,
+     "p99_us": 361.655,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "resize",
+     "backend": "thorvg-sw",
+     "update_us": 183.199,
+     "render_us": 1360.59,
+     "complete_us": 1549.66,
+     "p99_us": 1985.17,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "spinners",
+     "backend": "thorvg-sw",
+     "update_us": 294.373,
+     "render_us": 537.829,
+     "complete_us": 835.056,
+     "p99_us": 1038.8,
+     "completed": 120,
+     "frames": 120
+    }
+   ],
+   "stages": [
+    {
+     "scene": "redraw",
+     "backend": "sprig-cpu",
+     "update_us": 0.346,
+     "render_us": 1.178,
+     "complete_us": 1.524,
+     "p99_us": 2.273,
+     "allocations": 0.067,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 0.067,
+      "style": 0.036,
+      "animate": 0.03,
+      "layout": 0.0,
+      "paint": 0.033,
+      "update": 0.093,
+      "raster": 1.219,
+      "submit + wait": 0.074
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "raster": "render",
+      "submit + wait": "render"
+     }
+    },
+    {
+     "scene": "redraw",
+     "backend": "sprig-gpu",
+     "update_us": 2.931,
+     "render_us": 16087.556,
+     "complete_us": 16090.47,
+     "p99_us": 17265.997,
+     "allocations": 85.075,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 0.462,
+      "style": 0.506,
+      "animate": 0.252,
+      "layout": 0.0,
+      "paint": 0.405,
+      "update": 1.057,
+      "prepare": 1.238,
+      "encode": 10.166,
+      "submit + wait": 16104.978
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "prepare": "render",
+      "encode": "render",
+      "submit + wait": "render"
+     },
+     "gpu_us": 15924.606,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "redraw",
+     "backend": "egui-wgpu",
+     "update_us": 369.717,
+     "render_us": 6176.228,
+     "complete_us": 6548.004,
+     "p99_us": 7202.995,
+     "allocations": 1175.067,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 235.805,
+      "tessellate": 135.153,
+      "upload": 33.198,
+      "encode": 6.678,
+      "submit + wait": 6203.645
+     },
+     "threads": {
+      "build": "app",
+      "tessellate": "app",
+      "upload": "app",
+      "encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 5905.146,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "redraw",
+     "backend": "imgui-wgpu",
+     "update_us": 130.12,
+     "render_us": 10055.859,
+     "complete_us": 10188.012,
+     "p99_us": 11132.995,
+     "allocations": 186.058,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 132.261,
+      "draw data": 9.256,
+      "upload + encode": 129.65,
+      "submit + wait": 9984.746
+     },
+     "threads": {
+      "build": "app",
+      "draw data": "app",
+      "upload + encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 9719.854,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "hover",
+     "backend": "sprig-cpu",
+     "update_us": 12.307,
+     "render_us": 397.792,
+     "complete_us": 411.64,
+     "p99_us": 3283.764,
+     "allocations": 12.117,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 2.529,
+      "style": 9.282,
+      "animate": 1.312,
+      "layout": 0.0,
+      "paint": 0.88,
+      "update": 0.204,
+      "raster": 733.874,
+      "submit + wait": 0.208
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "raster": "render",
+      "submit + wait": "render"
+     }
+    },
+    {
+     "scene": "hover",
+     "backend": "sprig-gpu",
+     "update_us": 39.25,
+     "render_us": 16089.674,
+     "complete_us": 16129.661,
+     "p99_us": 17562.989,
+     "allocations": 108.167,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 7.451,
+      "style": 24.121,
+      "animate": 3.733,
+      "layout": 0.0,
+      "paint": 4.197,
+      "update": 0.978,
+      "prepare": 4.307,
+      "encode": 10.973,
+      "submit + wait": 16113.392
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "prepare": "render",
+      "encode": "render",
+      "submit + wait": "render"
+     },
+     "gpu_us": 15916.177,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "hover",
+     "backend": "egui-wgpu",
+     "update_us": 378.082,
+     "render_us": 6189.003,
+     "complete_us": 6573.23,
+     "p99_us": 7801.195,
+     "allocations": 1184.067,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 243.762,
+      "tessellate": 134.507,
+      "upload": 34.298,
+      "encode": 6.034,
+      "submit + wait": 6231.779
+     },
+     "threads": {
+      "build": "app",
+      "tessellate": "app",
+      "upload": "app",
+      "encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 5923.856,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "hover",
+     "backend": "imgui-wgpu",
+     "update_us": 132.122,
+     "render_us": 10079.693,
+     "complete_us": 10214.991,
+     "p99_us": 11473.379,
+     "allocations": 186.058,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 133.552,
+      "draw data": 9.231,
+      "upload + encode": 129.491,
+      "submit + wait": 10019.849
+     },
+     "threads": {
+      "build": "app",
+      "draw data": "app",
+      "upload + encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 9741.159,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "numbers",
+     "backend": "sprig-cpu",
+     "update_us": 76.037,
+     "render_us": 24073.604,
+     "complete_us": 24151.898,
+     "p99_us": 24390.164,
+     "allocations": 0.067,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 7.259,
+      "style": 0.351,
+      "animate": 0.201,
+      "layout": 62.968,
+      "paint": 5.884,
+      "update": 0.783,
+      "raster": 24078.718,
+      "submit + wait": 1.025
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "raster": "render",
+      "submit + wait": "render"
+     }
+    },
+    {
+     "scene": "numbers",
+     "backend": "sprig-gpu",
+     "update_us": 89.548,
+     "render_us": 16068.43,
+     "complete_us": 16156.201,
+     "p99_us": 17001.291,
+     "allocations": 102.108,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 7.433,
+      "style": 0.483,
+      "animate": 0.398,
+      "layout": 73.469,
+      "paint": 7.26,
+      "update": 1.07,
+      "prepare": 15.962,
+      "encode": 11.227,
+      "submit + wait": 16087.859
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "prepare": "render",
+      "encode": "render",
+      "submit + wait": "render"
+     },
+     "gpu_us": 15883.368,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "numbers",
+     "backend": "egui-wgpu",
+     "update_us": 1201.274,
+     "render_us": 6247.936,
+     "complete_us": 7471.962,
+     "p99_us": 8206.696,
+     "allocations": 4631.075,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 1073.067,
+      "tessellate": 134.545,
+      "upload": 39.152,
+      "encode": 5.173,
+      "submit + wait": 6266.296
+     },
+     "threads": {
+      "build": "app",
+      "tessellate": "app",
+      "upload": "app",
+      "encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 5949.233,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "numbers",
+     "backend": "imgui-wgpu",
+     "update_us": 131.974,
+     "render_us": 10074.405,
+     "complete_us": 10209.579,
+     "p99_us": 11703.048,
+     "allocations": 186.058,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 133.985,
+      "draw data": 9.899,
+      "upload + encode": 136.078,
+      "submit + wait": 10023.983
+     },
+     "threads": {
+      "build": "app",
+      "draw data": "app",
+      "upload + encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 9731.91,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "scroll",
+     "backend": "sprig-cpu",
+     "update_us": 14.287,
+     "render_us": 10744.393,
+     "complete_us": 10756.325,
+     "p99_us": 10964.194,
+     "allocations": 2.283,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 1.805,
+      "style": 0.349,
+      "animate": 0.15,
+      "layout": 4.742,
+      "paint": 3.476,
+      "update": 0.773,
+      "raster": 10745.977,
+      "submit + wait": 1.001
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "raster": "render",
+      "submit + wait": "render"
+     }
+    },
+    {
+     "scene": "scroll",
+     "backend": "sprig-gpu",
+     "update_us": 17.806,
+     "render_us": 3681.581,
+     "complete_us": 3698.216,
+     "p99_us": 3839.38,
+     "allocations": 102.583,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 2.031,
+      "style": 0.396,
+      "animate": 0.255,
+      "layout": 5.552,
+      "paint": 4.962,
+      "update": 0.788,
+      "prepare": 5.828,
+      "encode": 9.633,
+      "submit + wait": 3675.639
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "prepare": "render",
+      "encode": "render",
+      "submit + wait": "render"
+     },
+     "gpu_us": 3528.703,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "scroll",
+     "backend": "egui-wgpu",
+     "update_us": 91.981,
+     "render_us": 671.531,
+     "complete_us": 762.31,
+     "p99_us": 948.586,
+     "allocations": 317.475,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 92.304,
+      "tessellate": 11.471,
+      "upload": 12.125,
+      "encode": 4.329,
+      "submit + wait": 656.536
+     },
+     "threads": {
+      "build": "app",
+      "tessellate": "app",
+      "upload": "app",
+      "encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 518.656,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "scroll",
+     "backend": "imgui-wgpu",
+     "update_us": 29.213,
+     "render_us": 3776.531,
+     "complete_us": 3805.704,
+     "p99_us": 4336.481,
+     "allocations": 191.075,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 30.315,
+      "draw data": 8.099,
+      "upload + encode": 62.029,
+      "submit + wait": 3727.401
+     },
+     "threads": {
+      "build": "app",
+      "draw data": "app",
+      "upload + encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 3555.756,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "resize",
+     "backend": "sprig-cpu",
+     "update_us": 121.033,
+     "render_us": 29308.169,
+     "complete_us": 29427.622,
+     "p99_us": 30487.799,
+     "allocations": 17.067,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 0.455,
+      "style": 0.51,
+      "animate": 0.214,
+      "layout": 91.627,
+      "paint": 32.457,
+      "update": 1.074,
+      "raster": 25921.672,
+      "submit + wait": 0.686
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "raster": "render",
+      "submit + wait": "render"
+     }
+    },
+    {
+     "scene": "resize",
+     "backend": "sprig-gpu",
+     "update_us": 133.315,
+     "render_us": 16599.73,
+     "complete_us": 16732.27,
+     "p99_us": 18735.362,
+     "allocations": 128.608,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 0.568,
+      "style": 0.654,
+      "animate": 0.381,
+      "layout": 97.502,
+      "paint": 34.434,
+      "update": 1.395,
+      "prepare": 29.241,
+      "encode": 63.777,
+      "submit + wait": 14842.205
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "prepare": "render",
+      "encode": "render",
+      "submit + wait": "render"
+     },
+     "gpu_us": 16402.644,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "resize",
+     "backend": "egui-wgpu",
+     "update_us": 1204.661,
+     "render_us": 6042.705,
+     "complete_us": 7247.366,
+     "p99_us": 8038.189,
+     "allocations": 4644.067,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 1075.943,
+      "tessellate": 131.227,
+      "upload": 45.957,
+      "encode": 5.145,
+      "submit + wait": 5822.584
+     },
+     "threads": {
+      "build": "app",
+      "tessellate": "app",
+      "upload": "app",
+      "encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 5798.975,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "resize",
+     "backend": "imgui-wgpu",
+     "update_us": 130.634,
+     "render_us": 9988.363,
+     "complete_us": 10127.711,
+     "p99_us": 11159.95,
+     "allocations": 195.058,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 133.212,
+      "draw data": 15.562,
+      "upload + encode": 129.982,
+      "submit + wait": 9055.184
+     },
+     "threads": {
+      "build": "app",
+      "draw data": "app",
+      "upload + encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 9652.18,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "spinners",
+     "backend": "sprig-cpu",
+     "update_us": 19.033,
+     "render_us": 4924.067,
+     "complete_us": 4943.27,
+     "p99_us": 6353.186,
+     "allocations": 5.108,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 1.167,
+      "style": 0.454,
+      "animate": 0.089,
+      "layout": 0.0,
+      "paint": 16.638,
+      "update": 0.786,
+      "raster": 5033.954,
+      "submit + wait": 0.825
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "raster": "render",
+      "submit + wait": "render"
+     }
+    },
+    {
+     "scene": "spinners",
+     "backend": "sprig-gpu",
+     "update_us": 20.752,
+     "render_us": 5880.719,
+     "complete_us": 5900.184,
+     "p99_us": 8838.257,
+     "allocations": 101.25,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "change": 1.264,
+      "style": 0.411,
+      "animate": 0.211,
+      "layout": 0.0,
+      "paint": 18.005,
+      "update": 0.861,
+      "prepare": 19.921,
+      "encode": 9.828,
+      "submit + wait": 5933.16
+     },
+     "threads": {
+      "change": "page",
+      "style": "page",
+      "animate": "page",
+      "layout": "page",
+      "paint": "page",
+      "update": "page",
+      "prepare": "render",
+      "encode": "render",
+      "submit + wait": "render"
+     },
+     "gpu_us": 5703.697,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "spinners",
+     "backend": "egui-wgpu",
+     "update_us": 148.167,
+     "render_us": 1928.159,
+     "complete_us": 2079.817,
+     "p99_us": 4163.912,
+     "allocations": 232.233,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 43.275,
+      "tessellate": 99.178,
+      "upload": 26.373,
+      "encode": 5.788,
+      "submit + wait": 1912.655
+     },
+     "threads": {
+      "build": "app",
+      "tessellate": "app",
+      "upload": "app",
+      "encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 1694.018,
+     "gpu_kind": "cpu-rasterizer"
+    },
+    {
+     "scene": "spinners",
+     "backend": "imgui-wgpu",
+     "update_us": 41.844,
+     "render_us": 4530.16,
+     "complete_us": 4573.064,
+     "p99_us": 5460.825,
+     "allocations": 186.075,
+     "completed": 120,
+     "frames": 120,
+     "stages": {
+      "build": 42.159,
+      "draw data": 8.714,
+      "upload + encode": 95.104,
+      "submit + wait": 4443.225
+     },
+     "threads": {
+      "build": "app",
+      "draw data": "app",
+      "upload + encode": "app",
+      "submit + wait": "app"
+     },
+     "gpu_us": 4254.6,
+     "gpu_kind": "cpu-rasterizer"
+    }
+   ],
+   "stages_environment": {
+    "adapter": "llvmpipe (LLVM 22.1.2, 256 bits) / Vulkan / Cpu / llvmpipe / Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)",
+    "device": "llvmpipe (LLVM 22.1.2, 256 bits)",
+    "device type": "Cpu",
+    "backend": "Vulkan",
+    "driver": "llvmpipe",
+    "driver info": "Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)",
+    "vendor id": "0x10005",
+    "device id": "0x0000",
+    "software requested": "true",
+    "scale": "1",
+    "smoke (no clocks)": "false",
+    "viewport": "1280x720 logical; resize alternates 960/1280",
+    "completion": "submission and wait included; capture/presentation excluded"
+   },
+   "rmlui_environment": {
+    "renderer": "llvmpipe (LLVM 22.1.2, 256 bits)",
+    "device": "llvmpipe (LLVM 22.1.2, 256 bits)",
+    "device type": "Cpu",
+    "backend": "Gl",
+    "driver": "Mesa",
+    "driver info": "4.6 (Core Profile) Mesa 26.2.4-1ubuntu1~26.04.1",
+    "GL": "4.6 (Core Profile) Mesa 26.2.4-1ubuntu1~26.04.1",
+    "scale": "1",
+    "completion": "glFinish included; capture excluded; allocations not instrumented"
+   },
+   "thorvg_environment": {
+    "renderer": "ThorVG CPU engine (SwCanvas)",
+    "device type": "Cpu",
+    "worker threads": "3 of 4 hardware threads",
+    "partial rendering (EngineOption": ":SmartRender): on",
+    "scale": "1",
+    "completion": "Canvas::sync included; capture excluded; allocations not instrumented"
+   },
+   "ratios": {
+    "idle": {
+     "sprig-cpu/imgui-wgpu": 1.0,
+     "sprig-cpu/egui-wgpu": 0.5612,
+     "sprig-cpu/rmlui-gl3": 1.1702,
+     "sprig-cpu/thorvg-sw": 1.2222
+    },
+    "redraw": {
+     "sprig-cpu/imgui-wgpu": 0.0001,
+     "sprig-cpu/egui-wgpu": 0.0002,
+     "sprig-cpu/rmlui-gl3": 0.0001,
+     "sprig-cpu/thorvg-sw": 0.1532
+    },
+    "hover": {
+     "sprig-cpu/imgui-wgpu": 0.0408,
+     "sprig-cpu/egui-wgpu": 0.064,
+     "sprig-cpu/rmlui-gl3": 0.0238,
+     "sprig-cpu/thorvg-sw": 18.7075
+    },
+    "numbers": {
+     "sprig-cpu/imgui-wgpu": 2.4026,
+     "sprig-cpu/egui-wgpu": 3.3362,
+     "sprig-cpu/rmlui-gl3": 1.3668,
+     "sprig-cpu/thorvg-sw": 16.233
+    },
+    "scroll": {
+     "sprig-cpu/imgui-wgpu": 2.8849,
+     "sprig-cpu/egui-wgpu": 16.672,
+     "sprig-cpu/rmlui-gl3": 1.2256,
+     "sprig-cpu/thorvg-sw": 32.6127
+    },
+    "resize": {
+     "sprig-cpu/imgui-wgpu": 2.9442,
+     "sprig-cpu/egui-wgpu": 4.167,
+     "sprig-cpu/rmlui-gl3": 1.3589,
+     "sprig-cpu/thorvg-sw": 19.0369
+    },
+    "spinners": {
+     "sprig-cpu/imgui-wgpu": 1.12,
+     "sprig-cpu/egui-wgpu": 2.7058,
+     "sprig-cpu/thorvg-sw": 5.946
+    }
+   },
+   "devices": [
+    {
+     "libraries": [
+      "sprig-cpu"
+     ],
+     "name": "none: Sprig's CPU renderer draws on the CPU"
+    },
+    {
+     "libraries": [
+      "egui-wgpu",
+      "imgui-wgpu"
+     ],
+     "name": "llvmpipe (LLVM 22.1.2, 256 bits)",
+     "device_type": "Cpu",
+     "backend": "Vulkan",
+     "driver": "llvmpipe",
+     "driver_info": "Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)"
+    },
+    {
+     "libraries": [
+      "rmlui-gl3"
+     ],
+     "name": "llvmpipe (LLVM 22.1.2, 256 bits)",
+     "device_type": "Cpu",
+     "backend": "Gl",
+     "driver": "Mesa",
+     "driver_info": "4.6 (Core Profile) Mesa 26.2.4-1ubuntu1~26.04.1"
+    },
+    {
+     "libraries": [
+      "thorvg-sw"
+     ],
+     "name": "none: ThorVG's CPU engine draws on the CPU"
+    }
+   ]
+  },
+  "2x": {
+   "environment": {
+    "adapter": "llvmpipe (LLVM 22.1.2, 256 bits) / Vulkan / Cpu / llvmpipe / Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)",
+    "device": "llvmpipe (LLVM 22.1.2, 256 bits)",
+    "device type": "Cpu",
+    "backend": "Vulkan",
+    "driver": "llvmpipe",
+    "driver info": "Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)",
+    "vendor id": "0x10005",
+    "device id": "0x0000",
+    "software requested": "true",
+    "scale": "2",
+    "smoke (no clocks)": "false",
+    "viewport": "1280x720 logical; resize alternates 960/1280",
+    "completion": "submission and wait included; capture/presentation excluded"
+   },
+   "results": [
+    {
+     "scene": "idle",
+     "backend": "sprig-cpu",
+     "update_us": 0.024,
+     "render_us": 0.032,
+     "complete_us": 0.056,
+     "p99_us": 0.069,
+     "allocations": 0.0,
+     "completed": 0,
+     "frames": 120
+    },
+    {
+     "scene": "idle",
+     "backend": "egui-wgpu",
+     "update_us": 0.049,
+     "render_us": 0.032,
+     "complete_us": 0.08,
+     "p99_us": 0.088,
+     "allocations": 0.0,
+     "completed": 0,
+     "frames": 120
+    },
+    {
+     "scene": "idle",
+     "backend": "imgui-wgpu",
+     "update_us": 0.023,
+     "render_us": 0.032,
+     "complete_us": 0.055,
+     "p99_us": 0.058,
+     "allocations": 0.0,
+     "completed": 0,
+     "frames": 120
+    },
+    {
+     "scene": "redraw",
+     "backend": "sprig-cpu",
+     "update_us": 0.105,
+     "render_us": 1.136,
+     "complete_us": 1.24,
+     "p99_us": 1.868,
+     "allocations": 0.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "redraw",
+     "backend": "egui-wgpu",
+     "update_us": 342.526,
+     "render_us": 15678.333,
+     "complete_us": 16024.727,
+     "p99_us": 16887.728,
+     "allocations": 1140.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "redraw",
+     "backend": "imgui-wgpu",
+     "update_us": 131.803,
+     "render_us": 29407.024,
+     "complete_us": 29541.137,
+     "p99_us": 30583.598,
+     "allocations": 151.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "hover",
+     "backend": "sprig-cpu",
+     "update_us": 17.8,
+     "render_us": 1554.63,
+     "complete_us": 1573.398,
+     "p99_us": 14297.915,
+     "allocations": 12.05,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "hover",
+     "backend": "egui-wgpu",
+     "update_us": 356.152,
+     "render_us": 15747.326,
+     "complete_us": 16101.65,
+     "p99_us": 17974.195,
+     "allocations": 1149.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "hover",
+     "backend": "imgui-wgpu",
+     "update_us": 143.604,
+     "render_us": 29512.489,
+     "complete_us": 29669.932,
+     "p99_us": 30946.784,
+     "allocations": 151.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "numbers",
+     "backend": "sprig-cpu",
+     "update_us": 142.089,
+     "render_us": 112892.861,
+     "complete_us": 113038.267,
+     "p99_us": 116750.014,
+     "allocations": 0.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "numbers",
+     "backend": "egui-wgpu",
+     "update_us": 1204.806,
+     "render_us": 15703.214,
+     "complete_us": 16889.898,
+     "p99_us": 18290.759,
+     "allocations": 4596.008,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "numbers",
+     "backend": "imgui-wgpu",
+     "update_us": 149.051,
+     "render_us": 29571.785,
+     "complete_us": 29714.623,
+     "p99_us": 31463.975,
+     "allocations": 151.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "scroll",
+     "backend": "sprig-cpu",
+     "update_us": 28.034,
+     "render_us": 44873.031,
+     "complete_us": 44912.558,
+     "p99_us": 53461.477,
+     "allocations": 1.667,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "scroll",
+     "backend": "egui-wgpu",
+     "update_us": 89.518,
+     "render_us": 1563.914,
+     "complete_us": 1650.168,
+     "p99_us": 1830.29,
+     "allocations": 278.075,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "scroll",
+     "backend": "imgui-wgpu",
+     "update_us": 30.795,
+     "render_us": 13554.679,
+     "complete_us": 13588.955,
+     "p99_us": 14757.089,
+     "allocations": 156.017,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "resize",
+     "backend": "sprig-cpu",
+     "update_us": 198.709,
+     "render_us": 117080.383,
+     "complete_us": 117241.895,
+     "p99_us": 138360.6,
+     "allocations": 19.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "resize",
+     "backend": "egui-wgpu",
+     "update_us": 1186.233,
+     "render_us": 18628.329,
+     "complete_us": 19795.675,
+     "p99_us": 21466.788,
+     "allocations": 4610.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "resize",
+     "backend": "imgui-wgpu",
+     "update_us": 132.38,
+     "render_us": 32563.299,
+     "complete_us": 32704.728,
+     "p99_us": 34346.742,
+     "allocations": 161.0,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "spinners",
+     "backend": "sprig-cpu",
+     "update_us": 19.638,
+     "render_us": 19295.734,
+     "complete_us": 19315.103,
+     "p99_us": 24360.168,
+     "allocations": 7.033,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "spinners",
+     "backend": "egui-wgpu",
+     "update_us": 150.876,
+     "render_us": 3944.659,
+     "complete_us": 4071.899,
+     "p99_us": 6262.267,
+     "allocations": 199.85,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "spinners",
+     "backend": "imgui-wgpu",
+     "update_us": 54.737,
+     "render_us": 15160.613,
+     "complete_us": 15218.35,
+     "p99_us": 16529.356,
+     "allocations": 151.017,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "idle",
+     "backend": "rmlui-gl3",
+     "update_us": 0.024,
+     "render_us": 0.023,
+     "complete_us": 0.047,
+     "p99_us": 0.048,
+     "completed": 0,
+     "frames": 120
+    },
+    {
+     "scene": "redraw",
+     "backend": "rmlui-gl3",
+     "update_us": 30.463,
+     "render_us": 52938.6,
+     "complete_us": 52965.1,
+     "p99_us": 56012.9,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "hover",
+     "backend": "rmlui-gl3",
+     "update_us": 70.18,
+     "render_us": 52496.5,
+     "complete_us": 52570.6,
+     "p99_us": 55194.6,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "numbers",
+     "backend": "rmlui-gl3",
+     "update_us": 355.026,
+     "render_us": 52248.7,
+     "complete_us": 52639.6,
+     "p99_us": 55939.3,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "scroll",
+     "backend": "rmlui-gl3",
+     "update_us": 108.542,
+     "render_us": 33034.4,
+     "complete_us": 33105.5,
+     "p99_us": 36176.8,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "resize",
+     "backend": "rmlui-gl3",
+     "update_us": 340.644,
+     "render_us": 77239.1,
+     "complete_us": 77618.2,
+     "p99_us": 98072.1,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "idle",
+     "backend": "thorvg-sw",
+     "update_us": 0.023,
+     "render_us": 0.022,
+     "complete_us": 0.045,
+     "p99_us": 0.047,
+     "completed": 0,
+     "frames": 120
+    },
+    {
+     "scene": "redraw",
+     "backend": "thorvg-sw",
+     "update_us": 1.15,
+     "render_us": 6.935,
+     "complete_us": 8.097,
+     "p99_us": 13.926,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "hover",
+     "backend": "thorvg-sw",
+     "update_us": 4.314,
+     "render_us": 32.525,
+     "complete_us": 36.264,
+     "p99_us": 60.887,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "numbers",
+     "backend": "thorvg-sw",
+     "update_us": 175.237,
+     "render_us": 2787.83,
+     "complete_us": 2965.99,
+     "p99_us": 3032.19,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "scroll",
+     "backend": "thorvg-sw",
+     "update_us": 45.597,
+     "render_us": 668.359,
+     "complete_us": 701.864,
+     "p99_us": 743.293,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "resize",
+     "backend": "thorvg-sw",
+     "update_us": 191.237,
+     "render_us": 2501.71,
+     "complete_us": 2695.2,
+     "p99_us": 2742.64,
+     "completed": 120,
+     "frames": 120
+    },
+    {
+     "scene": "spinners",
+     "backend": "thorvg-sw",
+     "update_us": 315.599,
+     "render_us": 1403.53,
+     "complete_us": 1736.21,
+     "p99_us": 2129.54,
+     "completed": 120,
+     "frames": 120
+    }
+   ],
+   "rmlui_environment": {
+    "renderer": "llvmpipe (LLVM 22.1.2, 256 bits)",
+    "device": "llvmpipe (LLVM 22.1.2, 256 bits)",
+    "device type": "Cpu",
+    "backend": "Gl",
+    "driver": "Mesa",
+    "driver info": "4.6 (Core Profile) Mesa 26.2.4-1ubuntu1~26.04.1",
+    "GL": "4.6 (Core Profile) Mesa 26.2.4-1ubuntu1~26.04.1",
+    "scale": "2",
+    "completion": "glFinish included; capture excluded; allocations not instrumented"
+   },
+   "thorvg_environment": {
+    "renderer": "ThorVG CPU engine (SwCanvas)",
+    "device type": "Cpu",
+    "worker threads": "3 of 4 hardware threads",
+    "partial rendering (EngineOption": ":SmartRender): on",
+    "scale": "2",
+    "completion": "Canvas::sync included; capture excluded; allocations not instrumented"
+   },
+   "ratios": {
+    "idle": {
+     "sprig-cpu/imgui-wgpu": 1.0182,
+     "sprig-cpu/egui-wgpu": 0.7,
+     "sprig-cpu/rmlui-gl3": 1.1915,
+     "sprig-cpu/thorvg-sw": 1.2444
+    },
+    "redraw": {
+     "sprig-cpu/imgui-wgpu": 0.0,
+     "sprig-cpu/egui-wgpu": 0.0001,
+     "sprig-cpu/rmlui-gl3": 0.0,
+     "sprig-cpu/thorvg-sw": 0.1531
+    },
+    "hover": {
+     "sprig-cpu/imgui-wgpu": 0.053,
+     "sprig-cpu/egui-wgpu": 0.0977,
+     "sprig-cpu/rmlui-gl3": 0.0299,
+     "sprig-cpu/thorvg-sw": 43.3873
+    },
+    "numbers": {
+     "sprig-cpu/imgui-wgpu": 3.8041,
+     "sprig-cpu/egui-wgpu": 6.6927,
+     "sprig-cpu/rmlui-gl3": 2.1474,
+     "sprig-cpu/thorvg-sw": 38.1115
+    },
+    "scroll": {
+     "sprig-cpu/imgui-wgpu": 3.3051,
+     "sprig-cpu/egui-wgpu": 27.217,
+     "sprig-cpu/rmlui-gl3": 1.3566,
+     "sprig-cpu/thorvg-sw": 63.9904
+    },
+    "resize": {
+     "sprig-cpu/imgui-wgpu": 3.5849,
+     "sprig-cpu/egui-wgpu": 5.9226,
+     "sprig-cpu/rmlui-gl3": 1.5105,
+     "sprig-cpu/thorvg-sw": 43.5003
+    },
+    "spinners": {
+     "sprig-cpu/imgui-wgpu": 1.2692,
+     "sprig-cpu/egui-wgpu": 4.7435,
+     "sprig-cpu/thorvg-sw": 11.1249
+    }
+   },
+   "devices": [
+    {
+     "libraries": [
+      "sprig-cpu"
+     ],
+     "name": "none: Sprig's CPU renderer draws on the CPU"
+    },
+    {
+     "libraries": [
+      "egui-wgpu",
+      "imgui-wgpu"
+     ],
+     "name": "llvmpipe (LLVM 22.1.2, 256 bits)",
+     "device_type": "Cpu",
+     "backend": "Vulkan",
+     "driver": "llvmpipe",
+     "driver_info": "Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)"
+    },
+    {
+     "libraries": [
+      "rmlui-gl3"
+     ],
+     "name": "llvmpipe (LLVM 22.1.2, 256 bits)",
+     "device_type": "Cpu",
+     "backend": "Gl",
+     "driver": "Mesa",
+     "driver_info": "4.6 (Core Profile) Mesa 26.2.4-1ubuntu1~26.04.1"
+    },
+    {
+     "libraries": [
+      "thorvg-sw"
+     ],
+     "name": "none: ThorVG's CPU engine draws on the CPU"
+    }
+   ]
+  }
+ },
+ "hardware": {
+  "key": "intel-xeon-6975p-c+llvmpipe",
+  "cpu_key": "intel-xeon-6975p-c",
+  "cpu": "Intel Xeon 6975P-C",
+  "gpu": {
+   "name": "llvmpipe (LLVM 22.1.2, 256 bits)",
+   "device_type": "Cpu",
+   "backend": "Vulkan",
+   "driver": "llvmpipe",
+   "driver_info": "Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)",
+   "key": "llvmpipe",
+   "label": "llvmpipe (on Intel Xeon 6975P-C)"
+  }
+ }
+}

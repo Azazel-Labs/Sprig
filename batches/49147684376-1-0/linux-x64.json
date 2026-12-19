@@ -1,0 +1,956 @@
+{
+ "schema": 1,
+ "id": "49147684376-1-0",
+ "platform": "linux-x64",
+ "measured": "2026-12-13T18:46:08+00:00",
+ "run": "https://github.com/Azazel-Labs/Sprig/actions/runs/49147684376",
+ "machine": {
+  "os": "Ubuntu 26.04.1 LTS",
+  "arch": "x86_64",
+  "cores": 4,
+  "image": "ubuntu26 20261129.15.1",
+  "runner": "GitHub Actions 1000020784",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "memory_gb": 15.6
+ },
+ "harness": {
+  "commit": "4027f772cee5725f33d5ce2a4eaa0d8ed55547e7",
+  "tree": "fca7ce83cb12d2b169d57082f1db22a1f440c8f3"
+ },
+ "rounds": 7,
+ "order": "interleaved, alternating direction",
+ "anchor": "24044288e44fde69c5957604905cd87423a2fd7c",
+ "refs": [
+  {
+   "ref": "v0.98.0",
+   "commit": "24044288e44fde69c5957604905cd87423a2fd7c",
+   "status": "measured",
+   "subject": "Match compound selector alternatives and exclusions in 0.98.0",
+   "after": "v0.98.0",
+   "position": 0,
+   "before": "v0.99.0",
+   "date": "2026-12-10T23:42:44-05:00",
+   "version": "0.98.0",
+   "tag": "v0.98.0",
+   "lock_adjusted": true,
+   "libraries": {
+    "dear-imgui-rs": "0.23.0",
+    "dear-imgui-wgpu": "0.23.0",
+    "egui": "0.37.0",
+    "egui-wgpu": "0.37.0",
+    "glyphux": "0.13.0",
+    "glyphux-gpu": "0.13.0",
+    "wgpu": "30.0.2"
+   },
+   "prepare": {
+    "rounds": 7,
+    "results": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.15,
+      "p99_us": 0.251,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       0.14,
+       0.14,
+       0.16,
+       0.15,
+       0.301,
+       0.15,
+       0.151
+      ],
+      "held": 15948036,
+      "peak": 17349341
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 423.616,
+      "p99_us": 456.413,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       425.998,
+       422.734,
+       421.551,
+       425.478,
+       421.412,
+       430.195,
+       423.616
+      ],
+      "held": 18893935,
+      "peak": 20295374
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 20.049,
+      "p99_us": 29.974,
+      "allocations": 3.0,
+      "bytes": 35,
+      "round_medians_us": [
+       19.228,
+       32.348,
+       20.049,
+       32.658,
+       32.608,
+       19.71,
+       19.819
+      ],
+      "held": 4562916,
+      "peak": 4567296
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 196.439,
+      "p99_us": 221.477,
+      "allocations": 16.0,
+      "bytes": 507,
+      "round_medians_us": [
+       196.439,
+       211.632,
+       195.058,
+       210.851,
+       212.654,
+       194.206,
+       195.819
+      ],
+      "held": 5325654,
+      "peak": 5330094
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 300.794,
+      "p99_us": 320.783,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       299.542,
+       301.204,
+       299.241,
+       303.808,
+       301.535,
+       300.794,
+       298.481
+      ],
+      "held": 6294078,
+      "peak": 6298458
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 682.967,
+      "p99_us": 730.097,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       685.31,
+       682.717,
+       680.563,
+       682.967,
+       693.593,
+       688.906,
+       682.277
+      ],
+      "held": 6611666,
+      "peak": 6627270
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1044.272,
+      "p99_us": 1110.117,
+      "allocations": 3.0,
+      "bytes": 156472,
+      "round_medians_us": [
+       1042.607,
+       1041.896,
+       1038.852,
+       1056.939,
+       1062.497,
+       1068.005,
+       1044.272
+      ],
+      "held": 16589865,
+      "peak": 16682145
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 15052.134,
+      "p99_us": 15944.558,
+      "allocations": 30.0,
+      "bytes": 1503672,
+      "round_medians_us": [
+       14930.118,
+       14818.793,
+       15008.793,
+       15378.905,
+       15257.024,
+       15341.197,
+       15052.134
+      ],
+      "held": 25024991,
+      "peak": 25212019
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1297.654,
+      "p99_us": 1573.632,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       1209.042,
+       1261.721,
+       1297.654,
+       1397.482,
+       1425.272,
+       1369.494,
+       1214.672
+      ],
+      "held": 17369525,
+      "peak": 17413642
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4141.517,
+      "p99_us": 5027.979,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       3631.653,
+       3797.86,
+       4141.517,
+       4630.32,
+       4595.328,
+       4435.716,
+       3832.877
+      ],
+      "held": 21292439,
+      "peak": 21326291
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 12207.687,
+      "p99_us": 12836.584,
+      "allocations": 14012.6,
+      "bytes": 1888760,
+      "round_medians_us": [
+       11206.758,
+       12714.802,
+       12207.687,
+       12510.834,
+       12475.542,
+       12169.008,
+       12137.302
+      ]
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 20421.379,
+      "p99_us": 30509.668,
+      "allocations": 24814.8,
+      "bytes": 1888760,
+      "round_medians_us": [
+       18752.935,
+       20752.259,
+       20286.824,
+       20999.745,
+       21134.515,
+       20304.177,
+       20421.379
+      ]
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 25.398,
+      "p99_us": 43.925,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       25.307,
+       25.567,
+       25.187,
+       25.237,
+       35.132,
+       25.398,
+       25.428
+      ],
+      "held": 1291633,
+      "peak": 1331151
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 26.318,
+      "p99_us": 44.465,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       26.319,
+       26.078,
+       26.318,
+       26.229,
+       35.653,
+       26.289,
+       26.509
+      ],
+      "held": 1643548,
+      "peak": 1754782
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 9.544,
+      "p99_us": 47.36,
+      "allocations": 5.7,
+      "bytes": 2426,
+      "round_medians_us": [
+       15.432,
+       9.524,
+       9.444,
+       9.544,
+       16.214,
+       9.814,
+       9.454
+      ],
+      "held": 47079344,
+      "peak": 53843845
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 104.374,
+      "p99_us": 144.233,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       128.129,
+       104.374,
+       103.333,
+       104.284,
+       126.667,
+       128.45,
+       103.824
+      ],
+      "held": 2866326,
+      "peak": 2877634
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 9.504,
+      "p99_us": 19.269,
+      "allocations": 3.3,
+      "bytes": 2186,
+      "round_medians_us": [
+       9.203,
+       9.264,
+       9.504,
+       9.514,
+       16.845,
+       16.104,
+       9.384
+      ],
+      "held": 1668007,
+      "peak": 1673819
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 107.608,
+      "p99_us": 155.359,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       107.608,
+       106.337,
+       104.263,
+       106.718,
+       128.25,
+       130.182,
+       111.635
+      ],
+      "held": 2214445,
+      "peak": 2220273
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 12.608,
+      "p99_us": 22.934,
+      "allocations": 3.4,
+      "bytes": 2422,
+      "round_medians_us": [
+       12.529,
+       12.618,
+       12.438,
+       12.348,
+       22.313,
+       21.211,
+       12.608
+      ],
+      "held": 1657494,
+      "peak": 1665338
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 159.926,
+      "p99_us": 198.073,
+      "allocations": 16.4,
+      "bytes": 15790,
+      "round_medians_us": [
+       159.875,
+       159.926,
+       159.275,
+       161.038,
+       181.197,
+       179.525,
+       159.105
+      ],
+      "held": 4220448,
+      "peak": 4228232
+     }
+    ],
+    "ratios": {}
+   }
+  },
+  {
+   "ref": "v0.99.0",
+   "commit": "a8aaee5f027fc6826d7d392b2f53f4b5a75ee142",
+   "status": "measured",
+   "subject": "Gradients through spaced tiles compile to one copy of their sample math, which FXC on software Direct3D draws correctly.",
+   "after": "v0.99.0",
+   "position": 0,
+   "before": null,
+   "date": "2026-12-13T07:25:28-05:00",
+   "version": "0.99.0",
+   "tag": "v0.99.0",
+   "lock_adjusted": true,
+   "libraries": {
+    "dear-imgui-rs": "0.23.0",
+    "dear-imgui-wgpu": "0.23.0",
+    "egui": "0.37.0",
+    "egui-wgpu": "0.37.0",
+    "glyphux": "0.14.1",
+    "glyphux-gpu": "0.14.1",
+    "wgpu": "30.0.2"
+   },
+   "prepare": {
+    "rounds": 7,
+    "results": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.2,
+      "p99_us": 0.411,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       0.2,
+       0.18,
+       0.2,
+       0.2,
+       0.19,
+       0.18,
+       0.34
+      ],
+      "held": 17677469,
+      "peak": 19078774
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 444.485,
+      "p99_us": 472.849,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       445.377,
+       444.485,
+       440.73,
+       438.829,
+       438.297,
+       449.724,
+       447.16
+      ],
+      "held": 20636993,
+      "peak": 22038432
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 23.775,
+      "p99_us": 34.14,
+      "allocations": 3.0,
+      "bytes": 35,
+      "round_medians_us": [
+       23.725,
+       23.324,
+       33.96,
+       23.515,
+       23.775,
+       24.236,
+       36.574
+      ],
+      "held": 5383887,
+      "peak": 5388267
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 212.263,
+      "p99_us": 238.803,
+      "allocations": 52.0,
+      "bytes": 1723,
+      "round_medians_us": [
+       211.281,
+       212.263,
+       232.783,
+       211.752,
+       212.603,
+       210.951,
+       232.353
+      ],
+      "held": 6248682,
+      "peak": 6253122
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 307.304,
+      "p99_us": 331.338,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       305.67,
+       309.516,
+       307.553,
+       306.342,
+       306.112,
+       309.456,
+       307.304
+      ],
+      "held": 7095361,
+      "peak": 7099741
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 709.978,
+      "p99_us": 769.093,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       710.617,
+       706.341,
+       709.586,
+       720.603,
+       706.782,
+       711.449,
+       709.978
+      ],
+      "held": 7487610,
+      "peak": 7503214
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1193.81,
+      "p99_us": 1276.652,
+      "allocations": 3.0,
+      "bytes": 156472,
+      "round_medians_us": [
+       1193.81,
+       1172.869,
+       1193.719,
+       1226.097,
+       1187.251,
+       1222.093,
+       1197.197
+      ],
+      "held": 18241322,
+      "peak": 18333010
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 81340.694,
+      "p99_us": 84285.137,
+      "allocations": 23286.0,
+      "bytes": 2367704,
+      "round_medians_us": [
+       80485.12,
+       81083.505,
+       79035.826,
+       82127.951,
+       82666.098,
+       82344.267,
+       81340.694
+      ],
+      "held": 35220585,
+      "peak": 36997153
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1497.86,
+      "p99_us": 1858.35,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       1325.584,
+       1306.236,
+       1584.046,
+       1732.756,
+       1703.383,
+       1497.86,
+       1335.863
+      ],
+      "held": 19206630,
+      "peak": 19261115
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4644.909,
+      "p99_us": 5310.231,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       3779.661,
+       3853.332,
+       4644.909,
+       5094.795,
+       5314.8,
+       4756.647,
+       3970.802
+      ],
+      "held": 23232033,
+      "peak": 23272825
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 13868.441,
+      "p99_us": 14478.627,
+      "allocations": 14203.6,
+      "bytes": 1888760,
+      "round_medians_us": [
+       12829.977,
+       12756.789,
+       13868.441,
+       14108.67,
+       14004.169,
+       14050.639,
+       13579.042
+      ]
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 21584.978,
+      "p99_us": 24480.327,
+      "allocations": 25868.7,
+      "bytes": 1888760,
+      "round_medians_us": [
+       20140.055,
+       19430.407,
+       22591.948,
+       22059.359,
+       22897.796,
+       21584.978,
+       21509.017
+      ]
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 26.799,
+      "p99_us": 46.047,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       26.799,
+       26.769,
+       36.164,
+       27.401,
+       36.084,
+       26.279,
+       26.219
+      ],
+      "held": 1851548,
+      "peak": 2027808
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 27.961,
+      "p99_us": 47.04,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       27.511,
+       27.531,
+       36.954,
+       27.961,
+       36.974,
+       27.19,
+       36.904
+      ],
+      "held": 2276689,
+      "peak": 2488544
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 10.054,
+      "p99_us": 49.873,
+      "allocations": 5.7,
+      "bytes": 2426,
+      "round_medians_us": [
+       9.614,
+       9.605,
+       16.765,
+       10.054,
+       17.426,
+       9.765,
+       17.385
+      ],
+      "held": 48636679,
+      "peak": 59580960
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 124.494,
+      "p99_us": 168.488,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       114.319,
+       124.503,
+       138.965,
+       117.202,
+       143.302,
+       113.918,
+       124.494
+      ],
+      "held": 3517285,
+      "peak": 3527793
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 9.985,
+      "p99_us": 20.851,
+      "allocations": 3.3,
+      "bytes": 2186,
+      "round_medians_us": [
+       9.684,
+       9.905,
+       18.728,
+       9.985,
+       9.905,
+       10.045,
+       9.985
+      ],
+      "held": 2222562,
+      "peak": 2228374
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 118.135,
+      "p99_us": 158.333,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       121.199,
+       116.541,
+       139.847,
+       117.303,
+       138.885,
+       118.135,
+       115.521
+      ],
+      "held": 2865404,
+      "peak": 2871232
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 13.76,
+      "p99_us": 24.546,
+      "allocations": 3.4,
+      "bytes": 2422,
+      "round_medians_us": [
+       13.68,
+       13.721,
+       24.756,
+       13.76,
+       24.927,
+       14.111,
+       13.58
+      ],
+      "held": 2213169,
+      "peak": 2221013
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 175.139,
+      "p99_us": 218.102,
+      "allocations": 16.4,
+      "bytes": 15790,
+      "round_medians_us": [
+       173.536,
+       199.064,
+       176.581,
+       175.139,
+       174.357,
+       196.691,
+       172.585
+      ],
+      "held": 5027491,
+      "peak": 5035275
+     }
+    ],
+    "ratios": {}
+   },
+   "relative": {
+    "idle": {
+     "sprig": {
+      "ratio": 1.2857,
+      "lo": 0.6312,
+      "hi": 2.2517
+     },
+     "sprig-im": {
+      "ratio": 1.0455,
+      "lo": 1.0314,
+      "hi": 1.0556
+     }
+    },
+    "hover": {
+     "sprig": {
+      "ratio": 1.2296,
+      "lo": 0.72,
+      "hi": 1.8454
+     },
+     "sprig-im": {
+      "ratio": 1.0756,
+      "lo": 0.9998,
+      "hi": 1.1934
+     }
+    },
+    "live-numbers": {
+     "sprig": {
+      "ratio": 1.0276,
+      "lo": 1.0083,
+      "hi": 1.0296
+     },
+     "sprig-im": {
+      "ratio": 1.0369,
+      "lo": 1.019,
+      "hi": 1.0551
+     }
+    },
+    "restyle": {
+     "sprig": {
+      "ratio": 1.145,
+      "lo": 1.1174,
+      "hi": 1.16
+     },
+     "sprig-im": {
+      "ratio": 5.3908,
+      "lo": 5.266,
+      "hi": 5.4717
+     }
+    },
+    "resize": {
+     "sprig": {
+      "ratio": 1.0998,
+      "lo": 1.0353,
+      "hi": 1.2399
+     },
+     "sprig-im": {
+      "ratio": 1.0724,
+      "lo": 1.0146,
+      "hi": 1.1566
+     }
+    },
+    "startup": {
+     "sprig": {
+      "ratio": 1.1277,
+      "lo": 1.0033,
+      "hi": 1.1546
+     },
+     "sprig-im": {
+      "ratio": 1.0631,
+      "lo": 0.9363,
+      "hi": 1.1136
+     }
+    },
+    "spinners": {
+     "sprig": {
+      "ratio": 1.047,
+      "lo": 1.0271,
+      "hi": 1.4358
+     },
+     "sprig-im": {
+      "ratio": 1.0557,
+      "lo": 1.0343,
+      "hi": 1.4041
+     }
+    },
+    "scrolling": {
+     "sprig": {
+      "ratio": 1.0534,
+      "lo": 0.623,
+      "hi": 1.8389
+     },
+     "sprig-im": {
+      "ratio": 1.1313,
+      "lo": 0.8869,
+      "hi": 1.3448
+     }
+    },
+    "long-list": {
+     "sprig": {
+      "ratio": 1.0523,
+      "lo": 0.588,
+      "hi": 1.9705
+     },
+     "sprig-im": {
+      "ratio": 1.096,
+      "lo": 0.9075,
+      "hi": 1.3413
+     }
+    },
+    "feed": {
+     "sprig": {
+      "ratio": 1.0919,
+      "lo": 0.6653,
+      "hi": 1.9904
+     },
+     "sprig-im": {
+      "ratio": 1.0876,
+      "lo": 0.9623,
+      "hi": 1.2447
+     }
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,6848 @@
+{
+ "schema": 1,
+ "id": "49151414005-1-0",
+ "platform": "linux-x64",
+ "measured": "2026-12-13T20:08:42+00:00",
+ "run": "https://github.com/Azazel-Labs/Sprig/actions/runs/49151414005",
+ "machine": {
+  "os": "Ubuntu 26.04.1 LTS",
+  "arch": "x86_64",
+  "cores": 4,
+  "image": "ubuntu26 20261129.15.1",
+  "runner": "GitHub Actions 1000020807",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+  "memory_gb": 15.6
+ },
+ "harness": {
+  "commit": "ff6581b2c9a96f5c6f64ef1969bf0fd5553d9e1f",
+  "tree": "2b3d7cbbe2d530d6398f0f35eb77d4d3b09b38dc"
+ },
+ "rounds": 7,
+ "order": "interleaved, alternating direction",
+ "anchor": "24044288e44fde69c5957604905cd87423a2fd7c",
+ "refs": [
+  {
+   "ref": "v0.98.0",
+   "commit": "24044288e44fde69c5957604905cd87423a2fd7c",
+   "status": "measured",
+   "subject": "Match compound selector alternatives and exclusions in 0.98.0",
+   "after": "v0.98.0",
+   "position": 0,
+   "before": "v0.99.0",
+   "date": "2026-12-10T23:42:44-05:00",
+   "version": "0.98.0",
+   "tag": "v0.98.0",
+   "lock_adjusted": true,
+   "libraries": {
+    "dear-imgui-rs": "0.23.0",
+    "dear-imgui-wgpu": "0.23.0",
+    "egui": "0.37.0",
+    "egui-wgpu": "0.37.0",
+    "glyphux": "0.13.0",
+    "glyphux-gpu": "0.13.0",
+    "wgpu": "30.0.2"
+   },
+   "prepare": {
+    "rounds": 7,
+    "results": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.267,
+      "p99_us": 0.383,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       0.253,
+       0.267,
+       0.284,
+       0.267,
+       0.243,
+       0.28,
+       0.263
+      ],
+      "held": 15948036,
+      "peak": 17349341
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 549.29,
+      "p99_us": 587.367,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       546.404,
+       546.369,
+       540.295,
+       562.082,
+       549.29,
+       550.53,
+       571.192
+      ],
+      "held": 18893935,
+      "peak": 20295374
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 22.135,
+      "p99_us": 39.129,
+      "allocations": 3.0,
+      "bytes": 35,
+      "round_medians_us": [
+       22.098,
+       22.096,
+       22.092,
+       22.135,
+       44.474,
+       22.173,
+       45.138
+      ],
+      "held": 4562916,
+      "peak": 4567296
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 229.379,
+      "p99_us": 261.57,
+      "allocations": 16.0,
+      "bytes": 507,
+      "round_medians_us": [
+       228.943,
+       229.379,
+       230.476,
+       229.025,
+       227.709,
+       231.111,
+       263.132
+      ],
+      "held": 5325654,
+      "peak": 5330094
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 357.855,
+      "p99_us": 395.517,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       357.277,
+       357.855,
+       356.687,
+       367.96,
+       358.733,
+       355.965,
+       381.13
+      ],
+      "held": 6294078,
+      "peak": 6298458
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 875.424,
+      "p99_us": 944.814,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       871.321,
+       875.424,
+       871.942,
+       879.691,
+       915.487,
+       872.224,
+       912.452
+      ],
+      "held": 6611666,
+      "peak": 6627270
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1390.13,
+      "p99_us": 1454.695,
+      "allocations": 3.0,
+      "bytes": 156472,
+      "round_medians_us": [
+       1366.663,
+       1397.971,
+       1361.434,
+       1420.706,
+       1402.867,
+       1376.27,
+       1390.13
+      ],
+      "held": 16589865,
+      "peak": 16682145
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 18995.792,
+      "p99_us": 20117.264,
+      "allocations": 30.0,
+      "bytes": 1503672,
+      "round_medians_us": [
+       19029.661,
+       19040.862,
+       18995.792,
+       19033.761,
+       18953.075,
+       18882.848,
+       18915.224
+      ],
+      "held": 25035359,
+      "peak": 25222387
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1495.393,
+      "p99_us": 1662.221,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       1606.027,
+       1495.393,
+       1471.714,
+       1498.554,
+       1495.094,
+       1496.277,
+       1476.797
+      ],
+      "held": 17359157,
+      "peak": 17413642
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4598.477,
+      "p99_us": 4981.74,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       4615.91,
+       4598.477,
+       4678.399,
+       4608.291,
+       4592.276,
+       4544.362,
+       4541.961
+      ],
+      "held": 21292439,
+      "peak": 21326291
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 13788.69,
+      "p99_us": 14647.913,
+      "allocations": 14012.6,
+      "bytes": 1888760,
+      "round_medians_us": [
+       14066.19,
+       13900.641,
+       14453.347,
+       13788.69,
+       13645.242,
+       13609.444,
+       13594.9
+      ]
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 23833.456,
+      "p99_us": 25833.428,
+      "allocations": 24814.8,
+      "bytes": 1888760,
+      "round_medians_us": [
+       24661.216,
+       24146.797,
+       23833.456,
+       23794.403,
+       24764.391,
+       23562.629,
+       23439.008
+      ]
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 31.232,
+      "p99_us": 55.059,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       45.504,
+       31.232,
+       30.59,
+       31.253,
+       31.308,
+       31.063,
+       31.192
+      ],
+      "held": 1291633,
+      "peak": 1331151
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 31.835,
+      "p99_us": 55.732,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       34.605,
+       32.013,
+       31.596,
+       32.008,
+       31.73,
+       31.788,
+       31.835
+      ],
+      "held": 1643548,
+      "peak": 1754782
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 12.553,
+      "p99_us": 56.289,
+      "allocations": 5.7,
+      "bytes": 2426,
+      "round_medians_us": [
+       12.95,
+       12.778,
+       12.553,
+       12.338,
+       12.361,
+       12.484,
+       12.754
+      ],
+      "held": 47079344,
+      "peak": 53843845
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 135.923,
+      "p99_us": 175.893,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       131.856,
+       136.622,
+       135.923,
+       137.498,
+       136.258,
+       133.078,
+       131.63
+      ],
+      "held": 2866326,
+      "peak": 2877634
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 13.381,
+      "p99_us": 23.261,
+      "allocations": 3.3,
+      "bytes": 2186,
+      "round_medians_us": [
+       13.337,
+       13.438,
+       14.903,
+       13.381,
+       13.348,
+       13.193,
+       14.641
+      ],
+      "held": 1668231,
+      "peak": 1674043
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 136.091,
+      "p99_us": 174.832,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       133.913,
+       137.748,
+       148.627,
+       132.447,
+       136.826,
+       135.449,
+       136.091
+      ],
+      "held": 2214445,
+      "peak": 2220273
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 16.637,
+      "p99_us": 28.194,
+      "allocations": 3.4,
+      "bytes": 2422,
+      "round_medians_us": [
+       16.763,
+       16.801,
+       16.662,
+       16.53,
+       16.623,
+       16.637,
+       16.503
+      ],
+      "held": 1657494,
+      "peak": 1665338
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 224.837,
+      "p99_us": 265.534,
+      "allocations": 16.4,
+      "bytes": 15790,
+      "round_medians_us": [
+       224.583,
+       230.645,
+       224.369,
+       230.379,
+       229.107,
+       224.2,
+       224.837
+      ],
+      "held": 4220448,
+      "peak": 4228232
+     }
+    ],
+    "ratios": {},
+    "stages": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.517,
+      "stages": {
+       "update": 0.175,
+       "delta": 0.1,
+       "apply": 0.085,
+       "upload": 0.17
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 546.153,
+      "stages": {
+       "update": 542.798,
+       "delta": 0.242,
+       "apply": 0.165,
+       "upload": 0.313
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 22.37,
+      "stages": {
+       "update": 20.832,
+       "delta": 0.214,
+       "apply": 0.134,
+       "upload": 1.402
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 230.661,
+      "stages": {
+       "update": 228.176,
+       "delta": 0.338,
+       "apply": 0.327,
+       "upload": 3.572
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 390.666,
+      "stages": {
+       "update": 244.388,
+       "delta": 17.903,
+       "apply": 15.06,
+       "upload": 116.663
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 909.346,
+      "stages": {
+       "update": 760.254,
+       "delta": 17.421,
+       "apply": 15.922,
+       "upload": 118.396
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1781.433,
+      "stages": {
+       "update": 1012.445,
+       "delta": 199.752,
+       "apply": 167.37,
+       "upload": 406.919
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 19749.121,
+      "stages": {
+       "update": 12060.017,
+       "delta": 342.908,
+       "apply": 284.296,
+       "upload": 1005.09
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1682.738,
+      "stages": {
+       "update": 1205.508,
+       "delta": 67.089,
+       "apply": 60.414,
+       "upload": 361.309
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4947.619,
+      "stages": {
+       "update": 4353.33,
+       "delta": 79.415,
+       "apply": 95.414,
+       "upload": 435.926
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 16958.432,
+      "stages": {
+       "update": 11677.03,
+       "delta": 314.432,
+       "apply": 237.828,
+       "upload": 4565.972
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 25285.252,
+      "stages": {
+       "update": 20246.749,
+       "delta": 329.755,
+       "apply": 233.928,
+       "upload": 4364.029
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 40.207,
+      "stages": {
+       "update": 17.483,
+       "delta": 5.068,
+       "apply": 3.968,
+       "upload": 16.495
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 55.173,
+      "stages": {
+       "update": 29.379,
+       "delta": 6.46,
+       "apply": 5.303,
+       "upload": 16.802
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 22.159,
+      "stages": {
+       "update": 12.528,
+       "delta": 0.528,
+       "apply": 1.193,
+       "upload": 8.648
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 144.908,
+      "stages": {
+       "update": 129.132,
+       "delta": 1.999,
+       "apply": 1.377,
+       "upload": 15.196
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 14.928,
+      "stages": {
+       "update": 10.913,
+       "delta": 0.32,
+       "apply": 0.261,
+       "upload": 3.156
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 141.443,
+      "stages": {
+       "update": 124.485,
+       "delta": 1.783,
+       "apply": 1.308,
+       "upload": 14.676
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 18.326,
+      "stages": {
+       "update": 14.912,
+       "delta": 0.519,
+       "apply": 0.395,
+       "upload": 3.048
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 241.937,
+      "stages": {
+       "update": 224.436,
+       "delta": 4.096,
+       "apply": 2.606,
+       "upload": 16.286
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "ref": "42b1e35db5250932f8cb426abe984312e172d353",
+   "commit": "42b1e35db5250932f8cb426abe984312e172d353",
+   "status": "measured",
+   "subject": "Render preformatted markup with its standard defaults.",
+   "after": "v0.98.0",
+   "position": 1,
+   "before": "v0.99.0",
+   "date": "2026-12-11T13:34:43-05:00",
+   "version": "0.98.0",
+   "tag": null,
+   "lock_adjusted": true,
+   "libraries": {
+    "dear-imgui-rs": "0.23.0",
+    "dear-imgui-wgpu": "0.23.0",
+    "egui": "0.37.0",
+    "egui-wgpu": "0.37.0",
+    "glyphux": "0.13.0",
+    "glyphux-gpu": "0.13.0",
+    "wgpu": "30.0.2"
+   },
+   "prepare": {
+    "rounds": 7,
+    "results": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.275,
+      "p99_us": 0.339,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       0.275,
+       0.285,
+       0.245,
+       0.275,
+       0.259,
+       0.273,
+       0.314
+      ],
+      "held": 15949263,
+      "peak": 17350568
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 547.069,
+      "p99_us": 591.178,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       547.211,
+       547.523,
+       564.088,
+       544.609,
+       547.069,
+       546.572,
+       545.316
+      ],
+      "held": 18895386,
+      "peak": 20296601
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 22.079,
+      "p99_us": 36.059,
+      "allocations": 3.0,
+      "bytes": 35,
+      "round_medians_us": [
+       22.119,
+       22.079,
+       21.789,
+       22.095,
+       21.947,
+       22.825,
+       22.026
+      ],
+      "held": 4563855,
+      "peak": 4568235
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 230.661,
+      "p99_us": 259.416,
+      "allocations": 16.0,
+      "bytes": 507,
+      "round_medians_us": [
+       227.74,
+       239.028,
+       228.708,
+       229.048,
+       231.46,
+       230.661,
+       230.911
+      ],
+      "held": 5326881,
+      "peak": 5331321
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 356.778,
+      "p99_us": 423.913,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       355.225,
+       353.475,
+       355.102,
+       361.625,
+       365.144,
+       356.778,
+       357.017
+      ],
+      "held": 6295305,
+      "peak": 6299685
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 877.333,
+      "p99_us": 997.142,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       877.219,
+       907.015,
+       877.3,
+       904.954,
+       908.943,
+       877.333,
+       874.145
+      ],
+      "held": 6619293,
+      "peak": 6634897
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1387.068,
+      "p99_us": 1459.7,
+      "allocations": 3.0,
+      "bytes": 156472,
+      "round_medians_us": [
+       1387.068,
+       1393.495,
+       1412.371,
+       1359.435,
+       1368.1,
+       1399.794,
+       1374.934
+      ],
+      "held": 16591380,
+      "peak": 16683372
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 18928.116,
+      "p99_us": 19921.222,
+      "allocations": 30.0,
+      "bytes": 1503672,
+      "round_medians_us": [
+       18991.05,
+       18937.468,
+       18987.623,
+       18928.116,
+       18884.805,
+       18913.13,
+       18887.123
+      ],
+      "held": 25036586,
+      "peak": 25223614
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1500.913,
+      "p99_us": 1680.218,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       1519.43,
+       1500.913,
+       1517.144,
+       1476.094,
+       1501.258,
+       1500.174,
+       1472.979
+      ],
+      "held": 17360384,
+      "peak": 17414869
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4596.508,
+      "p99_us": 5104.926,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       4629.702,
+       4596.061,
+       4631.843,
+       4581.716,
+       4622.181,
+       4596.508,
+       4532.97
+      ],
+      "held": 21293666,
+      "peak": 21327518
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 13869.313,
+      "p99_us": 14342.025,
+      "allocations": 14029.6,
+      "bytes": 1888760,
+      "round_medians_us": [
+       13869.313,
+       13903.924,
+       14967.795,
+       13849.792,
+       13846.478,
+       14026.652,
+       13637.635
+      ]
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 23866.798,
+      "p99_us": 24749.826,
+      "allocations": 24831.8,
+      "bytes": 1888760,
+      "round_medians_us": [
+       24146.514,
+       23866.798,
+       24004.592,
+       23624.192,
+       24544.805,
+       23573.918,
+       23745.384
+      ]
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 31.157,
+      "p99_us": 55.472,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       30.982,
+       31.304,
+       31.157,
+       31.236,
+       46.986,
+       30.95,
+       31.073
+      ],
+      "held": 1292860,
+      "peak": 1332378
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 31.754,
+      "p99_us": 55.915,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       31.754,
+       31.667,
+       31.942,
+       31.989,
+       31.807,
+       31.541,
+       31.711
+      ],
+      "held": 1644775,
+      "peak": 1765573
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 12.614,
+      "p99_us": 57.046,
+      "allocations": 5.7,
+      "bytes": 2426,
+      "round_medians_us": [
+       12.862,
+       12.533,
+       12.545,
+       12.591,
+       12.669,
+       12.963,
+       12.614
+      ],
+      "held": 47080571,
+      "peak": 53845072
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 134.367,
+      "p99_us": 171.3,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       136.798,
+       134.367,
+       132.87,
+       135.636,
+       134.059,
+       136.847,
+       134.011
+      ],
+      "held": 2873953,
+      "peak": 2885261
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 13.473,
+      "p99_us": 24.389,
+      "allocations": 3.3,
+      "bytes": 2186,
+      "round_medians_us": [
+       13.388,
+       13.171,
+       15.05,
+       13.473,
+       13.568,
+       15.818,
+       13.437
+      ],
+      "held": 1669234,
+      "peak": 1675046
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 135.644,
+      "p99_us": 177.161,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       138.455,
+       135.644,
+       133.717,
+       134.531,
+       147.674,
+       171.679,
+       133.973
+      ],
+      "held": 2222072,
+      "peak": 2227900
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 16.847,
+      "p99_us": 29.075,
+      "allocations": 3.4,
+      "bytes": 2422,
+      "round_medians_us": [
+       16.825,
+       16.95,
+       16.754,
+       16.776,
+       16.847,
+       18.348,
+       16.887
+      ],
+      "held": 1658721,
+      "peak": 1666565
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 231.841,
+      "p99_us": 274.276,
+      "allocations": 16.4,
+      "bytes": 15790,
+      "round_medians_us": [
+       232.361,
+       231.841,
+       232.389,
+       226.121,
+       231.344,
+       227.596,
+       241.088
+      ],
+      "held": 4228075,
+      "peak": 4235859
+     }
+    ],
+    "ratios": {},
+    "stages": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.562,
+      "stages": {
+       "update": 0.219,
+       "delta": 0.099,
+       "apply": 0.072,
+       "upload": 0.157
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 566.831,
+      "stages": {
+       "update": 564.026,
+       "delta": 0.208,
+       "apply": 0.129,
+       "upload": 0.301
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 22.575,
+      "stages": {
+       "update": 20.967,
+       "delta": 0.188,
+       "apply": 0.132,
+       "upload": 1.385
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 231.961,
+      "stages": {
+       "update": 230.264,
+       "delta": 0.408,
+       "apply": 0.313,
+       "upload": 3.759
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 389.451,
+      "stages": {
+       "update": 242.548,
+       "delta": 17.944,
+       "apply": 15.514,
+       "upload": 117.133
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 908.714,
+      "stages": {
+       "update": 758.863,
+       "delta": 17.864,
+       "apply": 15.795,
+       "upload": 117.893
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1777.812,
+      "stages": {
+       "update": 1002.92,
+       "delta": 203.816,
+       "apply": 166.419,
+       "upload": 410.13
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 19840.062,
+      "stages": {
+       "update": 12233.504,
+       "delta": 329.548,
+       "apply": 289.394,
+       "upload": 993.37
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1850.185,
+      "stages": {
+       "update": 1449.433,
+       "delta": 82.48,
+       "apply": 83.539,
+       "upload": 451.379
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 5148.931,
+      "stages": {
+       "update": 4507.661,
+       "delta": 84.301,
+       "apply": 104.554,
+       "upload": 468.073
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 15476.86,
+      "stages": {
+       "update": 10465.878,
+       "delta": 286.555,
+       "apply": 233.63,
+       "upload": 4481.443
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 25445.621,
+      "stages": {
+       "update": 20580.705,
+       "delta": 313.659,
+       "apply": 235.249,
+       "upload": 4452.765
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 40.164,
+      "stages": {
+       "update": 16.665,
+       "delta": 5.085,
+       "apply": 3.845,
+       "upload": 16.239
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 41.16,
+      "stages": {
+       "update": 17.539,
+       "delta": 4.969,
+       "apply": 3.888,
+       "upload": 16.25
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 13.703,
+      "stages": {
+       "update": 7.762,
+       "delta": 0.402,
+       "apply": 0.766,
+       "upload": 5.813
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 145.06,
+      "stages": {
+       "update": 132.316,
+       "delta": 1.948,
+       "apply": 1.342,
+       "upload": 15.249
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 14.435,
+      "stages": {
+       "update": 10.778,
+       "delta": 0.341,
+       "apply": 0.25,
+       "upload": 3.045
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 141.844,
+      "stages": {
+       "update": 124.437,
+       "delta": 1.818,
+       "apply": 1.404,
+       "upload": 14.214
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 18.066,
+      "stages": {
+       "update": 14.818,
+       "delta": 0.529,
+       "apply": 0.398,
+       "upload": 2.886
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 240.552,
+      "stages": {
+       "update": 219.111,
+       "delta": 4.247,
+       "apply": 2.521,
+       "upload": 16.453
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     }
+    ]
+   },
+   "relative": {
+    "idle": {
+     "sprig": {
+      "ratio": 1.0658,
+      "lo": 0.8627,
+      "hi": 1.1939
+     },
+     "sprig-im": {
+      "ratio": 0.996,
+      "lo": 0.9547,
+      "hi": 1.044
+     }
+    },
+    "hover": {
+     "sprig": {
+      "ratio": 0.9982,
+      "lo": 0.488,
+      "hi": 1.0294
+     },
+     "sprig-im": {
+      "ratio": 0.9981,
+      "lo": 0.8775,
+      "hi": 1.0421
+     }
+    },
+    "live-numbers": {
+     "sprig": {
+      "ratio": 0.9943,
+      "lo": 0.9367,
+      "hi": 1.0179
+     },
+     "sprig-im": {
+      "ratio": 1.0061,
+      "lo": 0.958,
+      "hi": 1.0361
+     }
+    },
+    "restyle": {
+     "sprig": {
+      "ratio": 0.9968,
+      "lo": 0.9569,
+      "hi": 1.0374
+     },
+     "sprig-im": {
+      "ratio": 0.998,
+      "lo": 0.9944,
+      "hi": 1.0016
+     }
+    },
+    "resize": {
+     "sprig": {
+      "ratio": 1.0026,
+      "lo": 0.9461,
+      "hi": 1.0309
+     },
+     "sprig-im": {
+      "ratio": 0.9995,
+      "lo": 0.99,
+      "hi": 1.0115
+     }
+    },
+    "startup": {
+     "sprig": {
+      "ratio": 1.0044,
+      "lo": 0.986,
+      "hi": 1.0356
+     },
+     "sprig-im": {
+      "ratio": 0.9928,
+      "lo": 0.9791,
+      "hi": 1.0131
+     }
+    },
+    "spinners": {
+     "sprig": {
+      "ratio": 0.9995,
+      "lo": 0.6809,
+      "hi": 1.5008
+     },
+     "sprig-im": {
+      "ratio": 0.9961,
+      "lo": 0.9176,
+      "hi": 1.011
+     }
+    },
+    "scrolling": {
+     "sprig": {
+      "ratio": 0.9994,
+      "lo": 0.9808,
+      "hi": 1.0384
+     },
+     "sprig-im": {
+      "ratio": 0.9865,
+      "lo": 0.9775,
+      "hi": 1.0375
+     }
+    },
+    "long-list": {
+     "sprig": {
+      "ratio": 1.0069,
+      "lo": 0.9178,
+      "hi": 1.199
+     },
+     "sprig-im": {
+      "ratio": 1.0157,
+      "lo": 0.8997,
+      "hi": 1.2675
+     }
+    },
+    "feed": {
+     "sprig": {
+      "ratio": 1.0135,
+      "lo": 1.0037,
+      "hi": 1.1028
+     },
+     "sprig-im": {
+      "ratio": 1.0151,
+      "lo": 0.9815,
+      "hi": 1.0723
+     }
+    }
+   }
+  },
+  {
+   "ref": "dc774b88c307eccb13e6314e648637838ff7db7a",
+   "commit": "dc774b88c307eccb13e6314e648637838ff7db7a",
+   "status": "measured",
+   "subject": "Animate shadows, filters and rounded content across render backends.",
+   "after": "v0.98.0",
+   "position": 2,
+   "before": "v0.99.0",
+   "date": "2026-12-11T13:35:29-05:00",
+   "version": "0.98.0",
+   "tag": null,
+   "lock_adjusted": true,
+   "libraries": {
+    "dear-imgui-rs": "0.23.0",
+    "dear-imgui-wgpu": "0.23.0",
+    "egui": "0.37.0",
+    "egui-wgpu": "0.37.0",
+    "glyphux": "0.13.0",
+    "glyphux-gpu": "0.13.0",
+    "wgpu": "30.0.2"
+   },
+   "prepare": {
+    "rounds": 7,
+    "results": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.294,
+      "p99_us": 0.389,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       0.362,
+       0.297,
+       0.279,
+       0.294,
+       0.361,
+       0.24,
+       0.282
+      ],
+      "held": 16649379,
+      "peak": 18050684
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 550.674,
+      "p99_us": 588.798,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       574.21,
+       554.057,
+       550.411,
+       550.674,
+       544.086,
+       550.246,
+       553.915
+      ],
+      "held": 19595330,
+      "peak": 20996769
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 42.736,
+      "p99_us": 59.606,
+      "allocations": 3.0,
+      "bytes": 35,
+      "round_medians_us": [
+       45.563,
+       44.784,
+       22.322,
+       45.481,
+       22.374,
+       22.227,
+       42.736
+      ],
+      "held": 4836259,
+      "peak": 4840639
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 267.352,
+      "p99_us": 296.599,
+      "allocations": 30.0,
+      "bytes": 699,
+      "round_medians_us": [
+       270.745,
+       270.686,
+       231.937,
+       269.511,
+       232.541,
+       267.352,
+       233.163
+      ],
+      "held": 5599785,
+      "peak": 5604225
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 356.88,
+      "p99_us": 404.798,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       382.64,
+       377.45,
+       356.88,
+       368.267,
+       354.086,
+       355.142,
+       353.179
+      ],
+      "held": 6522709,
+      "peak": 6527089
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 882.479,
+      "p99_us": 965.795,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       932.22,
+       880.64,
+       927.319,
+       920.679,
+       881.448,
+       882.479,
+       881.126
+      ],
+      "held": 6846701,
+      "peak": 6862305
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1463.406,
+      "p99_us": 1519.02,
+      "allocations": 3.0,
+      "bytes": 156472,
+      "round_medians_us": [
+       1467.673,
+       1443.881,
+       1484.906,
+       1481.082,
+       1432.61,
+       1463.406,
+       1421.867
+      ],
+      "held": 17291208,
+      "peak": 17383488
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 20601.436,
+      "p99_us": 21900.21,
+      "allocations": 9031.5,
+      "bytes": 1599704,
+      "round_medians_us": [
+       20648.512,
+       20601.923,
+       20678.114,
+       20549.821,
+       20524.481,
+       20601.436,
+       20471.518
+      ],
+      "held": 26187058,
+      "peak": 27142118
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1540.956,
+      "p99_us": 1613.168,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       1546.37,
+       1540.956,
+       1537.258,
+       1538.194,
+       1542.338,
+       1560.204,
+       1504.573
+      ],
+      "held": 18267476,
+      "peak": 18311593
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4717.202,
+      "p99_us": 5033.768,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       4745.311,
+       4925.505,
+       4622.671,
+       4610.925,
+       4717.202,
+       4827.471,
+       4657.633
+      ],
+      "held": 22190442,
+      "peak": 22224294
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 14043.957,
+      "p99_us": 16214.618,
+      "allocations": 14029.7,
+      "bytes": 1888760,
+      "round_medians_us": [
+       14043.957,
+       14748.31,
+       14029.243,
+       14077.857,
+       14282.559,
+       13874.457,
+       14016.296
+      ]
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 24171.247,
+      "p99_us": 25118.96,
+      "allocations": 24831.7,
+      "bytes": 1888760,
+      "round_medians_us": [
+       24643.613,
+       23673.82,
+       23501.635,
+       24097.877,
+       24171.247,
+       24379.906,
+       24445.366
+      ]
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 30.816,
+      "p99_us": 56.035,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       31.289,
+       30.812,
+       30.82,
+       30.816,
+       31.76,
+       30.638,
+       30.539
+      ],
+      "held": 1485104,
+      "peak": 1644082
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 31.671,
+      "p99_us": 55.465,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       31.333,
+       31.439,
+       45.758,
+       31.758,
+       47.104,
+       31.355,
+       31.671
+      ],
+      "held": 1837411,
+      "peak": 1937437
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 12.834,
+      "p99_us": 59.265,
+      "allocations": 5.7,
+      "bytes": 2426,
+      "round_medians_us": [
+       12.862,
+       12.834,
+       12.733,
+       12.918,
+       18.515,
+       12.51,
+       12.53
+      ],
+      "held": 47858111,
+      "peak": 56537188
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 138.639,
+      "p99_us": 178.301,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       139.135,
+       139.056,
+       138.639,
+       142.746,
+       136.65,
+       136.866,
+       136.484
+      ],
+      "held": 3060969,
+      "peak": 3072277
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 13.465,
+      "p99_us": 26.469,
+      "allocations": 3.3,
+      "bytes": 2186,
+      "round_medians_us": [
+       13.574,
+       13.465,
+       22.554,
+       14.985,
+       13.339,
+       13.462,
+       13.38
+      ],
+      "held": 1847666,
+      "peak": 1853478
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 138.78,
+      "p99_us": 174.043,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       140.873,
+       138.241,
+       160.472,
+       138.78,
+       137.966,
+       136.517,
+       139.174
+      ],
+      "held": 2409088,
+      "peak": 2414916
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 16.89,
+      "p99_us": 29.371,
+      "allocations": 3.4,
+      "bytes": 2422,
+      "round_medians_us": [
+       16.747,
+       16.65,
+       29.911,
+       29.897,
+       16.89,
+       16.965,
+       16.843
+      ],
+      "held": 1838305,
+      "peak": 1846149
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 231.335,
+      "p99_us": 276.011,
+      "allocations": 16.4,
+      "bytes": 15790,
+      "round_medians_us": [
+       231.335,
+       227.876,
+       227.455,
+       234.331,
+       234.881,
+       232.925,
+       230.345
+      ],
+      "held": 4426927,
+      "peak": 4434711
+     }
+    ],
+    "ratios": {},
+    "stages": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.49,
+      "stages": {
+       "update": 0.203,
+       "delta": 0.102,
+       "apply": 0.059,
+       "upload": 0.14
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 558.158,
+      "stages": {
+       "update": 559.245,
+       "delta": 0.298,
+       "apply": 0.133,
+       "upload": 0.387
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 45.243,
+      "stages": {
+       "update": 37.997,
+       "delta": 0.344,
+       "apply": 0.206,
+       "upload": 1.95
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 234.065,
+      "stages": {
+       "update": 231.647,
+       "delta": 0.352,
+       "apply": 0.397,
+       "upload": 3.999
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 390.707,
+      "stages": {
+       "update": 241.718,
+       "delta": 19.586,
+       "apply": 16.48,
+       "upload": 116.42
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 917.545,
+      "stages": {
+       "update": 767.486,
+       "delta": 17.853,
+       "apply": 16.317,
+       "upload": 118.294
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1818.869,
+      "stages": {
+       "update": 1029.597,
+       "delta": 211.586,
+       "apply": 178.831,
+       "upload": 402.779
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 21223.896,
+      "stages": {
+       "update": 13475.708,
+       "delta": 378.277,
+       "apply": 342.251,
+       "upload": 1028.039
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1701.894,
+      "stages": {
+       "update": 1203.389,
+       "delta": 76.548,
+       "apply": 68.784,
+       "upload": 361.146
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4855.389,
+      "stages": {
+       "update": 4295.414,
+       "delta": 81.832,
+       "apply": 90.698,
+       "upload": 401.13
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 15526.559,
+      "stages": {
+       "update": 10314.119,
+       "delta": 391.003,
+       "apply": 285.249,
+       "upload": 5204.205
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 24436.836,
+      "stages": {
+       "update": 19860.936,
+       "delta": 319.697,
+       "apply": 274.6,
+       "upload": 4224.263
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 40.511,
+      "stages": {
+       "update": 16.83,
+       "delta": 5.055,
+       "apply": 4.277,
+       "upload": 16.129
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 41.458,
+      "stages": {
+       "update": 17.468,
+       "delta": 5.057,
+       "apply": 4.338,
+       "upload": 16.158
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 14.022,
+      "stages": {
+       "update": 7.778,
+       "delta": 0.327,
+       "apply": 0.895,
+       "upload": 6.162
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 145.908,
+      "stages": {
+       "update": 128.284,
+       "delta": 1.891,
+       "apply": 1.436,
+       "upload": 14.763
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 13.973,
+      "stages": {
+       "update": 10.473,
+       "delta": 0.313,
+       "apply": 0.244,
+       "upload": 3.118
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 143.468,
+      "stages": {
+       "update": 126.056,
+       "delta": 1.81,
+       "apply": 1.44,
+       "upload": 14.213
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 17.755,
+      "stages": {
+       "update": 14.484,
+       "delta": 0.521,
+       "apply": 0.38,
+       "upload": 2.977
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 240.278,
+      "stages": {
+       "update": 223.983,
+       "delta": 4.01,
+       "apply": 2.605,
+       "upload": 16.429
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     }
+    ]
+   },
+   "relative": {
+    "idle": {
+     "sprig": {
+      "ratio": 1.1011,
+      "lo": 0.8571,
+      "hi": 1.4856
+     },
+     "sprig-im": {
+      "ratio": 0.9995,
+      "lo": 0.9698,
+      "hi": 1.0509
+     }
+    },
+    "hover": {
+     "sprig": {
+      "ratio": 1.0104,
+      "lo": 0.5031,
+      "hi": 2.0619
+     },
+     "sprig-im": {
+      "ratio": 1.1568,
+      "lo": 0.8861,
+      "hi": 1.1826
+     }
+    },
+    "live-numbers": {
+     "sprig": {
+      "ratio": 1.0005,
+      "lo": 0.9267,
+      "hi": 1.071
+     },
+     "sprig-im": {
+      "ratio": 1.0118,
+      "lo": 0.9628,
+      "hi": 1.0699
+     }
+    },
+    "restyle": {
+     "sprig": {
+      "ratio": 1.0425,
+      "lo": 1.0212,
+      "hi": 1.0907
+     },
+     "sprig-im": {
+      "ratio": 1.0829,
+      "lo": 1.0797,
+      "hi": 1.091
+     }
+    },
+    "resize": {
+     "sprig": {
+      "ratio": 1.0305,
+      "lo": 0.9629,
+      "hi": 1.0445
+     },
+     "sprig-im": {
+      "ratio": 1.0272,
+      "lo": 0.9881,
+      "hi": 1.0711
+     }
+    },
+    "startup": {
+     "sprig": {
+      "ratio": 1.021,
+      "lo": 0.9707,
+      "hi": 1.061
+     },
+     "sprig-im": {
+      "ratio": 0.9993,
+      "lo": 0.976,
+      "hi": 1.0429
+     }
+    },
+    "spinners": {
+     "sprig": {
+      "ratio": 0.9863,
+      "lo": 0.6876,
+      "hi": 1.0144
+     },
+     "sprig-im": {
+      "ratio": 0.9922,
+      "lo": 0.9054,
+      "hi": 1.4845
+     }
+    },
+    "scrolling": {
+     "sprig": {
+      "ratio": 1.0044,
+      "lo": 0.9824,
+      "hi": 1.4979
+     },
+     "sprig-im": {
+      "ratio": 1.0285,
+      "lo": 1.0029,
+      "hi": 1.0552
+     }
+    },
+    "long-list": {
+     "sprig": {
+      "ratio": 1.0178,
+      "lo": 0.9139,
+      "hi": 1.5134
+     },
+     "sprig-im": {
+      "ratio": 1.0227,
+      "lo": 1.0036,
+      "hi": 1.0797
+     }
+    },
+    "feed": {
+     "sprig": {
+      "ratio": 1.0197,
+      "lo": 0.991,
+      "hi": 1.8087
+     },
+     "sprig-im": {
+      "ratio": 1.0245,
+      "lo": 0.988,
+      "hi": 1.0389
+     }
+    }
+   }
+  },
+  {
+   "ref": "1a247aca2ba96ca029feb20d571353634ab4111e",
+   "commit": "1a247aca2ba96ca029feb20d571353634ab4111e",
+   "status": "measured",
+   "subject": "Honor CSS origin rollback, important priority and user stylesheets.",
+   "after": "v0.98.0",
+   "position": 3,
+   "before": "v0.99.0",
+   "date": "2026-12-11T13:36:16-05:00",
+   "version": "0.98.0",
+   "tag": null,
+   "lock_adjusted": true,
+   "libraries": {
+    "dear-imgui-rs": "0.23.0",
+    "dear-imgui-wgpu": "0.23.0",
+    "egui": "0.37.0",
+    "egui-wgpu": "0.37.0",
+    "glyphux": "0.13.0",
+    "glyphux-gpu": "0.13.0",
+    "wgpu": "30.0.2"
+   },
+   "prepare": {
+    "rounds": 7,
+    "results": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.281,
+      "p99_us": 0.392,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       0.325,
+       0.256,
+       0.349,
+       0.301,
+       0.279,
+       0.281,
+       0.274
+      ],
+      "held": 16658075,
+      "peak": 18059380
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 551.127,
+      "p99_us": 599.534,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       551.127,
+       557.678,
+       562.976,
+       548.315,
+       547.049,
+       550.793,
+       558.681
+      ],
+      "held": 19618434,
+      "peak": 21019873
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 22.709,
+      "p99_us": 47.099,
+      "allocations": 3.0,
+      "bytes": 35,
+      "round_medians_us": [
+       22.324,
+       45.892,
+       46.154,
+       45.945,
+       22.709,
+       22.496,
+       22.351
+      ],
+      "held": 4857195,
+      "peak": 4861575
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 267.014,
+      "p99_us": 303.31,
+      "allocations": 30.0,
+      "bytes": 699,
+      "round_medians_us": [
+       267.014,
+       272.597,
+       268.448,
+       271.672,
+       236.618,
+       234.656,
+       234.273
+      ],
+      "held": 5635113,
+      "peak": 5639553
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 356.208,
+      "p99_us": 420.095,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       364.903,
+       363.52,
+       356.208,
+       365.94,
+       354.549,
+       355.465,
+       354.545
+      ],
+      "held": 6530541,
+      "peak": 6534921
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 876.609,
+      "p99_us": 936.451,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       876.685,
+       872.592,
+       880.507,
+       882.935,
+       871.852,
+       876.609,
+       873.515
+      ],
+      "held": 6872141,
+      "peak": 6887745
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1399.5,
+      "p99_us": 1469.007,
+      "allocations": 3.0,
+      "bytes": 156472,
+      "round_medians_us": [
+       1389.734,
+       1392.684,
+       1457.825,
+       1411.522,
+       1388.222,
+       1426.086,
+       1399.5
+      ],
+      "held": 17299904,
+      "peak": 17392184
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 20606.322,
+      "p99_us": 21930.122,
+      "allocations": 9031.5,
+      "bytes": 1599704,
+      "round_medians_us": [
+       20879.16,
+       20792.119,
+       20760.204,
+       20606.322,
+       20600.182,
+       20570.863,
+       20558.061
+      ],
+      "held": 26220530,
+      "peak": 27175590
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1534.832,
+      "p99_us": 1775.177,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       1678.469,
+       1503.547,
+       1553.72,
+       1534.832,
+       1500.128,
+       1538.757,
+       1522.588
+      ],
+      "held": 18265804,
+      "peak": 18320289
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4680.287,
+      "p99_us": 5184.384,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       4730.707,
+       4765.183,
+       4680.287,
+       4657.388,
+       4641.517,
+       4654.433,
+       4686.707
+      ],
+      "held": 22213546,
+      "peak": 22247398
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 14009.324,
+      "p99_us": 14358.871,
+      "allocations": 14029.7,
+      "bytes": 1888760,
+      "round_medians_us": [
+       14051.554,
+       14146.079,
+       14348.01,
+       13976.259,
+       14009.324,
+       13862.39,
+       13943.04
+      ]
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 23907.682,
+      "p99_us": 26209.745,
+      "allocations": 24831.7,
+      "bytes": 1888760,
+      "round_medians_us": [
+       24502.456,
+       25104.028,
+       23808.06,
+       23845.723,
+       23907.682,
+       23840.268,
+       25051.399
+      ]
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 30.99,
+      "p99_us": 55.696,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       30.788,
+       30.99,
+       30.871,
+       31.071,
+       31.084,
+       30.783,
+       47.139
+      ],
+      "held": 1492872,
+      "peak": 1644082
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 31.651,
+      "p99_us": 55.385,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       31.377,
+       31.651,
+       31.666,
+       31.661,
+       31.133,
+       31.389,
+       47.049
+      ],
+      "held": 1862883,
+      "peak": 1959293
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 12.825,
+      "p99_us": 58.073,
+      "allocations": 5.7,
+      "bytes": 2426,
+      "round_medians_us": [
+       12.738,
+       12.825,
+       12.905,
+       12.722,
+       12.562,
+       20.101,
+       20.268
+      ],
+      "held": 47865879,
+      "peak": 56544956
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 141.842,
+      "p99_us": 180.834,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       137.518,
+       141.842,
+       136.835,
+       137.266,
+       142.012,
+       158.243,
+       169.198
+      ],
+      "held": 3087849,
+      "peak": 3099157
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 13.604,
+      "p99_us": 25.874,
+      "allocations": 3.3,
+      "bytes": 2186,
+      "round_medians_us": [
+       13.604,
+       13.433,
+       13.545,
+       13.446,
+       13.608,
+       13.666,
+       22.559
+      ],
+      "held": 1855498,
+      "peak": 1861310
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 140.189,
+      "p99_us": 187.668,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       138.915,
+       137.273,
+       140.189,
+       160.772,
+       147.418,
+       140.07,
+       159.422
+      ],
+      "held": 2435968,
+      "peak": 2441796
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 16.961,
+      "p99_us": 30.598,
+      "allocations": 3.4,
+      "bytes": 2422,
+      "round_medians_us": [
+       16.952,
+       16.963,
+       16.752,
+       29.804,
+       16.761,
+       16.961,
+       30.061
+      ],
+      "held": 1846137,
+      "peak": 1853981
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 237.445,
+      "p99_us": 296.465,
+      "allocations": 16.4,
+      "bytes": 15790,
+      "round_medians_us": [
+       239.343,
+       267.975,
+       252.232,
+       237.445,
+       230.315,
+       229.424,
+       233.26
+      ],
+      "held": 4464527,
+      "peak": 4472311
+     }
+    ],
+    "ratios": {},
+    "stages": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.549,
+      "stages": {
+       "update": 0.208,
+       "delta": 0.119,
+       "apply": 0.073,
+       "upload": 0.165
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 551.876,
+      "stages": {
+       "update": 549.792,
+       "delta": 0.275,
+       "apply": 0.174,
+       "upload": 0.412
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 22.752,
+      "stages": {
+       "update": 21.319,
+       "delta": 0.172,
+       "apply": 0.181,
+       "upload": 1.371
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 236.281,
+      "stages": {
+       "update": 233.764,
+       "delta": 0.443,
+       "apply": 0.382,
+       "upload": 4.039
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 390.611,
+      "stages": {
+       "update": 243.572,
+       "delta": 18.481,
+       "apply": 16.227,
+       "upload": 116.324
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 916.349,
+      "stages": {
+       "update": 773.476,
+       "delta": 18.919,
+       "apply": 16.465,
+       "upload": 119.267
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1854.628,
+      "stages": {
+       "update": 1024.952,
+       "delta": 228.212,
+       "apply": 189.793,
+       "upload": 417.528
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 21476.075,
+      "stages": {
+       "update": 13662.186,
+       "delta": 405.56,
+       "apply": 353.127,
+       "upload": 1043.319
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1839.793,
+      "stages": {
+       "update": 1331.063,
+       "delta": 78.121,
+       "apply": 67.557,
+       "upload": 375.286
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 5003.609,
+      "stages": {
+       "update": 4421.94,
+       "delta": 83.965,
+       "apply": 97.344,
+       "upload": 415.609
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 16452.978,
+      "stages": {
+       "update": 11145.639,
+       "delta": 408.827,
+       "apply": 290.909,
+       "upload": 4879.604
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 26739.178,
+      "stages": {
+       "update": 21567.768,
+       "delta": 390.318,
+       "apply": 290.665,
+       "upload": 4707.779
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 40.422,
+      "stages": {
+       "update": 16.928,
+       "delta": 5.173,
+       "apply": 4.14,
+       "upload": 16.451
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 40.869,
+      "stages": {
+       "update": 17.33,
+       "delta": 4.987,
+       "apply": 4.127,
+       "upload": 15.978
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 14.163,
+      "stages": {
+       "update": 7.994,
+       "delta": 0.344,
+       "apply": 0.935,
+       "upload": 6.034
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 146.504,
+      "stages": {
+       "update": 128.302,
+       "delta": 1.832,
+       "apply": 1.467,
+       "upload": 14.714
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 14.753,
+      "stages": {
+       "update": 11.092,
+       "delta": 0.335,
+       "apply": 0.311,
+       "upload": 3.202
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 147.642,
+      "stages": {
+       "update": 129.074,
+       "delta": 1.934,
+       "apply": 1.446,
+       "upload": 14.537
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 17.85,
+      "stages": {
+       "update": 14.748,
+       "delta": 0.5,
+       "apply": 0.421,
+       "upload": 2.898
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 245.052,
+      "stages": {
+       "update": 223.421,
+       "delta": 4.387,
+       "apply": 2.643,
+       "upload": 16.673
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     }
+    ]
+   },
+   "relative": {
+    "idle": {
+     "sprig": {
+      "ratio": 1.1273,
+      "lo": 0.9588,
+      "hi": 1.2846
+     },
+     "sprig-im": {
+      "ratio": 1.0005,
+      "lo": 0.9755,
+      "hi": 1.042
+     }
+    },
+    "hover": {
+     "sprig": {
+      "ratio": 1.0146,
+      "lo": 0.4952,
+      "hi": 2.0892
+     },
+     "sprig-im": {
+      "ratio": 1.1648,
+      "lo": 0.8903,
+      "hi": 1.1884
+     }
+    },
+    "live-numbers": {
+     "sprig": {
+      "ratio": 0.9986,
+      "lo": 0.9302,
+      "hi": 1.0213
+     },
+     "sprig-im": {
+      "ratio": 1.0037,
+      "lo": 0.9523,
+      "hi": 1.0098
+     }
+    },
+    "restyle": {
+     "sprig": {
+      "ratio": 1.0067,
+      "lo": 0.9896,
+      "hi": 1.0708
+     },
+     "sprig-im": {
+      "ratio": 1.0894,
+      "lo": 1.0826,
+      "hi": 1.0972
+     }
+    },
+    "resize": {
+     "sprig": {
+      "ratio": 1.0284,
+      "lo": 1.0034,
+      "hi": 1.0557
+     },
+     "sprig-im": {
+      "ratio": 1.0242,
+      "lo": 1.0004,
+      "hi": 1.0363
+     }
+    },
+    "startup": {
+     "sprig": {
+      "ratio": 1.0177,
+      "lo": 0.9927,
+      "hi": 1.0267
+     },
+     "sprig-im": {
+      "ratio": 1.0022,
+      "lo": 0.9654,
+      "hi": 1.0688
+     }
+    },
+    "spinners": {
+     "sprig": {
+      "ratio": 0.9928,
+      "lo": 0.6766,
+      "hi": 1.5113
+     },
+     "sprig-im": {
+      "ratio": 0.9887,
+      "lo": 0.9067,
+      "hi": 1.4779
+     }
+    },
+    "scrolling": {
+     "sprig": {
+      "ratio": 1.028,
+      "lo": 0.9836,
+      "hi": 1.6101
+     },
+     "sprig-im": {
+      "ratio": 1.0422,
+      "lo": 0.9983,
+      "hi": 1.2854
+     }
+    },
+    "long-list": {
+     "sprig": {
+      "ratio": 1.0195,
+      "lo": 0.9089,
+      "hi": 1.5408
+     },
+     "sprig-im": {
+      "ratio": 1.0374,
+      "lo": 0.9432,
+      "hi": 1.2139
+     }
+    },
+    "feed": {
+     "sprig": {
+      "ratio": 1.0113,
+      "lo": 1.0054,
+      "hi": 1.8215
+     },
+     "sprig-im": {
+      "ratio": 1.0375,
+      "lo": 1.0053,
+      "hi": 1.1619
+     }
+    }
+   }
+  },
+  {
+   "ref": "88dbff8716aaea30f4a22d70e34bcdd4e9b90ae0",
+   "commit": "88dbff8716aaea30f4a22d70e34bcdd4e9b90ae0",
+   "status": "measured",
+   "subject": "Expose an optional widget inspector and modern rendering controls to hosts.",
+   "after": "v0.98.0",
+   "position": 4,
+   "before": "v0.99.0",
+   "date": "2026-12-11T13:36:19-05:00",
+   "version": "0.98.0",
+   "tag": null,
+   "lock_adjusted": true,
+   "libraries": {
+    "dear-imgui-rs": "0.23.0",
+    "dear-imgui-wgpu": "0.23.0",
+    "egui": "0.37.0",
+    "egui-wgpu": "0.37.0",
+    "glyphux": "0.13.0",
+    "glyphux-gpu": "0.13.0",
+    "wgpu": "30.0.2"
+   },
+   "prepare": {
+    "rounds": 7,
+    "results": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.282,
+      "p99_us": 0.43,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       0.269,
+       0.279,
+       0.301,
+       0.422,
+       0.255,
+       0.286,
+       0.282
+      ],
+      "held": 16658075,
+      "peak": 18059380
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 555.517,
+      "p99_us": 592.896,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       558.466,
+       551.672,
+       555.92,
+       565.357,
+       547.112,
+       546.508,
+       555.517
+      ],
+      "held": 19618434,
+      "peak": 21019873
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 22.614,
+      "p99_us": 41.464,
+      "allocations": 3.0,
+      "bytes": 35,
+      "round_medians_us": [
+       45.42,
+       22.412,
+       22.614,
+       22.656,
+       22.503,
+       22.361,
+       38.298
+      ],
+      "held": 4857195,
+      "peak": 4861575
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 236.974,
+      "p99_us": 300.788,
+      "allocations": 30.0,
+      "bytes": 699,
+      "round_medians_us": [
+       271.267,
+       235.452,
+       232.937,
+       263.81,
+       234.982,
+       236.974,
+       269.948
+      ],
+      "held": 5635113,
+      "peak": 5639553
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 375.773,
+      "p99_us": 422.061,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       383.604,
+       356.602,
+       356.747,
+       375.773,
+       380.048,
+       358.272,
+       381.759
+      ],
+      "held": 6530541,
+      "peak": 6534921
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 881.459,
+      "p99_us": 954.663,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       917.437,
+       882.602,
+       879.772,
+       919.104,
+       881.459,
+       881.323,
+       880.774
+      ],
+      "held": 6872141,
+      "peak": 6887745
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1416.024,
+      "p99_us": 1484.929,
+      "allocations": 3.0,
+      "bytes": 156472,
+      "round_medians_us": [
+       1416.024,
+       1398.702,
+       1417.394,
+       1410.799,
+       1454.979,
+       1381.944,
+       1437.371
+      ],
+      "held": 17299904,
+      "peak": 17392184
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 20652.096,
+      "p99_us": 21945.804,
+      "allocations": 9031.5,
+      "bytes": 1599704,
+      "round_medians_us": [
+       20729.443,
+       20751.701,
+       20587.701,
+       20616.323,
+       20803.82,
+       20563.199,
+       20652.096
+      ],
+      "held": 26220530,
+      "peak": 27175590
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1546.358,
+      "p99_us": 1817.638,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       1517.951,
+       1591.695,
+       1546.358,
+       1660.912,
+       1551.286,
+       1521.915,
+       1542.531
+      ],
+      "held": 18265804,
+      "peak": 18320289
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4684.164,
+      "p99_us": 5144.419,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       4684.164,
+       4953.126,
+       4779.84,
+       4642.062,
+       4654.372,
+       4661.264,
+       4691.217
+      ],
+      "held": 22213546,
+      "peak": 22247398
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 14241.294,
+      "p99_us": 14873.658,
+      "allocations": 14029.6,
+      "bytes": 1888760,
+      "round_medians_us": [
+       14422.84,
+       14220.226,
+       14537.556,
+       14241.294,
+       14175.509,
+       14036.619,
+       14285.785
+      ]
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 23889.399,
+      "p99_us": 26800.565,
+      "allocations": 24831.8,
+      "bytes": 1888760,
+      "round_medians_us": [
+       24033.038,
+       25054.358,
+       23703.897,
+       24132.951,
+       23889.399,
+       23848.646,
+       23744.557
+      ]
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 30.812,
+      "p99_us": 55.001,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       30.913,
+       30.696,
+       30.705,
+       30.914,
+       30.985,
+       30.621,
+       30.812
+      ],
+      "held": 1492872,
+      "peak": 1644082
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 31.857,
+      "p99_us": 55.642,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       31.619,
+       45.952,
+       31.6,
+       32.642,
+       31.556,
+       47.219,
+       31.857
+      ],
+      "held": 1862883,
+      "peak": 1959293
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 12.771,
+      "p99_us": 59.652,
+      "allocations": 5.7,
+      "bytes": 2426,
+      "round_medians_us": [
+       12.698,
+       20.287,
+       13.212,
+       12.771,
+       12.572,
+       20.24,
+       12.603
+      ],
+      "held": 47865879,
+      "peak": 56544956
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 140.013,
+      "p99_us": 178.571,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       140.013,
+       155.128,
+       136.087,
+       142.581,
+       136.616,
+       142.474,
+       136.704
+      ],
+      "held": 3087849,
+      "peak": 3099157
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 13.684,
+      "p99_us": 23.05,
+      "allocations": 3.3,
+      "bytes": 2186,
+      "round_medians_us": [
+       13.555,
+       13.195,
+       13.684,
+       13.761,
+       13.633,
+       13.74,
+       13.876
+      ],
+      "held": 1855498,
+      "peak": 1861310
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 142.369,
+      "p99_us": 182.996,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       136.587,
+       158.666,
+       146.14,
+       142.53,
+       142.369,
+       137.88,
+       137.912
+      ],
+      "held": 2435968,
+      "peak": 2441796
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 16.932,
+      "p99_us": 29.455,
+      "allocations": 3.4,
+      "bytes": 2422,
+      "round_medians_us": [
+       16.699,
+       30.298,
+       16.979,
+       17.12,
+       16.932,
+       16.708,
+       16.859
+      ],
+      "held": 1846137,
+      "peak": 1853981
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 233.269,
+      "p99_us": 285.822,
+      "allocations": 16.4,
+      "bytes": 15790,
+      "round_medians_us": [
+       228.799,
+       256.681,
+       227.913,
+       233.269,
+       235.566,
+       229.682,
+       233.596
+      ],
+      "held": 4464527,
+      "peak": 4472311
+     }
+    ],
+    "ratios": {},
+    "stages": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.506,
+      "stages": {
+       "update": 0.2,
+       "delta": 0.106,
+       "apply": 0.065,
+       "upload": 0.154
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 552.188,
+      "stages": {
+       "update": 549.975,
+       "delta": 0.293,
+       "apply": 0.136,
+       "upload": 0.378
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 23.502,
+      "stages": {
+       "update": 21.83,
+       "delta": 0.199,
+       "apply": 0.171,
+       "upload": 1.433
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 237.339,
+      "stages": {
+       "update": 234.795,
+       "delta": 0.521,
+       "apply": 0.356,
+       "upload": 4.199
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 400.646,
+      "stages": {
+       "update": 246.717,
+       "delta": 19.931,
+       "apply": 16.686,
+       "upload": 119.724
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 928.814,
+      "stages": {
+       "update": 765.842,
+       "delta": 20.776,
+       "apply": 16.925,
+       "upload": 126.609
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 2060.885,
+      "stages": {
+       "update": 1078.118,
+       "delta": 254.052,
+       "apply": 264.211,
+       "upload": 465.647
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 22337.67,
+      "stages": {
+       "update": 14097.839,
+       "delta": 483.718,
+       "apply": 375.491,
+       "upload": 1107.589
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 2167.062,
+      "stages": {
+       "update": 1450.678,
+       "delta": 90.328,
+       "apply": 141.496,
+       "upload": 474.257
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 5877.336,
+      "stages": {
+       "update": 5014.527,
+       "delta": 126.618,
+       "apply": 164.372,
+       "upload": 575.785
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 16458.318,
+      "stages": {
+       "update": 10655.852,
+       "delta": 417.891,
+       "apply": 287.402,
+       "upload": 5050.83
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 27238.027,
+      "stages": {
+       "update": 21840.553,
+       "delta": 401.636,
+       "apply": 287.01,
+       "upload": 4783.421
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 54.806,
+      "stages": {
+       "update": 28.113,
+       "delta": 6.734,
+       "apply": 5.698,
+       "upload": 17.174
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 54.649,
+      "stages": {
+       "update": 24.877,
+       "delta": 6.247,
+       "apply": 5.505,
+       "upload": 17.948
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 22.554,
+      "stages": {
+       "update": 13.182,
+       "delta": 0.638,
+       "apply": 1.373,
+       "upload": 8.986
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 173.164,
+      "stages": {
+       "update": 153.259,
+       "delta": 2.239,
+       "apply": 1.544,
+       "upload": 15.634
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 23.881,
+      "stages": {
+       "update": 17.169,
+       "delta": 0.55,
+       "apply": 0.461,
+       "upload": 4.896
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 160.284,
+      "stages": {
+       "update": 142.937,
+       "delta": 2.187,
+       "apply": 1.592,
+       "upload": 15.861
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 18.175,
+      "stages": {
+       "update": 14.949,
+       "delta": 0.517,
+       "apply": 0.407,
+       "upload": 2.93
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 245.564,
+      "stages": {
+       "update": 223.529,
+       "delta": 4.339,
+       "apply": 2.668,
+       "upload": 16.989
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     }
+    ]
+   },
+   "relative": {
+    "idle": {
+     "sprig": {
+      "ratio": 1.0599,
+      "lo": 1.0214,
+      "hi": 1.5805
+     },
+     "sprig-im": {
+      "ratio": 1.0058,
+      "lo": 0.9726,
+      "hi": 1.0289
+     }
+    },
+    "hover": {
+     "sprig": {
+      "ratio": 1.0143,
+      "lo": 0.506,
+      "hi": 2.0554
+     },
+     "sprig-im": {
+      "ratio": 1.0265,
+      "lo": 1.0107,
+      "hi": 1.1849
+     }
+    },
+    "live-numbers": {
+     "sprig": {
+      "ratio": 1.0065,
+      "lo": 0.9965,
+      "hi": 1.0737
+     },
+     "sprig-im": {
+      "ratio": 1.009,
+      "lo": 0.9628,
+      "hi": 1.0529
+     }
+    },
+    "restyle": {
+     "sprig": {
+      "ratio": 1.034,
+      "lo": 0.993,
+      "hi": 1.0411
+     },
+     "sprig-im": {
+      "ratio": 1.0893,
+      "lo": 1.0831,
+      "hi": 1.0976
+     }
+    },
+    "resize": {
+     "sprig": {
+      "ratio": 1.0445,
+      "lo": 0.9452,
+      "hi": 1.1083
+     },
+     "sprig-im": {
+      "ratio": 1.0217,
+      "lo": 1.0073,
+      "hi": 1.0771
+     }
+    },
+    "startup": {
+     "sprig": {
+      "ratio": 1.0314,
+      "lo": 1.0058,
+      "hi": 1.0508
+     },
+     "sprig-im": {
+      "ratio": 1.0121,
+      "lo": 0.9647,
+      "hi": 1.0376
+     }
+    },
+    "spinners": {
+     "sprig": {
+      "ratio": 0.9878,
+      "lo": 0.6793,
+      "hi": 1.0038
+     },
+     "sprig-im": {
+      "ratio": 1.0007,
+      "lo": 0.9137,
+      "hi": 1.4854
+     }
+    },
+    "scrolling": {
+     "sprig": {
+      "ratio": 1.0351,
+      "lo": 0.9805,
+      "hi": 1.6213
+     },
+     "sprig-im": {
+      "ratio": 1.0385,
+      "lo": 1.0012,
+      "hi": 1.1355
+     }
+    },
+    "long-list": {
+     "sprig": {
+      "ratio": 1.0163,
+      "lo": 0.9182,
+      "hi": 1.0415
+     },
+     "sprig-im": {
+      "ratio": 1.02,
+      "lo": 0.9833,
+      "hi": 1.1519
+     }
+    },
+    "feed": {
+     "sprig": {
+      "ratio": 1.019,
+      "lo": 0.9962,
+      "hi": 1.8033
+     },
+     "sprig-im": {
+      "ratio": 1.0245,
+      "lo": 1.0125,
+      "hi": 1.1129
+     }
+    }
+   }
+  },
+  {
+   "ref": "9898a6fe8ba30729d079c04966a3e5a3d434dfd1",
+   "commit": "9898a6fe8ba30729d079c04966a3e5a3d434dfd1",
+   "status": "measured",
+   "subject": "Integrate the inspector and optional bindless image batches in Lumina.",
+   "after": "v0.98.0",
+   "position": 5,
+   "before": "v0.99.0",
+   "date": "2026-12-11T13:36:24-05:00",
+   "version": "0.98.0",
+   "tag": null,
+   "lock_adjusted": true,
+   "libraries": {
+    "dear-imgui-rs": "0.23.0",
+    "dear-imgui-wgpu": "0.23.0",
+    "egui": "0.37.0",
+    "egui-wgpu": "0.37.0",
+    "glyphux": "0.13.0",
+    "glyphux-gpu": "0.13.0",
+    "wgpu": "30.0.2"
+   },
+   "prepare": {
+    "rounds": 7,
+    "results": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.304,
+      "p99_us": 0.384,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       0.506,
+       0.216,
+       0.501,
+       0.32,
+       0.275,
+       0.295,
+       0.304
+      ],
+      "held": 16658075,
+      "peak": 18059380
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 556.363,
+      "p99_us": 605.816,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       579.071,
+       568.992,
+       553.744,
+       560.984,
+       555.113,
+       556.363,
+       549.086
+      ],
+      "held": 19618434,
+      "peak": 21019873
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 22.744,
+      "p99_us": 41.887,
+      "allocations": 3.0,
+      "bytes": 35,
+      "round_medians_us": [
+       46.36,
+       22.581,
+       22.462,
+       45.657,
+       22.556,
+       22.744,
+       22.791
+      ],
+      "held": 4857195,
+      "peak": 4861575
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 234.901,
+      "p99_us": 275.475,
+      "allocations": 30.0,
+      "bytes": 699,
+      "round_medians_us": [
+       273.576,
+       233.218,
+       233.83,
+       269.143,
+       234.166,
+       238.77,
+       234.901
+      ],
+      "held": 5635113,
+      "peak": 5639553
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 356.731,
+      "p99_us": 402.189,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       360.527,
+       357.748,
+       354.989,
+       356.92,
+       356.731,
+       356.106,
+       356.092
+      ],
+      "held": 6530541,
+      "peak": 6534921
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 888.31,
+      "p99_us": 946.862,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       897.897,
+       888.31,
+       928.672,
+       924.87,
+       886.331,
+       887.468,
+       887.315
+      ],
+      "held": 6872141,
+      "peak": 6887745
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1419.153,
+      "p99_us": 1479.282,
+      "allocations": 3.0,
+      "bytes": 156472,
+      "round_medians_us": [
+       1467.635,
+       1415.979,
+       1448.708,
+       1459.519,
+       1419.153,
+       1418.9,
+       1385.421
+      ],
+      "held": 17299904,
+      "peak": 17392184
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 20629.972,
+      "p99_us": 21828.108,
+      "allocations": 9031.5,
+      "bytes": 1599704,
+      "round_medians_us": [
+       20900.206,
+       20946.734,
+       20579.031,
+       20579.974,
+       20629.972,
+       20625.336,
+       20895.777
+      ],
+      "held": 26220530,
+      "peak": 27175590
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1544.69,
+      "p99_us": 1694.335,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       1555.065,
+       1583.085,
+       1552.888,
+       1544.69,
+       1541.781,
+       1538.871,
+       1532.842
+      ],
+      "held": 18265804,
+      "peak": 18320289
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4698.033,
+      "p99_us": 5192.553,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       4781.042,
+       4898.132,
+       4669.248,
+       4642.24,
+       4698.033,
+       4684.861,
+       4725.968
+      ],
+      "held": 22213546,
+      "peak": 22247398
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 14510.118,
+      "p99_us": 15241.875,
+      "allocations": 14029.7,
+      "bytes": 1888760,
+      "round_medians_us": [
+       14510.118,
+       15436.24,
+       14166.969,
+       14000.684,
+       14740.817,
+       14083.31,
+       16874.645
+      ]
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 24850.785,
+      "p99_us": 26540.985,
+      "allocations": 24831.8,
+      "bytes": 1888760,
+      "round_medians_us": [
+       25188.561,
+       25712.744,
+       24038.668,
+       24540.455,
+       24850.785,
+       24397.776,
+       25723.844
+      ]
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 30.685,
+      "p99_us": 55.628,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       30.78,
+       30.617,
+       30.676,
+       30.685,
+       30.596,
+       46.806,
+       31.183
+      ],
+      "held": 1492872,
+      "peak": 1644082
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 31.564,
+      "p99_us": 55.782,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       31.345,
+       31.203,
+       31.564,
+       31.636,
+       31.591,
+       47.278,
+       31.447
+      ],
+      "held": 1862883,
+      "peak": 1959293
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 12.898,
+      "p99_us": 56.969,
+      "allocations": 5.7,
+      "bytes": 2426,
+      "round_medians_us": [
+       12.925,
+       12.898,
+       12.741,
+       12.614,
+       12.577,
+       19.914,
+       13.11
+      ],
+      "held": 47865879,
+      "peak": 56544956
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 139.756,
+      "p99_us": 179.524,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       142.048,
+       138.041,
+       136.202,
+       139.803,
+       138.241,
+       139.756,
+       142.537
+      ],
+      "held": 3087849,
+      "peak": 3099157
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 13.253,
+      "p99_us": 23.107,
+      "allocations": 3.3,
+      "bytes": 2186,
+      "round_medians_us": [
+       13.324,
+       13.253,
+       13.096,
+       13.137,
+       13.241,
+       13.447,
+       13.526
+      ],
+      "held": 1855498,
+      "peak": 1861310
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 141.888,
+      "p99_us": 176.168,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       142.116,
+       143.005,
+       139.846,
+       149.937,
+       139.196,
+       139.662,
+       141.888
+      ],
+      "held": 2435968,
+      "peak": 2441796
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 16.765,
+      "p99_us": 28.634,
+      "allocations": 3.4,
+      "bytes": 2422,
+      "round_medians_us": [
+       16.765,
+       16.57,
+       16.458,
+       30.005,
+       16.579,
+       16.765,
+       17.084
+      ],
+      "held": 1846137,
+      "peak": 1853981
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 235.641,
+      "p99_us": 279.894,
+      "allocations": 16.4,
+      "bytes": 15790,
+      "round_medians_us": [
+       229.794,
+       230.68,
+       234.465,
+       253.938,
+       235.859,
+       235.641,
+       236.189
+      ],
+      "held": 4464527,
+      "peak": 4472311
+     }
+    ],
+    "ratios": {},
+    "stages": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.688,
+      "stages": {
+       "update": 0.417,
+       "delta": 0.149,
+       "apply": 0.092,
+       "upload": 0.19
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 580.721,
+      "stages": {
+       "update": 576.309,
+       "delta": 0.311,
+       "apply": 0.196,
+       "upload": 0.503
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 47.268,
+      "stages": {
+       "update": 45.234,
+       "delta": 0.39,
+       "apply": 0.231,
+       "upload": 2.144
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 238.575,
+      "stages": {
+       "update": 242.36,
+       "delta": 0.524,
+       "apply": 0.386,
+       "upload": 4.39
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 390.534,
+      "stages": {
+       "update": 242.656,
+       "delta": 18.448,
+       "apply": 16.298,
+       "upload": 116.658
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 926.678,
+      "stages": {
+       "update": 772.944,
+       "delta": 18.76,
+       "apply": 16.469,
+       "upload": 119.609
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1940.124,
+      "stages": {
+       "update": 1062.092,
+       "delta": 230.853,
+       "apply": 199.511,
+       "upload": 461.714
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 21690.543,
+      "stages": {
+       "update": 13815.791,
+       "delta": 444.369,
+       "apply": 359.137,
+       "upload": 1081.018
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1800.064,
+      "stages": {
+       "update": 1235.258,
+       "delta": 79.996,
+       "apply": 84.343,
+       "upload": 406.986
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 5221.333,
+      "stages": {
+       "update": 4540.274,
+       "delta": 100.73,
+       "apply": 127.781,
+       "upload": 477.244
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 15848.805,
+      "stages": {
+       "update": 10380.311,
+       "delta": 400.659,
+       "apply": 285.561,
+       "upload": 4874.746
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 26131.932,
+      "stages": {
+       "update": 20702.85,
+       "delta": 398.526,
+       "apply": 282.457,
+       "upload": 4744.274
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 40.518,
+      "stages": {
+       "update": 16.747,
+       "delta": 5.133,
+       "apply": 4.228,
+       "upload": 16.479
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 41.448,
+      "stages": {
+       "update": 17.832,
+       "delta": 5.158,
+       "apply": 4.135,
+       "upload": 15.976
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 14.626,
+      "stages": {
+       "update": 8.08,
+       "delta": 0.333,
+       "apply": 0.928,
+       "upload": 6.276
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 145.015,
+      "stages": {
+       "update": 127.731,
+       "delta": 1.957,
+       "apply": 1.444,
+       "upload": 14.568
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 14.093,
+      "stages": {
+       "update": 10.496,
+       "delta": 0.321,
+       "apply": 0.267,
+       "upload": 3.095
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 146.44,
+      "stages": {
+       "update": 127.673,
+       "delta": 1.877,
+       "apply": 1.446,
+       "upload": 14.635
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 17.514,
+      "stages": {
+       "update": 14.408,
+       "delta": 0.505,
+       "apply": 0.402,
+       "upload": 2.819
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 244.487,
+      "stages": {
+       "update": 222.414,
+       "delta": 4.228,
+       "apply": 2.652,
+       "upload": 16.985
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     }
+    ]
+   },
+   "relative": {
+    "idle": {
+     "sprig": {
+      "ratio": 1.1559,
+      "lo": 0.809,
+      "hi": 2.0
+     },
+     "sprig-im": {
+      "ratio": 1.0106,
+      "lo": 0.9613,
+      "hi": 1.0598
+     }
+    },
+    "hover": {
+     "sprig": {
+      "ratio": 1.0219,
+      "lo": 0.5049,
+      "hi": 2.0979
+     },
+     "sprig-im": {
+      "ratio": 1.0284,
+      "lo": 0.8927,
+      "hi": 1.195
+     }
+    },
+    "live-numbers": {
+     "sprig": {
+      "ratio": 0.9952,
+      "lo": 0.9343,
+      "hi": 1.0091
+     },
+     "sprig-im": {
+      "ratio": 1.0175,
+      "lo": 0.9682,
+      "hi": 1.0651
+     }
+    },
+    "restyle": {
+     "sprig": {
+      "ratio": 1.0273,
+      "lo": 0.9966,
+      "hi": 1.0739
+     },
+     "sprig-im": {
+      "ratio": 1.0923,
+      "lo": 1.0812,
+      "hi": 1.1047
+     }
+    },
+    "resize": {
+     "sprig": {
+      "ratio": 1.0312,
+      "lo": 0.9683,
+      "hi": 1.0586
+     },
+     "sprig-im": {
+      "ratio": 1.0309,
+      "lo": 0.998,
+      "hi": 1.0652
+     }
+    },
+    "startup": {
+     "sprig": {
+      "ratio": 1.0348,
+      "lo": 0.9802,
+      "hi": 1.2412
+     },
+     "sprig-im": {
+      "ratio": 1.0314,
+      "lo": 1.0035,
+      "hi": 1.0975
+     }
+    },
+    "spinners": {
+     "sprig": {
+      "ratio": 0.9818,
+      "lo": 0.6764,
+      "hi": 1.5068
+     },
+     "sprig-im": {
+      "ratio": 0.9884,
+      "lo": 0.9058,
+      "hi": 1.4873
+     }
+    },
+    "scrolling": {
+     "sprig": {
+      "ratio": 1.0175,
+      "lo": 0.9981,
+      "hi": 1.5952
+     },
+     "sprig-im": {
+      "ratio": 1.0168,
+      "lo": 1.0021,
+      "hi": 1.0829
+     }
+    },
+    "long-list": {
+     "sprig": {
+      "ratio": 0.9862,
+      "lo": 0.8787,
+      "hi": 1.0193
+     },
+     "sprig-im": {
+      "ratio": 1.0382,
+      "lo": 0.9409,
+      "hi": 1.1321
+     }
+    },
+    "feed": {
+     "sprig": {
+      "ratio": 1.0001,
+      "lo": 0.9863,
+      "hi": 1.8152
+     },
+     "sprig-im": {
+      "ratio": 1.045,
+      "lo": 1.0002,
+      "hi": 1.1023
+     }
+    }
+   }
+  },
+  {
+   "ref": "067a9cf7218d4ec8918b3855a4a8083d924cf608",
+   "commit": "067a9cf7218d4ec8918b3855a4a8083d924cf608",
+   "status": "measured",
+   "subject": "List the complete CSS inventory, missing features and Sprig differences.",
+   "after": "v0.98.0",
+   "position": 6,
+   "before": "v0.99.0",
+   "date": "2026-12-11T13:38:09-05:00",
+   "version": "0.98.0",
+   "tag": null,
+   "lock_adjusted": true,
+   "libraries": {
+    "dear-imgui-rs": "0.23.0",
+    "dear-imgui-wgpu": "0.23.0",
+    "egui": "0.37.0",
+    "egui-wgpu": "0.37.0",
+    "glyphux": "0.13.0",
+    "glyphux-gpu": "0.13.0",
+    "wgpu": "30.0.2"
+   },
+   "prepare": {
+    "rounds": 7,
+    "results": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.287,
+      "p99_us": 0.416,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       0.281,
+       0.252,
+       0.287,
+       0.503,
+       0.446,
+       0.42,
+       0.287
+      ],
+      "held": 16658075,
+      "peak": 18059380
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 563.231,
+      "p99_us": 608.151,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       557.684,
+       565.363,
+       563.231,
+       555.795,
+       565.863,
+       568.053,
+       550.406
+      ],
+      "held": 19618434,
+      "peak": 21019873
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 22.824,
+      "p99_us": 45.182,
+      "allocations": 3.0,
+      "bytes": 35,
+      "round_medians_us": [
+       22.469,
+       46.384,
+       23.015,
+       22.824,
+       22.587,
+       48.381,
+       22.374
+      ],
+      "held": 4857195,
+      "peak": 4861575
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 236.756,
+      "p99_us": 283.748,
+      "allocations": 30.0,
+      "bytes": 699,
+      "round_medians_us": [
+       237.438,
+       269.807,
+       236.756,
+       234.147,
+       235.061,
+       268.954,
+       235.925
+      ],
+      "held": 5635113,
+      "peak": 5639553
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 357.543,
+      "p99_us": 408.129,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       356.14,
+       358.764,
+       357.543,
+       354.366,
+       358.249,
+       366.692,
+       357.136
+      ],
+      "held": 6530541,
+      "peak": 6534921
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 888.002,
+      "p99_us": 950.007,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       907.264,
+       891.593,
+       888.002,
+       884.719,
+       886.095,
+       882.851,
+       888.867
+      ],
+      "held": 6872141,
+      "peak": 6887745
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1425.144,
+      "p99_us": 1521.383,
+      "allocations": 3.0,
+      "bytes": 156472,
+      "round_medians_us": [
+       1440.789,
+       1427.416,
+       1425.144,
+       1380.325,
+       1423.421,
+       1418.335,
+       1431.111
+      ],
+      "held": 17299904,
+      "peak": 17392184
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 20717.13,
+      "p99_us": 21974.431,
+      "allocations": 9031.5,
+      "bytes": 1599704,
+      "round_medians_us": [
+       21068.173,
+       21196.896,
+       20663.818,
+       20629.558,
+       20595.985,
+       20717.13,
+       21161.134
+      ],
+      "held": 26220530,
+      "peak": 27175590
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1547.334,
+      "p99_us": 1734.645,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       1547.334,
+       1597.004,
+       1548.69,
+       1544.359,
+       1538.549,
+       1515.117,
+       1619.671
+      ],
+      "held": 18265804,
+      "peak": 18320289
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4720.413,
+      "p99_us": 5313.215,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       4881.06,
+       4930.764,
+       4671.719,
+       4669.38,
+       4720.413,
+       4612.861,
+       5123.819
+      ],
+      "held": 22213546,
+      "peak": 22247398
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 14526.757,
+      "p99_us": 15568.86,
+      "allocations": 14029.7,
+      "bytes": 1888760,
+      "round_medians_us": [
+       14526.757,
+       15147.057,
+       13936.859,
+       14884.678,
+       13955.813,
+       14413.633,
+       14895.138
+      ]
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 24741.908,
+      "p99_us": 26042.694,
+      "allocations": 24831.7,
+      "bytes": 1888760,
+      "round_medians_us": [
+       25882.546,
+       25716.675,
+       24741.908,
+       24589.969,
+       23710.519,
+       24693.576,
+       25133.412
+      ]
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 30.987,
+      "p99_us": 57.444,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       47.363,
+       31.092,
+       30.987,
+       30.769,
+       31.031,
+       30.919,
+       30.831
+      ],
+      "held": 1492872,
+      "peak": 1644082
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 31.565,
+      "p99_us": 55.062,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       45.483,
+       46.007,
+       32.106,
+       31.334,
+       31.565,
+       31.551,
+       31.483
+      ],
+      "held": 1862883,
+      "peak": 1959293
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 13.025,
+      "p99_us": 57.89,
+      "allocations": 5.7,
+      "bytes": 2426,
+      "round_medians_us": [
+       13.007,
+       20.397,
+       12.749,
+       13.016,
+       13.098,
+       13.025,
+       13.168
+      ],
+      "held": 47865879,
+      "peak": 56544956
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 137.258,
+      "p99_us": 182.125,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       135.733,
+       154.236,
+       136.879,
+       137.833,
+       139.62,
+       135.504,
+       137.258
+      ],
+      "held": 3087849,
+      "peak": 3099157
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 13.768,
+      "p99_us": 24.699,
+      "allocations": 3.3,
+      "bytes": 2186,
+      "round_medians_us": [
+       13.381,
+       13.768,
+       13.791,
+       13.573,
+       13.399,
+       13.79,
+       14.427
+      ],
+      "held": 1855498,
+      "peak": 1861310
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 140.347,
+      "p99_us": 183.018,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       139.325,
+       159.793,
+       143.269,
+       146.519,
+       140.347,
+       139.486,
+       139.695
+      ],
+      "held": 2435968,
+      "peak": 2441796
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 16.895,
+      "p99_us": 27.552,
+      "allocations": 3.4,
+      "bytes": 2422,
+      "round_medians_us": [
+       16.895,
+       16.957,
+       16.789,
+       29.937,
+       16.685,
+       16.971,
+       16.696
+      ],
+      "held": 1846137,
+      "peak": 1853981
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 234.811,
+      "p99_us": 276.225,
+      "allocations": 16.4,
+      "bytes": 15790,
+      "round_medians_us": [
+       232.058,
+       236.41,
+       234.962,
+       232.253,
+       235.143,
+       229.444,
+       234.811
+      ],
+      "held": 4464527,
+      "peak": 4472311
+     }
+    ],
+    "ratios": {},
+    "stages": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.551,
+      "stages": {
+       "update": 0.218,
+       "delta": 0.119,
+       "apply": 0.069,
+       "upload": 0.156
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 553.327,
+      "stages": {
+       "update": 550.643,
+       "delta": 0.254,
+       "apply": 0.149,
+       "upload": 0.305
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 23.14,
+      "stages": {
+       "update": 21.453,
+       "delta": 0.217,
+       "apply": 0.147,
+       "upload": 1.484
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 235.117,
+      "stages": {
+       "update": 233.439,
+       "delta": 0.45,
+       "apply": 0.371,
+       "upload": 4.278
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 394.466,
+      "stages": {
+       "update": 244.533,
+       "delta": 19.357,
+       "apply": 16.698,
+       "upload": 116.833
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 925.199,
+      "stages": {
+       "update": 770.047,
+       "delta": 19.707,
+       "apply": 16.853,
+       "upload": 119.532
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1867.206,
+      "stages": {
+       "update": 1041.609,
+       "delta": 225.896,
+       "apply": 186.893,
+       "upload": 420.815
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 21679.736,
+      "stages": {
+       "update": 13708.172,
+       "delta": 413.693,
+       "apply": 351.198,
+       "upload": 1058.189
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1735.584,
+      "stages": {
+       "update": 1221.709,
+       "delta": 77.561,
+       "apply": 75.266,
+       "upload": 370.862
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 5100.888,
+      "stages": {
+       "update": 4444.678,
+       "delta": 92.727,
+       "apply": 126.044,
+       "upload": 460.906
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 16063.656,
+      "stages": {
+       "update": 10634.381,
+       "delta": 400.948,
+       "apply": 280.012,
+       "upload": 4748.398
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 25940.368,
+      "stages": {
+       "update": 20492.51,
+       "delta": 381.297,
+       "apply": 283.042,
+       "upload": 4620.771
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 40.866,
+      "stages": {
+       "update": 16.913,
+       "delta": 4.988,
+       "apply": 4.363,
+       "upload": 16.134
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 41.158,
+      "stages": {
+       "update": 17.409,
+       "delta": 5.034,
+       "apply": 4.291,
+       "upload": 15.949
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 14.827,
+      "stages": {
+       "update": 8.085,
+       "delta": 0.354,
+       "apply": 0.953,
+       "upload": 6.422
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 146.08,
+      "stages": {
+       "update": 127.222,
+       "delta": 1.93,
+       "apply": 1.449,
+       "upload": 14.942
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 14.518,
+      "stages": {
+       "update": 10.687,
+       "delta": 0.346,
+       "apply": 0.303,
+       "upload": 3.176
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 146.399,
+      "stages": {
+       "update": 127.681,
+       "delta": 1.907,
+       "apply": 1.382,
+       "upload": 14.997
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 17.907,
+      "stages": {
+       "update": 14.635,
+       "delta": 0.516,
+       "apply": 0.469,
+       "upload": 2.93
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 244.854,
+      "stages": {
+       "update": 222.77,
+       "delta": 4.302,
+       "apply": 2.64,
+       "upload": 17.077
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     }
+    ]
+   },
+   "relative": {
+    "idle": {
+     "sprig": {
+      "ratio": 1.1107,
+      "lo": 0.9438,
+      "hi": 1.8839
+     },
+     "sprig-im": {
+      "ratio": 1.0302,
+      "lo": 0.9636,
+      "hi": 1.0425
+     }
+    },
+    "hover": {
+     "sprig": {
+      "ratio": 1.0311,
+      "lo": 0.4957,
+      "hi": 2.182
+     },
+     "sprig-im": {
+      "ratio": 1.0323,
+      "lo": 0.8966,
+      "hi": 1.1762
+     }
+    },
+    "live-numbers": {
+     "sprig": {
+      "ratio": 0.9987,
+      "lo": 0.937,
+      "hi": 1.0301
+     },
+     "sprig-im": {
+      "ratio": 1.0122,
+      "lo": 0.9679,
+      "hi": 1.0413
+     }
+    },
+    "restyle": {
+     "sprig": {
+      "ratio": 1.0295,
+      "lo": 0.9716,
+      "hi": 1.0542
+     },
+     "sprig-im": {
+      "ratio": 1.0971,
+      "lo": 1.0838,
+      "hi": 1.1187
+     }
+    },
+    "resize": {
+     "sprig": {
+      "ratio": 1.0306,
+      "lo": 0.9635,
+      "hi": 1.0967
+     },
+     "sprig-im": {
+      "ratio": 1.0279,
+      "lo": 0.9986,
+      "hi": 1.1281
+     }
+    },
+    "startup": {
+     "sprig": {
+      "ratio": 1.0591,
+      "lo": 0.9643,
+      "hi": 1.0956
+     },
+     "sprig-im": {
+      "ratio": 1.048,
+      "lo": 0.9574,
+      "hi": 1.0723
+     }
+    },
+    "spinners": {
+     "sprig": {
+      "ratio": 0.9954,
+      "lo": 0.9845,
+      "hi": 1.0409
+     },
+     "sprig-im": {
+      "ratio": 0.9948,
+      "lo": 0.9789,
+      "hi": 1.4371
+     }
+    },
+    "scrolling": {
+     "sprig": {
+      "ratio": 1.0433,
+      "lo": 1.0044,
+      "hi": 1.5963
+     },
+     "sprig-im": {
+      "ratio": 1.0247,
+      "lo": 1.0024,
+      "hi": 1.1289
+     }
+    },
+    "long-list": {
+     "sprig": {
+      "ratio": 1.0038,
+      "lo": 0.9254,
+      "hi": 1.0453
+     },
+     "sprig-im": {
+      "ratio": 1.0298,
+      "lo": 0.964,
+      "hi": 1.16
+     }
+    },
+    "feed": {
+     "sprig": {
+      "ratio": 1.0093,
+      "lo": 1.0037,
+      "hi": 1.8111
+     },
+     "sprig-im": {
+      "ratio": 1.0263,
+      "lo": 1.0081,
+      "hi": 1.0472
+     }
+    }
+   }
+  },
+  {
+   "ref": "263c1f0c2e713853a5568c2884204a2e2b3c5d23",
+   "commit": "263c1f0c2e713853a5568c2884204a2e2b3c5d23",
+   "status": "measured",
+   "subject": "Document supported threading models, bindless benefits and remaining design work.",
+   "after": "v0.98.0",
+   "position": 7,
+   "before": "v0.99.0",
+   "date": "2026-12-11T13:38:12-05:00",
+   "version": "0.98.0",
+   "tag": null,
+   "lock_adjusted": true,
+   "libraries": {
+    "dear-imgui-rs": "0.23.0",
+    "dear-imgui-wgpu": "0.23.0",
+    "egui": "0.37.0",
+    "egui-wgpu": "0.37.0",
+    "glyphux": "0.13.0",
+    "glyphux-gpu": "0.13.0",
+    "wgpu": "30.0.2"
+   },
+   "prepare": {
+    "rounds": 7,
+    "results": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.282,
+      "p99_us": 0.369,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       0.291,
+       0.316,
+       0.271,
+       0.362,
+       0.282,
+       0.253,
+       0.244
+      ],
+      "held": 16658075,
+      "peak": 18059380
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 555.58,
+      "p99_us": 592.024,
+      "allocations": 0.0,
+      "bytes": 0,
+      "round_medians_us": [
+       583.435,
+       577.354,
+       555.58,
+       585.313,
+       550.141,
+       548.712,
+       549.256
+      ],
+      "held": 19618434,
+      "peak": 21019873
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 22.712,
+      "p99_us": 34.379,
+      "allocations": 3.0,
+      "bytes": 35,
+      "round_medians_us": [
+       22.33,
+       46.88,
+       22.712,
+       46.173,
+       22.582,
+       22.911,
+       22.487
+      ],
+      "held": 4857195,
+      "peak": 4861575
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 235.549,
+      "p99_us": 273.702,
+      "allocations": 30.0,
+      "bytes": 699,
+      "round_medians_us": [
+       235.001,
+       272.148,
+       235.581,
+       233.985,
+       236.714,
+       235.549,
+       233.564
+      ],
+      "held": 5635113,
+      "peak": 5639553
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 362.319,
+      "p99_us": 411.293,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       355.519,
+       380.293,
+       355.628,
+       378.498,
+       356.809,
+       365.965,
+       362.319
+      ],
+      "held": 6533133,
+      "peak": 6537513
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 892.177,
+      "p99_us": 947.392,
+      "allocations": 3.0,
+      "bytes": 284480,
+      "round_medians_us": [
+       902.6,
+       892.177,
+       887.27,
+       923.458,
+       883.07,
+       889.282,
+       892.914
+      ],
+      "held": 6872141,
+      "peak": 6887745
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1399.873,
+      "p99_us": 1497.808,
+      "allocations": 3.0,
+      "bytes": 156472,
+      "round_medians_us": [
+       1387.287,
+       1446.485,
+       1442.387,
+       1391.75,
+       1396.72,
+       1461.969,
+       1399.873
+      ],
+      "held": 17297312,
+      "peak": 17392184
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 20683.704,
+      "p99_us": 22046.981,
+      "allocations": 9031.5,
+      "bytes": 1599704,
+      "round_medians_us": [
+       21005.591,
+       21440.969,
+       20514.259,
+       20637.095,
+       20598.236,
+       20683.704,
+       21129.91
+      ],
+      "held": 26220530,
+      "peak": 27175590
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1555.243,
+      "p99_us": 1755.382,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       1566.236,
+       1677.687,
+       1544.922,
+       1555.243,
+       1510.969,
+       1543.681,
+       1555.686
+      ],
+      "held": 18265804,
+      "peak": 18320289
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 4641.858,
+      "p99_us": 4968.784,
+      "allocations": 3.0,
+      "bytes": 1346944,
+      "round_medians_us": [
+       4784.186,
+       5389.194,
+       4627.458,
+       4641.858,
+       4609.023,
+       4634.47,
+       4851.518
+      ],
+      "held": 22213546,
+      "peak": 22247398
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 14566.238,
+      "p99_us": 17072.215,
+      "allocations": 14029.6,
+      "bytes": 1888760,
+      "round_medians_us": [
+       15375.115,
+       14719.061,
+       14446.509,
+       14060.639,
+       14006.823,
+       14566.238,
+       16730.711
+      ]
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 24606.756,
+      "p99_us": 27667.534,
+      "allocations": 24831.8,
+      "bytes": 1888760,
+      "round_medians_us": [
+       26706.376,
+       26099.327,
+       23635.75,
+       24606.756,
+       24155.025,
+       24296.436,
+       26371.668
+      ]
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 30.88,
+      "p99_us": 58.395,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       45.687,
+       30.62,
+       45.366,
+       30.57,
+       30.687,
+       30.88,
+       46.831
+      ],
+      "held": 1492872,
+      "peak": 1644082
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 31.578,
+      "p99_us": 55.674,
+      "allocations": 3.3,
+      "bytes": 6400,
+      "round_medians_us": [
+       31.214,
+       31.48,
+       46.544,
+       31.107,
+       31.578,
+       31.723,
+       47.264
+      ],
+      "held": 1862883,
+      "peak": 1959293
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 13.118,
+      "p99_us": 59.547,
+      "allocations": 5.7,
+      "bytes": 2426,
+      "round_medians_us": [
+       13.405,
+       12.767,
+       20.085,
+       12.878,
+       13.118,
+       12.648,
+       20.555
+      ],
+      "held": 47865879,
+      "peak": 56544956
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 140.827,
+      "p99_us": 183.191,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       142.31,
+       140.827,
+       155.14,
+       138.841,
+       136.282,
+       137.771,
+       169.34
+      ],
+      "held": 3087849,
+      "peak": 3099157
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 13.483,
+      "p99_us": 25.837,
+      "allocations": 3.3,
+      "bytes": 2186,
+      "round_medians_us": [
+       13.038,
+       13.514,
+       22.427,
+       13.483,
+       13.191,
+       13.394,
+       13.622
+      ],
+      "held": 1855498,
+      "peak": 1861310
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 141.468,
+      "p99_us": 183.222,
+      "allocations": 17.5,
+      "bytes": 15817,
+      "round_medians_us": [
+       138.645,
+       140.171,
+       163.139,
+       141.468,
+       149.364,
+       138.405,
+       158.154
+      ],
+      "held": 2435968,
+      "peak": 2441796
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 16.981,
+      "p99_us": 35.586,
+      "allocations": 3.4,
+      "bytes": 2422,
+      "round_medians_us": [
+       17.002,
+       16.856,
+       16.814,
+       16.759,
+       29.763,
+       16.981,
+       30.15
+      ],
+      "held": 1846137,
+      "peak": 1853981
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 234.763,
+      "p99_us": 294.251,
+      "allocations": 16.4,
+      "bytes": 15790,
+      "round_medians_us": [
+       249.197,
+       229.444,
+       234.763,
+       234.911,
+       243.385,
+       233.82,
+       234.456
+      ],
+      "held": 4464527,
+      "peak": 4472311
+     }
+    ],
+    "ratios": {},
+    "stages": [
+     {
+      "scene": "idle",
+      "library": "sprig",
+      "median_us": 0.487,
+      "stages": {
+       "update": 0.179,
+       "delta": 0.086,
+       "apply": 0.084,
+       "upload": 0.161
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "idle",
+      "library": "sprig-im",
+      "median_us": 574.182,
+      "stages": {
+       "update": 570.772,
+       "delta": 0.259,
+       "apply": 0.186,
+       "upload": 0.346
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig",
+      "median_us": 23.313,
+      "stages": {
+       "update": 21.718,
+       "delta": 0.178,
+       "apply": 0.173,
+       "upload": 1.387
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "hover",
+      "library": "sprig-im",
+      "median_us": 238.005,
+      "stages": {
+       "update": 235.708,
+       "delta": 0.458,
+       "apply": 0.404,
+       "upload": 4.07
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig",
+      "median_us": 394.461,
+      "stages": {
+       "update": 242.877,
+       "delta": 19.831,
+       "apply": 15.999,
+       "upload": 118.655
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "live-numbers",
+      "library": "sprig-im",
+      "median_us": 928.122,
+      "stages": {
+       "update": 772.134,
+       "delta": 19.993,
+       "apply": 16.239,
+       "upload": 121.123
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig",
+      "median_us": 1927.273,
+      "stages": {
+       "update": 1071.137,
+       "delta": 229.029,
+       "apply": 203.801,
+       "upload": 426.184
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "restyle",
+      "library": "sprig-im",
+      "median_us": 21843.142,
+      "stages": {
+       "update": 13859.731,
+       "delta": 443.616,
+       "apply": 359.783,
+       "upload": 1070.602
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig",
+      "median_us": 1835.824,
+      "stages": {
+       "update": 1269.031,
+       "delta": 82.259,
+       "apply": 97.724,
+       "upload": 401.122
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "resize",
+      "library": "sprig-im",
+      "median_us": 5164.042,
+      "stages": {
+       "update": 4493.687,
+       "delta": 97.187,
+       "apply": 136.596,
+       "upload": 464.272
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig",
+      "median_us": 15418.7,
+      "stages": {
+       "update": 10094.91,
+       "delta": 367.712,
+       "apply": 276.049,
+       "upload": 5014.83
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "startup",
+      "library": "sprig-im",
+      "median_us": 26154.461,
+      "stages": {
+       "update": 20767.907,
+       "delta": 397.207,
+       "apply": 281.151,
+       "upload": 4609.154
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig",
+      "median_us": 41.143,
+      "stages": {
+       "update": 16.706,
+       "delta": 5.108,
+       "apply": 4.674,
+       "upload": 16.417
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "spinners",
+      "library": "sprig-im",
+      "median_us": 41.251,
+      "stages": {
+       "update": 17.454,
+       "delta": 5.144,
+       "apply": 4.299,
+       "upload": 16.095
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig",
+      "median_us": 14.208,
+      "stages": {
+       "update": 7.863,
+       "delta": 0.343,
+       "apply": 0.941,
+       "upload": 6.077
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "scrolling",
+      "library": "sprig-im",
+      "median_us": 146.884,
+      "stages": {
+       "update": 126.989,
+       "delta": 1.92,
+       "apply": 1.322,
+       "upload": 14.767
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig",
+      "median_us": 14.016,
+      "stages": {
+       "update": 10.333,
+       "delta": 0.313,
+       "apply": 0.262,
+       "upload": 3.052
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "long-list",
+      "library": "sprig-im",
+      "median_us": 146.131,
+      "stages": {
+       "update": 128.657,
+       "delta": 1.92,
+       "apply": 1.311,
+       "upload": 14.673
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig",
+      "median_us": 17.981,
+      "stages": {
+       "update": 14.715,
+       "delta": 0.536,
+       "apply": 0.409,
+       "upload": 3.032
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     },
+     {
+      "scene": "feed",
+      "library": "sprig-im",
+      "median_us": 244.549,
+      "stages": {
+       "update": 228.114,
+       "delta": 4.28,
+       "apply": 2.694,
+       "upload": 17.303
+      },
+      "threads": {
+       "update": "page",
+       "delta": "page",
+       "apply": "render",
+       "upload": "render"
+      }
+     }
+    ]
+   },
+   "relative": {
+    "idle": {
+     "sprig": {
+      "ratio": 1.1502,
+      "lo": 0.9036,
+      "hi": 1.3558
+     },
+     "sprig-im": {
+      "ratio": 1.0283,
+      "lo": 0.9616,
+      "hi": 1.0678
+     }
+    },
+    "hover": {
+     "sprig": {
+      "ratio": 1.0281,
+      "lo": 0.4982,
+      "hi": 2.1217
+     },
+     "sprig-im": {
+      "ratio": 1.0221,
+      "lo": 0.8876,
+      "hi": 1.1865
+     }
+    },
+    "live-numbers": {
+     "sprig": {
+      "ratio": 0.997,
+      "lo": 0.9506,
+      "hi": 1.0627
+     },
+     "sprig-im": {
+      "ratio": 1.0191,
+      "lo": 0.9646,
+      "hi": 1.0498
+     }
+    },
+    "restyle": {
+     "sprig": {
+      "ratio": 1.0151,
+      "lo": 0.9796,
+      "hi": 1.0623
+     },
+     "sprig-im": {
+      "ratio": 1.0954,
+      "lo": 1.0799,
+      "hi": 1.1261
+     }
+    },
+    "resize": {
+     "sprig": {
+      "ratio": 1.0378,
+      "lo": 0.9752,
+      "hi": 1.1219
+     },
+     "sprig-im": {
+      "ratio": 1.0198,
+      "lo": 0.9891,
+      "hi": 1.172
+     }
+    },
+    "startup": {
+     "sprig": {
+      "ratio": 1.0589,
+      "lo": 0.9995,
+      "hi": 1.2307
+     },
+     "sprig-im": {
+      "ratio": 1.0341,
+      "lo": 0.9754,
+      "hi": 1.1251
+     }
+    },
+    "spinners": {
+     "sprig": {
+      "ratio": 0.9941,
+      "lo": 0.9781,
+      "hi": 1.5014
+     },
+     "sprig-im": {
+      "ratio": 0.9952,
+      "lo": 0.902,
+      "hi": 1.4847
+     }
+    },
+    "scrolling": {
+     "sprig": {
+      "ratio": 1.0438,
+      "lo": 0.9991,
+      "hi": 1.6117
+     },
+     "sprig-im": {
+      "ratio": 1.0353,
+      "lo": 1.0002,
+      "hi": 1.2865
+     }
+    },
+    "long-list": {
+     "sprig": {
+      "ratio": 1.0057,
+      "lo": 0.9304,
+      "hi": 1.5049
+     },
+     "sprig-im": {
+      "ratio": 1.0681,
+      "lo": 1.0176,
+      "hi": 1.1621
+     }
+    },
+    "feed": {
+     "sprig": {
+      "ratio": 1.0143,
+      "lo": 1.0033,
+      "hi": 1.8269
+     },
+     "sprig-im": {
+      "ratio": 1.0429,
+      "lo": 0.9948,
+      "hi": 1.1096
+     }
+    }
+   }
+  }
+ ]
+}
